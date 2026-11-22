@@ -54,6 +54,25 @@ for f in geoip.dat geosite.dat; do
   fi
 done
 
+# --- pptpd (Ubuntu 24.04 has none): Debian 12 packages, sha256 pinned ------
+# Pins come from Debian bookworm main/binary-*/Packages (1.4.0-12+b2).
+declare -A DEB_PIN=(
+  [pptpd_amd64]=b1ad628641caccde8423794c55b9fb062cba43094d7697effe359cf2141be167
+  [bcrelay_amd64]=48932bb6d1717c35883fc56a011839abf96a9d7581385a2405e5288fdf4824ca
+  [pptpd_arm64]=35bcd416f292fa755d7c577b654545b44e3e269c5b0f5f1459af95ccbbde609a
+  [bcrelay_arm64]=2abffb7b4ff1b12f74b6241c524b46db638100c249ae6885d937a241db322a9b
+)
+PPTPD_DEB_VERSION=1.4.0-12+b2
+for a in $ARCHES; do
+  mkdir -p "$OUT/node-$a/debs"
+  for p in pptpd bcrelay; do
+    f="${p}_${PPTPD_DEB_VERSION}_$a.deb"
+    [ -f "$OUT/$f" ] || curl -fsSL -o "$OUT/$f" "https://deb.debian.org/debian/pool/main/p/pptpd/$f"
+    echo "${DEB_PIN[${p}_$a]}  $OUT/$f" | sha256sum -c - >/dev/null || { echo "checksum mismatch for $f" >&2; rm -f "$OUT/$f"; exit 1; }
+    cp "$OUT/$f" "$OUT/node-$a/debs/"
+  done
+done
+
 sha() { sha256sum "$1" | awk '{print $1}'; }
 # --- node bundles + node installers ----------------------------------------
 for a in $ARCHES; do

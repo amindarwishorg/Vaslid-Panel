@@ -53,7 +53,7 @@ install -m 755 "$tmp/vaslid-panel" "$BIN"
 systemctl start vaslid-panel
 PORT="$(grep -oE 'VASLID_LISTEN=.*:([0-9]+)' /etc/vaslid/panel.env 2>/dev/null | grep -oE '[0-9]+$' || echo 443)"
 for _ in $(seq 1 30); do
-  if curl -fsSk --max-time 3 "https://127.0.0.1:$PORT/api/health" | grep -q ok; then
+  if curl -fsSk --max-time 3 "https://127.0.0.1:$PORT/api/health" 2>/dev/null | grep -q ok; then
     info "panel $VERSION is healthy. Nodes keep working; update them from Nodes -> SSH -> Update (or update-node.sh)."
     find /var/lib/vaslid/backups -name 'pre-update-*' -mtime +30 -delete 2>/dev/null || true
     exit 0

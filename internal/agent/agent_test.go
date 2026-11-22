@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -59,7 +60,7 @@ func TestApplyRendersEveryProtocol(t *testing.T) {
 		return string(b)
 	}
 	xc := read(filepath.Join(a.Cfg.EtcDir, "xray", "config.json"))
-	for _, want := range []string{`"email": "u7"`, `"flow": "xtls-rprx-vision"`, `"network": "raw"`, `"realitySettings"`, `"method": "2022-blake3-aes-128-gcm"`, `"shaped-u7"`, `"statsUserOnline": true`} {
+	for _, want := range []string{`"email": "u7.vless"`, `"flow": "xtls-rprx-vision"`, `"network": "raw"`, `"realitySettings"`, `"method": "2022-blake3-aes-128-gcm"`, `"shaped-u7"`, `"statsUserOnline": true`} {
 		if !strings.Contains(xc, want) {
 			t.Errorf("xray config missing %s", want)
 		}
@@ -95,6 +96,15 @@ func TestApplyRendersEveryProtocol(t *testing.T) {
 	if fi, _ := os.Stat(filepath.Join(root, "etc/ppp/ip-up.d/vaslid")); fi == nil || fi.Mode()&0o100 == 0 {
 		t.Fatal("ppp hook not executable")
 	}
+	// Regression (real node): xray infers the format from the extension, so
+	// the candidate config must be a .json file.
+	if !calledSuffix(r, "run -test -c "+filepath.Join(a.Cfg.EtcDir, "xray", "config.next.json")) {
+		t.Errorf("xray candidate config must end in .json: %v", r.Calls)
+	}
+	// Regression (real node): swanctl rejects "%any" as a port in a traffic selector.
+	if strings.Contains(sw, "/%any]") || !strings.Contains(sw, "local_ts = dynamic[udp/1701]") {
+		t.Errorf("invalid L2TP traffic selectors:\n%s", sw)
+	}
 	for _, c := range []string{"/bin/xray run -test -c", "systemctl restart vaslid-xray", "swanctl --load-all", "iptables-restore --noflush", "tc -force -batch"} {
 		if !r.Called(c) {
 			t.Errorf("expected command %q; calls=%v", c, r.Calls)
@@ -124,7 +134,7 @@ func TestRenderNetPlan(t *testing.T) {
 	p := NetPlan{MainIface: "ens3", Pools: []string{"10.66.0.0/16"}, XrayShape: map[int64]int{7: 10}, VIPShape: map[string]int{"10.73.0.5": 5},
 		WGShape: map[string]map[string]int{"vsl2": {"10.66.0.8": 20}}, PPPShape: map[string]int{"ppp0": 3}, L2TP: true}
 	ipt := RenderIPTables(p)
-	for _, w := range []string{"-A VASLID-NAT -s 10.66.0.0/16 -o ens3 -j MASQUERADE", "--dport 1701 -m policy --dir in --pol none -j DROP", "--hashlimit-above 625kb/s", "CONNMARK --save-mark", "COMMIT"} {
+	for _, w := range []string{"-A VASLID-NAT -s 10.66.0.0/16 -o ens3 -j MASQUERADE", "--dport 1701 -m policy --dir in --pol none -j DROP", "--hashlimit-above 625kb/s", "CONNMARK --save-mark", "COMMIT", "--dir in -m tcp --tcp-flags SYN,RST SYN -m tcpmss --mss 1361:1536 -j TCPMSS --set-mss 1360", "-A VASLID-MSS -o ppp+ -p tcp -m tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu"} {
 		if !strings.Contains(ipt, w) {
 			t.Errorf("iptables missing %q", w)
 		}
@@ -138,9 +148,11 @@ func TestRenderNetPlan(t *testing.T) {
 }
 
 func TestParsers(t *testing.T) {
-	stats := []byte(`{"stat":[{"name":"user>>>u7>>>traffic>>>uplink","value":100},{"name":"user>>>u7>>>traffic>>>downlink","value":"250"},{"name":"inbound>>>vr>>>traffic>>>uplink","value":9},{"name":"user>>>evil>>>traffic>>>uplink","value":5}]}`)
+	stats := []byte(`{"stat":[{"name":"user>>>u7.vless>>>traffic>>>uplink","value":100},{"name":"user>>>u7.vless>>>traffic>>>downlink","value":"250"},{"name":"user>>>u7.trojan>>>traffic>>>downlink","value":40},{"name":"user>>>u7>>>traffic>>>downlink","value":1},{"name":"inbound>>>vr>>>traffic>>>uplink","value":9},{"name":"user>>>evil>>>traffic>>>uplink","value":5}]}`)
 	d := ParseXrayStats(stats)
-	if d[7] != [2]int64{100, 250} || len(d) != 1 {
+	// Regression (real node): traffic must be attributed per protocol, not
+	// all to the first inbound's protocol.
+	if d[7]["vless"] != [2]int64{100, 250} || d[7]["trojan"] != [2]int64{0, 40} || d[7][""] != [2]int64{0, 1} || len(d) != 1 || d.Total(7) != [2]int64{100, 291} {
 		t.Fatalf("%v", d)
 	}
 	dump := []byte("privkey\tpubkey\t51820\toff\nPEER1xxxxxxxxxxxxx\t(none)\t5.6.7.8:1234\t10.66.0.2/32\t" + itoa(time.Now().Unix()-10) + "\t1000\t2000\t25\n")
@@ -342,4 +354,91 @@ func TestKickXrayAddsBlockRule(t *testing.T) {
 	if strings.Contains(string(wg), "PUBKEY7") {
 		t.Fatal("kicked wireguard peer still configured")
 	}
+}
+
+func calledSuffix(f *FakeRunner, suffix string) bool {
+	for _, c := range f.Calls {
+		if strings.HasSuffix(c, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// Regression (known gap 4): user changes and device kicks must not restart
+// xray (a restart drops every user of the node); structural changes still do.
+func TestXrayLiveUpdatesWithoutRestart(t *testing.T) {
+	a, r := testAgent(t)
+	ctx := context.Background()
+	st := sampleState()
+	if err := a.Apply(ctx, st); err != nil && !strings.Contains(err.Error(), "certificate") {
+		t.Fatal(err)
+	}
+	if !r.Called("systemctl restart vaslid-xray") {
+		t.Fatal("first apply must start xray")
+	}
+	restarts := func() int {
+		n := 0
+		for _, c := range r.Calls {
+			if c == "systemctl restart vaslid-xray" {
+				n++
+			}
+		}
+		return n
+	}
+	base := restarts()
+	// 1) a second user is added, then user 7 is cut off (quota)
+	st2 := sampleState()
+	st2.Revision = 4
+	st2.Xray.Inbounds[0].Users = append(st2.Xray.Inbounds[0].Users, contract.XrayUser{UserID: 8, UUID: "uuid-8", Flow: "xtls-rprx-vision"})
+	a.Apply(ctx, st2)
+	st3 := sampleState()
+	st3.Revision = 5
+	st3.Xray.Inbounds[0].Users = []contract.XrayUser{{UserID: 8, UUID: "uuid-8", Flow: "xtls-rprx-vision"}}
+	st3.Xray.Inbounds[1].Users = nil
+	a.Apply(ctx, st3)
+	if restarts() != base {
+		t.Fatalf("user changes restarted xray: %v", r.Calls)
+	}
+	if !calledContains(r, "api adu --server=127.0.0.1:10085") || !calledContains(r, "api rmu --server=127.0.0.1:10085 -tag=vr u7.vless") || !calledContains(r, "-tag=ss u7.shadowsocks") {
+		t.Fatalf("expected live adu/rmu: %v", r.Calls)
+	}
+	// 2) device kick: live routing replacement + socket kill, no restart
+	if err := a.Kick(ctx, contract.KickRequest{UserID: 8, Protocol: "vless", DeviceKey: "ip:9.9.9.9"}); err != nil && !strings.Contains(err.Error(), "certificate") {
+		t.Fatal(err)
+	}
+	if restarts() != base || !calledContains(r, "api adrules --server=127.0.0.1:10085") || !calledContains(r, "ss -K -t dst 9.9.9.9 ( sport = :443 or sport = :8388 )") {
+		t.Fatalf("kick must be live: %v", r.Calls)
+	}
+	b, _ := os.ReadFile(filepath.Join(a.Cfg.EtcDir, "xray", "config.json"))
+	if !strings.Contains(string(b), XrayKickTag(8, "9.9.9.9")) {
+		t.Fatal("kick rule must also be persisted in the config")
+	}
+	// 3) a new inbound port is structural: restart
+	st4 := sampleState()
+	st4.Revision = 6
+	st4.Xray.Inbounds[1].Port = 8389
+	a.Apply(ctx, st4)
+	if restarts() != base+1 {
+		t.Fatalf("structural change must restart once, got %d", restarts()-base)
+	}
+	// 4) a failing API call falls back to a restart
+	r.Fail = map[string]error{"/bin/xray api": errors.New("api down")}
+	st5 := sampleState()
+	st5.Revision = 7
+	st5.Xray.Inbounds[1].Port = 8389
+	st5.Xray.Inbounds[1].Users = nil
+	a.Apply(ctx, st5)
+	if restarts() != base+2 {
+		t.Fatalf("API failure must fall back to restart, got %d", restarts()-base)
+	}
+}
+
+func calledContains(f *FakeRunner, sub string) bool {
+	for _, c := range f.Calls {
+		if strings.Contains(c, sub) {
+			return true
+		}
+	}
+	return false
 }

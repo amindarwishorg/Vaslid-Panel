@@ -33,7 +33,8 @@ func RenderXray(spec *contract.XraySpec, limits map[int64]int, certFor func(ib c
 		}
 	}
 	base["log"] = map[string]any{"loglevel": "warning", "access": "none"}
-	base["api"] = map[string]any{"tag": "api", "services": []string{"StatsService", "HandlerService"}}
+	// HandlerService: live user add/remove; RoutingService: live kick rules.
+	base["api"] = map[string]any{"tag": "api", "services": []string{"StatsService", "HandlerService", "RoutingService"}}
 	base["stats"] = map[string]any{}
 	base["policy"] = map[string]any{
 		"levels": map[string]any{"0": map[string]any{"statsUserUplink": true, "statsUserDownlink": true, "statsUserOnline": true, "handshake": 4, "connIdle": 300}},
@@ -67,13 +68,15 @@ func RenderXray(spec *contract.XraySpec, limits map[int64]int, certFor func(ib c
 		uids = append(uids, uid)
 	}
 	sort.Slice(uids, func(i, j int) bool { return uids[i] < uids[j] })
-	shaped := []string{}
+	// The shaped rules list the user's email for every xray protocol of the
+	// node, whether or not the user is currently enabled, so enabling or
+	// disabling a user never changes the routing (no xray restart needed).
+	shaped := []int64{}
 	for _, uid := range uids {
 		tag := "shaped-" + contract.UserEmail(uid)
 		outbounds = append(outbounds, map[string]any{"tag": tag, "protocol": "freedom", "settings": map[string]any{"domainStrategy": "UseIPv4v6"},
 			"streamSettings": map[string]any{"sockopt": map[string]any{"mark": ShapedMark(uid)}}})
-		shaped = append(shaped, contract.UserEmail(uid))
-		_ = tag
+		shaped = append(shaped, uid)
 	}
 	for _, r := range spec.Rules {
 		var m map[string]any
@@ -86,8 +89,8 @@ func RenderXray(spec *contract.XraySpec, limits map[int64]int, certFor func(ib c
 		rules = append(rules, m)
 	}
 	// Catch-all for shaped users comes after admin rules (admin routing wins).
-	for _, email := range shaped {
-		rules = append(rules, map[string]any{"type": "field", "user": []string{email}, "outboundTag": "shaped-" + email})
+	for _, uid := range shaped {
+		rules = append(rules, map[string]any{"type": "field", "user": XrayUserEmails(spec, uid), "outboundTag": "shaped-" + contract.UserEmail(uid)})
 	}
 	base["outbounds"] = outbounds
 	base["routing"] = map[string]any{"domainStrategy": "AsIs", "rules": rules}
@@ -98,7 +101,7 @@ func xrayInbound(ib contract.XrayInbound, certFor func(contract.XrayInbound) (st
 	clients := []any{}
 	settings := map[string]any{}
 	for _, u := range ib.Users {
-		email := contract.UserEmail(u.UserID)
+		email := contract.XrayEmail(u.UserID, ib.Protocol)
 		switch ib.Protocol {
 		case "vless":
 			c := map[string]any{"id": u.UUID, "email": email, "level": 0}
@@ -180,33 +183,83 @@ type xrayStat struct {
 	Value json.Number `json:"value"`
 }
 
-// ParseXrayStats converts statsquery JSON into per-user deltas.
-func ParseXrayStats(raw []byte) map[int64][2]int64 {
+// XrayProtocols lists the xray protocols that have inbounds in the spec.
+func XrayProtocols(spec *contract.XraySpec) []string {
+	set := map[string]bool{}
+	for _, ib := range spec.Inbounds {
+		set[ib.Protocol] = true
+	}
+	out := make([]string, 0, len(set))
+	for p := range set {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// XrayUserEmails returns the emails a user has (or would have) on this node:
+// one per xray protocol of the spec.
+func XrayUserEmails(spec *contract.XraySpec, uid int64) []string {
+	out := []string{}
+	for _, p := range XrayProtocols(spec) {
+		out = append(out, contract.XrayEmail(uid, p))
+	}
+	return out
+}
+
+// XrayEmails returns every xray client email of each user in the spec
+// (one per protocol the user has an inbound on), sorted.
+func XrayEmails(spec *contract.XraySpec) map[int64][]string {
+	seen := map[string]bool{}
+	out := map[int64][]string{}
+	for _, ib := range spec.Inbounds {
+		for _, u := range ib.Users {
+			e := contract.XrayEmail(u.UserID, ib.Protocol)
+			if !seen[e] {
+				seen[e] = true
+				out[u.UserID] = append(out[u.UserID], e)
+			}
+		}
+	}
+	for uid := range out {
+		sort.Strings(out[uid])
+	}
+	return out
+}
+
+// XrayUsage is per-user traffic split by xray protocol ("" = unknown).
+type XrayUsage map[int64]map[string][2]int64
+
+// ParseXrayStats converts statsquery JSON into per-user, per-protocol deltas.
+func ParseXrayStats(raw []byte) XrayUsage {
 	var doc struct {
 		Stat []xrayStat `json:"stat"`
 	}
-	out := map[int64][2]int64{}
+	out := XrayUsage{}
 	if json.Unmarshal(raw, &doc) != nil {
 		return out
 	}
 	for _, s := range doc.Stat {
-		// user>>>u12>>>traffic>>>uplink
+		// user>>>u12.vless>>>traffic>>>uplink
 		p := strings.Split(s.Name, ">>>")
 		if len(p) != 4 || p[0] != "user" || p[2] != "traffic" {
 			continue
 		}
-		uid, ok := contract.ParseUserEmail(p[1])
+		uid, proto, ok := contract.ParseXrayEmail(p[1])
 		if !ok {
 			continue
 		}
 		v, _ := s.Value.Int64()
-		cur := out[uid]
+		if out[uid] == nil {
+			out[uid] = map[string][2]int64{}
+		}
+		cur := out[uid][proto]
 		if p[3] == "uplink" {
 			cur[0] += v
 		} else if p[3] == "downlink" {
 			cur[1] += v
 		}
-		out[uid] = cur
+		out[uid][proto] = cur
 	}
 	return out
 }
@@ -223,7 +276,7 @@ type XrayRuntime struct {
 func (x *XrayRuntime) ConfigPath() string { return filepath.Join(x.Dir, "config.json") }
 
 // Collect queries and resets user traffic counters.
-func (x *XrayRuntime) Collect(ctx context.Context) (map[int64][2]int64, error) {
+func (x *XrayRuntime) Collect(ctx context.Context) (XrayUsage, error) {
 	out, err := x.Runner.Run(ctx, x.Bin, "api", "statsquery", fmt.Sprintf("--server=127.0.0.1:%d", XrayAPIPort), "-pattern", "user>>>", "-reset")
 	if err != nil {
 		return nil, err
@@ -249,7 +302,7 @@ func (x *XrayRuntime) OnlineIPs(ctx context.Context) map[int64][]string {
 		if len(p) < 2 {
 			continue
 		}
-		uid, ok := contract.ParseUserEmail(p[1])
+		uid, _, ok := contract.ParseXrayEmail(p[1])
 		if !ok {
 			continue
 		}
@@ -262,9 +315,30 @@ func (x *XrayRuntime) OnlineIPs(ctx context.Context) map[int64][]string {
 		}
 		json.Unmarshal(ipsOut, &ips)
 		for ip := range ips.IPs {
-			res[uid] = append(res[uid], ip)
+			if !contains(res[uid], ip) {
+				res[uid] = append(res[uid], ip)
+			}
 		}
 		sort.Strings(res[uid])
 	}
 	return res
+}
+
+func contains(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+// Total is a user's traffic over all xray protocols.
+func (u XrayUsage) Total(uid int64) [2]int64 {
+	var t [2]int64
+	for _, v := range u[uid] {
+		t[0] += v[0]
+		t[1] += v[1]
+	}
+	return t
 }

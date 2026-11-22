@@ -34,7 +34,7 @@ tar -xzf "$tmp/node.tgz" -C "$tmp"
 # Packages added by newer releases (idempotent; already installed ones are kept).
 export DEBIAN_FRONTEND=noninteractive
 need=""
-for p in wireguard-tools strongswan-swanctl charon-systemd libcharon-extra-plugins libstrongswan-extra-plugins xl2tpd pptpd ppp iptables kmod; do
+for p in wireguard-tools strongswan-swanctl charon-systemd libcharon-extra-plugins libstrongswan-extra-plugins xl2tpd ppp iptables kmod; do
   dpkg -s "$p" >/dev/null 2>&1 || need="$need $p"
 done
 modinfo l2tp_ppp >/dev/null 2>&1 || need="$need linux-modules-extra-$(uname -r)"
@@ -44,6 +44,11 @@ if [ -n "$need" ]; then
   # shellcheck disable=SC2086
   apt-get install -y -qq $need >/dev/null 2>&1 || echo "Vaslid: some packages could not be installed:$need" >&2
   systemctl disable --now strongswan-starter >/dev/null 2>&1 || true
+fi
+if ! dpkg -s pptpd >/dev/null 2>&1 && ls "$tmp"/debs/*.deb >/dev/null 2>&1; then
+  info "installing pptpd from the release bundle ..."
+  apt-get install -y -qq "$tmp"/debs/*.deb >/dev/null 2>&1 || echo "Vaslid: pptpd could not be installed" >&2
+  systemctl is-active --quiet pptpd || systemctl disable pptpd >/dev/null 2>&1 || true
 fi
 
 info "current: $("$BIN/vaslid-agent" version)"

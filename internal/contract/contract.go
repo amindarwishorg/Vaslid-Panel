@@ -11,6 +11,7 @@ package contract
 import (
 	"encoding/json"
 	"strconv"
+	"strings"
 )
 
 // Protocol identifiers (core level).
@@ -34,6 +35,19 @@ var XrayProtocols = []string{"vless", "vmess", "trojan", "shadowsocks"}
 // (xray email, hysteria2 user id, EAP/XAuth/PPP username). It is stable
 // across username changes and link resets, so accounting never splits.
 func UserEmail(userID int64) string { return "u" + strconv.FormatInt(userID, 10) }
+
+// XrayEmail is the xray client email of a user on one protocol ("u7.vless").
+// Xray only keeps traffic statistics per email, so one email per protocol is
+// what lets the panel attribute usage to the right protocol.
+func XrayEmail(userID int64, proto string) string { return UserEmail(userID) + "." + proto }
+
+// ParseXrayEmail is the inverse of XrayEmail; it also accepts the plain
+// UserEmail form used by agents before 0.1.0 (proto is then "").
+func ParseXrayEmail(s string) (int64, string, bool) {
+	base, proto, _ := strings.Cut(s, ".")
+	uid, ok := ParseUserEmail(base)
+	return uid, proto, ok
+}
 
 // ParseUserEmail is the inverse of UserEmail.
 func ParseUserEmail(s string) (int64, bool) {

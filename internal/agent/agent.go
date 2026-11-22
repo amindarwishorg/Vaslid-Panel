@@ -75,10 +75,13 @@ type Agent struct {
 	kickedUsers map[int64]kick  // device-limit kicks: user blocked on protocols that cannot drop one device
 	kickedXray  map[string]kick // "uid|ip" blocked in xray routing
 	lastSess    []contract.Session
-	xrayVersion string
-	publicIP    string
-	warnings    []string
-	applyMu     sync.Mutex
+	// xray live updates (API) vs full restarts, exposed for tests/diagnostics
+	xrayLiveUpdates int
+	xrayRestarts    int
+	xrayVersion     string
+	publicIP        string
+	warnings        []string
+	applyMu         sync.Mutex
 
 	wg   *WGCollector
 	swan *SwanCollector
@@ -257,28 +260,40 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 	rt := &XrayRuntime{Bin: filepath.Join(a.Cfg.BinDir, "xray"), Dir: filepath.Join(a.Cfg.EtcDir, "xray"), Runner: a.Runner}
 	if st.Xray == nil || len(st.Xray.Inbounds) == 0 {
 		os.Remove(rt.ConfigPath())
+		os.Remove(a.xrayAppliedPath())
 		a.systemctl(ctx, "disable", "--now", "vaslid-xray")
 		return nil
 	}
 	spec := *st.Xray
 	// Device-limit kicks: block that user+source IP at the top of routing.
+	// They are written to the config (survive restarts) and applied live.
+	kicks := map[string]json.RawMessage{}
 	kickRules := []json.RawMessage{}
 	for _, k := range blocks {
-		uid, ip, _ := strings.Cut(k, "|")
-		r, _ := json.Marshal(map[string]any{"type": "field", "user": []string{"u" + uid}, "source": []string{ip}, "outboundTag": "block"})
+		uidS, ip, _ := strings.Cut(k, "|")
+		uid, _ := strconv.ParseInt(uidS, 10, 64)
+		tag := XrayKickTag(uid, ip)
+		r, _ := json.Marshal(map[string]any{"type": "field", "ruleTag": tag, "user": XrayUserEmails(&spec, uid), "source": []string{ip}, "outboundTag": "block"})
+		kicks[tag] = r
 		kickRules = append(kickRules, r)
 	}
-	spec.Rules = append(kickRules, spec.Rules...)
+	withKicks := spec
+	withKicks.Rules = append(append([]json.RawMessage{}, kickRules...), spec.Rules...)
 	var certErr []string
-	cfg, err := RenderXray(&spec, st.SpeedLimits, func(ib contract.XrayInbound) (string, string) {
+	certFor := func(ib contract.XrayInbound) (string, string) {
 		c, k, err := a.certs.Ensure(ctx, ib.TLS)
 		if err != nil {
 			certErr = append(certErr, ib.Tag+": "+err.Error())
 		}
 		return c, k
-	})
+	}
+	cfg, err := RenderXray(&withKicks, st.SpeedLimits, certFor)
 	if err != nil {
 		a.setService("xray", nil, false, err, nil)
+		return err
+	}
+	skeleton, err := XraySkeleton(&spec, st.SpeedLimits, certFor)
+	if err != nil {
 		return err
 	}
 	ports := []string{}
@@ -291,7 +306,9 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 		cores = append(cores, ib.CoreID)
 	}
 	plan.Ports = append(plan.Ports, ports...)
-	tmp := rt.ConfigPath() + ".new"
+	// xray picks the config format from the file extension, so the candidate
+	// file must end in .json (".json.new" fails with "Failed to get format").
+	tmp := filepath.Join(rt.Dir, "config.next.json")
 	if _, err := writeFileAtomic(tmp, cfg, 0o600); err != nil {
 		return err
 	}
@@ -306,10 +323,33 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 	if err := os.Rename(tmp, rt.ConfigPath()); err != nil {
 		return err
 	}
+	prev := a.loadXrayApplied()
 	var runErr error
-	if string(old) != string(cfg) || !a.active(ctx, "vaslid-xray") {
+	switch {
+	case string(old) == string(cfg) && a.active(ctx, "vaslid-xray"):
+		// nothing changed
+	case prev != nil && prev.Skeleton == skeleton && a.active(ctx, "vaslid-xray"):
+		// Only users and/or kick rules changed: apply them through the API so
+		// established sessions of every other user stay up (known gap 4).
+		if err := a.xrayLive(ctx, rt, prev, &spec, kicks, cfg, certFor); err != nil {
+			a.Log.Warn("xray live update failed, restarting", "err", err)
+			runErr = a.systemctl(ctx, "restart", "vaslid-xray")
+		} else {
+			a.mu.Lock()
+			a.xrayLiveUpdates++
+			a.mu.Unlock()
+		}
+	default:
 		a.systemctl(ctx, "enable", "vaslid-xray")
 		runErr = a.systemctl(ctx, "restart", "vaslid-xray")
+		a.mu.Lock()
+		a.xrayRestarts++
+		a.mu.Unlock()
+	}
+	if runErr == nil {
+		a.saveXrayApplied(&xrayApplied{Skeleton: skeleton, Spec: spec, Kicks: kicks})
+	} else {
+		os.Remove(a.xrayAppliedPath())
 	}
 	if len(certErr) > 0 && runErr == nil {
 		runErr = errors.New("certificate: " + strings.Join(certErr, "; "))
@@ -571,8 +611,8 @@ func (a *Agent) CollectOnce(ctx context.Context) error {
 	if st.Xray != nil && len(st.Xray.Inbounds) > 0 {
 		rt := &XrayRuntime{Bin: filepath.Join(a.Cfg.BinDir, "xray"), Runner: a.Runner}
 		if d, err := rt.Collect(ctx); err == nil {
-			// xray reports per user, not per inbound protocol: attribute to the
-			// protocol of the user's inbound (first match) for the per-protocol charts.
+			// Emails carry the protocol (u7.vless). Counters of the pre-0.1
+			// form (u7) are attributed to the user's first xray protocol.
 			proto := map[int64]string{}
 			for _, ib := range st.Xray.Inbounds {
 				for _, u := range ib.Users {
@@ -581,12 +621,13 @@ func (a *Agent) CollectOnce(ctx context.Context) error {
 					}
 				}
 			}
-			for uid, v := range d {
-				p := proto[uid]
-				if p == "" {
-					p = "vless"
+			for uid, byProto := range d {
+				for p, v := range byProto {
+					if p == "" {
+						p = firstNonEmpty(proto[uid], "vless")
+					}
+					add(p, map[int64][2]int64{uid: v})
 				}
-				add(p, map[int64][2]int64{uid: v})
 			}
 			for uid, ips := range rt.OnlineIPs(ctx) {
 				for _, ip := range ips {
@@ -718,12 +759,26 @@ func (a *Agent) Kick(ctx context.Context, k contract.KickRequest) error {
 		a.mu.Unlock()
 		reapply = true
 	case strings.HasPrefix(k.DeviceKey, "ip:"):
+		ip := strings.TrimPrefix(k.DeviceKey, "ip:")
 		a.mu.Lock()
-		a.kickedXray[strconv.FormatInt(k.UserID, 10)+"|"+strings.TrimPrefix(k.DeviceKey, "ip:")] = kick{until: until}
+		a.kickedXray[strconv.FormatInt(k.UserID, 10)+"|"+ip] = kick{until: until}
 		a.mu.Unlock()
-		reapply = true
+		err := a.Apply(ctx, st)
+		a.KillXraySockets(ctx, st.Xray, []string{ip})
+		return err
 	case k.Protocol == "" && k.DeviceKey == "":
 		// Full cut-off (quota/expiry): terminate everything of the user now.
+		// The panel already pushed a state without the user (xray rmu); the
+		// established xray sockets from the user's IPs are closed here.
+		a.mu.Lock()
+		var ips []string
+		for _, s := range a.lastSess {
+			if s.UserID == k.UserID && strings.HasPrefix(s.DeviceKey, "ip:") {
+				ips = append(ips, s.RemoteIP)
+			}
+		}
+		a.mu.Unlock()
+		a.KillXraySockets(ctx, st.Xray, ips)
 		a.ppp.Kick(ctx, k.UserID, "", "")
 		for _, h := range st.Hysteria2 {
 			a.hy.Kick(ctx, h.CoreID, []int64{k.UserID})
@@ -766,6 +821,7 @@ func (a *Agent) Loop(ctx context.Context) {
 			if err := a.CollectOnce(ctx); err != nil {
 				a.Log.Error("collect", "err", err)
 			}
+			a.expireKicks(ctx)
 		}
 	}
 }
@@ -792,4 +848,29 @@ func Ping(ctx context.Context, target string) contract.PingResult {
 	}
 	c.Close()
 	return contract.PingResult{Target: target, RTTms: time.Since(start).Milliseconds()}
+}
+
+// expireKicks re-applies the state once a temporary device-limit block ends,
+// so the device can connect again without waiting for a panel change.
+func (a *Agent) expireKicks(ctx context.Context) {
+	now := time.Now()
+	expired := false
+	a.mu.Lock()
+	for _, k := range a.kickedUsers {
+		if !now.Before(k.until) {
+			expired = true
+		}
+	}
+	for _, k := range a.kickedXray {
+		if !now.Before(k.until) {
+			expired = true
+		}
+	}
+	st := a.state
+	a.mu.Unlock()
+	if expired && st != nil {
+		if err := a.Apply(ctx, st); err != nil {
+			a.Log.Warn("re-apply after kick expiry", "err", err)
+		}
+	}
 }

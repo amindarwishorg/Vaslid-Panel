@@ -229,11 +229,16 @@ type RealityMaterial struct {
 	Dest       string   `json:"dest"`
 }
 
+// DefaultRealitySNI is the cover site suggested for new REALITY inbounds.
+const DefaultRealitySNI = "www.apple.com"
+
 // GenerateReality creates REALITY keys, a short id and the cover site dest.
 func GenerateReality(sni string) RealityMaterial {
 	priv, pub := keys.RealityPair()
 	if sni == "" {
-		sni = "www.microsoft.com"
+		// Verified on a real node (Hetzner, 2026-11): www.microsoft.com fails the
+		// REALITY handshake ("processed invalid connection") while these work.
+		sni = DefaultRealitySNI
 	}
 	return RealityMaterial{PrivateKey: priv, PublicKey: pub, ShortIDs: []string{keys.ShortID(8)}, Dest: sni + ":443"}
 }

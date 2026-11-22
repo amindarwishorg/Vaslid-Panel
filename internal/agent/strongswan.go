@@ -126,8 +126,8 @@ func RenderSwanctl(s *contract.StrongSwanSpec, blocked map[int64]bool) string {
     children {
       vaslid-l2tp {
         mode = transport
-        local_ts = dynamic[udp/l2tp]
-        remote_ts = dynamic[udp/%any]
+        local_ts = dynamic[udp/1701]
+        remote_ts = dynamic[udp]
         esp_proposals = aes256-sha1,aes128-sha1,3des-sha1,default
         dpd_action = clear
       }

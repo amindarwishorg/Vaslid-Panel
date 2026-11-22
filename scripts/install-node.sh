@@ -51,12 +51,12 @@ case "$(uname -m)" in
   *) die "unsupported CPU architecture $(uname -m)" ;;
 esac
 
-info "installing system packages (WireGuard, strongSwan, xl2tpd, pptpd) ..."
+info "installing system packages (WireGuard, strongSwan, xl2tpd, ppp) ..."
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq || warn "apt-get update failed; continuing"
 apt-get install -y -qq curl ca-certificates tar iproute2 iptables kmod ppp \
   wireguard-tools strongswan-swanctl charon-systemd libcharon-extra-plugins libstrongswan-extra-plugins \
-  xl2tpd pptpd >/dev/null || die "package installation failed (see apt output above)"
+  xl2tpd >/dev/null || die "package installation failed (see apt output above)"
 # L2TP needs l2tp_ppp/l2tp_netlink, which Ubuntu ships in linux-modules-extra
 # (missing on cloud images such as Hetzner's). The meta package keeps the
 # modules available after kernel upgrades.
@@ -70,7 +70,7 @@ if ! modinfo l2tp_ppp >/dev/null 2>&1; then
 fi
 # charon-systemd (swanctl) replaces the legacy ipsec.conf starter.
 systemctl disable --now strongswan-starter >/dev/null 2>&1 || true
-systemctl disable --now xl2tpd pptpd >/dev/null 2>&1 || true   # started by the agent only when a core needs them
+systemctl disable --now xl2tpd >/dev/null 2>&1 || true   # started by the agent only when a core needs it
 
 info "checking access to the panel ..."
 curl -fsS --max-time 15 -o /dev/null "$PANEL/api/health" || die "cannot reach $PANEL from this server (DNS/firewall?)"
@@ -87,6 +87,14 @@ else
 fi
 echo "$SHA  $tmp/node.tgz" | sha256sum -c - >/dev/null 2>&1 || die "checksum mismatch for the node bundle - aborting"
 tar -xzf "$tmp/node.tgz" -C "$tmp"
+
+# PPTP: Ubuntu 24.04 dropped pptpd, so the bundle carries Debian 12's pptpd
+# (built for the same ppp 2.4.9 ABI; sha256-pinned at release build time).
+if ls "$tmp"/debs/*.deb >/dev/null 2>&1; then
+  info "installing pptpd from the release bundle (PPTP is insecure: enable it only if you must) ..."
+  apt-get install -y -qq "$tmp"/debs/*.deb >/dev/null || warn "pptpd could not be installed: PPTP will not work on this node"
+  systemctl disable --now pptpd >/dev/null 2>&1 || true   # started by the agent only when a core needs it
+fi
 
 BIN=/usr/local/lib/vaslid/bin
 install -d -m 755 "$BIN" /etc/vaslid-agent /var/lib/vaslid-agent

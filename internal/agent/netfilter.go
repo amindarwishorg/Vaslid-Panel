@@ -60,7 +60,19 @@ func RenderIPTables(p NetPlan) string {
 		fmt.Fprintf(&b, "-A VASLID-FWD -s %s/32 -m hashlimit --hashlimit-name vsl%s --hashlimit-above %dkb/s --hashlimit-burst %d --hashlimit-mode srcip -j DROP\n",
 			ip, strings.ReplaceAll(ip, ".", ""), mbps*125, mbps*125)
 	}
-	b.WriteString("COMMIT\n*mangle\n:VASLID-MARK - [0:0]\n-F VASLID-MARK\n")
+	b.WriteString("COMMIT\n*mangle\n:VASLID-MARK - [0:0]\n-F VASLID-MARK\n:VASLID-MSS - [0:0]\n-F VASLID-MSS\n")
+	// TCP MSS clamping for tunnelled clients. Without it, full-size segments
+	// inside ESP-in-UDP are fragmented and IPsec throughput collapsed from
+	// ~250 to ~18 Mbit/s on a real node. PPP and WireGuard interfaces have a
+	// reduced MTU, so clamping to the path MTU is enough there.
+	if len(p.Pools) > 0 {
+		b.WriteString("-A VASLID-MSS -p tcp -m policy --pol ipsec --dir in -m tcp --tcp-flags SYN,RST SYN -m tcpmss --mss 1361:1536 -j TCPMSS --set-mss 1360\n")
+		b.WriteString("-A VASLID-MSS -p tcp -m policy --pol ipsec --dir out -m tcp --tcp-flags SYN,RST SYN -m tcpmss --mss 1361:1536 -j TCPMSS --set-mss 1360\n")
+		for _, ifc := range []string{"ppp+", "vsl+"} {
+			fmt.Fprintf(&b, "-A VASLID-MSS -o %s -p tcp -m tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu\n", ifc)
+			fmt.Fprintf(&b, "-A VASLID-MSS -i %s -p tcp -m tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu\n", ifc)
+		}
+	}
 	for i, ip := range vips {
 		fmt.Fprintf(&b, "-A VASLID-MARK -d %s/32 -j MARK --set-mark 0x%x\n", ip, vipMark(i))
 	}
@@ -190,6 +202,7 @@ func (n *Netfilter) Apply(ctx context.Context, p NetPlan) error {
 		n.hook(ctx, "filter", "FORWARD", "VASLID-FWD", "I")
 		n.hook(ctx, "filter", "INPUT", "VASLID-IN", "I")
 		n.hook(ctx, "mangle", "FORWARD", "VASLID-MARK", "A")
+		n.hook(ctx, "mangle", "FORWARD", "VASLID-MSS", "A")
 		n.hook(ctx, "mangle", "OUTPUT", "VASLID-MARK", "A")
 	}
 	tc := RenderTC(p)

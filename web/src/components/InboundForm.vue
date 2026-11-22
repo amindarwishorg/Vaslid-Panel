@@ -65,10 +65,10 @@ async function save() {
       <label class="f">ALPN<select v-model="f.alpn"><option value="">—</option><option value="h2,http/1.1">h2,http/1.1</option><option value="h2">h2</option><option value="http/1.1">http/1.1</option></select></label>
     </template>
     <template v-if="reality">
-      <label class="f">{{ t('سایت پوششی (SNI)') }}<input v-model.trim="f.sni" class="ltr" required placeholder="www.speedtest.net"></label>
+      <label class="f">{{ t('سایت پوششی (SNI)') }}<input v-model.trim="f.sni" class="ltr" required placeholder="www.apple.com"></label>
       <label class="f">{{ t('اثرانگشت مرورگر') }}<select v-model="f.fingerprint"><option v-for="x in meta?.fingerprints || []" :key="x" :value="x">{{ x }}</option></select></label>
       <div class="full row"><button type="button" class="primary" @click="genKeys">🔑 {{ t('ساخت کلید') }}</button><span class="muted small">{{ t('کلید، سایت پوششی و short id به اینباند اضافه می‌شود') }}</span></div>
-      <label class="f">{{ t('مقصد سایت پوششی') }}<input v-model.trim="f.reality_dest" class="ltr" placeholder="www.speedtest.net:443"></label>
+      <label class="f">{{ t('مقصد سایت پوششی') }}<input v-model.trim="f.reality_dest" class="ltr" placeholder="www.apple.com:443"></label>
       <label class="f">Short IDs<input v-model.trim="f.short_ids" class="ltr"></label>
       <label class="f">{{ t('کلید خصوصی') }}<input v-model.trim="f.reality_private_key" class="ltr mono" required></label>
       <label class="f">{{ t('کلید عمومی') }}<input :value="f.reality_public_key" class="ltr mono" disabled></label>

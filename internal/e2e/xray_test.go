@@ -227,12 +227,17 @@ func TestXrayEndToEndAllInboundsAccountingAndQuota(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := stats[e.user.ID]
+	got := stats.Total(e.user.ID)
+	for _, it := range items {
+		if stats[e.user.ID][it.Protocol][1] <= 0 {
+			t.Errorf("no downlink attributed to protocol %s: %v", it.Protocol, stats[e.user.ID])
+		}
+	}
 	if got[1] < int64(len(payload)*len(items)) {
 		t.Fatalf("downlink %d < transferred %d", got[1], len(payload)*len(items))
 	}
 	again, _ := rt.Collect(ctx)
-	if again[e.user.ID][1] != 0 {
+	if again.Total(e.user.ID)[1] != 0 {
 		t.Fatal("stats were not reset (would double count)")
 	}
 	// Ingest exactly once, then exhaust the quota and verify cut-off.

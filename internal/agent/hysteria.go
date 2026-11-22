@@ -85,8 +85,10 @@ func (h *HysteriaClient) Collect(ctx context.Context, coreID int64, now time.Tim
 	deltas := map[int64][2]int64{}
 	for name, t := range traffic {
 		if uid, ok := contract.ParseUserEmail(name); ok {
-			// rx = received by the server = client upload
-			deltas[uid] = [2]int64{t.RX, t.TX}
+			// Measured on a real node: a client downloading 20 MB shows up as
+			// rx≈20 MB, tx≈3 KB, i.e. hysteria reports from the client's side:
+			// tx is the client's upload and rx its download.
+			deltas[uid] = [2]int64{t.TX, t.RX}
 		}
 	}
 	var online map[string]int
