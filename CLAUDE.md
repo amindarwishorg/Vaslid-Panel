@@ -27,3 +27,18 @@ without a test that exercises it.
 - System commands go through `agent.Runner` (no shell); validate every value rendered into daemon configs.
 - Public repo: never commit `.env`, keys, certificates or real tokens.
 - UI text is Persian first (fa), English second; RTL by default.
+
+## Releases and real-server testing
+- `scripts/release/build.sh VERSION` builds exactly what the release workflow
+  publishes (bundles, pinned installers, SHA256SUMS, notes) into `dist/`.
+  Pre-releases are tags `vX.Y.Z-alpha.N` pushed to GitHub (owner account);
+  the workflow refuses an existing version.
+- Test a build on real servers without publishing: copy `dist/` to the server
+  and run `bash install.sh --bundle dist/vaslid-panel-linux-amd64.tar.gz ...`
+  (all four installers accept `--bundle`; the sha256 pin is still enforced).
+- Real-server evidence goes to `docs/test-evidence.md`; requirement status
+  `VERIFIED_REAL` only for checks actually executed there.
+- CI runs `TestReal*` as root: rendered iptables/tc must be accepted by the
+  real kernel tools. Add a case there for every new firewall/shaper rule.
+- Never route a test tunnel over the management SSH path: use network
+  namespaces (WireGuard) or /32 routes to test endpoints (IPsec/PPP).
