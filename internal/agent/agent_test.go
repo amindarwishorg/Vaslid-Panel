@@ -500,3 +500,34 @@ func TestXrayOnlineIPv6AndProtocol(t *testing.T) {
 		t.Fatalf("ipv6 kick: %v", fr.Calls)
 	}
 }
+
+// Regression (real node): a PPP session that starts after the last Apply
+// must be shaped on the next collection cycle (PPTP ran at 42 Mbit/s with a
+// 5 Mbit/s limit).
+func TestReshapeShapesLateSessions(t *testing.T) {
+	a, r := testAgent(t)
+	ctx := context.Background()
+	a.Apply(ctx, sampleState())
+	live := a.Cfg.sys(PPPLiveDir)
+	os.MkdirAll(live, 0o755)
+	os.WriteFile(filepath.Join(live, "ppp3.json"), []byte(`{"iface":"ppp3","user":"u7","param":"vaslid-pptp","start":5,"pid":"77"}`), 0o644)
+	n := len(r.Calls)
+	a.reshape(ctx)
+	found := false
+	for _, c := range r.Calls[n:] {
+		if strings.HasPrefix(c, "tc -force -batch") {
+			found = true
+		}
+	}
+	if !found || !strings.Contains(a.net.lastTC, "qdisc add dev ppp3 root tbf rate 10mbit") {
+		t.Fatalf("late PPP session not shaped:\n%s", a.net.lastTC)
+	}
+	// unchanged sessions: no new tc batch
+	n = len(r.Calls)
+	a.reshape(ctx)
+	for _, c := range r.Calls[n:] {
+		if strings.HasPrefix(c, "tc -force -batch") {
+			t.Fatal("reshape must be idempotent")
+		}
+	}
+}

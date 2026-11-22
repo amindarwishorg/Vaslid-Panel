@@ -21,6 +21,33 @@ type NetPlan struct {
 	L2TP      bool
 }
 
+func (p NetPlan) clone() *NetPlan {
+	c := p
+	c.Pools = append([]string(nil), p.Pools...)
+	c.Ports = append([]string(nil), p.Ports...)
+	c.XrayShape = map[int64]int{}
+	for k, v := range p.XrayShape {
+		c.XrayShape[k] = v
+	}
+	c.VIPShape = map[string]int{}
+	for k, v := range p.VIPShape {
+		c.VIPShape[k] = v
+	}
+	c.WGShape = map[string]map[string]int{}
+	for k, v := range p.WGShape {
+		m := map[string]int{}
+		for k2, v2 := range v {
+			m[k2] = v2
+		}
+		c.WGShape[k] = m
+	}
+	c.PPPShape = map[string]int{}
+	for k, v := range p.PPPShape {
+		c.PPPShape[k] = v
+	}
+	return &c
+}
+
 // DetectMainIface returns the interface of the default route.
 func DetectMainIface(ctx context.Context, r Runner) string {
 	out, err := r.Run(ctx, "ip", "-o", "route", "get", "1.1.1.1")

@@ -79,6 +79,7 @@ type Agent struct {
 	xrayLiveUpdates int
 	xrayRestarts    int
 	xrayVersion     string
+	basePlan        *NetPlan // last plan without session-dependent shaping
 	publicIP        string
 	warnings        []string
 	applyMu         sync.Mutex
@@ -213,6 +214,9 @@ func (a *Agent) Apply(ctx context.Context, st *contract.NodeState) error {
 			plan.XrayShape[uid] = mbps
 		}
 	}
+	a.mu.Lock()
+	a.basePlan = plan.clone()
+	a.mu.Unlock()
 	a.shapeDynamic(st, &plan)
 	if !a.Cfg.DryRun {
 		note("netfilter", a.net.Apply(ctx, plan))
@@ -827,6 +831,7 @@ func (a *Agent) Loop(ctx context.Context) {
 				a.Log.Error("collect", "err", err)
 			}
 			a.expireKicks(ctx)
+			a.reshape(ctx)
 		case <-heal.C:
 			a.healXray(ctx)
 		}
@@ -879,5 +884,28 @@ func (a *Agent) expireKicks(ctx context.Context) {
 		if err := a.Apply(ctx, st); err != nil {
 			a.Log.Warn("re-apply after kick expiry", "err", err)
 		}
+	}
+}
+
+// reshape re-evaluates the speed limits that depend on live sessions
+// (PPP interfaces, IKEv2/XAuth virtual IPs). Found on a real node: sessions
+// that connected after the last Apply were never shaped. Netfilter.Apply is
+// a no-op when nothing changed.
+func (a *Agent) reshape(ctx context.Context) {
+	if a.Cfg.DryRun {
+		return
+	}
+	a.applyMu.Lock()
+	defer a.applyMu.Unlock()
+	a.mu.Lock()
+	st, base := a.state, a.basePlan
+	a.mu.Unlock()
+	if st == nil || base == nil || len(st.SpeedLimits) == 0 {
+		return
+	}
+	plan := base.clone()
+	a.shapeDynamic(st, plan)
+	if err := a.net.Apply(ctx, *plan); err != nil {
+		a.Log.Warn("reshape", "err", err)
 	}
 }
