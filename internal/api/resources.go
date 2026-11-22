@@ -1,0 +1,979 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/amindarwishorg/vaslid-panel/internal/auth"
+	"github.com/amindarwishorg/vaslid-panel/internal/contract"
+	"github.com/amindarwishorg/vaslid-panel/internal/nodes"
+	"github.com/amindarwishorg/vaslid-panel/internal/protocols"
+	"github.com/amindarwishorg/vaslid-panel/internal/store"
+	"github.com/amindarwishorg/vaslid-panel/internal/subscription"
+)
+
+func (s *Server) meta(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, map[string]any{
+		"protocols":        contract.AllProtocols,
+		"host_protocols":   store.HostProtocols,
+		"xray_protocols":   contract.XrayProtocols,
+		"statuses":         store.AllStatuses,
+		"fingerprints":     protocols.Fingerprints,
+		"ss_methods":       protocols.SSMethods,
+		"transport_matrix": protocols.TransportMatrix,
+		"remark_variables": subscription.RemarkVariables,
+		"permissions":      auth.AllPermissions,
+	})
+}
+
+// ---- groups ----
+
+func (s *Server) listGroups(w http.ResponseWriter, r *http.Request) {
+	gs, err := s.S.ListGroups(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	// "بدون گروه": users without a group and hosts that are public.
+	var noGroupUsers int
+	s.S.DB.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM users u WHERE NOT EXISTS(SELECT 1 FROM user_groups g WHERE g.user_id=u.id)`).Scan(&noGroupUsers)
+	hosts, _ := s.S.ListHosts(r.Context(), "")
+	public := []int64{}
+	cores := map[int64]bool{}
+	for _, h := range hosts {
+		if len(h.GroupIDs) == 0 {
+			public = append(public, h.ID)
+			cores[h.CoreID] = true
+		}
+	}
+	writeJSON(w, 200, map[string]any{"groups": gs, "ungrouped": map[string]any{"user_count": noGroupUsers, "public_host_ids": public, "core_count": len(cores)}})
+}
+
+func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	g, err := s.S.GetGroup(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	uids, _ := s.S.GroupUserIDs(r.Context(), id)
+	writeJSON(w, 200, map[string]any{"group": g, "user_ids": uids})
+}
+
+func (s *Server) saveGroup(w http.ResponseWriter, r *http.Request) {
+	var id int64
+	if r.PathValue("id") != "" {
+		var err error
+		if id, err = pathID(r, "id"); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
+	var in store.GroupInput
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	g, err := s.S.SaveGroup(r.Context(), id, in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.audit(r, "group_saved", g.Name, fmt.Sprintf("hosts=%d users=%d", len(g.HostIDs), g.UserCount))
+	s.changed(r)
+	writeJSON(w, 200, g)
+}
+
+func (s *Server) deleteGroup(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.S.DeleteGroup(r.Context(), id); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.audit(r, "group_deleted", strconvI(id), "")
+	s.changed(r)
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// groupCandidates powers "کاربران این گروه": search or the 100 newest users.
+func (s *Server) groupCandidates(w http.ResponseWriter, r *http.Request) {
+	us, err := s.S.RecentUsers(r.Context(), 100, r.URL.Query().Get("search"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	type row struct {
+		ID       int64   `json:"id"`
+		Username string  `json:"username"`
+		Status   string  `json:"status"`
+		GroupIDs []int64 `json:"group_ids"`
+	}
+	out := []row{}
+	for _, u := range us {
+		out = append(out, row{u.ID, u.Username, u.Status, u.GroupIDs})
+	}
+	writeJSON(w, 200, out)
+}
+
+// ---- hosts ----
+
+func (s *Server) listHosts(w http.ResponseWriter, r *http.Request) {
+	p := principal(r)
+	if !p.Can(auth.PermHosts) && !p.Can(auth.PermGroups) {
+		writeJSON(w, 403, map[string]string{"error": "شما به این بخش دسترسی ندارید"})
+		return
+	}
+	hs, err := s.S.ListHosts(r.Context(), r.URL.Query().Get("protocol"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	counts, _ := s.S.HostCounts(r.Context())
+	writeJSON(w, 200, map[string]any{"hosts": hs, "counts": counts})
+}
+
+func (s *Server) saveHost(w http.ResponseWriter, r *http.Request) {
+	var h store.Host
+	if err := decode(r, &h); err != nil {
+		writeErr(w, err)
+		return
+	}
+	h.ID = 0
+	if r.PathValue("id") != "" {
+		id, err := pathID(r, "id")
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		h.ID = id
+	}
+	out, err := s.S.SaveHost(r.Context(), &h)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.audit(r, "host_saved", out.Remark, out.Protocol+" "+out.Address)
+	s.changed(r)
+	go s.pingHost(context.Background(), out)
+	writeJSON(w, 200, out)
+}
+
+func (s *Server) deleteHost(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.S.DeleteHost(r.Context(), id); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.audit(r, "host_deleted", strconvI(id), "")
+	s.changed(r)
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// pingHost measures connect latency from the panel to a host. UDP-only
+// protocols cannot be probed with TCP, so the node agent's port is used as
+// the latency reference for them.
+func (s *Server) pingHost(ctx context.Context, h *store.Host) {
+	port := 0
+	switch {
+	case store.IsXrayProto(h.Protocol):
+		if h.Port != nil {
+			port = int(*h.Port)
+		} else if h.InboundID != nil {
+			if ib, err := s.S.GetInbound(ctx, *h.InboundID); err == nil {
+				port = ib.Port
+			}
+		}
+	case h.Protocol == contract.ProtoPPTP:
+		port = 1723
+	}
+	addr := h.Address
+	if port == 0 && h.NodeID != nil {
+		if n, err := s.S.GetNode(ctx, *h.NodeID); err == nil {
+			addr, port = n.Address, n.AgentPort
+		}
+	}
+	if port == 0 {
+		return
+	}
+	start := time.Now()
+	c, err := net.DialTimeout("tcp", net.JoinHostPort(addr, strconv.Itoa(port)), 3*time.Second)
+	if err != nil {
+		s.S.SetHostPing(ctx, h.ID, nil)
+		return
+	}
+	c.Close()
+	ms := time.Since(start).Milliseconds()
+	s.S.SetHostPing(ctx, h.ID, &ms)
+}
+
+// PingLoop refreshes host latencies every minute.
+func (s *Server) PingLoop(ctx context.Context) {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		hs, _ := s.S.ListHosts(ctx, "")
+		for _, h := range hs {
+			s.pingHost(ctx, h)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// ---- nodes ----
+
+func (s *Server) listNodes(w http.ResponseWriter, r *http.Request) {
+	ns, err := s.S.ListNodes(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if !principal(r).Can(auth.PermNodes) {
+		// minimal view for hosts/cores pages
+		type lite struct {
+			ID      int64  `json:"id"`
+			Name    string `json:"name"`
+			Address string `json:"address"`
+			Status  string `json:"status"`
+		}
+		out := []lite{}
+		for _, n := range ns {
+			out = append(out, lite{n.ID, n.Name, n.Address, n.Status})
+		}
+		writeJSON(w, 200, out)
+		return
+	}
+	writeJSON(w, 200, ns)
+}
+
+func (s *Server) createNode(w http.ResponseWriter, r *http.Request) {
+	var in store.NodeInput
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	n, err := s.S.CreateNode(r.Context(), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.audit(r, "node_created", n.Name, n.Address)
+	writeJSON(w, 200, n)
+}
+
+func (s *Server) getNode(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	n, err := s.S.GetNode(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	ctx := r.Context()
+	series, _ := s.S.TrafficSeries(ctx, id, 30)
+	cores, _ := s.S.ListCores(ctx, "")
+	type svc struct {
+		CoreID   int64  `json:"core_id"`
+		Name     string `json:"name"`
+		Protocol string `json:"protocol"`
+		Status   string `json:"status"`
+		Error    string `json:"error"`
+	}
+	services := []svc{}
+	for _, c := range cores {
+		for _, cn := range c.Nodes {
+			if cn.NodeID == id {
+				services = append(services, svc{c.ID, c.Name, c.Protocol, cn.Status, cn.Error})
+			}
+		}
+	}
+	writeJSON(w, 200, map[string]any{
+		"node":        n,
+		"today_bytes": s.S.NodeTrafficTotal(ctx, id, 1),
+		"d14_bytes":   s.S.NodeTrafficTotal(ctx, id, 14),
+		"d30_bytes":   s.S.NodeTrafficTotal(ctx, id, 30),
+		"daily":       series,
+		"services":    services,
+	})
+}
+
+func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	var in store.NodeInput
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	n, err := s.S.UpdateNode(r.Context(), id, in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.audit(r, "node_updated", n.Name, n.Address)
+	// spec: after editing, the connection is checked again
+	res, _ := s.Nodes.SyncNow(r.Context(), id)
+	n, _ = s.S.GetNode(r.Context(), id)
+	writeJSON(w, 200, map[string]any{"node": n, "sync": res})
+}
+
+func (s *Server) deleteNode(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.S.DeleteNode(r.Context(), id); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.Nodes.Forget(id)
+	s.audit(r, "node_deleted", strconvI(id), "")
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) syncNode(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	res, err := s.Nodes.SyncNow(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, res)
+}
+
+func (s *Server) installCommand(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	n, err := s.S.GetNode(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	tok, err := s.S.CreateEnrollToken(r.Context(), id, time.Hour)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	panel := nodes.PanelURL(s.S, r.Context())
+	s.audit(r, "node_install_command", n.Name, "")
+	writeJSON(w, 200, map[string]any{"command": nodes.InstallCommand(panel, tok, n.AgentPort), "update_command": nodes.UpdateCommand(), "expires_in": 3600, "panel_url": panel})
+}
+
+// enroll is called by a fresh agent with a one-time token.
+func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
+	if !s.limiter.allow("enroll:"+clientIP(r), 20, 10*time.Minute) {
+		writeJSON(w, 429, map[string]string{"error": "too many attempts"})
+		return
+	}
+	var in contract.EnrollRequest
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	nodeID, err := s.S.ConsumeEnrollToken(r.Context(), in.Token)
+	if err != nil {
+		s.S.Audit(r.Context(), "agent", "enroll_failed", clientIP(r), err.Error(), clientIP(r))
+		writeJSON(w, 403, map[string]string{"error": err.Error()})
+		return
+	}
+	cert, err := s.CA.SignNode(in.CSRPEM, nodeID)
+	if err != nil {
+		badRequest(w, err.Error())
+		return
+	}
+	if err := s.S.SetNodeCert(r.Context(), nodeID, cert, clientIP(r)); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.Nodes.Forget(nodeID)
+	n, _ := s.S.GetNode(r.Context(), nodeID)
+	name := strconvI(nodeID)
+	if n != nil {
+		name = n.Name
+	}
+	s.S.Audit(r.Context(), "agent", "node_enrolled", name, in.Hostname+" "+in.AgentVersion, clientIP(r))
+	go func() {
+		time.Sleep(2 * time.Second) // let the agent start its listener
+		s.Nodes.SyncNow(context.Background(), nodeID)
+	}()
+	writeJSON(w, 200, contract.EnrollResponse{NodeID: nodeID, CertPEM: cert, CACertPEM: string(s.CA.CertPEM), PanelCN: "vaslid-panel", PanelIP: s.S.Setting(r.Context(), store.SetPanelPublicIP)})
+}
+
+// ---- cores ----
+
+// coreView adds secrets (shown in the edit form to authorised admins).
+type coreView struct {
+	*store.Core
+	Secrets map[string]string `json:"secrets,omitempty"`
+	Ports   []string          `json:"ports"`
+}
+
+func (s *Server) view(c *store.Core, withSecrets bool) coreView {
+	a, _ := protocols.Adapter(c.Protocol)
+	v := coreView{Core: c, Ports: []string{}}
+	if a != nil {
+		v.Ports = a.Ports(c)
+	}
+	if withSecrets {
+		sec := map[string]string{}
+		for k, val := range c.Secrets {
+			if k != "key_pem" && k != "private_key" { // private keys stay server side
+				sec[k] = val
+			}
+		}
+		v.Secrets = sec
+		for _, ib := range c.Inbounds {
+			_ = ib
+		}
+	}
+	return v
+}
+
+func (s *Server) listCores(w http.ResponseWriter, r *http.Request) {
+	p := principal(r)
+	if !p.Can(auth.PermCores) && !p.Can(auth.PermHosts) && !p.Can(auth.PermGroups) && !p.Can(auth.PermNodes) {
+		writeJSON(w, 403, map[string]string{"error": "شما به این بخش دسترسی ندارید"})
+		return
+	}
+	cs, err := s.S.ListCores(r.Context(), r.URL.Query().Get("protocol"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	out := []coreView{}
+	counts := map[string]int{}
+	for _, pr := range contract.AllProtocols {
+		counts[pr] = 0
+	}
+	for _, c := range cs {
+		counts[c.Protocol]++
+		out = append(out, s.view(c, false))
+	}
+	writeJSON(w, 200, map[string]any{"cores": out, "counts": counts})
+}
+
+func (s *Server) getCore(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	c, err := s.S.GetCore(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	v := s.view(c, true)
+	ibSecrets := map[int64]map[string]string{}
+	for _, ib := range c.Inbounds {
+		ibSecrets[ib.ID] = map[string]string{"reality_private_key": ib.Secrets["reality_private_key"]}
+	}
+	writeJSON(w, 200, map[string]any{"core": v, "inbound_secrets": ibSecrets})
+}
+
+func (s *Server) saveCore(w http.ResponseWriter, r *http.Request) {
+	var in protocols.CoreInput
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	var prev *store.Core
+	if r.PathValue("id") != "" {
+		id, err := pathID(r, "id")
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		if prev, err = s.S.GetCore(r.Context(), id); err != nil {
+			writeErr(w, err)
+			return
+		}
+		in.Protocol = prev.Protocol
+	}
+	a, ok := protocols.Adapter(in.Protocol)
+	if !ok {
+		badRequest(w, "پروتکل نامعتبر است")
+		return
+	}
+	cfg, sec, err := a.Normalize(in, prev, s.Env())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	c := &store.Core{Name: in.Name, Protocol: in.Protocol, Note: in.Note, Config: cfg, Secrets: sec}
+	if prev != nil {
+		c.ID = prev.ID
+		if len(in.Config) == 0 && in.Protocol == contract.ProtoXray {
+			c.Config = prev.Config
+		}
+	}
+	out, err := s.S.SaveCore(r.Context(), c)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.checkCoreNodes(r.Context(), out, nil); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.audit(r, "core_saved", out.Name, out.Protocol)
+	s.changed(r)
+	writeJSON(w, 200, s.view(out, true))
+}
+
+func (s *Server) deleteCore(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.S.DeleteCore(r.Context(), id); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.audit(r, "core_deleted", strconvI(id), "")
+	s.changed(r)
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// checkCoreNodes validates port conflicts on every node the core runs on
+// (nodeIDs overrides the activation set being proposed).
+func (s *Server) checkCoreNodes(ctx context.Context, core *store.Core, nodeIDs []int64) error {
+	all, err := s.S.ListCores(ctx, "")
+	if err != nil {
+		return err
+	}
+	if nodeIDs == nil {
+		for _, n := range core.Nodes {
+			nodeIDs = append(nodeIDs, n.NodeID)
+		}
+	}
+	for _, nid := range nodeIDs {
+		set := []*store.Core{}
+		for _, c := range all {
+			if c.ID == core.ID {
+				set = append(set, core)
+				continue
+			}
+			for _, cn := range c.Nodes {
+				if cn.NodeID == nid {
+					set = append(set, c)
+				}
+			}
+		}
+		if err := protocols.PortConflicts(set); err != nil {
+			n, _ := s.S.GetNode(ctx, nid)
+			name := strconvI(nid)
+			if n != nil {
+				name = n.Name
+			}
+			return &store.ValidationError{Msg: "نود " + name + ": " + err.Error()}
+		}
+		// L2TP and IPsec-XAuth share IKEv1 PSK lookup by IP: they must use the same PSK.
+		var l2tp, xauth string
+		for _, c := range set {
+			switch c.Protocol {
+			case contract.ProtoL2TP:
+				l2tp = c.Secrets["psk"]
+			case contract.ProtoIPsec:
+				xauth = c.Secrets["psk"]
+			}
+		}
+		if l2tp != "" && xauth != "" && l2tp != xauth {
+			return &store.ValidationError{Msg: "روی یک نود، هسته‌های L2TP و IPsec باید کلید مشترک (PSK) یکسان داشته باشند (محدودیت IKEv1 در شناسایی کلید)"}
+		}
+		for _, c := range set {
+			for _, p := range func() []string { a, _ := protocols.Adapter(c.Protocol); return a.Ports(c) }() {
+				if n, _ := s.S.GetNode(ctx, nid); n != nil && p == strconv.Itoa(n.AgentPort)+"/tcp" {
+					return &store.ValidationError{Msg: "پورت " + p + " پورت ایجنت نود است"}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Server) setCoreNodes(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	var in struct {
+		NodeIDs []int64 `json:"node_ids"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	c, err := s.S.GetCore(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.checkCoreNodes(r.Context(), c, in.NodeIDs); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.S.SetCoreNodes(r.Context(), id, in.NodeIDs); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.audit(r, "core_nodes", c.Name, fmt.Sprint(in.NodeIDs))
+	s.changed(r)
+	// apply right away so the UI can show the connection result quickly
+	for _, nid := range in.NodeIDs {
+		go s.Nodes.SyncNow(context.Background(), nid)
+	}
+	c, _ = s.S.GetCore(r.Context(), id)
+	writeJSON(w, 200, s.view(c, false))
+}
+
+func (s *Server) saveInbound(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	c, err := s.S.GetCore(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if c.Protocol != contract.ProtoXray {
+		badRequest(w, "اینباند فقط برای هسته Xray تعریف می‌شود")
+		return
+	}
+	var in protocols.InboundInput
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	var prev *store.Inbound
+	if r.PathValue("iid") != "" {
+		iid, err := pathID(r, "iid")
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		for _, ib := range c.Inbounds {
+			if ib.ID == iid {
+				prev = ib
+			}
+		}
+		if prev == nil {
+			writeErr(w, store.ErrNotFound)
+			return
+		}
+	}
+	ib, err := protocols.NormalizeInbound(c.ID, in, prev)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	// port conflict check with the proposed inbound
+	trial := *c
+	trial.Inbounds = []*store.Inbound{}
+	for _, x := range c.Inbounds {
+		if prev == nil || x.ID != prev.ID {
+			trial.Inbounds = append(trial.Inbounds, x)
+		}
+	}
+	trial.Inbounds = append(trial.Inbounds, ib)
+	if err := s.checkCoreNodes(r.Context(), &trial, nil); err != nil {
+		writeErr(w, err)
+		return
+	}
+	for _, x := range trial.Inbounds[:len(trial.Inbounds)-1] {
+		if x.Port == ib.Port {
+			badRequest(w, "پورت "+strconv.Itoa(ib.Port)+" در این هسته تکراری است")
+			return
+		}
+	}
+	out, err := s.S.SaveInbound(r.Context(), ib)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.audit(r, "inbound_saved", c.Name+"/"+out.Tag, out.Protocol+"/"+out.Transport+"/"+out.Security)
+	s.changed(r)
+	writeJSON(w, 200, out)
+}
+
+func (s *Server) deleteInbound(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	iid, err := pathID(r, "iid")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.S.DeleteInbound(r.Context(), id, iid); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.audit(r, "inbound_deleted", strconvI(iid), "")
+	s.changed(r)
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) storeOutbound(w http.ResponseWriter, r *http.Request, coreID int64, po *protocols.ParsedOutbound, src, note string) {
+	cfg, _ := json.Marshal(po.Config)
+	o, err := s.S.SaveOutbound(r.Context(), &store.Outbound{CoreID: coreID, Tag: po.Tag, Kind: po.Kind, Source: src, Config: cfg, Note: note})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	o.Summary = po.Summary
+	s.audit(r, "outbound_added", po.Tag, po.Kind)
+	s.changed(r)
+	writeJSON(w, 200, o)
+}
+
+func (s *Server) xrayCore(w http.ResponseWriter, r *http.Request) *store.Core {
+	id, err := pathID(r, "id")
+	if err != nil {
+		writeErr(w, err)
+		return nil
+	}
+	c, err := s.S.GetCore(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return nil
+	}
+	if c.Protocol != contract.ProtoXray {
+		badRequest(w, "فقط برای هسته Xray")
+		return nil
+	}
+	return c
+}
+
+func (s *Server) addOutbound(w http.ResponseWriter, r *http.Request) {
+	c := s.xrayCore(w, r)
+	if c == nil {
+		return
+	}
+	var in struct {
+		Tag  string `json:"tag"`
+		Link string `json:"link"`
+		Note string `json:"note"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	po, err := protocols.ParseOutboundLink(strings.TrimSpace(in.Tag), in.Link)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.storeOutbound(w, r, c.ID, po, in.Link, in.Note)
+}
+
+func (s *Server) addWarp(w http.ResponseWriter, r *http.Request) {
+	c := s.xrayCore(w, r)
+	if c == nil {
+		return
+	}
+	var in struct {
+		Tag string `json:"tag"`
+	}
+	decode(r, &in)
+	if in.Tag == "" {
+		in.Tag = "warp"
+	}
+	po, err := protocols.RegisterWarp(r.Context(), in.Tag)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.storeOutbound(w, r, c.ID, po, "warp", "Cloudflare WARP (IPv4/IPv6)")
+}
+
+func (s *Server) deleteOutbound(w http.ResponseWriter, r *http.Request) {
+	c := s.xrayCore(w, r)
+	if c == nil {
+		return
+	}
+	oid, err := pathID(r, "oid")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.S.DeleteOutbound(r.Context(), c.ID, oid); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.audit(r, "outbound_deleted", strconvI(oid), "")
+	s.changed(r)
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) saveRouting(w http.ResponseWriter, r *http.Request) {
+	c := s.xrayCore(w, r)
+	if c == nil {
+		return
+	}
+	var in protocols.XrayConfig
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	raw, _ := json.Marshal(in)
+	a, _ := protocols.Adapter(contract.ProtoXray)
+	cfg, _, err := a.Normalize(protocols.CoreInput{Config: raw}, c, s.Env())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	// validate referenced outbound tags exist
+	tags := map[string]bool{"direct": true, "block": true}
+	for _, o := range c.Outbounds {
+		tags[o.Tag] = true
+	}
+	for i, rr := range in.Rules {
+		var m map[string]any
+		json.Unmarshal(rr, &m)
+		if t, ok := m["outboundTag"].(string); ok && !tags[t] {
+			badRequest(w, fmt.Sprintf("قانون %d به خروجی ناموجود «%s» اشاره می‌کند", i+1, t))
+			return
+		}
+	}
+	c.Config = cfg
+	if _, err := s.S.SaveCore(r.Context(), c); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.audit(r, "routing_saved", c.Name, strconv.Itoa(len(in.Rules))+" rules")
+	s.changed(r)
+	writeJSON(w, 200, map[string]any{"rules": in.Rules})
+}
+
+func (s *Server) importXray(w http.ResponseWriter, r *http.Request) {
+	c := s.xrayCore(w, r)
+	if c == nil {
+		return
+	}
+	var in struct {
+		JSON string `json:"json"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	imp, err := protocols.ImportXrayJSON([]byte(in.JSON))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	created, errs := []string{}, []string{}
+	for _, ii := range imp.Inbounds {
+		ib, err := protocols.NormalizeInbound(c.ID, ii, nil)
+		if err == nil {
+			_, err = s.S.SaveInbound(r.Context(), ib)
+		}
+		if err != nil {
+			errs = append(errs, ii.Tag+": "+err.Error())
+			continue
+		}
+		created = append(created, ii.Tag)
+	}
+	for _, o := range imp.Outbounds {
+		var m map[string]any
+		json.Unmarshal(o, &m)
+		tag, _ := m["tag"].(string)
+		if tag == "" {
+			continue
+		}
+		if _, err := s.S.SaveOutbound(r.Context(), &store.Outbound{CoreID: c.ID, Tag: tag, Kind: "json", Config: o}); err != nil {
+			errs = append(errs, "outbound "+tag+": "+err.Error())
+		}
+	}
+	if len(imp.Rules) > 0 {
+		var xc protocols.XrayConfig
+		json.Unmarshal(c.Config, &xc)
+		xc.Rules = append(xc.Rules, imp.Rules...)
+		c.Config, _ = json.Marshal(xc)
+		s.S.SaveCore(r.Context(), c)
+	}
+	s.audit(r, "xray_imported", c.Name, fmt.Sprintf("%d inbounds", len(created)))
+	s.changed(r)
+	writeJSON(w, 200, map[string]any{"inbounds": created, "errors": errs, "skipped": imp.Skipped, "rules": len(imp.Rules), "outbounds": len(imp.Outbounds)})
+}
+
+func (s *Server) realityKeys(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		SNI string `json:"sni"`
+	}
+	decode(r, &in)
+	writeJSON(w, 200, protocols.GenerateReality(strings.TrimSpace(in.SNI)))
+}
+
+func (s *Server) selfSignedTool(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Name string `json:"name"`
+	}
+	decode(r, &in)
+	if !store.ValidAddress(in.Name) {
+		badRequest(w, "دامنه یا IP معتبر وارد کنید")
+		return
+	}
+	cert, key, err := protocols.SelfSigned(in.Name, 10*365*24*time.Hour)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	_ = key // the private key never leaves the server; the core is saved with cert_source=self
+	writeJSON(w, 200, map[string]string{"cert_pem": cert, "cert_path": "/etc/swanctl/x509/vaslid-ikev2.pem", "key_path": "/etc/swanctl/private/vaslid-ikev2.pem"})
+}
+
+func (s *Server) panelCertTool(w http.ResponseWriter, r *http.Request) {
+	cert, key := "", ""
+	if s.TLS != nil {
+		cert, key = s.TLS.PanelCert(r.Context())
+	}
+	if cert == "" {
+		badRequest(w, "پنل هنوز گواهی SSL ندارد؛ از تنظیمات › گواهی SSL گواهی بگیرید")
+		return
+	}
+	_ = key // copied server side when the core is saved with cert_source=panel
+	writeJSON(w, 200, map[string]string{"cert_pem": cert, "cert_path": "/etc/swanctl/x509/vaslid-ikev2.pem", "key_path": "/etc/swanctl/private/vaslid-ikev2.pem"})
+}

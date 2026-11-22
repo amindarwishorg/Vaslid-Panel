@@ -31,6 +31,7 @@ type Node struct {
 	DesiredRevision int64           `json:"desired_revision"`
 	AppliedRevision int64           `json:"applied_revision"`
 	LastUsageSeq    int64           `json:"-"`
+	UsageEpoch      string          `json:"-"`
 	Health          json.RawMessage `json:"health"`
 	CreatedAt       int64           `json:"created_at"`
 	UpdatedAt       int64           `json:"updated_at"`
@@ -69,7 +70,7 @@ func (in *NodeInput) validate() error {
 	return nil
 }
 
-const nodeCols = `id,name,address,agent_port,usage_ratio,status,last_error,last_sync_at,last_seen_at,agent_version,xray_version,public_ip,country,country_code,provider,cert_pem,desired_revision,applied_revision,last_usage_seq,health_json,created_at,updated_at,
+const nodeCols = `id,name,address,agent_port,usage_ratio,status,last_error,last_sync_at,last_seen_at,agent_version,xray_version,public_ip,country,country_code,provider,cert_pem,desired_revision,applied_revision,last_usage_seq,usage_epoch,health_json,created_at,updated_at,
 	EXISTS(SELECT 1 FROM node_ssh s WHERE s.node_id=nodes.id)`
 
 func scanNode(r scanner) (*Node, error) {
@@ -77,7 +78,7 @@ func scanNode(r scanner) (*Node, error) {
 	var ls, lse sql.NullInt64
 	var health string
 	if err := r.Scan(&n.ID, &n.Name, &n.Address, &n.AgentPort, &n.UsageRatio, &n.Status, &n.LastError, &ls, &lse, &n.AgentVersion, &n.XrayVersion,
-		&n.PublicIP, &n.Country, &n.CountryCode, &n.Provider, &n.CertPEM, &n.DesiredRevision, &n.AppliedRevision, &n.LastUsageSeq, &health, &n.CreatedAt, &n.UpdatedAt, &n.HasSSH); err != nil {
+		&n.PublicIP, &n.Country, &n.CountryCode, &n.Provider, &n.CertPEM, &n.DesiredRevision, &n.AppliedRevision, &n.LastUsageSeq, &n.UsageEpoch, &health, &n.CreatedAt, &n.UpdatedAt, &n.HasSSH); err != nil {
 		return nil, mapErr(err)
 	}
 	n.LastSyncAt, n.LastSeenAt = ptrInt(ls), ptrInt(lse)

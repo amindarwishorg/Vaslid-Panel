@@ -1,0 +1,118 @@
+// Package sshx runs commands on remote servers over SSH (node auto-install,
+// node update, terminal, panel migration) with trust-on-first-use host key
+// pinning and streamed output.
+package sshx
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"strconv"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// Target describes how to reach a server.
+type Target struct {
+	Host       string
+	Port       int
+	User       string
+	Password   string
+	PrivateKey string
+	Passphrase string
+	// HostKey is the pinned key ("" on first connection).
+	HostKey string
+}
+
+// Client is an open SSH connection.
+type Client struct {
+	c       *ssh.Client
+	HostKey string // key seen (base64 wire format, with type prefix)
+}
+
+// Dial connects. With an empty pin the presented key is accepted and
+// returned in Client.HostKey so the caller can pin it (TOFU); a pinned key
+// that differs aborts the connection (possible MITM).
+func Dial(ctx context.Context, t Target) (*Client, error) {
+	var methods []ssh.AuthMethod
+	if t.PrivateKey != "" {
+		var signer ssh.Signer
+		var err error
+		if t.Passphrase != "" {
+			signer, err = ssh.ParsePrivateKeyWithPassphrase([]byte(t.PrivateKey), []byte(t.Passphrase))
+		} else {
+			signer, err = ssh.ParsePrivateKey([]byte(t.PrivateKey))
+		}
+		if err != nil {
+			return nil, fmt.Errorf("کلید خصوصی SSH نامعتبر است: %w", err)
+		}
+		methods = append(methods, ssh.PublicKeys(signer))
+	}
+	if t.Password != "" {
+		methods = append(methods, ssh.Password(t.Password), ssh.KeyboardInteractive(func(_, _ string, qs []string, _ []bool) ([]string, error) {
+			ans := make([]string, len(qs))
+			for i := range qs {
+				ans[i] = t.Password
+			}
+			return ans, nil
+		}))
+	}
+	if len(methods) == 0 {
+		return nil, errors.New("رمز عبور یا کلید خصوصی SSH وارد نشده است")
+	}
+	seen := ""
+	cfg := &ssh.ClientConfig{
+		User: t.User, Auth: methods, Timeout: 15 * time.Second,
+		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			seen = key.Type() + " " + base64.StdEncoding.EncodeToString(key.Marshal())
+			if t.HostKey != "" && t.HostKey != seen {
+				return errors.New("کلید میزبان SSH با کلید ذخیره‌شده مطابقت ندارد (احتمال حمله میانی). اگر سرور را دوباره نصب کرده‌اید، اطلاعات SSH را دوباره ذخیره کنید")
+			}
+			return nil
+		},
+	}
+	port := t.Port
+	if port == 0 {
+		port = 22
+	}
+	d := net.Dialer{Timeout: 15 * time.Second}
+	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(t.Host, strconv.Itoa(port)))
+	if err != nil {
+		return nil, fmt.Errorf("اتصال به %s:%d برقرار نشد: %w", t.Host, port, err)
+	}
+	cc, chans, reqs, err := ssh.NewClientConn(conn, conn.RemoteAddr().String(), cfg)
+	if err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("ورود SSH ناموفق بود: %w", err)
+	}
+	return &Client{c: ssh.NewClient(cc, chans, reqs), HostKey: seen}, nil
+}
+
+// Run executes a command, streaming stdout/stderr to w. stdin may be nil.
+func (c *Client) Run(ctx context.Context, cmd string, stdin io.Reader, w io.Writer) error {
+	s, err := c.c.NewSession()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	s.Stdout, s.Stderr = w, w
+	if stdin != nil {
+		s.Stdin = stdin
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.Run(cmd) }()
+	select {
+	case <-ctx.Done():
+		s.Signal(ssh.SIGTERM)
+		return ctx.Err()
+	case err := <-done:
+		return err
+	}
+}
+
+// Close closes the connection.
+func (c *Client) Close() error { return c.c.Close() }

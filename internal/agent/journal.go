@@ -101,9 +101,12 @@ func (j *Journal) Record(entries []contract.UsageEntry, base map[string][2]int64
 
 // Pending marks all batches as sent and returns them, after dropping those
 // acknowledged (seq <= ack).
-func (j *Journal) Pending(ack int64) (string, []contract.UsageBatch, error) {
+func (j *Journal) Pending(ack int64, ackEpoch string) (string, []contract.UsageBatch, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if ackEpoch != j.Epoch {
+		ack = 0
+	}
 	kept := j.Batches[:0]
 	for _, b := range j.Batches {
 		if b.Seq > ack {

@@ -1,0 +1,543 @@
+// Package nodes is the panel side of node management: it polls every agent
+// every 5 seconds over mutual TLS, pushes desired state, ingests usage
+// exactly once, synchronises live sessions, enforces the shared quota and
+// the cross-protocol device limit, and builds the node install commands.
+package nodes
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/amindarwishorg/vaslid-panel/internal/certs"
+	"github.com/amindarwishorg/vaslid-panel/internal/contract"
+	"github.com/amindarwishorg/vaslid-panel/internal/protocols"
+	"github.com/amindarwishorg/vaslid-panel/internal/store"
+	"github.com/amindarwishorg/vaslid-panel/internal/version"
+)
+
+// PollInterval is how often each node is checked (spec: every 5 seconds).
+const PollInterval = 5 * time.Second
+
+// Manager coordinates all nodes.
+type Manager struct {
+	S   *store.Store
+	CA  *certs.CA
+	Env func() protocols.Env
+	Log *slog.Logger
+	// Dial overrides the agent address (tests).
+	Dial func(n *store.Node) string
+	// GeoLookup resolves IP -> country/provider ("" disables).
+	GeoURL string
+
+	mu      sync.Mutex
+	clients map[int64]*http.Client
+	busy    map[int64]bool
+	kick    chan struct{}
+	geoDone map[int64]string
+}
+
+// NewManager creates a manager.
+func NewManager(s *store.Store, ca *certs.CA, env func() protocols.Env, log *slog.Logger) *Manager {
+	return &Manager{S: s, CA: ca, Env: env, Log: log, clients: map[int64]*http.Client{}, busy: map[int64]bool{}, kick: make(chan struct{}, 1), geoDone: map[int64]string{},
+		GeoURL: "https://ipwho.is/"}
+}
+
+func (m *Manager) client(id int64) *http.Client {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if c, ok := m.clients[id]; ok {
+		return c
+	}
+	c := &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{TLSClientConfig: m.CA.ClientTLS(id), MaxIdleConnsPerHost: 2, IdleConnTimeout: 60 * time.Second, Proxy: nil}}
+	m.clients[id] = c
+	return c
+}
+
+// Forget drops a cached client (node address/cert changed).
+func (m *Manager) Forget(id int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if c, ok := m.clients[id]; ok {
+		c.CloseIdleConnections()
+		delete(m.clients, id)
+	}
+	delete(m.geoDone, id)
+}
+
+func (m *Manager) baseURL(n *store.Node) string {
+	if m.Dial != nil {
+		return m.Dial(n)
+	}
+	return "https://" + net.JoinHostPort(n.Address, strconv.Itoa(n.AgentPort))
+}
+
+func (m *Manager) call(ctx context.Context, n *store.Node, method, path string, in, out any, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	var body io.Reader
+	if in != nil {
+		b, _ := json.Marshal(in)
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, m.baseURL(n)+path, body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := m.client(n.ID).Do(req)
+	if err != nil {
+		return humanNetErr(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	if resp.StatusCode/100 != 2 {
+		var e struct {
+			Error string `json:"error"`
+		}
+		json.Unmarshal(raw, &e)
+		return fmt.Errorf("agent HTTP %d: %s", resp.StatusCode, e.Error)
+	}
+	if out != nil {
+		return json.Unmarshal(raw, out)
+	}
+	return nil
+}
+
+func humanNetErr(err error) error {
+	s := err.Error()
+	switch {
+	case strings.Contains(s, "connection refused"):
+		return errors.New("اتصال رد شد: ایجنت روی پورت مشخص‌شده اجرا نیست یا فایروال پورت را بسته است")
+	case strings.Contains(s, "i/o timeout"), strings.Contains(s, "deadline exceeded"):
+		return errors.New("مهلت اتصال تمام شد: سرور نود در دسترس نیست یا پورت ایجنت مسدود است")
+	case strings.Contains(s, "no such host"):
+		return errors.New("آدرس نود قابل resolve نیست (DNS)")
+	case strings.Contains(s, "certificate"), strings.Contains(s, "tls"):
+		return fmt.Errorf("احراز هویت TLS با ایجنت ناموفق بود (نود باید دوباره با دستور نصب ثبت شود): %v", err)
+	}
+	return err
+}
+
+// Trigger requests an immediate sync of all nodes (after admin changes).
+func (m *Manager) Trigger() {
+	select {
+	case m.kick <- struct{}{}:
+	default:
+	}
+}
+
+// Changed marks the desired state of all nodes dirty and syncs now.
+func (m *Manager) Changed(ctx context.Context) {
+	m.S.BumpRevisions(ctx, nil)
+	m.Trigger()
+}
+
+// Run polls nodes until ctx ends.
+func (m *Manager) Run(ctx context.Context) {
+	t := time.NewTicker(PollInterval)
+	defer t.Stop()
+	statusTick := time.NewTicker(30 * time.Second)
+	defer statusTick.Stop()
+	for {
+		m.cycle(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		case <-m.kick:
+			time.Sleep(300 * time.Millisecond) // debounce bursts of edits
+		case <-statusTick.C:
+			if changed, err := m.S.RefreshStatuses(ctx); err == nil && len(changed) > 0 {
+				m.S.BumpRevisions(ctx, nil)
+				m.cutOff(ctx, changed)
+			}
+		}
+	}
+}
+
+func (m *Manager) cycle(ctx context.Context) {
+	ns, err := m.S.ListNodes(ctx)
+	if err != nil {
+		m.Log.Error("list nodes", "err", err)
+		return
+	}
+	var wg sync.WaitGroup
+	for _, n := range ns {
+		m.mu.Lock()
+		if m.busy[n.ID] {
+			m.mu.Unlock()
+			continue
+		}
+		m.busy[n.ID] = true
+		m.mu.Unlock()
+		wg.Add(1)
+		go func(n *store.Node) {
+			defer wg.Done()
+			defer func() { m.mu.Lock(); delete(m.busy, n.ID); m.mu.Unlock() }()
+			m.SyncNode(ctx, n)
+		}(n)
+	}
+	wg.Wait()
+	m.enforceDevices(ctx)
+}
+
+// SyncResult is shown after pressing "همگام سازی".
+type SyncResult struct {
+	Online  bool   `json:"online"`
+	Error   string `json:"error,omitempty"`
+	Applied int64  `json:"applied_revision"`
+	Latency int64  `json:"latency_ms"`
+}
+
+// SyncNow synchronises one node immediately.
+func (m *Manager) SyncNow(ctx context.Context, id int64) (*SyncResult, error) {
+	n, err := m.S.GetNode(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	m.Forget(id)
+	return m.SyncNode(ctx, n), nil
+}
+
+// SyncNode polls one node: status, state push, usage, sessions.
+func (m *Manager) SyncNode(ctx context.Context, n *store.Node) *SyncResult {
+	res := &SyncResult{}
+	if !n.Enrolled {
+		m.S.UpdateNodeHealth(ctx, n.ID, store.NodeHealthUpdate{Status: "pending", Error: "نود هنوز ثبت نشده است؛ دستور نصب را روی سرور نود اجرا کنید یا از نصب خودکار SSH استفاده کنید"})
+		res.Error = "not enrolled"
+		return res
+	}
+	start := time.Now()
+	var st contract.Status
+	if err := m.call(ctx, n, http.MethodGet, "/v1/status", nil, &st, 6*time.Second); err != nil {
+		m.S.UpdateNodeHealth(ctx, n.ID, store.NodeHealthUpdate{Status: "offline", Error: err.Error()})
+		m.S.CloseNodeSessions(ctx, n.ID)
+		res.Error = err.Error()
+		return res
+	}
+	res.Latency = time.Since(start).Milliseconds()
+	res.Online = true
+	if st.ContractVersion != version.ContractVersion {
+		msg := fmt.Sprintf("نسخه ایجنت (%s، قرارداد v%d) با پنل (قرارداد v%d) سازگار نیست؛ نود را آپدیت کنید", st.AgentVersion, st.ContractVersion, version.ContractVersion)
+		m.S.UpdateNodeHealth(ctx, n.ID, store.NodeHealthUpdate{Status: "error", Error: msg, Seen: true, AgentVersion: st.AgentVersion, Health: st})
+		res.Error = msg
+		return res
+	}
+	applied := st.AppliedRevision
+	applyErr := st.ApplyError
+	if n.DesiredRevision != applied || applied == 0 {
+		env := protocols.Env{}
+		if m.Env != nil {
+			env = m.Env()
+		}
+		sn, err := protocols.LoadSnapshot(ctx, m.S, env)
+		if err == nil {
+			rev := n.DesiredRevision
+			if rev == 0 {
+				rev = 1
+			}
+			state := sn.BuildNodeState(n.ID, rev)
+			var out struct {
+				Applied int64  `json:"applied_revision"`
+				Error   string `json:"error"`
+			}
+			if err := m.call(ctx, n, http.MethodPut, "/v1/state", state, &out, 90*time.Second); err != nil {
+				applyErr = err.Error()
+			} else {
+				applied, applyErr = out.Applied, out.Error
+				// refresh service list after apply
+				m.call(ctx, n, http.MethodGet, "/v1/status", nil, &st, 6*time.Second)
+			}
+		}
+	}
+	m.updateCoreStatuses(ctx, n, &st, applyErr)
+	status := "online"
+	if applyErr != "" {
+		status = "error"
+	}
+	m.S.UpdateNodeHealth(ctx, n.ID, store.NodeHealthUpdate{Status: status, Error: applyErr, AgentVersion: st.AgentVersion, XrayVersion: st.XrayVersion,
+		PublicIP: st.PublicIP, AppliedRevision: applied, Health: st, Seen: true})
+	res.Applied = applied
+	res.Error = applyErr
+	m.collectUsage(ctx, n)
+	go m.geo(context.Background(), n, st.PublicIP)
+	return res
+}
+
+func (m *Manager) updateCoreStatuses(ctx context.Context, n *store.Node, st *contract.Status, applyErr string) {
+	cores, err := m.S.ListCores(ctx, "")
+	if err != nil {
+		return
+	}
+	svcByCore := map[int64]contract.ServiceStatus{}
+	for _, s := range st.Services {
+		for _, c := range s.CoreIDs {
+			svcByCore[c] = s
+		}
+	}
+	for _, c := range cores {
+		for _, cn := range c.Nodes {
+			if cn.NodeID != n.ID {
+				continue
+			}
+			s, ok := svcByCore[c.ID]
+			switch {
+			case ok && s.Running && s.Error == "":
+				m.S.SetCoreNodeStatus(ctx, c.ID, n.ID, "running", "")
+			case ok:
+				m.S.SetCoreNodeStatus(ctx, c.ID, n.ID, "error", firstNonEmpty(s.Error, "سرویس اجرا نمی‌شود"))
+			case applyErr != "":
+				m.S.SetCoreNodeStatus(ctx, c.ID, n.ID, "error", applyErr)
+			default:
+				m.S.SetCoreNodeStatus(ctx, c.ID, n.ID, "pending", "در انتظار اعمال روی نود")
+			}
+		}
+	}
+}
+
+func firstNonEmpty(v ...string) string {
+	for _, s := range v {
+		if s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func (m *Manager) collectUsage(ctx context.Context, n *store.Node) {
+	fresh, err := m.S.GetNode(ctx, n.ID)
+	if err != nil {
+		return
+	}
+	var u contract.UsageResponse
+	if err := m.call(ctx, n, http.MethodPost, "/v1/usage", contract.UsageRequest{AckSeq: fresh.LastUsageSeq, AckEpoch: fresh.UsageEpoch}, &u, 20*time.Second); err != nil {
+		m.Log.Warn("usage", "node", n.Name, "err", err)
+		return
+	}
+	if len(u.Batches) > 0 || u.Epoch != fresh.UsageEpoch {
+		res, err := m.S.IngestUsage(ctx, n.ID, u.Epoch, u.Batches)
+		if err != nil {
+			m.Log.Error("ingest", "node", n.Name, "err", err)
+			return
+		}
+		if len(res.ChangedUsers) > 0 {
+			m.S.BumpRevisions(ctx, nil)
+			m.cutOff(ctx, res.ChangedUsers)
+			m.Trigger()
+		}
+	}
+	if _, err := m.S.SyncSessions(ctx, n.ID, u.Sessions); err != nil {
+		m.Log.Error("sessions", "node", n.Name, "err", err)
+	}
+}
+
+// cutOff terminates live sessions of users who lost access (quota/expiry/disable)
+// on every node, in addition to removing them from the rendered state.
+func (m *Manager) cutOff(ctx context.Context, users []int64) {
+	ns, _ := m.S.ListNodes(ctx)
+	for _, uid := range users {
+		u, err := m.S.GetUser(ctx, uid)
+		if err != nil || store.Allowed(u.Status) {
+			continue
+		}
+		for _, n := range ns {
+			if n.Enrolled && n.Status != "offline" {
+				m.call(ctx, n, http.MethodPost, "/v1/kick", contract.KickRequest{UserID: uid}, nil, 10*time.Second)
+			}
+		}
+	}
+}
+
+// KickUser terminates all sessions of a user (used after disable/delete/reset).
+func (m *Manager) KickUser(ctx context.Context, uid int64) {
+	ns, _ := m.S.ListNodes(ctx)
+	for _, n := range ns {
+		if n.Enrolled && n.Status != "offline" {
+			m.call(ctx, n, http.MethodPost, "/v1/kick", contract.KickRequest{UserID: uid}, nil, 10*time.Second)
+		}
+	}
+}
+
+// DevicePlan decides which sessions exceed a user's device limit. Sessions
+// are grouped into devices by (protocol, device key); the oldest devices
+// keep access and the newest ones are rejected.
+func DevicePlan(sessions []store.ActiveSession, limit int) []store.ActiveSession {
+	if limit <= 0 {
+		return nil
+	}
+	type dev struct {
+		key   string
+		first int64
+		sess  []store.ActiveSession
+	}
+	byKey := map[string]*dev{}
+	for _, s := range sessions {
+		k := s.Protocol + "|" + s.DeviceKey
+		if strings.HasPrefix(s.DeviceKey, "ip:") {
+			// one source IP across xray protocols is one device
+			k = s.DeviceKey
+		}
+		d := byKey[k]
+		if d == nil {
+			d = &dev{key: k, first: s.StartedAt}
+			byKey[k] = d
+		}
+		if s.StartedAt < d.first {
+			d.first = s.StartedAt
+		}
+		d.sess = append(d.sess, s)
+	}
+	devs := make([]*dev, 0, len(byKey))
+	for _, d := range byKey {
+		devs = append(devs, d)
+	}
+	sort.Slice(devs, func(i, j int) bool {
+		if devs[i].first != devs[j].first {
+			return devs[i].first < devs[j].first
+		}
+		return devs[i].key < devs[j].key
+	})
+	var reject []store.ActiveSession
+	for i, d := range devs {
+		if i >= limit {
+			reject = append(reject, d.sess...)
+		}
+	}
+	return reject
+}
+
+func (m *Manager) enforceDevices(ctx context.Context) {
+	all, err := m.S.ActiveSessions(ctx, 0)
+	if err != nil || len(all) == 0 {
+		return
+	}
+	byUser := map[int64][]store.ActiveSession{}
+	for _, s := range all {
+		byUser[s.UserID] = append(byUser[s.UserID], s)
+	}
+	nodes := map[int64]*store.Node{}
+	ns, _ := m.S.ListNodes(ctx)
+	for _, n := range ns {
+		nodes[n.ID] = n
+	}
+	for uid, ss := range byUser {
+		u, err := m.S.GetUser(ctx, uid)
+		if err != nil || u.DeviceLimit <= 0 {
+			continue
+		}
+		for _, s := range DevicePlan(ss, u.DeviceLimit) {
+			n := nodes[s.NodeID]
+			if n == nil {
+				continue
+			}
+			m.Log.Info("device limit: rejecting session", "user", u.Username, "protocol", s.Protocol, "device", s.DeviceKey)
+			m.call(ctx, n, http.MethodPost, "/v1/kick", contract.KickRequest{UserID: uid, Protocol: s.Protocol, DeviceKey: s.DeviceKey}, nil, 10*time.Second)
+			m.S.MarkSessionRejected(ctx, s.ID)
+			m.S.Audit(ctx, "system", "device_limit", u.Username, fmt.Sprintf("%s %s %s", n.Name, s.Protocol, s.RemoteIP), "")
+		}
+	}
+}
+
+// Ping asks a node to measure TCP latency to target.
+func (m *Manager) Ping(ctx context.Context, n *store.Node, target string) (*contract.PingResult, error) {
+	var r contract.PingResult
+	err := m.call(ctx, n, http.MethodGet, "/v1/ping?target="+url.QueryEscape(target), nil, &r, 8*time.Second)
+	return &r, err
+}
+
+func (m *Manager) geo(ctx context.Context, n *store.Node, ip string) {
+	if ip == "" || m.GeoURL == "" || m.S.Setting(ctx, store.SetGeoIP) != "1" {
+		return
+	}
+	if p := net.ParseIP(ip); p == nil || p.IsPrivate() || p.IsLoopback() {
+		// node reports a private source address (NAT); fall back to its configured address
+		if addrs, err := net.DefaultResolver.LookupIPAddr(ctx, n.Address); err == nil && len(addrs) > 0 {
+			ip = addrs[0].IP.String()
+		} else if net.ParseIP(n.Address) != nil {
+			ip = n.Address
+		} else {
+			return
+		}
+	}
+	m.mu.Lock()
+	if m.geoDone[n.ID] == ip {
+		m.mu.Unlock()
+		return
+	}
+	m.geoDone[n.ID] = ip
+	m.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, m.GeoURL+url.PathEscape(ip), nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		m.mu.Lock()
+		delete(m.geoDone, n.ID)
+		m.mu.Unlock()
+		return
+	}
+	defer resp.Body.Close()
+	var g struct {
+		Success     bool   `json:"success"`
+		Country     string `json:"country"`
+		CountryCode string `json:"country_code"`
+		Connection  struct {
+			ISP string `json:"isp"`
+			Org string `json:"org"`
+		} `json:"connection"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&g) == nil && g.Success {
+		m.S.SetNodeGeo(ctx, n.ID, g.Country, g.CountryCode, firstNonEmpty(g.Connection.ISP, g.Connection.Org))
+	}
+}
+
+// ---- install commands ----
+
+// PanelURL returns the public base URL of the panel.
+func PanelURL(s *store.Store, ctx context.Context) string {
+	d := s.Setting(ctx, store.SetPanelDomain)
+	if d == "" {
+		d = s.Setting(ctx, store.SetPanelPublicIP)
+	}
+	p := s.Setting(ctx, store.SetPanelPort)
+	if p == "" || p == "443" {
+		return "https://" + d
+	}
+	return "https://" + net.JoinHostPort(d, p)
+}
+
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// InstallCommand builds the checksum-pinned one-line node installer.
+func InstallCommand(panelURL, token string, port int) string {
+	return pinnedScript("install-node.sh", version.NodeInstallerSHA256,
+		fmt.Sprintf("--panel %s --token %s --port %d --version %s", shellQuote(panelURL), shellQuote(token), port, shellQuote(version.Version)))
+}
+
+// UpdateCommand builds the node updater one-liner (same release as the panel).
+func UpdateCommand() string {
+	return pinnedScript("update-node.sh", version.NodeUpdaterSHA256, "--version "+shellQuote(version.Version))
+}
+
+func pinnedScript(asset, sha, args string) string {
+	u := version.ReleaseAssetURL(asset)
+	if sha == "" {
+		// Development build: there is no release checksum to pin.
+		return fmt.Sprintf("( echo 'Vaslid: development build - no pinned release checksum; install a published release of the panel first' >&2; exit 1 ) # %s %s", u, args)
+	}
+	return fmt.Sprintf(`( f=$(mktemp) || exit 1; if ! curl -fsSL --proto '=https' --tlsv1.2 %s -o "$f"; then echo 'Vaslid: could not download %s' >&2; r=1; elif ! echo "%s  $f" | sha256sum -c - >/dev/null 2>&1; then echo 'Vaslid: %s checksum mismatch - not running it' >&2; r=1; else bash "$f" %s; r=$?; fi; rm -f "$f"; exit $r )`,
+		shellQuote(u), asset, sha, asset, args)
+}

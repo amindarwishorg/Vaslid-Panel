@@ -657,8 +657,8 @@ func firstNonEmpty(v ...string) string {
 }
 
 // Usage returns unacknowledged batches and live sessions.
-func (a *Agent) Usage(ack int64) (*contract.UsageResponse, error) {
-	epoch, batches, err := a.journal.Pending(ack)
+func (a *Agent) Usage(ack int64, ackEpoch string) (*contract.UsageResponse, error) {
+	epoch, batches, err := a.journal.Pending(ack, ackEpoch)
 	if err != nil {
 		return nil, err
 	}

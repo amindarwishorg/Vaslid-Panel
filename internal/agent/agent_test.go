@@ -241,7 +241,7 @@ func TestJournalExactlyOnceAndMerge(t *testing.T) {
 	j, _ := OpenJournal(path)
 	j.Record([]contract.UsageEntry{{UserID: 1, Protocol: "vless", Up: 1, Down: 2}}, nil, time.Now())
 	j.Record([]contract.UsageEntry{{UserID: 1, Protocol: "vless", Up: 3, Down: 4}}, map[string][2]int64{"wg:x": {5, 6}}, time.Now())
-	epoch, b, _ := j.Pending(0)
+	epoch, b, _ := j.Pending(0, "")
 	if len(b) != 2 || b[0].Seq != 1 || b[1].Seq != 2 {
 		t.Fatalf("%+v", b)
 	}
@@ -250,11 +250,11 @@ func TestJournalExactlyOnceAndMerge(t *testing.T) {
 	if j2.Epoch != epoch || j2.Baseline()["wg:x"] != [2]int64{5, 6} {
 		t.Fatal("journal not durable")
 	}
-	_, b, _ = j2.Pending(1)
+	_, b, _ = j2.Pending(1, epoch)
 	if len(b) != 1 || b[0].Seq != 2 {
 		t.Fatalf("ack not applied: %+v", b)
 	}
-	_, b, _ = j2.Pending(2)
+	_, b, _ = j2.Pending(2, epoch)
 	if len(b) != 0 {
 		t.Fatal("acked batches must be dropped")
 	}
@@ -262,7 +262,7 @@ func TestJournalExactlyOnceAndMerge(t *testing.T) {
 	for i := 0; i < MaxPendingBatches+50; i++ {
 		j2.Record([]contract.UsageEntry{{UserID: 2, Protocol: "wireguard", Up: 1}}, nil, time.Now())
 	}
-	_, b, _ = j2.Pending(2)
+	_, b, _ = j2.Pending(2, epoch)
 	var total int64
 	for _, x := range b {
 		for _, e := range x.Entries {
@@ -271,6 +271,12 @@ func TestJournalExactlyOnceAndMerge(t *testing.T) {
 	}
 	if len(b) != MaxPendingBatches || total != int64(MaxPendingBatches+50) {
 		t.Fatalf("merge lost usage: batches=%d total=%d", len(b), total)
+	}
+	// an ack from another epoch must not drop anything
+	j2.Record([]contract.UsageEntry{{UserID: 3, Protocol: "vless", Up: 1}}, nil, time.Now())
+	_, b, _ = j2.Pending(1<<40, "other-epoch")
+	if len(b) == 0 {
+		t.Fatal("foreign-epoch ack truncated the journal")
 	}
 	// corrupt journal -> new epoch
 	os.WriteFile(path, []byte("{corrupt"), 0o600)

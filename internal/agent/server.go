@@ -57,7 +57,7 @@ func (a *Agent) Handler() http.Handler {
 			write(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
-		resp, err := a.Usage(req.AckSeq)
+		resp, err := a.Usage(req.AckSeq, req.AckEpoch)
 		if err != nil {
 			write(w, 500, map[string]string{"error": err.Error()})
 			return

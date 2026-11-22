@@ -250,6 +250,9 @@ type SystemStats struct {
 // UsageRequest acknowledges batches up to AckSeq (POST /v1/usage).
 type UsageRequest struct {
 	AckSeq int64 `json:"ack_seq"`
+	// AckEpoch is the journal epoch AckSeq refers to; the agent ignores an
+	// acknowledgement for another epoch so a fresh journal is never truncated.
+	AckEpoch string `json:"ack_epoch"`
 }
 
 // UsageResponse returns all unacknowledged batches and current sessions.

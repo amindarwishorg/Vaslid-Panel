@@ -1,0 +1,396 @@
+package api
+
+import (
+	"net/http"
+	"time"
+
+	"github.com/amindarwishorg/vaslid-panel/internal/auth"
+	"github.com/amindarwishorg/vaslid-panel/internal/store"
+)
+
+func (s *Server) routes(m *http.ServeMux) {
+	// session & security
+	m.HandleFunc("GET /api/auth/me", s.me)
+	m.HandleFunc("POST /api/auth/logout", s.logout)
+	m.HandleFunc("POST /api/auth/password", s.changePassword)
+	m.HandleFunc("POST /api/auth/2fa/setup", s.totpSetup)
+	m.HandleFunc("POST /api/auth/2fa/enable", s.totpEnable)
+	m.HandleFunc("POST /api/auth/2fa/disable", s.totpDisable)
+	m.HandleFunc("GET /api/admins", need(auth.PermSettings, s.listAdmins))
+	m.HandleFunc("POST /api/admins", ownerOnly(s.createAdmin))
+	m.HandleFunc("PUT /api/admins/{id}", ownerOnly(s.updateAdmin))
+	m.HandleFunc("DELETE /api/admins/{id}", ownerOnly(s.deleteAdmin))
+	m.HandleFunc("GET /api/apikeys", need(auth.PermSettings, s.listAPIKeys))
+	m.HandleFunc("POST /api/apikeys", ownerOnly(s.createAPIKey))
+	m.HandleFunc("DELETE /api/apikeys/{id}", ownerOnly(s.deleteAPIKey))
+	m.HandleFunc("GET /api/notifications", s.notifications)
+
+	// dashboard
+	m.HandleFunc("GET /api/dashboard", s.dashboard)
+	m.HandleFunc("GET /api/dashboard/traffic", s.trafficSeries)
+
+	// users
+	m.HandleFunc("GET /api/users", need(auth.PermUsers, s.listUsers))
+	m.HandleFunc("GET /api/users/summary", need(auth.PermUsers, s.usersSummary))
+	m.HandleFunc("POST /api/users", need(auth.PermUsers, s.createUser))
+	m.HandleFunc("POST /api/users/bulk", need(auth.PermUsers, s.bulkCreate))
+	m.HandleFunc("POST /api/users/actions", need(auth.PermUsers, s.bulkAction))
+	m.HandleFunc("GET /api/users/{id}", need(auth.PermUsers, s.getUser))
+	m.HandleFunc("PUT /api/users/{id}", need(auth.PermUsers, s.updateUser))
+	m.HandleFunc("DELETE /api/users/{id}", need(auth.PermUsers, s.deleteUser))
+	m.HandleFunc("POST /api/users/{id}/reset-links", need(auth.PermUsers, s.resetLinks))
+	m.HandleFunc("POST /api/users/{id}/reset-usage", need(auth.PermUsers, s.resetUsage))
+	m.HandleFunc("POST /api/users/{id}/status", need(auth.PermUsers, s.setUserStatus))
+	m.HandleFunc("GET /api/users/{id}/subscription", need(auth.PermUsers, s.userSubscription))
+	m.HandleFunc("GET /api/users/{id}/devices", need(auth.PermUsers, s.listDevices))
+	m.HandleFunc("DELETE /api/users/{id}/devices", need(auth.PermUsers, s.deleteAllDevices))
+	m.HandleFunc("DELETE /api/users/{id}/devices/{did}", need(auth.PermUsers, s.deleteDevice))
+
+	// groups
+	m.HandleFunc("GET /api/groups", s.listGroups) // read by users/hosts pages too
+	m.HandleFunc("POST /api/groups", need(auth.PermGroups, s.saveGroup))
+	m.HandleFunc("GET /api/groups/{id}", need(auth.PermGroups, s.getGroup))
+	m.HandleFunc("PUT /api/groups/{id}", need(auth.PermGroups, s.saveGroup))
+	m.HandleFunc("DELETE /api/groups/{id}", need(auth.PermGroups, s.deleteGroup))
+	m.HandleFunc("GET /api/groups-candidates", need(auth.PermGroups, s.groupCandidates))
+
+	// hosts
+	m.HandleFunc("GET /api/hosts", s.listHosts)
+	m.HandleFunc("POST /api/hosts", need(auth.PermHosts, s.saveHost))
+	m.HandleFunc("PUT /api/hosts/{id}", need(auth.PermHosts, s.saveHost))
+	m.HandleFunc("DELETE /api/hosts/{id}", need(auth.PermHosts, s.deleteHost))
+
+	// nodes
+	m.HandleFunc("GET /api/nodes", s.listNodes)
+	m.HandleFunc("POST /api/nodes", need(auth.PermNodes, s.createNode))
+	m.HandleFunc("GET /api/nodes/{id}", need(auth.PermNodes, s.getNode))
+	m.HandleFunc("PUT /api/nodes/{id}", need(auth.PermNodes, s.updateNode))
+	m.HandleFunc("DELETE /api/nodes/{id}", need(auth.PermNodes, s.deleteNode))
+	m.HandleFunc("POST /api/nodes/{id}/sync", need(auth.PermNodes, s.syncNode))
+	m.HandleFunc("POST /api/nodes/{id}/install-command", need(auth.PermNodes, s.installCommand))
+	m.HandleFunc("GET /api/nodes/{id}/ssh", need(auth.PermNodes, s.getSSH))
+	m.HandleFunc("PUT /api/nodes/{id}/ssh", need(auth.PermNodes, s.saveSSH))
+	m.HandleFunc("POST /api/nodes/{id}/ssh/install", need(auth.PermNodes, s.sshInstall))
+	m.HandleFunc("POST /api/nodes/{id}/ssh/update", need(auth.PermNodes, s.sshUpdate))
+	m.HandleFunc("POST /api/nodes/{id}/ssh/exec", need(auth.PermNodes, s.sshExec))
+	m.HandleFunc("GET /api/jobs/{id}", s.jobStream)
+
+	// cores
+	m.HandleFunc("GET /api/cores", s.listCores)
+	m.HandleFunc("POST /api/cores", need(auth.PermCores, s.saveCore))
+	m.HandleFunc("GET /api/cores/{id}", need(auth.PermCores, s.getCore))
+	m.HandleFunc("PUT /api/cores/{id}", need(auth.PermCores, s.saveCore))
+	m.HandleFunc("DELETE /api/cores/{id}", need(auth.PermCores, s.deleteCore))
+	m.HandleFunc("PUT /api/cores/{id}/nodes", need(auth.PermCores, s.setCoreNodes))
+	m.HandleFunc("POST /api/cores/{id}/inbounds", need(auth.PermCores, s.saveInbound))
+	m.HandleFunc("PUT /api/cores/{id}/inbounds/{iid}", need(auth.PermCores, s.saveInbound))
+	m.HandleFunc("DELETE /api/cores/{id}/inbounds/{iid}", need(auth.PermCores, s.deleteInbound))
+	m.HandleFunc("POST /api/cores/{id}/outbounds", need(auth.PermCores, s.addOutbound))
+	m.HandleFunc("POST /api/cores/{id}/warp", need(auth.PermCores, s.addWarp))
+	m.HandleFunc("DELETE /api/cores/{id}/outbounds/{oid}", need(auth.PermCores, s.deleteOutbound))
+	m.HandleFunc("PUT /api/cores/{id}/routing", need(auth.PermCores, s.saveRouting))
+	m.HandleFunc("POST /api/cores/{id}/import", need(auth.PermCores, s.importXray))
+	m.HandleFunc("POST /api/tools/reality-keys", need(auth.PermCores, s.realityKeys))
+	m.HandleFunc("POST /api/tools/self-signed", need(auth.PermCores, s.selfSignedTool))
+	m.HandleFunc("GET /api/tools/panel-cert", need(auth.PermCores, s.panelCertTool))
+	m.HandleFunc("GET /api/meta", s.meta)
+
+	// settings
+	m.HandleFunc("GET /api/settings", need(auth.PermSettings, s.getSettings))
+	m.HandleFunc("PUT /api/settings", need(auth.PermSettings, s.putSettings))
+	m.HandleFunc("POST /api/settings/ssl", need(auth.PermSettings, s.obtainSSL))
+	m.HandleFunc("GET /api/settings/backup", need(auth.PermSettings, s.downloadBackup))
+	m.HandleFunc("POST /api/settings/restore", ownerOnly(s.restoreBackup))
+	m.HandleFunc("POST /api/settings/restart", ownerOnly(s.restartPanel))
+	m.HandleFunc("POST /api/settings/migrate", ownerOnly(s.migrate))
+}
+
+// ---- login / session ----
+
+type loginReq struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+	TOTP     string `json:"totp"`
+}
+
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	var in loginReq
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	ip := clientIP(r)
+	if !s.limiter.allow("ip:"+ip, 10, 10*time.Minute) || !s.limiter.allow("user:"+in.Username, 10, 10*time.Minute) {
+		writeJSON(w, 429, map[string]string{"error": "تلاش‌های ناموفق زیاد؛ ۱۰ دقیقه دیگر دوباره امتحان کنید"})
+		return
+	}
+	a, ok := s.S.CheckPassword(r.Context(), in.Username, in.Password)
+	if !ok {
+		s.S.Audit(r.Context(), in.Username, "login_failed", "", "", ip)
+		writeJSON(w, 401, map[string]string{"error": "نام کاربری یا رمز عبور اشتباه است"})
+		return
+	}
+	if a.TOTPEnabled {
+		if in.TOTP == "" {
+			writeJSON(w, 401, map[string]any{"error": "کد ورود دو مرحله‌ای را وارد کنید", "totp_required": true})
+			return
+		}
+		if !auth.VerifyTOTP(a.TOTPSecret(), in.TOTP, time.Now()) {
+			s.S.Audit(r.Context(), in.Username, "login_failed", "2fa", "", ip)
+			writeJSON(w, 401, map[string]any{"error": "کد دو مرحله‌ای اشتباه است", "totp_required": true})
+			return
+		}
+	}
+	s.limiter.reset("user:" + in.Username)
+	tok, csrf, err := s.S.CreateSession(r.Context(), a.ID, ip, r.UserAgent())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: tok, Path: "/", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode, MaxAge: int(store.SessionTTL.Seconds())})
+	s.S.Audit(r.Context(), a.Username, "login", "", "", ip)
+	writeJSON(w, 200, map[string]any{"admin": a, "csrf": csrf})
+}
+
+func (s *Server) me(w http.ResponseWriter, r *http.Request) {
+	p := principal(r)
+	if p.APIKey {
+		writeJSON(w, 200, map[string]any{"admin": map[string]any{"username": "api-key", "is_owner": true, "permissions": auth.AllPermissions}})
+		return
+	}
+	c, _ := r.Cookie(sessionCookie)
+	sess, err := s.S.LookupSession(r.Context(), c.Value)
+	if err != nil {
+		writeJSON(w, 401, map[string]string{"error": "نشست نامعتبر"})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"admin": sess.Admin, "csrf": sess.CSRF, "server_time": time.Now().Unix()})
+}
+
+func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(sessionCookie); err == nil {
+		s.S.DeleteSession(r.Context(), c.Value)
+	}
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode})
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) currentAdmin(w http.ResponseWriter, r *http.Request) *store.Admin {
+	p := principal(r)
+	if p.APIKey {
+		badRequest(w, "این عملیات با کلید API ممکن نیست")
+		return nil
+	}
+	a, err := s.S.GetAdmin(r.Context(), p.AdminID)
+	if err != nil {
+		writeErr(w, err)
+		return nil
+	}
+	return a
+}
+
+func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
+	a := s.currentAdmin(w, r)
+	if a == nil {
+		return
+	}
+	var in struct {
+		Current string `json:"current"`
+		New     string `json:"new"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if !s.S.VerifyAdminPassword(a, in.Current) {
+		badRequest(w, "رمز عبور فعلی اشتباه است")
+		return
+	}
+	if err := s.S.SetPassword(r.Context(), a.ID, in.New); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.audit(r, "password_changed", a.Username, "")
+	writeJSON(w, 200, map[string]any{"ok": true, "relogin": true})
+}
+
+func (s *Server) totpSetup(w http.ResponseWriter, r *http.Request) {
+	a := s.currentAdmin(w, r)
+	if a == nil {
+		return
+	}
+	secret := auth.NewTOTPSecret()
+	if err := s.S.SetTOTPPending(r.Context(), a.ID, secret); err != nil {
+		writeErr(w, err)
+		return
+	}
+	issuer := "Vaslid"
+	if d := s.S.Setting(r.Context(), store.SetPanelDomain); d != "" {
+		issuer = "Vaslid " + d
+	}
+	writeJSON(w, 200, map[string]string{"secret": secret, "otpauth_url": auth.TOTPURL(issuer, a.Username, secret)})
+}
+
+func (s *Server) totpEnable(w http.ResponseWriter, r *http.Request) {
+	a := s.currentAdmin(w, r)
+	if a == nil {
+		return
+	}
+	var in struct {
+		Code string `json:"code"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if a.TOTPPending() == "" || !auth.VerifyTOTP(a.TOTPPending(), in.Code, time.Now()) {
+		badRequest(w, "کد وارد‌شده درست نیست؛ ساعت گوشی را بررسی کنید و دوباره تلاش کنید")
+		return
+	}
+	if err := s.S.EnableTOTP(r.Context(), a.ID); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.audit(r, "2fa_enabled", a.Username, "")
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) totpDisable(w http.ResponseWriter, r *http.Request) {
+	a := s.currentAdmin(w, r)
+	if a == nil {
+		return
+	}
+	var in struct {
+		Password string `json:"password"`
+		Code     string `json:"code"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if !s.S.VerifyAdminPassword(a, in.Password) || !auth.VerifyTOTP(a.TOTPSecret(), in.Code, time.Now()) {
+		badRequest(w, "رمز عبور یا کد دو مرحله‌ای اشتباه است")
+		return
+	}
+	s.S.DisableTOTP(r.Context(), a.ID)
+	s.audit(r, "2fa_disabled", a.Username, "")
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// ---- admins & api keys ----
+
+func (s *Server) listAdmins(w http.ResponseWriter, r *http.Request) {
+	as, err := s.S.ListAdmins(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"admins": as, "permissions": auth.AllPermissions})
+}
+
+type adminReq struct {
+	Username    string            `json:"username"`
+	Password    string            `json:"password"`
+	Permissions []auth.Permission `json:"permissions"`
+}
+
+func (s *Server) createAdmin(w http.ResponseWriter, r *http.Request) {
+	var in adminReq
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	a, err := s.S.CreateAdmin(r.Context(), in.Username, in.Password, false, in.Permissions)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.audit(r, "admin_created", a.Username, auth.EncodePermissions(a.Principal().Perms))
+	writeJSON(w, 200, a)
+}
+
+func (s *Server) updateAdmin(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	var in adminReq
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.S.UpdateAdmin(r.Context(), id, in.Password, in.Permissions); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.audit(r, "admin_updated", strconvI(id), "")
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) deleteAdmin(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.S.DeleteAdmin(r.Context(), id); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.audit(r, "admin_deleted", strconvI(id), "")
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) listAPIKeys(w http.ResponseWriter, r *http.Request) {
+	ks, err := s.S.ListAPIKeys(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, ks)
+}
+
+func (s *Server) createAPIKey(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Name string `json:"name"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	key, meta, err := s.S.CreateAPIKey(r.Context(), in.Name, principal(r).AdminID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.audit(r, "apikey_created", meta.Name, meta.Prefix)
+	writeJSON(w, 200, map[string]any{"key": key, "meta": meta})
+}
+
+func (s *Server) deleteAPIKey(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.S.DeleteAPIKey(r.Context(), id); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.audit(r, "apikey_deleted", strconvI(id), "")
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) notifications(w http.ResponseWriter, r *http.Request) {
+	since := int64(0)
+	if v := r.URL.Query().Get("since"); v != "" {
+		since = atoi64(v)
+	}
+	es, err := s.S.AuditList(r.Context(), 50, since)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, es)
+}

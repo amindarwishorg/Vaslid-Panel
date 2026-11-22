@@ -1,0 +1,200 @@
+// Package backup creates and restores full panel backups: a consistent
+// SQLite snapshot (users, hosts, nodes, cores, groups, settings, usage),
+// the secret master key and the node PKI, so a restore on a new server
+// keeps every node connected and every secret decryptable.
+package backup
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/amindarwishorg/vaslid-panel/internal/db"
+	"github.com/amindarwishorg/vaslid-panel/internal/version"
+)
+
+// Paths locates the panel's state.
+type Paths struct {
+	DBPath    string // /var/lib/vaslid/vaslid.db
+	MasterKey string // /etc/vaslid/master.key
+	PKIDir    string // /etc/vaslid/pki
+}
+
+// Manifest describes a backup archive.
+type Manifest struct {
+	Format    int    `json:"format"`
+	Version   string `json:"version"`
+	Schema    int    `json:"schema"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+const formatVersion = 1
+
+// Create writes a gzip tar backup to w.
+func Create(ctx context.Context, d *sql.DB, p Paths, w io.Writer) error {
+	tmp, err := os.MkdirTemp("", "vaslid-backup-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	snap := filepath.Join(tmp, "vaslid.db")
+	if _, err := d.ExecContext(ctx, `VACUUM INTO ?`, snap); err != nil {
+		return fmt.Errorf("snapshot: %w", err)
+	}
+	schema, _ := db.CurrentVersion(ctx, d)
+	gz := gzip.NewWriter(w)
+	tw := tar.NewWriter(gz)
+	add := func(name, src string, mode int64) error {
+		b, err := os.ReadFile(src)
+		if err != nil {
+			return err
+		}
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: mode, Size: int64(len(b)), ModTime: time.Now()}); err != nil {
+			return err
+		}
+		_, err = tw.Write(b)
+		return err
+	}
+	m, _ := json.MarshalIndent(Manifest{Format: formatVersion, Version: version.Version, Schema: schema, CreatedAt: time.Now().Unix()}, "", "  ")
+	tw.WriteHeader(&tar.Header{Name: "manifest.json", Mode: 0o600, Size: int64(len(m)), ModTime: time.Now()})
+	tw.Write(m)
+	if err := add("vaslid.db", snap, 0o600); err != nil {
+		return err
+	}
+	if err := add("master.key", p.MasterKey, 0o600); err != nil {
+		return err
+	}
+	entries, _ := os.ReadDir(p.PKIDir)
+	for _, e := range entries {
+		if !e.IsDir() {
+			if err := add("pki/"+e.Name(), filepath.Join(p.PKIDir, e.Name()), 0o600); err != nil {
+				return err
+			}
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return err
+	}
+	return gz.Close()
+}
+
+// Staged is an extracted, validated backup ready to be installed.
+type Staged struct {
+	Dir      string
+	Manifest Manifest
+}
+
+// Stage extracts and validates an archive into a temporary directory.
+func Stage(r io.Reader, maxBytes int64) (*Staged, error) {
+	gz, err := gzip.NewReader(io.LimitReader(r, maxBytes))
+	if err != nil {
+		return nil, errors.New("فایل بکاپ معتبر نیست (gzip)")
+	}
+	dir, err := os.MkdirTemp("", "vaslid-restore-*")
+	if err != nil {
+		return nil, err
+	}
+	tr := tar.NewReader(gz)
+	seen := map[string]bool{}
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			os.RemoveAll(dir)
+			return nil, errors.New("فایل بکاپ خراب است")
+		}
+		name := filepath.Clean(h.Name)
+		// Only regular files with known names; reject traversal and links.
+		if h.Typeflag != tar.TypeReg || strings.Contains(name, "..") || filepath.IsAbs(name) ||
+			!(name == "manifest.json" || name == "vaslid.db" || name == "master.key" || (strings.HasPrefix(name, "pki/") && !strings.Contains(name[4:], "/"))) {
+			os.RemoveAll(dir)
+			return nil, fmt.Errorf("فایل غیرمجاز در بکاپ: %s", h.Name)
+		}
+		os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o700)
+		f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if err != nil {
+			os.RemoveAll(dir)
+			return nil, err
+		}
+		_, err = io.Copy(f, tr)
+		f.Close()
+		if err != nil {
+			os.RemoveAll(dir)
+			return nil, err
+		}
+		seen[name] = true
+	}
+	if !seen["manifest.json"] || !seen["vaslid.db"] || !seen["master.key"] {
+		os.RemoveAll(dir)
+		return nil, errors.New("بکاپ ناقص است (manifest، دیتابیس یا کلید اصلی وجود ندارد)")
+	}
+	var m Manifest
+	b, _ := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if json.Unmarshal(b, &m) != nil || m.Format != formatVersion {
+		os.RemoveAll(dir)
+		return nil, errors.New("نسخه فایل بکاپ پشتیبانی نمی‌شود")
+	}
+	if m.Schema > db.LatestVersion() {
+		os.RemoveAll(dir)
+		return nil, fmt.Errorf("این بکاپ از نسخه جدیدتر پنل (schema v%d) است؛ ابتدا پنل را آپدیت کنید", m.Schema)
+	}
+	// Integrity check of the database file.
+	d, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "vaslid.db")+"?mode=ro")
+	if err == nil {
+		var res string
+		err = d.QueryRow(`PRAGMA integrity_check`).Scan(&res)
+		d.Close()
+		if err != nil || res != "ok" {
+			os.RemoveAll(dir)
+			return nil, errors.New("دیتابیس داخل بکاپ سالم نیست")
+		}
+	}
+	return &Staged{Dir: dir, Manifest: m}, nil
+}
+
+// Install replaces the live state with a staged backup. The caller must stop
+// using the database first (the panel restarts right after). The previous
+// state is kept next to the database as *.pre-restore for manual rollback.
+func (s *Staged) Install(p Paths) error {
+	ts := time.Now().Format("20060102-150405")
+	move := func(src, dst string) error {
+		if _, err := os.Stat(dst); err == nil {
+			if err := os.Rename(dst, dst+".pre-restore-"+ts); err != nil {
+				return err
+			}
+		}
+		os.MkdirAll(filepath.Dir(dst), 0o700)
+		b, err := os.ReadFile(src)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(dst, b, 0o600)
+	}
+	for _, sfx := range []string{"-wal", "-shm"} {
+		os.Remove(p.DBPath + sfx)
+	}
+	if err := move(filepath.Join(s.Dir, "vaslid.db"), p.DBPath); err != nil {
+		return err
+	}
+	if err := move(filepath.Join(s.Dir, "master.key"), p.MasterKey); err != nil {
+		return err
+	}
+	entries, _ := os.ReadDir(filepath.Join(s.Dir, "pki"))
+	for _, e := range entries {
+		if err := move(filepath.Join(s.Dir, "pki", e.Name()), filepath.Join(p.PKIDir, e.Name())); err != nil {
+			return err
+		}
+	}
+	return os.RemoveAll(s.Dir)
+}
