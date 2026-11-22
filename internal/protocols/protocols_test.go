@@ -256,3 +256,39 @@ func TestBuildNodeStateAccess(t *testing.T) {
 	}
 	_ = plain
 }
+
+// Regression (real 2-node setup): an ACME inbound active on two nodes must
+// request each node's certificate for the domain of that node's host, not
+// the inbound SNI (node 1's domain) on every node.
+func TestACMEDomainPerNode(t *testing.T) {
+	ctx := context.Background()
+	d, _ := db.OpenMemory()
+	defer d.Close()
+	box, _ := secretbox.New(make([]byte, 32))
+	s := store.New(d, box)
+	s.EnsureDefaults(ctx)
+	n1, _ := s.CreateNode(ctx, store.NodeInput{Name: "n1", Address: "n.example.com"})
+	n2, _ := s.CreateNode(ctx, store.NodeInput{Name: "n2", Address: "n2.example.com"})
+	n3, _ := s.CreateNode(ctx, store.NodeInput{Name: "n3", Address: "203.0.113.9"})
+	xc, _ := s.SaveCore(ctx, &store.Core{Name: "x", Protocol: "xray"})
+	ibIn, err := NormalizeInbound(xc.ID, InboundInput{Tag: "ws-tls", Protocol: "vless", Transport: "ws", Security: "tls", Port: 2083, SNI: "n.example.com", Path: "/w", TLSMode: "acme"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib, _ := s.SaveInbound(ctx, ibIn)
+	s.SetCoreNodes(ctx, xc.ID, []int64{n1.ID, n2.ID, n3.ID})
+	s.SaveHost(ctx, &store.Host{Remark: "h1", Address: "n.example.com", Protocol: "vless", CoreID: xc.ID, InboundID: &ib.ID, NodeID: &n1.ID})
+	s.SaveHost(ctx, &store.Host{Remark: "h2", Address: "cdn-clean.example.net", SNI: "n2.example.com", Protocol: "vless", CoreID: xc.ID, InboundID: &ib.ID, NodeID: &n2.ID})
+	s.SaveHost(ctx, &store.Host{Remark: "h3", Address: "203.0.113.9", Protocol: "vless", CoreID: xc.ID, InboundID: &ib.ID, NodeID: &n3.ID})
+	sn, err := LoadSnapshot(ctx, s, Env{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for node, want := range map[int64]string{n1.ID: "n.example.com", n2.ID: "n2.example.com", n3.ID: "n.example.com"} {
+		st := sn.BuildNodeState(node, 1)
+		got := st.Xray.Inbounds[0]
+		if got.TLS == nil || got.TLS.Domain != want || got.SNI != want {
+			t.Errorf("node %d: certificate domain %+v, want %s", node, got.TLS, want)
+		}
+	}
+}

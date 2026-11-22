@@ -36,6 +36,37 @@ func hostAccess(h *store.Host, userGroups map[int64]bool) bool {
 
 func hostOnNode(h *store.Host, nodeID int64) bool { return h.NodeID == nil || *h.NodeID == nodeID }
 
+// HostTLSDomain is the TLS server name clients of a host use: the host's
+// SNI override, else the inbound SNI. The host address is deliberately not
+// used: with a CDN or "clean IP" address it is not the certificate domain.
+func HostTLSDomain(h *store.Host, ib *store.Inbound) string {
+	if h.SNI != "" {
+		return h.SNI
+	}
+	return ib.Config.SNI
+}
+
+// acmeDomain picks the certificate domain of an ACME inbound on one node:
+// the TLS domain of the first host (lowest id) of that inbound on the node.
+// Found on a real 2-node setup: every node requested a certificate for the
+// inbound SNI (node 1's domain), so node 2 served a self-signed certificate.
+// Giving node 2's host its own SNI now makes node 2 obtain that certificate.
+func (sn *Snapshot) acmeDomain(ib *store.Inbound, nodeID int64) string {
+	var best *store.Host
+	for _, h := range sn.Hosts {
+		if h.InboundID == nil || *h.InboundID != ib.ID || !hostOnNode(h, nodeID) {
+			continue
+		}
+		if best == nil || h.ID < best.ID {
+			best = h
+		}
+	}
+	if best == nil {
+		return ib.Config.SNI
+	}
+	return HostTLSDomain(best, ib)
+}
+
 // Snapshot is the data a renderer needs; loaded once per render cycle.
 type Snapshot struct {
 	Users []*store.User
@@ -157,6 +188,10 @@ func (sn *Snapshot) BuildNodeState(nodeID, revision int64) *contract.NodeState {
 					ci.Reality = &contract.Reality{PrivateKey: ib.Secrets["reality_private_key"], Dest: ib.Config.RealityDest, ServerNames: []string{ib.Config.SNI}, ShortIDs: ib.Config.ShortIDs}
 				case "tls":
 					src := &contract.TLSSource{Mode: ib.Config.TLSMode, Domain: ib.Config.SNI}
+					if ib.Config.TLSMode == "acme" {
+						src.Domain = sn.acmeDomain(ib, nodeID)
+						ci.SNI = src.Domain
+					}
 					switch ib.Config.TLSMode {
 					case "panel":
 						src.CertPEM, src.KeyPEM = sn.Env.PanelCertPEM, sn.Env.PanelKeyPEM

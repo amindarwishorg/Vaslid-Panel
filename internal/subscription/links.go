@@ -146,7 +146,9 @@ func resolve(h *store.Host, ib *store.Inbound) effective {
 	if h.Port != nil && *h.Port > 0 {
 		e.port = int(*h.Port)
 	}
-	if h.SNI != "" {
+	if ib.Security == "tls" {
+		e.sni = protocols.HostTLSDomain(h, ib)
+	} else if h.SNI != "" {
 		e.sni = h.SNI
 	}
 	if h.Fingerprint != "" {
