@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Vaslid panel updater: backup -> replace binary -> migrate -> health check,
+# with automatic rollback (binary + database) when anything fails.
+set -Eeuo pipefail
+
+VERSION="@VERSION@"
+REPO="@REPO@"
+SHA_AMD64="@SHA_PANEL_AMD64@"
+SHA_ARM64="@SHA_PANEL_ARM64@"
+
+c_red=$'\e[31m' c_grn=$'\e[32m' c_rst=$'\e[0m'
+info() { printf '%s\n' "${c_grn}Vaslid:${c_rst} $*"; }
+die() { printf '%s\n' "${c_red}Vaslid error:${c_rst} $*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || die "run as root"
+case "$VERSION" in @*) die "unreleased template; use update-panel.sh from a GitHub release" ;; esac
+BIN=/usr/local/bin/vaslid-panel
+[ -x "$BIN" ] || die "Vaslid panel is not installed (use install.sh)"
+case "$(uname -m)" in x86_64|amd64) ARCH=amd64; SHA="$SHA_AMD64" ;; aarch64|arm64) ARCH=arm64; SHA="$SHA_ARM64" ;; *) die "unsupported arch" ;; esac
+
+CUR="$($BIN version | awk '{print $2}')"
+info "current version $CUR, target $VERSION"
+
+tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+curl -fL --proto '=https' --tlsv1.2 --retry 3 -o "$tmp/panel.tgz" "https://github.com/$REPO/releases/download/$VERSION/vaslid-panel-linux-$ARCH.tar.gz" || die "download failed"
+echo "$SHA  $tmp/panel.tgz" | sha256sum -c - >/dev/null 2>&1 || die "checksum mismatch - aborting"
+tar -xzf "$tmp/panel.tgz" -C "$tmp"
+"$tmp/vaslid-panel" version >/dev/null || die "new binary does not run on this system"
+
+ts="$(date +%Y%m%d-%H%M%S)"
+install -d -m 700 /var/lib/vaslid/backups
+BACKUP="/var/lib/vaslid/backups/pre-update-$CUR-$ts.tar.gz"
+info "backup -> $BACKUP"
+$BIN backup "$BACKUP"
+cp -a "$BIN" "$BIN.prev"
+
+rollback() {
+  echo "Vaslid: update failed, rolling back to $CUR ..." >&2
+  systemctl stop vaslid-panel || true
+  cp -a "$BIN.prev" "$BIN"
+  "$BIN" setup --restore "$BACKUP" --yes --skip-dns-check >/dev/null 2>&1 || systemctl restart vaslid-panel
+  die "rolled back to $CUR; database restored from $BACKUP"
+}
+
+systemctl stop vaslid-panel
+install -m 755 "$tmp/vaslid-panel" "$BIN"
+"$BIN" migrate-db || rollback
+systemctl start vaslid-panel
+PORT="$(grep -oE 'VASLID_LISTEN=.*:([0-9]+)' /etc/vaslid/panel.env 2>/dev/null | grep -oE '[0-9]+$' || echo 443)"
+for _ in $(seq 1 30); do
+  if curl -fsSk --max-time 3 "https://127.0.0.1:$PORT/api/health" | grep -q ok; then
+    info "panel $VERSION is healthy. Nodes keep working; update them from Nodes -> SSH -> Update (or update-node.sh)."
+    find /var/lib/vaslid/backups -name 'pre-update-*' -mtime +30 -delete 2>/dev/null || true
+    exit 0
+  fi
+  sleep 1
+done
+rollback

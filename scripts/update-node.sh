@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Vaslid node updater: replaces the agent and data-plane binaries of this
+# release, keeps enrolment and state, and rolls back if the agent fails.
+set -Eeuo pipefail
+
+VERSION="@VERSION@"
+REPO="@REPO@"
+SHA_AMD64="@SHA_NODE_AMD64@"
+SHA_ARM64="@SHA_NODE_ARM64@"
+WANT=""
+while [ $# -gt 0 ]; do case "$1" in --version) WANT="${2:-}"; shift 2 ;; *) shift ;; esac; done
+
+c_red=$'\e[31m' c_grn=$'\e[32m' c_rst=$'\e[0m'
+info() { printf '%s\n' "${c_grn}Vaslid:${c_rst} $*"; }
+die() { printf '%s\n' "${c_red}Vaslid error:${c_rst} $*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || die "run as root"
+case "$VERSION" in @*) die "unreleased template" ;; esac
+[ -z "$WANT" ] || [ "$WANT" = "$VERSION" ] || die "updater $VERSION does not match requested $WANT"
+BIN=/usr/local/lib/vaslid/bin
+[ -x "$BIN/vaslid-agent" ] || die "Vaslid node is not installed"
+[ -f /etc/vaslid-agent/agent.json ] || die "node is not enrolled; use the install command from the panel"
+case "$(uname -m)" in x86_64|amd64) ARCH=amd64; SHA="$SHA_AMD64" ;; aarch64|arm64) ARCH=arm64; SHA="$SHA_ARM64" ;; *) die "unsupported arch" ;; esac
+
+tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+curl -fL --proto '=https' --tlsv1.2 --retry 3 -o "$tmp/node.tgz" "https://github.com/$REPO/releases/download/$VERSION/vaslid-node-linux-$ARCH.tar.gz" || die "download failed"
+echo "$SHA  $tmp/node.tgz" | sha256sum -c - >/dev/null 2>&1 || die "checksum mismatch - aborting"
+tar -xzf "$tmp/node.tgz" -C "$tmp"
+"$tmp/vaslid-agent" version >/dev/null || die "new agent does not run on this system"
+
+info "current: $("$BIN/vaslid-agent" version)"
+rm -rf "$BIN.prev"; cp -a "$BIN" "$BIN.prev"
+for f in vaslid-agent xray hysteria; do install -m 755 "$tmp/$f" "$BIN/$f"; done
+for f in geoip.dat geosite.dat; do [ -f "$tmp/$f" ] && install -m 644 "$tmp/$f" "$BIN/$f"; done
+install -m 644 "$tmp/systemd/"*.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl restart vaslid-agent
+ok=0
+for _ in $(seq 1 20); do systemctl is-active --quiet vaslid-agent && { ok=1; break; }; sleep 1; done
+if [ "$ok" != 1 ]; then
+  echo "Vaslid: new agent failed, rolling back" >&2
+  rm -rf "$BIN"; mv "$BIN.prev" "$BIN"
+  systemctl restart vaslid-agent
+  die "rolled back"
+fi
+# Restart data planes so they run the new binaries (re-applied by the agent).
+systemctl try-restart vaslid-xray >/dev/null 2>&1 || true
+for u in $(systemctl list-units --plain --no-legend 'vaslid-hysteria@*' | awk '{print $1}'); do systemctl try-restart "$u" || true; done
+info "node updated to $("$BIN/vaslid-agent" version)"

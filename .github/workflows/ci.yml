@@ -1,0 +1,35 @@
+name: CI
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build and test web UI
+        run: make web
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Vet and unit/integration tests (race detector)
+        run: make test
+      - name: End-to-end with real Xray tunnels
+        run: make e2e
+      - name: Shellcheck installers
+        run: |
+          sudo apt-get install -y -qq shellcheck
+          shellcheck -S warning scripts/*.sh scripts/release/*.sh
+      - name: Build binaries
+        run: make build

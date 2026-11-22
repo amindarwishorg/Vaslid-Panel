@@ -1,0 +1,14 @@
+[Unit]
+Description=Vaslid node agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/lib/vaslid/bin/vaslid-agent run --config /etc/vaslid-agent/agent.json
+Restart=always
+RestartSec=2
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target

@@ -171,9 +171,20 @@ func setup(args []string) error {
 			return err
 		}
 	}
+	// panel.env: keep admin additions, (re)write the listen port line.
 	envFile := filepath.Join(d.Etc, "panel.env")
-	if _, err := os.Stat(envFile); errors.Is(err, os.ErrNotExist) {
-		os.WriteFile(envFile, []byte("# Vaslid panel environment\nVASLID_TZ=Asia/Tehran\n"), 0o600)
+	lines := []string{"# Vaslid panel environment", "VASLID_TZ=Asia/Tehran"}
+	if b, err := os.ReadFile(envFile); err == nil {
+		lines = nil
+		for _, l := range strings.Split(strings.TrimRight(string(b), "\n"), "\n") {
+			if !strings.HasPrefix(l, "VASLID_LISTEN=") {
+				lines = append(lines, l)
+			}
+		}
+	}
+	lines = append(lines, fmt.Sprintf("VASLID_LISTEN=:%d", *port))
+	if err := os.WriteFile(envFile, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		return err
 	}
 	if err := os.WriteFile("/etc/systemd/system/vaslid-panel.service", []byte(unit), 0o644); err != nil {
 		return err

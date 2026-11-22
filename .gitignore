@@ -20,3 +20,4 @@ coverage.*
 *.db-shm
 /var/
 /web/test-results/
+.tools/
