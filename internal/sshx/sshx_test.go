@@ -2,7 +2,9 @@ package sshx
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"net"
 	"strings"
@@ -19,12 +21,16 @@ func startServer(t *testing.T) (port int, hostKey ssh.PublicKey) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// like OpenSSH, also offer an ECDSA host key (Go clients prefer it)
+	ek, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	esigner, _ := ssh.NewSignerFromKey(ek)
 	cfg := &ssh.ServerConfig{PasswordCallback: func(c ssh.ConnMetadata, pw []byte) (*ssh.Permissions, error) {
 		if c.User() == "root" && string(pw) == "pw" {
 			return nil, nil
 		}
 		return nil, errBad
 	}}
+	cfg.AddHostKey(esigner)
 	cfg.AddHostKey(signer)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -76,6 +82,8 @@ func TestHostKeyFingerprintPinning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("matching fingerprint refused: %v", err)
 	}
+	// regression (real node): the verified ED25519 key must be the one
+	// negotiated and pinned, not the server's ECDSA key
 	if c.Fingerprint != right.HostKey || !strings.HasPrefix(c.HostKey, "ssh-ed25519 ") {
 		t.Fatalf("fingerprint/key not reported: %q %q", c.Fingerprint, c.HostKey)
 	}
@@ -86,6 +94,12 @@ func TestHostKeyFingerprintPinning(t *testing.T) {
 		t.Fatalf("pinned key refused: %v", err)
 	} else {
 		c2.Close()
+	}
+	// a TOFU connection also pins the ED25519 key
+	if c3, err := Dial(ctx, base); err != nil || !strings.HasPrefix(c3.HostKey, "ssh-ed25519 ") {
+		t.Fatalf("tofu must pin ed25519: %v", err)
+	} else {
+		c3.Close()
 	}
 	other := base
 	other.HostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOtherKeyOtherKeyOtherKeyOtherKeyOther"

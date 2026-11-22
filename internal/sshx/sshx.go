@@ -86,6 +86,7 @@ func Dial(ctx context.Context, t Target) (*Client, error) {
 			return nil
 		},
 	}
+	cfg.HostKeyAlgorithms = hostKeyAlgorithms(t.HostKey)
 	port := t.Port
 	if port == 0 {
 		port = 22
@@ -127,3 +128,18 @@ func (c *Client) Run(ctx context.Context, cmd string, stdin io.Reader, w io.Writ
 
 // Close closes the connection.
 func (c *Client) Close() error { return c.c.Close() }
+
+// hostKeyAlgorithms makes the server present the key that was verified.
+// Admins compare the ED25519 fingerprint (ssh-keygen -lf
+// /etc/ssh/ssh_host_ed25519_key.pub), but Go's client otherwise negotiates
+// ECDSA first: on a real node the panel pinned an unverified ECDSA key. A
+// pinned full key restricts negotiation to that key's algorithm.
+func hostKeyAlgorithms(pinned string) []string {
+	if typ, _, ok := strings.Cut(pinned, " "); ok && !strings.HasPrefix(pinned, "SHA256:") {
+		if typ == ssh.KeyAlgoRSA {
+			return []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA}
+		}
+		return []string{typ}
+	}
+	return []string{ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256}
+}
