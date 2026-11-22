@@ -284,9 +284,28 @@ func (x *XrayRuntime) Collect(ctx context.Context) (XrayUsage, error) {
 	return ParseXrayStats(out), nil
 }
 
-// OnlineIPs returns, per online user, their source IPs (device approximation).
-func (x *XrayRuntime) OnlineIPs(ctx context.Context) map[int64][]string {
-	res := map[int64][]string{}
+// XrayOnline is one online source IP of a user on one xray protocol.
+type XrayOnline struct {
+	IP    string
+	Proto string
+}
+
+// NormalizeIP strips the brackets xray puts around IPv6 addresses
+// ("[2a01:4f8::1]"); ss and routing rules need the bare address.
+func NormalizeIP(ip string) string {
+	ip = strings.TrimSpace(ip)
+	if strings.HasPrefix(ip, "[") {
+		if i := strings.Index(ip, "]"); i > 0 {
+			return ip[1:i]
+		}
+	}
+	return ip
+}
+
+// OnlineIPs returns, per online user, their source IPs (device approximation)
+// and the protocol each was seen on.
+func (x *XrayRuntime) OnlineIPs(ctx context.Context) map[int64][]XrayOnline {
+	res := map[int64][]XrayOnline{}
 	out, err := x.Runner.Run(ctx, x.Bin, "api", "statsgetallonlineusers", fmt.Sprintf("--server=127.0.0.1:%d", XrayAPIPort))
 	if err != nil {
 		return res
@@ -297,12 +316,13 @@ func (x *XrayRuntime) OnlineIPs(ctx context.Context) map[int64][]string {
 	if json.Unmarshal(out, &doc) != nil {
 		return res
 	}
+	sort.Strings(doc.Users)
 	for _, name := range doc.Users {
 		p := strings.Split(name, ">>>")
 		if len(p) < 2 {
 			continue
 		}
-		uid, _, ok := contract.ParseXrayEmail(p[1])
+		uid, proto, ok := contract.ParseXrayEmail(p[1])
 		if !ok {
 			continue
 		}
@@ -314,12 +334,20 @@ func (x *XrayRuntime) OnlineIPs(ctx context.Context) map[int64][]string {
 			IPs map[string]json.Number `json:"ips"`
 		}
 		json.Unmarshal(ipsOut, &ips)
+		keys := make([]string, 0, len(ips.IPs))
 		for ip := range ips.IPs {
-			if !contains(res[uid], ip) {
-				res[uid] = append(res[uid], ip)
-			}
+			keys = append(keys, NormalizeIP(ip))
 		}
-		sort.Strings(res[uid])
+		sort.Strings(keys)
+	next:
+		for _, ip := range keys {
+			for _, o := range res[uid] {
+				if o.IP == ip {
+					continue next
+				}
+			}
+			res[uid] = append(res[uid], XrayOnline{IP: ip, Proto: proto})
+		}
 	}
 	return res
 }

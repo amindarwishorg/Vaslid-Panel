@@ -629,9 +629,9 @@ func (a *Agent) CollectOnce(ctx context.Context) error {
 					add(p, map[int64][2]int64{uid: v})
 				}
 			}
-			for uid, ips := range rt.OnlineIPs(ctx) {
-				for _, ip := range ips {
-					sessions = append(sessions, contract.Session{UserID: uid, Protocol: firstNonEmpty(proto[uid], "vless"), DeviceKey: "ip:" + ip, RemoteIP: ip})
+			for uid, ons := range rt.OnlineIPs(ctx) {
+				for _, o := range ons {
+					sessions = append(sessions, contract.Session{UserID: uid, Protocol: firstNonEmpty(o.Proto, proto[uid], "vless"), DeviceKey: "ip:" + o.IP, RemoteIP: o.IP})
 				}
 			}
 		} else {
@@ -759,7 +759,7 @@ func (a *Agent) Kick(ctx context.Context, k contract.KickRequest) error {
 		a.mu.Unlock()
 		reapply = true
 	case strings.HasPrefix(k.DeviceKey, "ip:"):
-		ip := strings.TrimPrefix(k.DeviceKey, "ip:")
+		ip := NormalizeIP(strings.TrimPrefix(k.DeviceKey, "ip:"))
 		a.mu.Lock()
 		a.kickedXray[strconv.FormatInt(k.UserID, 10)+"|"+ip] = kick{until: until}
 		a.mu.Unlock()
@@ -774,7 +774,7 @@ func (a *Agent) Kick(ctx context.Context, k contract.KickRequest) error {
 		var ips []string
 		for _, s := range a.lastSess {
 			if s.UserID == k.UserID && strings.HasPrefix(s.DeviceKey, "ip:") {
-				ips = append(ips, s.RemoteIP)
+				ips = append(ips, NormalizeIP(s.RemoteIP))
 			}
 		}
 		a.mu.Unlock()

@@ -479,3 +479,24 @@ func TestXrayDriftHeals(t *testing.T) {
 		t.Fatal("drift must restart xray")
 	}
 }
+
+// Regression (real node): xray reports IPv6 sources in brackets; kicks must
+// use the bare address (ss -K and routing rules reject the brackets), and
+// the session carries the protocol from the email.
+func TestXrayOnlineIPv6AndProtocol(t *testing.T) {
+	r := &FakeRunner{Outputs: map[string][]byte{
+		"/x api statsgetallonlineusers":                                     []byte(`{"users":["user>>>u2.vmess>>>online","user>>>u2.vless>>>online"]}`),
+		"/x api statsonlineiplist --server=127.0.0.1:10085 -email u2.vmess": []byte(`{"ips":{"[2a01:4f9:c010:11a5::1]":1795000000,"65.109.212.75":1795000000}}`),
+		"/x api statsonlineiplist --server=127.0.0.1:10085 -email u2.vless": []byte(`{"ips":{"65.109.212.75":1795000000}}`),
+	}}
+	got := (&XrayRuntime{Bin: "/x", Runner: r}).OnlineIPs(context.Background())
+	if len(got[2]) != 2 || got[2][0].IP != "65.109.212.75" || got[2][1].IP != "2a01:4f9:c010:11a5::1" || got[2][1].Proto != "vmess" {
+		t.Fatalf("%+v", got)
+	}
+	a, fr := testAgent(t)
+	a.Apply(context.Background(), sampleState())
+	a.Kick(context.Background(), contract.KickRequest{UserID: 7, Protocol: "vmess", DeviceKey: "ip:[2a01:4f9::1]"})
+	if !calledContains(fr, "ss -K -t dst 2a01:4f9::1 (") {
+		t.Fatalf("ipv6 kick: %v", fr.Calls)
+	}
+}
