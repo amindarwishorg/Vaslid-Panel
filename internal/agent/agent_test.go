@@ -496,7 +496,7 @@ func TestXrayOnlineIPv6AndProtocol(t *testing.T) {
 	a, fr := testAgent(t)
 	a.Apply(context.Background(), sampleState())
 	a.Kick(context.Background(), contract.KickRequest{UserID: 7, Protocol: "vmess", DeviceKey: "ip:[2a01:4f9::1]"})
-	if !calledContains(fr, "ss -K -t dst 2a01:4f9::1 (") {
+	if !calledContains(fr, "ss -K -t dst [2a01:4f9::1] (") {
 		t.Fatalf("ipv6 kick: %v", fr.Calls)
 	}
 }

@@ -246,7 +246,12 @@ func (a *Agent) KillXraySockets(ctx context.Context, spec *contract.XraySpec, ip
 		if ip == "" {
 			continue
 		}
-		filter := []string{"-K", "-t", "dst", ip, "("}
+		// ss reads "2a01::1" as host "2a01:" + port; IPv6 needs brackets.
+		addr := ip
+		if strings.Contains(ip, ":") {
+			addr = "[" + ip + "]"
+		}
+		filter := []string{"-K", "-t", "dst", addr, "("}
 		for i, p := range pl {
 			if i > 0 {
 				filter = append(filter, "or")
