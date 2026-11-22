@@ -9,6 +9,8 @@ Status legend:
 `VERIFIED` = covered by an automated test that passes (unit, integration, real
 Xray e2e, or the Playwright UI smoke test `tests/ui/smoke.js` run against the real
 binary) · `IMPLEMENTED_UNVERIFIED` = code exists, no automated proof yet ·
+`VERIFIED_REAL` = exercised on real Ubuntu 24.04 servers (panel + node on
+Hetzner) by the scripted tests recorded in docs/test-evidence.md, session 2 ·
 `BLOCKED_EXTERNAL` = needs real infrastructure (Ubuntu 24.04 servers with
 systemd/kernel modules, public DNS, Let's Encrypt, a second node) ·
 `NOT_STARTED`.
@@ -27,12 +29,12 @@ internal/protocols/protocols_test.go, `sub` = internal/subscription/sub_test.go,
 | PROTO-02 | VMess inbound | same | proto, e2e (ws) | VERIFIED |
 | PROTO-03 | Trojan inbound | same | proto, e2e (grpc+tls) | VERIFIED |
 | PROTO-04 | Shadowsocks inbound, 4 ciphers in a dropdown | same, `SSMethods` | proto, e2e (2022 + classic) | VERIFIED |
-| PROTO-05 | IKEv2 (cert + user/pass, PSK) | protocols/cores.go, agent/strongswan.go | proto (validation), agent (render) | BLOCKED_EXTERNAL (needs strongSwan host) |
-| PROTO-06 | L2TP/IPsec (PSK) | agent/strongswan.go, agent/ppp.go | agent (render, accounting) | BLOCKED_EXTERNAL |
-| PROTO-07 | PPTP (off by default, explicit warning) | agent/ppp.go, CoreForm warning | agent (render) | BLOCKED_EXTERNAL |
-| PROTO-08 | WireGuard | agent/wireguard.go | agent (render, counters) , api (sync) | BLOCKED_EXTERNAL (kernel) |
-| PROTO-09 | Hysteria2 | agent/hysteria.go | agent (render) , sub (link) | BLOCKED_EXTERNAL (binary built only in release CI) |
-| PROTO-10 | IPsec (IKEv1 XAuth PSK) | agent/strongswan.go | agent (render, SA parsing) | BLOCKED_EXTERNAL |
+| PROTO-05 | IKEv2 (cert + user/pass, PSK) | protocols/cores.go, agent/strongswan.go | proto (validation), agent (render) | VERIFIED_REAL (cert + EAP-MSCHAPv2; PSK mode not yet tested) |
+| PROTO-06 | L2TP/IPsec (PSK) | agent/strongswan.go, agent/ppp.go | agent (render, accounting) | VERIFIED_REAL |
+| PROTO-07 | PPTP (off by default, explicit warning) | agent/ppp.go, CoreForm warning | agent (render) | VERIFIED_REAL (test environment only; pptpd from Debian 12 bundle) |
+| PROTO-08 | WireGuard | agent/wireguard.go | agent (render, counters) , api (sync) | VERIFIED_REAL |
+| PROTO-09 | Hysteria2 | agent/hysteria.go | agent (render) , sub (link) | VERIFIED_REAL (connect, accounting; per-user speed limit: see ACC-06) |
+| PROTO-10 | IPsec (IKEv1 XAuth PSK) | agent/strongswan.go | agent (render, SA parsing) | VERIFIED_REAL |
 | PROTO-11 | Invalid combinations documented and rejected (WS+REALITY, VMess+REALITY) | `TransportMatrix`, docs/engineering-decisions.md | proto | VERIFIED |
 
 ## B. Architecture / delivery
@@ -43,13 +45,13 @@ internal/protocols/protocols_test.go, `sub` = internal/subscription/sub_test.go,
 | ARCH-02 | Versioned panel⇄node contract, compatibility check | contract, version.ContractVersion, nodes manager | api (sync) | IMPLEMENTED_UNVERIFIED (mismatch path) |
 | ARCH-03 | Versioned DB migrations | db/migrations, db.Migrate | store (TestMigrationsOnFileDB) | VERIFIED |
 | ARCH-04 | Language/framework choice justified | docs/engineering-decisions.md | — | VERIFIED (document) |
-| INST-01 | One command on Ubuntu 24.04 asking only the domain | scripts/install.sh, `vaslid-panel setup` | syntax + one-liner simulation | BLOCKED_EXTERNAL |
+| INST-01 | One command on Ubuntu 24.04 asking only the domain | scripts/install.sh, `vaslid-panel setup` | syntax + one-liner simulation | VERIFIED_REAL (installer of a local test release, --bundle) / release one-liner: see test-evidence |
 | INST-02 | Installer checks DNS, ports, SSL, DB, services; clear errors; re-runnable | install.sh, setup.go | — | BLOCKED_EXTERNAL |
-| INST-03 | Automatic SSL during install | tlsx (autocert), setup | — | BLOCKED_EXTERNAL |
-| INST-04 | Node one-command install with one-time token, checksum pinned | install-node.sh, nodes.InstallCommand, enroll | api (token one-time), store | VERIFIED (enrolment) / BLOCKED_EXTERNAL (script on real host) |
+| INST-03 | Automatic SSL during install | tlsx (autocert), setup | — | VERIFIED_REAL (Let's Encrypt for p.vaslid.com and n.vaslid.com) |
+| INST-04 | Node one-command install with one-time token, checksum pinned | install-node.sh, nodes.InstallCommand, enroll | api (token one-time), store | VERIFIED (enrolment) / VERIFIED_REAL (script on real host) |
 | INST-05 | Node install over SSH from the panel with live output | api/settings.go sshInstall, sshx, jobs (SSE) | — | BLOCKED_EXTERNAL |
-| INST-06 | Panel update command (backup, migrate, health, rollback) | scripts/update-panel.sh | — | BLOCKED_EXTERNAL |
-| INST-07 | Node update command + "Update" tab in panel | scripts/update-node.sh, sshUpdate | — | BLOCKED_EXTERNAL |
+| INST-06 | Panel update command (backup, migrate, health, rollback) | scripts/update-panel.sh | — | VERIFIED_REAL (backup + migrate + health, 10 updates) / rollback path not yet forced |
+| INST-07 | Node update command + "Update" tab in panel | scripts/update-node.sh, sshUpdate | — | VERIFIED_REAL (update-node.sh, 10 updates) / panel Update tab not yet |
 | INST-08 | Release with assets + checksums from GitHub | .github/workflows/release.yml | — | IMPLEMENTED_UNVERIFIED (release workflow not yet run) |
 | INST-09 | Example command in source is not used verbatim; real command is generated and verified | nodes.pinnedScript | one-liner simulation | VERIFIED |
 
@@ -131,8 +133,8 @@ internal/protocols/protocols_test.go, `sub` = internal/subscription/sub_test.go,
 | NODE-04 | Buttons: sync, install command, SSH, edit, delete | Nodes.vue | ui | VERIFIED (smoke) |
 | NODE-05 | Boxes: today GB, 14 days, 30 days, last sync, Xray version, daily table, services from cores, health & errors | getNode | api | VERIFIED |
 | NODE-06 | Sync checks connection and shows success/failure; auto every 5 s | nodes.Manager (5 s), SyncNow | api | VERIFIED |
-| NODE-07 | Install command: full command, connects with that command only | InstallCommand + install-node.sh | api (enrol) | BLOCKED_EXTERNAL (real host) |
-| NODE-08 | After connect, choose node in cores → protocol works, no manual steps | setCoreNodes → SyncNow → agent Apply | api (state push) | VERIFIED (control plane) / BLOCKED_EXTERNAL (daemons) |
+| NODE-07 | Install command: full command, connects with that command only | InstallCommand + install-node.sh | api (enrol) | VERIFIED_REAL |
+| NODE-08 | After connect, choose node in cores → protocol works, no manual steps | setCoreNodes → SyncNow → agent Apply | api (state push) | VERIFIED (control plane) / VERIFIED_REAL (all 7 protocol families) |
 | NODE-09 | SSH popup tabs: auto install, update, terminal | Nodes.vue | — | IMPLEMENTED_UNVERIFIED |
 | NODE-10 | SSH fields: user, IP from node, port, password or private key; saved for later (encrypted) | SaveSSH (sealed), host key TOFU | store (sealed secrets) | VERIFIED (storage) |
 | NODE-11 | Start install → live SSH output, node online automatically, green "done" | jobs + SSE + waitOnline | — | BLOCKED_EXTERNAL |
@@ -205,7 +207,7 @@ internal/protocols/protocols_test.go, `sub` = internal/subscription/sub_test.go,
 | ACC-03 | No double counting on retries / concurrency | usage_batches ledger, epoch acks | store (idempotent, concurrent), agent (journal), api | VERIFIED |
 | ACC-04 | Usage ratio per node | IngestUsage ratio | store | VERIFIED |
 | ACC-05 | Expiry starts at first connection when enabled | recomputeTx activate | store | VERIFIED |
-| ACC-06 | Speed limit in the data plane | agent netfilter (tc/iptables), xray marks, hysteria per-client cap | agent (rendering) | BLOCKED_EXTERNAL |
+| ACC-06 | Speed limit in the data plane | agent netfilter (tc/iptables), xray marks, hysteria per-client cap | agent (rendering) | VERIFIED_REAL for Xray, WireGuard, IKEv2, PPTP (measured 4.5-5.0 Mbit/s at 5) / NOT enforced per user for Hysteria2 |
 | ACC-07 | Concurrent device limit in the data plane (identity limits documented) | DevicePlan, agent Kick | — (unit for plan pending) | IMPLEMENTED_UNVERIFIED |
 
 ## L. Security

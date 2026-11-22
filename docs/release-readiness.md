@@ -9,11 +9,11 @@
 | Web UI smoke (desktop + mobile) | yes | ✅ Playwright against the real binary |
 | CI on GitHub Actions green | yes | ✅ run #1 (ubuntu-24.04): web, vet, race tests, real Xray e2e, shellcheck, build |
 | Release workflow produced assets + SHA256SUMS | yes | ⛔ not run |
-| Panel install on clean Ubuntu 24.04 with a real domain + LE certificate | yes | ⛔ BLOCKED_EXTERNAL |
-| ≥ 2 nodes installed (command + SSH), all 7 protocols connecting from real clients | yes | ⛔ BLOCKED_EXTERNAL |
-| Shared quota cut-off across ≥ 2 nodes and ≥ 3 protocols on real traffic | yes | ⛔ BLOCKED_EXTERNAL (verified for Xray only) |
-| Speed limit and device limit measured on real clients | yes | ⛔ BLOCKED_EXTERNAL |
-| Panel update + rollback, node update + rollback | yes | ⛔ BLOCKED_EXTERNAL |
+| Panel install on clean Ubuntu 24.04 with a real domain + LE certificate | yes | ✅ local test release (session 2) · ⏳ published release one-liner |
+| ≥ 2 nodes installed (command + SSH), all 7 protocols connecting from real clients | yes | ✅ 1 node, all 7 protocol families (Linux clients) · ⛔ second node · ⏳ SSH install |
+| Shared quota cut-off across ≥ 2 nodes and ≥ 3 protocols on real traffic | yes | ✅ usage summed over 6 protocols, cut-off on real traffic (1 node) · ⛔ 2 nodes |
+| Speed limit and device limit measured on real clients | yes | ✅ device limit; speed limit Xray/WG/IKEv2/PPTP · ⛔ Hysteria2 per-user speed limit |
+| Panel update + rollback, node update + rollback | yes | ✅ updates (10×) · ⏳ forced rollback |
 | Backup → restore on another server / migration | yes | ✅ round-trip unit test · ⛔ real migration |
 
 ## Validation plan (needs: 1 panel VM + 2 node VMs, Ubuntu 24.04, one domain)

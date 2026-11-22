@@ -25,5 +25,67 @@
 1. Xray 26 rejects `allowInsecure` → self-signed TLS now uses certificate pinning (`pcs`).
 2. Xray editor crashed for a core with zero inbounds (`omitempty`) — found by the Playwright smoke test.
 
+## Session 2 — 2026-11-22 (real servers, Hetzner Cloud, Ubuntu 24.04.4, x86_64)
+
+Infrastructure: panel `p.vaslid.com` (65.109.212.75, 2 vCPU / 4 GB),
+node `n.vaslid.com` (91.107.245.100, 2 vCPU / 4 GB). SSH host keys were
+checked against the Hetzner console before use. Builds: local test releases
+`v0.1.0-dev.N` produced by `scripts/release/build.sh` (the same script the
+release workflow runs) and installed with the real installers
+(`--bundle`, sha256 pin enforced). Clients ran on the panel host (a second
+machine relative to the node): Xray 26.3.27 and Hysteria v2.14.0 built from
+the pinned sources, kernel WireGuard in a network namespace, strongSwan
+5.9.13, xl2tpd 1.3.18, pptp-linux. Only test endpoints were routed through
+the tunnels so the management SSH session was never affected.
+
+### Installation and updates
+| Check | Result |
+|---|---|
+| `install.sh --domain p.vaslid.com --yes` on a clean server | PASS: DNS check, service, admin created, Let's Encrypt certificate issued (issuer YE2) |
+| Node: panel install command (one-time token) + `install-node.sh` | PASS after fixes 2-3 below; enrolled, online, Hetzner/Germany detected |
+| `update-panel.sh` (backup → migrate → health) | PASS, 10 consecutive updates (dev.1 → dev.10) |
+| `update-node.sh` | PASS, 9 consecutive updates |
+
+### Data planes (client → node → internet; egress must be the node IP)
+| Protocol | Egress | Throughput | Accounting (panel vs client) |
+|---|---|---|---|
+| VLESS REALITY TCP (vision) | 91.107.245.100 | 24 Mbit/s | counted |
+| VLESS WS + TLS (Let's Encrypt on node) | 91.107.245.100 | 310 Mbit/s | counted |
+| VMess WS | 91.107.245.100 | 283 Mbit/s | counted |
+| Trojan gRPC + TLS | 91.107.245.100 | 218 Mbit/s | counted |
+| Shadowsocks 2022 | 91.107.245.100 | 302 Mbit/s | 5 × 20 MB → 100,189,536 B |
+| WireGuard | 91.107.245.100 | 208 Mbit/s | 21,280,284 B vs 21,279,784 B on the client |
+| Hysteria2 (salamander, pinned cert) | 91.107.245.100 | 243 Mbit/s | 20 MB counted (direction fixed, bug 7) |
+| IKEv2 cert + EAP-MSCHAPv2 | 91.107.245.100 | 30 Mbit/s | 20,798,345 B vs SA 20,798,293 B |
+| IPsec IKEv1 PSK + XAuth | 91.107.245.100 | 18 → 245 Mbit/s after MSS fix | 20,813,149 B |
+| L2TP/IPsec PSK | 91.107.245.100 | 151 Mbit/s | 10,450,787 B vs ppp0 10,450,735 B |
+| PPTP MS-CHAPv2 + MPPE-128 (**insecure; test only**) | 91.107.245.100 | 30-66 Mbit/s | 12,462,623 B (after bug 11) |
+
+### Enforcement
+| Check | Result |
+|---|---|
+| Quota 30 MB on a user downloading over VLESS WS TLS | cut at ~45 MB (10 s collection + 5 s poll at 2 MB/s), status `limited`, new connections refused, **xray not restarted** |
+| Device limit 1: device A (IPv4) then device B (IPv6) | B cut after 7.7 s and blocked, A undisturbed for 70 s, xray not restarted |
+| Speed limit 5 Mbit/s | Xray 4.9 · WireGuard 4.6 down / 5.0 up · IKEv2 4.5 · PPTP 4.8 Mbit/s · **Hysteria2 357 Mbit/s (not enforced per user, see known gaps)** |
+| Shared quota across protocols | one user's usage summed over 6 protocols on the node |
+
+### Bugs found on the real servers and fixed (with regression tests)
+1. install.sh / install-node.sh sourced `/etc/os-release`; its `VERSION` overwrote the release version (download URL would have been `…/download/24.04.4 LTS…`).
+2. Release workflow could not build Xray (`go get xray-core` instead of `xray-core/main`) — the release had never run.
+3. Ubuntu 24.04 has no `pptpd`: node bundle now carries Debian 12 pptpd/bcrelay (sha256 pinned).
+4. L2TP: `l2tp_ppp` lives in `linux-modules-extra` (absent on cloud images) — installer/updater install it; agent reports a clear error.
+5. Xray never started: candidate config `config.json.new` (xray infers the format from the extension).
+6. strongSwan rejected the L2TP connection (`remote_ts = dynamic[udp/%any]`).
+7. Hysteria2 upload/download swapped.
+8. Xray usage attributed to one protocol; now one email per protocol.
+9. Xray restarted for every user change / kick (all users dropped); now live API updates. Then: `adu` silently added nothing (needs the full inbound, exits 0) → counts verified + drift self-heal.
+10. IPv6 device kicks: xray reports `[addr]`, ss needs `[addr]` in filters.
+11. PPTP sessions invisible to accounting, shaping and kicks (pptpd overrides `ipparam`).
+12. IKEv2/XAuth shaping: hashlimit burst rejected by the nft backend — whole firewall update failed. CI now validates rules with the real `iptables-restore --test`.
+13. Sessions starting after the last apply were never shaped (PPTP ran at 42 Mbit/s).
+14. IPsec throughput 18 Mbit/s: TCP MSS clamping added (→ 245 Mbit/s).
+15. REALITY default cover site www.microsoft.com fails from Hetzner; default is now www.apple.com.
+16. Data race (`setService` vs `Status`) found by CI.
+
 ## Not yet executed (see release-readiness.md)
 Real Ubuntu 24.04 panel + 2 nodes, all non-Xray data planes, shaper, installers, ACME, SSH flows, migration, WARP.

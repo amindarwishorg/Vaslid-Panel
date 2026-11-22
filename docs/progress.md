@@ -27,3 +27,19 @@ CI on GitHub Actions: green (https://github.com/amindarwishorg/Vaslid-Panel/acti
 PR: https://github.com/amindarwishorg/Vaslid-Panel/pull/1 (draft).
 Blocked: real Ubuntu 24.04 panel +
 ≥ 2 nodes validation not possible in this container (no systemd/kernel).
+
+## Session 2 (2026-11-22, real servers)
+
+- Hetzner test servers: panel `p.vaslid.com`, node `n.vaslid.com` (Ubuntu
+  24.04.4). Host keys verified against the Hetzner console; pre-change state
+  backups in `/root/vaslid-prebackup/` on both servers (no Hetzner snapshot API
+  access was available, so no full-disk snapshot).
+- Release assembly moved to `scripts/release/build.sh` (CI and local test
+  releases build identical artifacts); installers accept `--bundle FILE`.
+- Installed and updated panel + node 10 times with the real scripts; all 7
+  protocol families carried real traffic; quota, device limit and speed limit
+  measured on real traffic. 16 bugs found and fixed (docs/test-evidence.md).
+- Xray user changes and kicks no longer restart xray (live API + drift heal).
+- CI: race tests + real `iptables-restore --test` validation as root.
+- GitHub pushes now use the owner account (`amindarwishorg`) via a
+  repository-local credential setting.
