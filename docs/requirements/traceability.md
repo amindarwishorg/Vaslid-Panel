@@ -1,0 +1,227 @@
+# Requirements traceability
+
+Source: the owner's specification (Persian, kept outside the repository). Every
+clause is split into atomic requirements. The example node command in the
+source contained a token-like string; it is referenced here as
+`REDACTED_EXAMPLE_TOKEN`.
+
+Status legend:
+`VERIFIED` = covered by an automated test that passes (unit, integration, real
+Xray e2e, or the Playwright UI smoke test `tests/ui/smoke.js` run against the real
+binary) · `IMPLEMENTED_UNVERIFIED` = code exists, no automated proof yet ·
+`BLOCKED_EXTERNAL` = needs real infrastructure (Ubuntu 24.04 servers with
+systemd/kernel modules, public DNS, Let's Encrypt, a second node) ·
+`NOT_STARTED`.
+
+Test abbreviations: `store` = internal/store/store_test.go, `proto` =
+internal/protocols/protocols_test.go, `sub` = internal/subscription/sub_test.go,
+`agent` = internal/agent/agent_test.go, `api` = internal/api/api_test.go,
+`e2e` = internal/e2e/xray_test.go (real Xray 26.3.27), `bk` = backup_test.go,
+`jal` = jalali tests (Go + web), `ui` = tests/ui/smoke.js.
+
+## A. Protocols (source: list of protocols)
+
+| ID | Requirement | Implementation | Tests | Status |
+|---|---|---|---|---|
+| PROTO-01 | VLESS inbound (TCP/WS/gRPC × TLS/REALITY) | protocols/xray.go, agent/xray.go | proto, e2e (reality tcp/grpc, ws) | VERIFIED |
+| PROTO-02 | VMess inbound | same | proto, e2e (ws) | VERIFIED |
+| PROTO-03 | Trojan inbound | same | proto, e2e (grpc+tls) | VERIFIED |
+| PROTO-04 | Shadowsocks inbound, 4 ciphers in a dropdown | same, `SSMethods` | proto, e2e (2022 + classic) | VERIFIED |
+| PROTO-05 | IKEv2 (cert + user/pass, PSK) | protocols/cores.go, agent/strongswan.go | proto (validation), agent (render) | BLOCKED_EXTERNAL (needs strongSwan host) |
+| PROTO-06 | L2TP/IPsec (PSK) | agent/strongswan.go, agent/ppp.go | agent (render, accounting) | BLOCKED_EXTERNAL |
+| PROTO-07 | PPTP (off by default, explicit warning) | agent/ppp.go, CoreForm warning | agent (render) | BLOCKED_EXTERNAL |
+| PROTO-08 | WireGuard | agent/wireguard.go | agent (render, counters) , api (sync) | BLOCKED_EXTERNAL (kernel) |
+| PROTO-09 | Hysteria2 | agent/hysteria.go | agent (render) , sub (link) | BLOCKED_EXTERNAL (binary built only in release CI) |
+| PROTO-10 | IPsec (IKEv1 XAuth PSK) | agent/strongswan.go | agent (render, SA parsing) | BLOCKED_EXTERNAL |
+| PROTO-11 | Invalid combinations documented and rejected (WS+REALITY, VMess+REALITY) | `TransportMatrix`, docs/engineering-decisions.md | proto | VERIFIED |
+
+## B. Architecture / delivery
+
+| ID | Requirement | Implementation | Tests | Status |
+|---|---|---|---|---|
+| ARCH-01 | Modular panel and node, protocol plugins | internal/protocols registry, contract | proto, agent | VERIFIED |
+| ARCH-02 | Versioned panel⇄node contract, compatibility check | contract, version.ContractVersion, nodes manager | api (sync) | IMPLEMENTED_UNVERIFIED (mismatch path) |
+| ARCH-03 | Versioned DB migrations | db/migrations, db.Migrate | store (TestMigrationsOnFileDB) | VERIFIED |
+| ARCH-04 | Language/framework choice justified | docs/engineering-decisions.md | — | VERIFIED (document) |
+| INST-01 | One command on Ubuntu 24.04 asking only the domain | scripts/install.sh, `vaslid-panel setup` | syntax + one-liner simulation | BLOCKED_EXTERNAL |
+| INST-02 | Installer checks DNS, ports, SSL, DB, services; clear errors; re-runnable | install.sh, setup.go | — | BLOCKED_EXTERNAL |
+| INST-03 | Automatic SSL during install | tlsx (autocert), setup | — | BLOCKED_EXTERNAL |
+| INST-04 | Node one-command install with one-time token, checksum pinned | install-node.sh, nodes.InstallCommand, enroll | api (token one-time), store | VERIFIED (enrolment) / BLOCKED_EXTERNAL (script on real host) |
+| INST-05 | Node install over SSH from the panel with live output | api/settings.go sshInstall, sshx, jobs (SSE) | — | BLOCKED_EXTERNAL |
+| INST-06 | Panel update command (backup, migrate, health, rollback) | scripts/update-panel.sh | — | BLOCKED_EXTERNAL |
+| INST-07 | Node update command + "Update" tab in panel | scripts/update-node.sh, sshUpdate | — | BLOCKED_EXTERNAL |
+| INST-08 | Release with assets + checksums from GitHub | .github/workflows/release.yml | — | BLOCKED_EXTERNAL (Actions not yet run) |
+| INST-09 | Example command in source is not used verbatim; real command is generated and verified | nodes.pinnedScript | one-liner simulation | VERIFIED |
+
+## C. Dashboard
+
+| ID | Requirement | Implementation | Tests | Status |
+|---|---|---|---|---|
+| DASH-01 | Total users | api dashboard, Dashboard.vue | api, ui | VERIFIED |
+| DASH-02 | Active users | same | api, ui | VERIFIED |
+| DASH-03 | Today's usage | store.NodeTrafficTotal | api (node today bytes) | VERIFIED |
+| DASH-04 | Connected nodes | dashboard nodes_online | api | VERIFIED |
+| DASH-05 | CPU % + core count | telemetry | ui | VERIFIED (smoke) |
+| DASH-06 | Memory % + RAM size | telemetry | ui | VERIFIED (smoke) |
+| DASH-07 | Disk % + size | telemetry | ui | VERIFIED (smoke) |
+| DASH-08 | Live download/upload rate | telemetry net rates | ui | VERIFIED (smoke) |
+| DASH-09 | Uptime in days/hours, refreshed every 5 s | Dashboard.vue interval 5000 | ui | VERIFIED (smoke) |
+| DASH-10 | Traffic table by date, per node or all, 1/7/14/30 days | store.TrafficSeries, BarChart | store (series), ui | VERIFIED |
+| DASH-11 | Node list with online/offline, IP, IP country, IP provider | dashboard rows, nodes.geo (ipwho.is) | ui | IMPLEMENTED_UNVERIFIED (geo lookup needs internet) |
+| DASH-12 | User status % and counts (active/limited/expired/on hold/disabled) | store.CountUsers | store, ui | VERIFIED |
+| DASH-13 | Connections per protocol in last 24 h | store.ConnectionsByProtocol | — | IMPLEMENTED_UNVERIFIED |
+| UI-01 | Header: logged-in username, clock, activity notifications, logout | App.vue, audit_log | api (audit), ui | VERIFIED |
+
+## D. Users
+
+| ID | Requirement | Implementation | Tests | Status |
+|---|---|---|---|---|
+| USR-01 | Box: all users with online/offline counts | users/summary | ui | VERIFIED |
+| USR-02 | Boxes: count + % per status | same | store, ui | VERIFIED |
+| USR-03 | Status tabs with counts; click filters | Users.vue tabs, ListUsers(status) | api (status filter), ui | VERIFIED |
+| USR-04 | Bulk create popup: prefix, count, start-from, GB (empty = unlimited), Jalali expiry (empty = none), groups, AJAX result + error reason, close X | BulkForm.vue, store.BulkCreateUsers (atomic) | store, api, ui | VERIFIED |
+| USR-05 | Single create popup: username [A-Za-z0-9_], GB, Jalali picker or manual date, device limit across all protocols, speed limit Mbps, note, "start on first connection" switch, groups, create/cancel/X, AJAX errors | UserForm.vue, store.CreateUser | store, api, ui | VERIFIED |
+| USR-06 | Device limit is total across all protocols (3rd device rejected) | nodes.DevicePlan + enforceDevices; subscription device registry | store (registry), api (sub 403) | VERIFIED (registry) / IMPLEMENTED_UNVERIFIED (data-plane kick on real nodes) |
+| USR-07 | Search with group or all groups | ListUsers(search, group) | store (search, escaping), ui | VERIFIED |
+| USR-08 | Select all / several → bulk status change or delete | users/actions | ui | VERIFIED (smoke) |
+| USR-09 | List: name + last online/online now, status, used/remaining, days left | Users.vue | ui | VERIFIED |
+| USR-10 | Top 100 users by lifetime usage | store.TopUsers | ui | IMPLEMENTED_UNVERIFIED |
+| USR-11 | Expiring soon (≤ 7 days) | store.ExpiringSoon | — | IMPLEMENTED_UNVERIFIED |
+| USR-12 | User popup: status, used/remaining, days left, device cap, speed, created at, groups, sub link + copy | UserDetail.vue | ui | VERIFIED |
+| USR-13 | "Links" popup: all assigned protocols with copy, downloadable profiles, configs, app connection report | userSubscription, sub_access_log | sub, ui | VERIFIED |
+| USR-14 | "Devices" popup: devices that opened the sub link, reject beyond cap, delete one / delete all, X | sub_devices, RegisterDevice | store, api | VERIFIED |
+| USR-15 | Edit popup with the creation fields | UserForm (edit) | api (update via UI smoke) | IMPLEMENTED_UNVERIFIED |
+| USR-16 | Reset links with confirmation → new random sub + protocol credentials | ResetUserCredentials | store | VERIFIED |
+| USR-17 | Disable and delete buttons with confirmation | UserDetail | — | IMPLEMENTED_UNVERIFIED |
+| USR-18 | Pagination, per-page configurable, default 20, prev/next | ListUsers, Users.vue | api, ui | VERIFIED |
+
+## E. Hosts
+
+| ID | Requirement | Implementation | Tests | Status |
+|---|---|---|---|---|
+| HST-01 | All hosts by default; protocol tabs with counts | Hosts.vue, HostCounts | ui | VERIFIED |
+| HST-02 | Host cards: node address, port, host name, ping | Hosts.vue, PingLoop | ui | VERIFIED (smoke) |
+| HST-03 | Add host popup: display name with dynamic variables (username, protocol, Jalali expiry, days left, used, remaining, total, server name, node name, status) | RenderRemark | sub (TestRemarkVariables) | VERIFIED |
+| HST-04 | Address domain or IP; protocol list of 10 | validateHost | store | VERIFIED |
+| HST-05 | Xray protocols → choose inbound from cores | Hosts.vue, validateHost | sub, ui | VERIFIED |
+| HST-06 | Overrides with inbound fallback: port, SNI, ALPN, fingerprint, path, host header, security (tls/none/reality) | resolve() | sub (vmess overrides) | VERIFIED |
+| HST-07 | allowInsecure switch | links (allowInsecure + pcs pin) | e2e (self-signed TLS pinned) | VERIFIED |
+| HST-08 | TLS fragment: length 40-60 bytes, interval 10-20 ms, packets tlshello | links fragment param, XrayJSON fragment outbound | sub | VERIFIED |
+| HST-09 | Non-xray protocols: only core + address + display name | validateHost | store | VERIFIED |
+| HST-10 | Card actions: copy address, edit popup with all values, delete | Hosts.vue | ui | VERIFIED (smoke) |
+
+## F. Groups
+
+| ID | Requirement | Implementation | Tests | Status |
+|---|---|---|---|---|
+| GRP-01 | Group cards: name, user count, core count, edit/delete | ListGroups, Groups.vue | ui | VERIFIED |
+| GRP-02 | "No group" box (public items) | /groups ungrouped | ui | VERIFIED (smoke) |
+| GRP-03 | Add group popup: name, note, hosts by Xray host name (all/some/one) and per other protocol sections | Groups.vue | ui | VERIFIED |
+| GRP-04 | "Users of this group": search, 100 newest, checkboxes, count | groups-candidates | ui | IMPLEMENTED_UNVERIFIED |
+| GRP-05 | Access rule: item in no group = public; once assigned, only members | AccessibleHosts, render authorized() | store, proto | VERIFIED |
+| GRP-06 | Flow: node → protocol on node → host → group assignment | UI + renderer | proto (BuildNodeState) | VERIFIED |
+
+## G. Nodes
+
+| ID | Requirement | Implementation | Tests | Status |
+|---|---|---|---|---|
+| NODE-01 | List with address, country, name, green/red light | Nodes.vue | ui | VERIFIED |
+| NODE-02 | Add node popup: name, address, agent port, usage ratio, save/cancel | NodeInput | api, ui | VERIFIED |
+| NODE-03 | Node details: name, address, port, status, error reason | getNode | api, ui | VERIFIED |
+| NODE-04 | Buttons: sync, install command, SSH, edit, delete | Nodes.vue | ui | VERIFIED (smoke) |
+| NODE-05 | Boxes: today GB, 14 days, 30 days, last sync, Xray version, daily table, services from cores, health & errors | getNode | api | VERIFIED |
+| NODE-06 | Sync checks connection and shows success/failure; auto every 5 s | nodes.Manager (5 s), SyncNow | api | VERIFIED |
+| NODE-07 | Install command: full command, connects with that command only | InstallCommand + install-node.sh | api (enrol) | BLOCKED_EXTERNAL (real host) |
+| NODE-08 | After connect, choose node in cores → protocol works, no manual steps | setCoreNodes → SyncNow → agent Apply | api (state push) | VERIFIED (control plane) / BLOCKED_EXTERNAL (daemons) |
+| NODE-09 | SSH popup tabs: auto install, update, terminal | Nodes.vue | — | IMPLEMENTED_UNVERIFIED |
+| NODE-10 | SSH fields: user, IP from node, port, password or private key; saved for later (encrypted) | SaveSSH (sealed), host key TOFU | store (sealed secrets) | VERIFIED (storage) |
+| NODE-11 | Start install → live SSH output, node online automatically, green "done" | jobs + SSE + waitOnline | — | BLOCKED_EXTERNAL |
+| NODE-12 | Edit node with initial fields; re-check after save | updateNode → SyncNow | — | IMPLEMENTED_UNVERIFIED |
+| NODE-13 | Full node bundle published on GitHub | release.yml | — | BLOCKED_EXTERNAL |
+
+## H. Cores
+
+| ID | Requirement | Implementation | Tests | Status |
+|---|---|---|---|---|
+| CORE-01 | One box per protocol (xray, ikev2, l2tp, pptp, hysteria2, wireguard, ipsec) | Cores.vue | ui | VERIFIED |
+| CORE-02 | Click protocol → list; unlimited cores | ListCores | ui | VERIFIED |
+| CORE-03 | Xray add popup: name + note; inbound builder protocol → transport → security | InboundForm | ui, proto | VERIFIED |
+| CORE-04 | VLESS TCP TLS: internal name, port, SNI cert domain, fingerprint, ALPN | NormalizeInbound | proto | VERIFIED |
+| CORE-05 | VLESS TCP REALITY: name, port, cover SNI, fingerprint, "generate key" → key, cover site, short id | GenerateReality, InboundForm | proto, e2e, ui | VERIFIED |
+| CORE-06 | VLESS WS TLS: name, port, SNI, fingerprint, ALPN, path /ws, Host header | NormalizeInbound | proto | VERIFIED |
+| CORE-07 | VLESS gRPC TLS: + service name | same | proto | VERIFIED |
+| CORE-08 | VLESS gRPC REALITY | same | proto, e2e | VERIFIED |
+| CORE-09 | VMess/Trojan same flows; Shadowsocks: name, port, 4 ciphers | same | proto, e2e | VERIFIED |
+| CORE-10 | Xray outbounds: vless/vmess/trojan/ss links or [Interface] | ParseOutboundLink | proto | VERIFIED |
+| CORE-11 | WARP auto create (tag, wireguard, endpoint, address, MTU, private/public key) + delete | RegisterWarp | — | BLOCKED_EXTERNAL (Cloudflare API) |
+| CORE-12 | Xray routing tab + import config from JSON text | saveRouting, ImportXrayJSON | proto | VERIFIED (import) |
+| CORE-13 | IKEv2 list, add popup: name, note, auth mode cert+user/pass or PSK | CoreForm, ikev2Core | proto | VERIFIED |
+| CORE-14 | IKEv2 cert mode: server domain/IP, IPsec PSK field, "use panel cert", "self-signed", cert/key paths on node | ikev2Core.Normalize | proto | VERIFIED |
+| CORE-15 | IKEv2 PSK mode: server + PSK | same | proto | VERIFIED |
+| CORE-16 | L2TP and IPsec: PSK only | pskOnlyCore | proto | VERIFIED |
+| CORE-17 | PPTP: name + note only | pptpCore | proto | VERIFIED |
+| CORE-18 | Hysteria2: name, note, UDP port, obfs password, rate cap (empty = none) | hysteriaCore | proto, agent | VERIFIED |
+| CORE-19 | WireGuard: name, note, UDP port, MTU | wireguardCore | proto | VERIFIED |
+| CORE-20 | Core list shows "not active on any node", name, ping, TCP/UDP ports | Cores.vue, Ports() | ui | VERIFIED (smoke) |
+| CORE-21 | Edit inline on the same page (not popup) with previous values; delete icon | Cores.vue editing | ui | VERIFIED |
+| CORE-22 | All nodes under each core; selecting a node activates instantly and shows status | setCoreNodes + SyncNow, core_nodes status | api, ui | VERIFIED |
+| CORE-23 | Each core can be active on several nodes; port conflicts rejected | PortConflicts, checkCoreNodes | proto, api | VERIFIED |
+
+## I. Settings
+
+| ID | Requirement | Implementation | Tests | Status |
+|---|---|---|---|---|
+| SET-01 | Login & security: change password | changePassword | — | IMPLEMENTED_UNVERIFIED |
+| SET-02 | 2FA with Google Authenticator key + code | totpSetup/Enable | auth (RFC 6238), api (2FA flow) | VERIFIED |
+| SET-03 | Admin management with permissions (users, hosts, nodes, cores, groups, settings) | admins API, RBAC | api (RBAC) | VERIFIED |
+| SET-04 | Editable panel admin address | panel_path setting, front() | api (validation) | VERIFIED |
+| SET-05 | Editable subscription address, other domain allowed only if it points to this server | putSettings resolvesTo | api (validation) | IMPLEMENTED_UNVERIFIED (DNS check) |
+| SET-06 | SSL menu: domain + free certificate + obtain/renew; automatic in install | tlsx, obtainSSL | — | BLOCKED_EXTERNAL |
+| SET-07 | API key with full owner access | api_keys | api | VERIFIED |
+| SET-08 | Backup download of full DB | backup.Create | bk, api | VERIFIED |
+| SET-09 | Migrate to another server via SSH in the panel | migrate | — | BLOCKED_EXTERNAL |
+| SET-10 | Danger zone: restart panel | restartPanel | — | IMPLEMENTED_UNVERIFIED |
+| SET-11 | Restore from uploaded backup | restoreBackup, backup.Stage/Install | bk (round trip, malicious archives) | VERIFIED |
+
+## J. Subscription page
+
+| ID | Requirement | Implementation | Tests | Status |
+|---|---|---|---|---|
+| SUB-01 | Username, used, remaining, time remaining | page.html | sub, api | VERIFIED |
+| SUB-02 | Xray links as text + QR | page.go QRSVG | sub | VERIFIED |
+| SUB-03 | WireGuard text for v2box/Hiddify + downloadable .conf | links wireguard, /file/wg | sub | VERIFIED |
+| SUB-04 | IKEv2 downloadable profile + text | MobileConfig, SSwan | sub | VERIFIED |
+| SUB-05 | L2TP and PPTP text | links | sub | VERIFIED |
+| SUB-06 | Full subscription link copy | page | sub | VERIFIED |
+| SUB-07 | "Reset access key" button regenerates all links | /sub/{t}/reset | api | VERIFIED |
+| SUB-08 | Fully responsive, especially phones | page.html CSS | — | IMPLEMENTED_UNVERIFIED |
+
+## K. Accounting & enforcement
+
+| ID | Requirement | Implementation | Tests | Status |
+|---|---|---|---|---|
+| ACC-01 | Usage of every protocol is deducted from one quota (1+3+3 = 7 GB) | IngestUsage | store (TestSharedQuota…) | VERIFIED |
+| ACC-02 | Limit reached → account limited and cut off on every node | recompute + cutOff + re-render | store, e2e | VERIFIED (control plane + xray) |
+| ACC-03 | No double counting on retries / concurrency | usage_batches ledger, epoch acks | store (idempotent, concurrent), agent (journal), api | VERIFIED |
+| ACC-04 | Usage ratio per node | IngestUsage ratio | store | VERIFIED |
+| ACC-05 | Expiry starts at first connection when enabled | recomputeTx activate | store | VERIFIED |
+| ACC-06 | Speed limit in the data plane | agent netfilter (tc/iptables), xray marks, hysteria per-client cap | agent (rendering) | BLOCKED_EXTERNAL |
+| ACC-07 | Concurrent device limit in the data plane (identity limits documented) | DevicePlan, agent Kick | — (unit for plan pending) | IMPLEMENTED_UNVERIFIED |
+
+## L. Security
+
+| ID | Requirement | Implementation | Tests | Status |
+|---|---|---|---|---|
+| SEC-01 | Secrets encrypted at rest | secretbox | store | VERIFIED |
+| SEC-02 | mTLS panel⇄agent, one-time expiring enrolment tokens | certs, enroll | api, store | VERIFIED |
+| SEC-03 | CSRF, Origin check, SameSite=Strict cookies, CSP, security headers | api middleware | api | VERIFIED |
+| SEC-04 | Brute-force limiting | rateLimiter | api | VERIFIED |
+| SEC-05 | No shell for system commands; validated config values | agent.Runner, validators | agent, proto | VERIFIED |
+| SEC-06 | Checksum-pinned installers | release.yml, pinnedScript | simulation | IMPLEMENTED_UNVERIFIED |
+| SEC-07 | Audit logging | audit_log | api | VERIFIED |
+| SEC-08 | Backup archive safety (no traversal/links) | backup.Stage | bk | VERIFIED |
+| SEC-09 | No secrets committed to the public repository | .gitignore, review | manual check | VERIFIED |
+| SEC-10 | SSH host key pinning, private keys never sent to the browser | sshx TOFU, resources.go | — | IMPLEMENTED_UNVERIFIED |
+| UI-02 | Bilingual (Persian default), RTL/LTR | i18n.js | ui | VERIFIED |
+| UI-03 | Jalali calendar everywhere | jalali.js/go | jal | VERIFIED |
+| UI-04 | Mobile responsive admin UI | style.css | ui (iPhone 13, no overflow) | VERIFIED |

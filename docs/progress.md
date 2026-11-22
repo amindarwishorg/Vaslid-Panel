@@ -15,7 +15,13 @@ Done and pushed (branch `claude/affectionate-hamilton-u6wtld`):
 4. Agent: mTLS API, runtimes for all daemons, NAT + tc shaper, durable journal.
 5. Panel: REST API, node manager (5 s polling, cut-off, device limit), SSH
    jobs with live output, backup/restore/migration, Let's Encrypt, setup.
-6. Tests: unit + integration (real agent over mTLS) + real Xray e2e
-   (7 inbound variants through real tunnels, stats, quota cut-off).
+6. Web UI (Vue 3): every page in the spec, fa/en, RTL/LTR, Jalali, mobile.
+7. Installers/updaters (pinned), node systemd units, Makefile, CI + release workflows.
+8. Docs: traceability (≈130 atomic requirements), architecture, decisions,
+   evidence, gaps, readiness, admin guide (fa), plugin guide.
 
-In progress: web UI (Vue 3), installer scripts, CI/release workflows, docs.
+Tests: 48 Go tests (race) + real Xray e2e + 4 web tests + Playwright smoke
+(desktop + iPhone) — all passing. See docs/test-evidence.md.
+
+Blocked: GitHub Actions has not produced a run yet; real Ubuntu 24.04 panel +
+≥ 2 nodes validation not possible in this container (no systemd/kernel).
