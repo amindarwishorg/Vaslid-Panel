@@ -131,7 +131,10 @@ func pptpRemoteRange(r string) string {
 
 // RenderPPTPD renders pptpd.conf and pptpd-options.
 func RenderPPTPD(s *contract.PPTPSpec) (conf, options string) {
-	conf = fmt.Sprintf("# Managed by vaslid-agent. Do not edit.\noption /etc/ppp/pptpd-options\nlocalip %s\nremoteip %s\n", s.LocalIP, pptpRemoteRange(s.Range))
+	// noipparam: pptpd otherwise passes "ipparam <client IP>" to pppd, which
+	// overrides "ipparam vaslid-pptp" below; the accounting hook then ignored
+	// every PPTP session (no usage, no shaping, no kick) on a real node.
+	conf = fmt.Sprintf("# Managed by vaslid-agent. Do not edit.\noption /etc/ppp/pptpd-options\nnoipparam\nlocalip %s\nremoteip %s\n", s.LocalIP, pptpRemoteRange(s.Range))
 	var b strings.Builder
 	b.WriteString("# Managed by vaslid-agent. Do not edit.\nname vaslid-pptp\nipparam vaslid-pptp\nrefuse-pap\nrefuse-chap\nrefuse-mschap\nrequire-mschap-v2\nrequire-mppe-128\nproxyarp\nnodefaultroute\nlock\nnobsdcomp\nnovj\nnovjccomp\nnologfd\nmtu 1400\nmru 1400\n")
 	for _, d := range s.DNS {

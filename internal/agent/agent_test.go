@@ -504,6 +504,15 @@ func TestXrayOnlineIPv6AndProtocol(t *testing.T) {
 // Regression (real node): a PPP session that starts after the last Apply
 // must be shaped on the next collection cycle (PPTP ran at 42 Mbit/s with a
 // 5 Mbit/s limit).
+// Regression (real node): pptpd must not override ipparam, or the PPP hook
+// never sees PPTP sessions.
+func TestPPTPDKeepsIPParam(t *testing.T) {
+	conf, opts := RenderPPTPD(&contract.PPTPSpec{LocalIP: "10.74.0.1", Range: "10.74.0.10-10.74.0.20"})
+	if !strings.Contains(conf, "\nnoipparam\n") || !strings.Contains(opts, "ipparam vaslid-pptp") {
+		t.Fatalf("%s\n%s", conf, opts)
+	}
+}
+
 func TestReshapeShapesLateSessions(t *testing.T) {
 	a, r := testAgent(t)
 	ctx := context.Background()
