@@ -15,6 +15,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -407,5 +408,34 @@ func TestSettingsValidation(t *testing.T) {
 	b, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != 200 || len(b) < 100 || b[0] != 0x1f {
 		t.Fatalf("backup download: %d", resp.StatusCode)
+	}
+}
+
+// SSH credentials: a malformed fingerprint is rejected, a valid one is kept
+// as the expected host key, and the credentials can be deleted (they were
+// kept forever before; found while revoking a one-off install key).
+func TestSSHCredentialsFingerprintAndDelete(t *testing.T) {
+	h := newHarness(t)
+	h.login("owner", "owner-password-1", "")
+	code, m := h.do("POST", "/api/nodes", map[string]any{"name": "n1", "address": "n1.example.com", "agent_port": 62050, "usage_ratio": 1}, true)
+	if code != 200 {
+		t.Fatal(m)
+	}
+	id := strconv.FormatInt(int64(m["id"].(float64)), 10)
+	if code, _ := h.do("PUT", "/api/nodes/"+id+"/ssh", map[string]any{"username": "root", "auth_method": "password", "password": "x", "host_key_fingerprint": "md5:aa"}, true); code != 400 {
+		t.Fatal("malformed fingerprint accepted")
+	}
+	fp := "SHA256:tDnf4vvczldEqlyUyj7A8mxrE6a5XVoXR2xRXDMTaBw"
+	if code, m := h.do("PUT", "/api/nodes/"+id+"/ssh", map[string]any{"username": "root", "auth_method": "password", "password": "x", "host_key_fingerprint": fp}, true); code != 200 {
+		t.Fatal(m)
+	}
+	if _, m := h.do("GET", "/api/nodes/"+id+"/ssh", nil, false); m["saved"] != true || m["host_key"] != fp {
+		t.Fatalf("fingerprint not stored: %v", m)
+	}
+	if code, _ := h.do("DELETE", "/api/nodes/"+id+"/ssh", nil, true); code != 200 {
+		t.Fatal("delete failed")
+	}
+	if _, m := h.do("GET", "/api/nodes/"+id+"/ssh", nil, false); m["saved"] != false {
+		t.Fatalf("credentials still stored: %v", m)
 	}
 }

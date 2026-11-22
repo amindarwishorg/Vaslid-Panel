@@ -41,7 +41,9 @@ const en = {
   'ترافیک امروز': 'Today', 'ترافیک ۱۴ روز': '14 days', 'ترافیک ۳۰ روز': '30 days', 'آخرین همگام‌سازی': 'Last sync', 'نسخه Xray': 'Xray version',
   'سرویس‌های نود': 'Node services', 'ترافیک روزانه': 'Daily traffic', 'تاریخچه فعالیت': 'Activity', 'زبان': 'Language',
   'اثرانگشت کلید میزبان (اختیاری، توصیه‌شده)': 'Host key fingerprint (optional, recommended)',
-  'اطلاعات ورود رمزنگاری‌شده ذخیره می‌شود. اگر اثرانگشت را از کنسول ارائه‌دهنده (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub) وارد کنید، اتصال اول فقط با همان سرور برقرار می‌شود؛ در غیر این صورت کلید میزبان در اولین اتصال ثبت و در اتصال‌های بعدی بررسی می‌شود.': 'Credentials are stored encrypted. If you enter the fingerprint from the provider console (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub), the first connection only succeeds with that exact server; otherwise the host key is recorded on first connection and checked afterwards.'
+  'اطلاعات ورود رمزنگاری‌شده ذخیره می‌شود. اگر اثرانگشت را از کنسول ارائه‌دهنده (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub) وارد کنید، اتصال اول فقط با همان سرور برقرار می‌شود؛ در غیر این صورت کلید میزبان در اولین اتصال ثبت و در اتصال‌های بعدی بررسی می‌شود.': 'Credentials are stored encrypted. If you enter the fingerprint from the provider console (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub), the first connection only succeeds with that exact server; otherwise the host key is recorded on first connection and checked afterwards.',
+  'اطلاعات ورود SSH این نود از پنل حذف شود؟ (کلید را از authorized_keys سرور نود هم حذف کنید)': 'Delete this node\'s SSH credentials from the panel? (Also remove the key from authorized_keys on the node.)',
+  'اطلاعات SSH حذف شد': 'SSH credentials deleted', 'حذف اطلاعات SSH': 'Delete SSH credentials'
 }
 
 /** Translate: Persian text is the key; English falls back to the key. */

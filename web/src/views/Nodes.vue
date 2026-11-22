@@ -61,6 +61,12 @@ async function saveSSH() {
   await put(`/nodes/${selId.value}/ssh`, { username: s.username, port: Number(s.port), auth_method: s.auth_method, password: s.password, private_key: s.private_key, passphrase: s.passphrase, host_key_fingerprint: s.host_key_fingerprint })
   s.saved = true; s.password = ''; s.private_key = ''
 }
+async function deleteSSH() {
+  if (!await confirmBox(t('اطلاعات ورود SSH این نود از پنل حذف شود؟ (کلید را از authorized_keys سرور نود هم حذف کنید)'))) return
+  await del(`/nodes/${selId.value}/ssh`)
+  toast(t('اطلاعات SSH حذف شد'))
+  await openSSH()
+}
 async function runJob(kind) {
   const s = ssh.value
   s.err = ''; s.lines = []; s.done = null
@@ -198,6 +204,7 @@ async function runJob(kind) {
       <div v-if="ssh.err" class="alert bad" style="margin-top:8px">{{ ssh.err }}</div>
       <template #footer>
         <button @click="saveSSH" :disabled="ssh.running">{{ t('ذخیره اطلاعات SSH') }}</button>
+        <button class="danger" v-if="ssh.saved" :disabled="ssh.running" @click="deleteSSH">{{ t('حذف اطلاعات SSH') }}</button>
         <button class="primary" v-if="ssh.tab === 'install'" :disabled="ssh.running" @click="runJob('install')">▶ {{ t('شروع نصب') }}</button>
         <button class="primary" v-if="ssh.tab === 'update'" :disabled="ssh.running" @click="runJob('update')">▶ {{ t('آپدیت نود') }}</button>
         <button class="primary" v-if="ssh.tab === 'terminal'" :disabled="ssh.running || !ssh.command" @click="runJob('exec')">▶ {{ t('اجرا') }}</button>

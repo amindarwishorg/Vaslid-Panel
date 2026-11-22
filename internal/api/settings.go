@@ -300,6 +300,21 @@ func (s *Server) saveSSH(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
+// deleteSSH forgets the node's SSH credentials, e.g. after a one-off install.
+func (s *Server) deleteSSH(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.S.DeleteSSH(r.Context(), id); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.audit(r, "node_ssh_deleted", strconvI(id), "")
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
 func (s *Server) sshTarget(ctx context.Context, nodeID int64) (*store.Node, sshx.Target, error) {
 	n, err := s.S.GetNode(ctx, nodeID)
 	if err != nil {

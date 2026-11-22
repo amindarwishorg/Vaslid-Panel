@@ -70,6 +70,7 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/nodes/{id}/install-command", need(auth.PermNodes, s.installCommand))
 	m.HandleFunc("GET /api/nodes/{id}/ssh", need(auth.PermNodes, s.getSSH))
 	m.HandleFunc("PUT /api/nodes/{id}/ssh", need(auth.PermNodes, s.saveSSH))
+	m.HandleFunc("DELETE /api/nodes/{id}/ssh", need(auth.PermNodes, s.deleteSSH))
 	m.HandleFunc("POST /api/nodes/{id}/ssh/install", need(auth.PermNodes, s.sshInstall))
 	m.HandleFunc("POST /api/nodes/{id}/ssh/update", need(auth.PermNodes, s.sshUpdate))
 	m.HandleFunc("POST /api/nodes/{id}/ssh/exec", need(auth.PermNodes, s.sshExec))
