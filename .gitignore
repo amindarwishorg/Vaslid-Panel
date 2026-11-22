@@ -19,3 +19,4 @@ coverage.*
 *.db-wal
 *.db-shm
 /var/
+/web/test-results/

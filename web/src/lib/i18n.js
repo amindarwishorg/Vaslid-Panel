@@ -1,0 +1,50 @@
+// Persian is the default language and the source text; English strings are
+// looked up by the Persian text. Switching language flips RTL/LTR.
+import { ref, watchEffect } from 'vue'
+
+const stored = (() => { try { return localStorage.getItem('vsl_lang') } catch { return null } })()
+export const lang = ref(stored === 'en' ? 'en' : 'fa')
+
+if (typeof document !== 'undefined') watchEffect(() => {
+  document.documentElement.lang = lang.value
+  document.documentElement.dir = lang.value === 'fa' ? 'rtl' : 'ltr'
+  try { localStorage.setItem('vsl_lang', lang.value) } catch { /* private mode */ }
+})
+
+const en = {
+  'داشبورد': 'Dashboard', 'کاربران': 'Users', 'هاست‌ها': 'Hosts', 'گروه‌ها': 'Groups', 'نودها': 'Nodes', 'هسته‌ها': 'Cores', 'تنظیمات': 'Settings',
+  'خروج': 'Log out', 'ورود': 'Log in', 'نام کاربری': 'Username', 'رمز عبور': 'Password', 'کد دو مرحله‌ای': 'Two-factor code',
+  'اعلان‌ها': 'Notifications', 'تعداد کل کاربران': 'Total users', 'کاربران فعال': 'Active users', 'مصرف امروز': 'Today usage', 'نودهای متصل': 'Connected nodes',
+  'پردازنده': 'CPU', 'حافظه': 'Memory', 'هارد': 'Disk', 'ترافیک لحظه‌ای': 'Live traffic', 'زمان روشن بودن سرور': 'Server uptime', 'هسته': 'core',
+  'دانلود': 'Download', 'آپلود': 'Upload', 'ترافیک مصرفی': 'Traffic usage', 'همه نودها': 'All nodes', 'روز': 'day', 'فعال': 'Active', 'محدود شده': 'Limited',
+  'منقضی': 'Expired', 'در انتظار فعال‌سازی': 'On hold', 'غیرفعال': 'Disabled', 'همه': 'All', 'آنلاین': 'Online', 'آفلاین': 'Offline',
+  'وضعیت کاربران': 'User status', 'اتصال‌های ۲۴ ساعت گذشته': 'Connections (last 24h)', 'لیست نودها': 'Nodes', 'کشور': 'Country', 'ارائه‌دهنده': 'Provider',
+  'ساخت کاربر جدید': 'New user', 'ساخت گروهی کاربر': 'Bulk create', 'جستجو': 'Search', 'همه گروه‌ها': 'All groups', 'بدون گروه': 'No group',
+  'حجم (گیگابایت)': 'Data (GB)', 'خالی = نامحدود': 'empty = unlimited', 'تاریخ انقضا': 'Expiry date', 'محدودیت دستگاه': 'Device limit',
+  'محدودیت سرعت (Mbps)': 'Speed limit (Mbps)', 'یادداشت': 'Note', 'شروع انقضا از اولین اتصال': 'Start expiry at first connection', 'گروه‌ها ': 'Groups',
+  'ساخت کاربر': 'Create user', 'انصراف': 'Cancel', 'ذخیره': 'Save', 'حذف': 'Delete', 'ویرایش': 'Edit', 'پیشوند نام کاربری': 'Username prefix',
+  'تعداد': 'Count', 'شروع از': 'Start from', 'ساخت کاربران گروهی': 'Create users', 'نامحدود': 'Unlimited', 'مصرف شده': 'Used', 'باقی‌مانده': 'Remaining',
+  'روز باقی‌مانده': 'days left', '۱۰۰ کاربر پرمصرف': 'Top 100 users', 'بزودی تمام می‌شوند': 'Expiring soon', 'لینک‌ها': 'Links', 'دستگاه‌ها': 'Devices',
+  'ریست لینک‌ها': 'Reset links', 'غیرفعال کردن': 'Disable', 'فعال کردن': 'Enable', 'حذف کاربر': 'Delete user', 'لینک اشتراک': 'Subscription link', 'کپی': 'Copy',
+  'کپی شد': 'Copied', 'تایید': 'Confirm', 'آیا مطمئن هستید؟': 'Are you sure?', 'قبلی': 'Previous', 'بعدی': 'Next', 'در هر صفحه': 'per page',
+  'انتخاب همه': 'Select all', 'تغییر وضعیت انتخاب‌شده‌ها': 'Change status of selected', 'حذف انتخاب‌شده‌ها': 'Delete selected',
+  'افزودن هاست جدید': 'New host', 'نام نمایشی': 'Display name', 'آدرس': 'Address', 'پروتکل': 'Protocol', 'اینباند': 'Inbound', 'پورت': 'Port',
+  'افزودن نود جدید': 'New node', 'نام نود': 'Node name', 'آدرس سرور': 'Server address', 'پورت ایجنت': 'Agent port', 'ضریب مصرف': 'Usage ratio',
+  'همگام‌سازی': 'Sync', 'دستور نصب': 'Install command', 'افزودن گروه جدید': 'New group', 'نام گروه': 'Group name', 'کاربران این گروه': 'Members',
+  'ساخت گروه': 'Create group', 'افزودن هسته': 'Add core', 'نام هسته': 'Core name', 'روی هیچ نودی فعال نیست': 'Not active on any node',
+  'ورود و امنیت': 'Login & security', 'تغییر رمز عبور': 'Change password', 'ورود دو مرحله‌ای': 'Two-factor login', 'مدیریت ادمین‌ها': 'Admins',
+  'آدرس پنل و لینک اشتراک': 'Panel & subscription address', 'گواهی SSL': 'SSL certificate', 'کلید API': 'API keys', 'بکاپ و بازیابی': 'Backup & restore',
+  'انتقال به سرور دیگر': 'Migrate to another server', 'کارهای خطرناک': 'Danger zone', 'ریستارت پنل': 'Restart panel', 'بازیابی از فایل بکاپ': 'Restore from backup',
+  'دانلود بکاپ': 'Download backup', 'شروع انتقال': 'Start migration', 'گرفتن گواهی': 'Obtain certificate', 'ساخت کلید': 'Generate key',
+  'مسیریابی': 'Routing', 'خروجی‌ها': 'Outbounds', 'اینباندها': 'Inbounds', 'وارد کردن کانفیگ JSON': 'Import JSON config', 'بستن': 'Close',
+  'نصب خودکار': 'Auto install', 'آپدیت': 'Update', 'ترمینال': 'Terminal', 'شروع نصب': 'Start install', 'سلامت و خطاها': 'Health & errors',
+  'ترافیک امروز': 'Today', 'ترافیک ۱۴ روز': '14 days', 'ترافیک ۳۰ روز': '30 days', 'آخرین همگام‌سازی': 'Last sync', 'نسخه Xray': 'Xray version',
+  'سرویس‌های نود': 'Node services', 'ترافیک روزانه': 'Daily traffic', 'تاریخچه فعالیت': 'Activity', 'زبان': 'Language',
+}
+
+/** Translate: Persian text is the key; English falls back to the key. */
+export function t(fa) {
+  return lang.value === 'en' ? en[fa] || fa : fa
+}
+
+export const statusLabel = (s) => t({ active: 'فعال', limited: 'محدود شده', expired: 'منقضی', on_hold: 'در انتظار فعال‌سازی', disabled: 'غیرفعال' }[s] || s)

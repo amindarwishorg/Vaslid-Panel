@@ -271,6 +271,18 @@ func adminCmd(args []string) error {
 		}
 		s.DisableTOTP(ctx, a.ID)
 		fmt.Printf("username: %s\npassword: %s\n(two-factor authentication was disabled for recovery)\n", name, pw)
+	case "create-owner":
+		if len(args) < 2 {
+			return errors.New("usage: vaslid-panel admin create-owner USERNAME")
+		}
+		pw := auth.RandomAlnum(16)
+		if os.Getenv("VASLID_OWNER_PASSWORD") != "" {
+			pw = os.Getenv("VASLID_OWNER_PASSWORD")
+		}
+		if _, err := s.CreateAdmin(ctx, args[1], pw, true, nil); err != nil {
+			return err
+		}
+		fmt.Printf("username: %s\npassword: %s\n", args[1], pw)
 	default:
 		return errors.New("unknown admin command")
 	}

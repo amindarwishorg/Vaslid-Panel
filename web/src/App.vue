@@ -1,0 +1,122 @@
+<script setup>
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { useRouter, useRoute } from 'vue-router'
+import { session, loadSession, toasts, post, get, can, confirmState } from './lib/api.js'
+import { t, lang } from './lib/i18n.js'
+import { formatJalali } from './lib/jalali.js'
+import { toFa } from './lib/format.js'
+
+const router = useRouter()
+const route = useRoute()
+const ready = ref(false)
+const menuOpen = ref(false)
+const now = ref(new Date())
+const notifOpen = ref(false)
+const notifs = ref([])
+const unread = ref(0)
+let lastSeen = Number(localStorage.getItem('vsl_notif_seen') || 0)
+let timers = []
+
+const nav = computed(() => [
+  { to: '/', label: 'داشبورد', icon: '◧', show: true },
+  { to: '/users', label: 'کاربران', icon: '👤', show: can('users') },
+  { to: '/hosts', label: 'هاست‌ها', icon: '⌁', show: can('hosts') },
+  { to: '/groups', label: 'گروه‌ها', icon: '◫', show: can('groups') },
+  { to: '/nodes', label: 'نودها', icon: '🖧', show: can('nodes') },
+  { to: '/cores', label: 'هسته‌ها', icon: '⚙', show: can('cores') },
+  { to: '/settings', label: 'تنظیمات', icon: '☰', show: true },
+].filter((x) => x.show))
+
+const clock = computed(() => {
+  const d = now.value
+  const hh = String(d.getHours()).padStart(2, '0'), mm = String(d.getMinutes()).padStart(2, '0'), ss = String(d.getSeconds()).padStart(2, '0')
+  return toFa(`${formatJalali(Math.floor(d.getTime() / 1000))} ${hh}:${mm}:${ss}`)
+})
+
+async function loadNotifs() {
+  if (!session.admin) return
+  try {
+    notifs.value = await get('/notifications', { silent: true })
+    unread.value = notifs.value.filter((n) => n.id > lastSeen).length
+  } catch { /* ignore */ }
+}
+function toggleNotifs() {
+  notifOpen.value = !notifOpen.value
+  if (notifOpen.value && notifs.value.length) {
+    lastSeen = notifs.value[0].id; localStorage.setItem('vsl_notif_seen', lastSeen); unread.value = 0
+  }
+}
+async function logout() {
+  try { await post('/auth/logout') } catch { /* ignore */ }
+  session.admin = null
+  router.push('/login')
+}
+const actionLabel = (a) => a.replaceAll('_', ' ')
+
+onMounted(async () => {
+  await loadSession()
+  ready.value = true
+  if (!session.admin && route.path !== '/login') router.replace({ path: '/login', query: { r: route.fullPath } })
+  timers.push(setInterval(() => (now.value = new Date()), 1000))
+  timers.push(setInterval(loadNotifs, 15000))
+  loadNotifs()
+  window.addEventListener('vsl-unauthorized', () => router.push('/login'))
+})
+onBeforeUnmount(() => timers.forEach(clearInterval))
+router.afterEach(() => { menuOpen.value = false; notifOpen.value = false; if (session.admin) loadNotifs() })
+function answer(v) { confirmState.open = false; confirmState.resolve && confirmState.resolve(v) }
+</script>
+
+<template>
+  <div v-if="!ready" class="login"><div class="muted">…</div></div>
+  <router-view v-else-if="route.meta.public" />
+  <div v-else class="shell">
+    <div v-if="menuOpen" class="backdrop" @click="menuOpen = false"></div>
+    <aside class="side" :class="{ open: menuOpen }">
+      <div class="brand"><i>V</i> Vaslid</div>
+      <nav class="nav stack" style="gap:2px">
+        <router-link v-for="n in nav" :key="n.to" :to="n.to" :exact-active-class="n.to === '/' ? 'router-link-active' : ''" :class="{ 'router-link-active': n.to !== '/' && route.path.startsWith(n.to) }">
+          <span>{{ n.icon }}</span>{{ t(n.label) }}
+        </router-link>
+      </nav>
+      <div style="margin-top:auto" class="stack">
+        <div class="row">
+          <button class="sm" :class="{ primary: lang === 'fa' }" @click="lang = 'fa'">فارسی</button>
+          <button class="sm" :class="{ primary: lang === 'en' }" @click="lang = 'en'">English</button>
+        </div>
+      </div>
+    </aside>
+    <div class="main">
+      <header class="top">
+        <button class="icon menu-btn" @click="menuOpen = true" aria-label="menu">☰</button>
+        <div class="row"><span class="dot on"></span><b>{{ session.admin?.username }}</b></div>
+        <div class="grow"></div>
+        <span class="muted small mono hide-sm" dir="ltr">{{ clock }}</span>
+        <div style="position:relative">
+          <button class="icon" @click="toggleNotifs" :aria-label="t('اعلان‌ها')">🔔<span v-if="unread" class="badge b-error" style="padding:0 6px">{{ toFa(unread) }}</span></button>
+        </div>
+        <button class="danger" @click="logout">{{ t('خروج') }}</button>
+        <div v-if="notifOpen" class="card notif">
+          <div class="card-h"><h3>{{ t('تاریخچه فعالیت') }}</h3><button class="icon ghost" @click="notifOpen = false">✕</button></div>
+          <div v-if="!notifs.length" class="empty">—</div>
+          <div class="item" v-for="n in notifs" :key="n.id">
+            <div class="row between"><b>{{ n.actor }}</b><span class="muted small">{{ toFa(formatJalali(n.at, true)) }}</span></div>
+            <div>{{ actionLabel(n.action) }} <span class="muted">{{ n.target }}</span></div>
+            <div v-if="n.detail" class="muted small ltr">{{ n.detail }}</div>
+          </div>
+        </div>
+      </header>
+      <main class="content"><router-view /></main>
+    </div>
+  </div>
+  <div class="toasts"><div v-for="x in toasts" :key="x.id" class="toast" :class="x.kind">{{ x.msg }}</div></div>
+  <div v-if="confirmState.open" class="modal-bg" @mousedown.self="answer(false)">
+    <div class="modal narrow">
+      <div class="modal-b"><p style="margin:0">{{ confirmState.text }}</p></div>
+      <div class="modal-f">
+        <button @click="answer(false)">{{ t('انصراف') }}</button>
+        <button :class="confirmState.danger ? 'danger solid' : 'primary'" @click="answer(true)">{{ t('تایید') }}</button>
+      </div>
+    </div>
+  </div>
+</template>

@@ -1,0 +1,151 @@
+<script setup>
+import { ref, computed, onMounted } from 'vue'
+import { get, post, put, del, act, confirmBox, copyText } from '../lib/api.js'
+import { t } from '../lib/i18n.js'
+import { toFa } from '../lib/format.js'
+import Modal from '../components/Modal.vue'
+import Switch from '../components/Switch.vue'
+
+const protos = ['vless', 'vmess', 'trojan', 'shadowsocks', 'ikev2', 'ipsec', 'l2tp', 'pptp', 'hysteria2', 'wireguard']
+const xrayProtos = ['vless', 'vmess', 'trojan', 'shadowsocks']
+const data = ref({ hosts: [], counts: {} })
+const cores = ref([])
+const nodes = ref([])
+const meta = ref({ fingerprints: [], remark_variables: [] })
+const tab = ref('')
+const form = ref(null)
+const err = ref('')
+
+async function load() {
+  data.value = await get('/hosts')
+  cores.value = (await get('/cores')).cores
+  nodes.value = await get('/nodes')
+}
+onMounted(async () => { meta.value = await get('/meta'); load() })
+
+const shown = computed(() => (tab.value ? data.value.hosts.filter((h) => h.protocol === tab.value) : data.value.hosts))
+const total = computed(() => data.value.hosts.length)
+const coreById = (id) => cores.value.find((c) => c.id === id)
+const nodeById = (id) => nodes.value.find((n) => n.id === id)
+const inboundById = (id) => { for (const c of cores.value) for (const ib of c.inbounds || []) if (ib.id === id) return ib; return null }
+const hostPort = (h) => { if (h.port) return h.port; const ib = h.inbound_id && inboundById(h.inbound_id); if (ib) return ib.port; return { ikev2: 500, ipsec: 500, l2tp: 1701, pptp: 1723 }[h.protocol] || (coreById(h.core_id)?.config?.port ?? '') }
+
+function blank(p = 'vless') {
+  return { id: 0, remark: '{USERNAME} - {PROTOCOL} - {NODE_NAME}', address: '', protocol: p, core_id: null, inbound_id: null, node_id: null, port: null, sni: '', alpn: '',
+    fingerprint: '', path: '', host_header: '', security: '', allow_insecure: false, fragment_enabled: false, fragment_length: '40-60', fragment_interval: '10-20', fragment_packets: 'tlshello' }
+}
+function open(h) { err.value = ''; form.value = h ? { ...h, port: h.port ?? null } : blank(tab.value || 'vless') }
+const isXray = computed(() => form.value && xrayProtos.includes(form.value.protocol))
+const xrayInbounds = computed(() => {
+  const out = []
+  for (const c of cores.value.filter((c) => c.protocol === 'xray')) for (const ib of c.inbounds || []) if (ib.protocol === form.value?.protocol) out.push({ ...ib, core: c })
+  return out
+})
+const protoCores = computed(() => cores.value.filter((c) => c.protocol === form.value?.protocol))
+const selectedInbound = computed(() => form.value?.inbound_id && inboundById(form.value.inbound_id))
+const formCore = computed(() => form.value && coreById(form.value.core_id))
+const coreNodes = computed(() => (formCore.value?.nodes || []).map((n) => nodeById(n.node_id)).filter(Boolean))
+function pickInbound(id) {
+  const ib = inboundById(id)
+  form.value.inbound_id = id
+  form.value.core_id = ib ? ib.core_id : null
+}
+function insertVar(v) { form.value.remark = (form.value.remark || '') + v }
+async function save() {
+  err.value = ''
+  const f = { ...form.value, port: form.value.port ? Number(form.value.port) : null }
+  if (f.protocol === 'ikev2' || !isXray.value) { f.inbound_id = null }
+  try {
+    if (f.id) await put(`/hosts/${f.id}`, f); else await post('/hosts', f)
+    form.value = null; load()
+  } catch (e) { err.value = e.message }
+}
+async function remove(h) {
+  if (!(await confirmBox(t('هاست') + ' «' + h.remark + '» ' + t('حذف شود؟')))) return
+  await act(() => del(`/hosts/${h.id}`), t('هاست حذف شد')); load()
+}
+const pingClass = (ms) => (ms == null ? 'b-offline' : ms < 150 ? 'b-online' : ms < 400 ? 'b-pending' : 'b-offline')
+</script>
+
+<template>
+  <div class="stack" style="gap:14px">
+    <div class="card">
+      <div class="card-h">
+        <h2>{{ t('هاست‌ها') }}</h2>
+        <button class="primary" @click="open()">＋ {{ t('افزودن هاست جدید') }}</button>
+      </div>
+      <div class="tabs">
+        <button :class="{ on: tab === '' }" @click="tab = ''">{{ t('همه') }} <span class="n">{{ toFa(total) }}</span></button>
+        <button v-for="p in protos" :key="p" :class="{ on: tab === p }" @click="tab = p">{{ p.toUpperCase() }} <span class="n">{{ toFa(data.counts[p] || 0) }}</span></button>
+      </div>
+      <div v-if="!shown.length" class="empty">{{ t('هاستی وجود ندارد. ابتدا نود و هسته بسازید، سپس هاست اضافه کنید.') }}</div>
+      <div class="grid auto">
+        <div class="card host-card" v-for="h in shown" :key="h.id">
+          <div class="row between">
+            <span class="badge">{{ h.protocol.toUpperCase() }}</span>
+            <span class="badge" :class="pingClass(h.last_ping_ms)">{{ h.last_ping_ms == null ? '—' : toFa(h.last_ping_ms) + ' ms' }}</span>
+          </div>
+          <div style="margin:8px 0 2px"><b>{{ h.remark }}</b></div>
+          <div class="addr ltr" style="text-align:start">{{ h.address }}:{{ hostPort(h) }}</div>
+          <div class="small muted">{{ t('نود') }}: {{ h.node_id ? nodeById(h.node_id)?.name : t('همه نودهای هسته') }} — {{ t('هسته') }}: {{ coreById(h.core_id)?.name }}</div>
+          <div class="small muted" v-if="h.group_ids.length">{{ t('اختصاص به') }} {{ toFa(h.group_ids.length) }} {{ t('گروه') }}</div>
+          <div class="small muted" v-else>{{ t('عمومی (همه کاربران)') }}</div>
+          <div class="row" style="margin-top:8px">
+            <button class="sm" @click="copyText(h.address)" :title="t('کپی آدرس')">⧉ {{ t('کپی آدرس') }}</button>
+            <button class="sm" @click="open(h)">✎ {{ t('ویرایش') }}</button>
+            <button class="sm danger" @click="remove(h)">🗑 {{ t('حذف') }}</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <Modal v-if="form" :title="form.id ? t('ویرایش هاست') : t('افزودن هاست جدید')" size="wide" @close="form = null">
+      <form class="form" @submit.prevent="save">
+        <label class="f full">{{ t('نام نمایشی') }}<input v-model="form.remark" required>
+          <span class="row" style="gap:4px"><span class="chip small" v-for="v in meta.remark_variables" :key="v" @click="insertVar(v)">{{ v }}</span></span>
+          <span class="hint">{{ t('متغیرها: نام کاربری، پروتکل، تاریخ انقضای شمسی، روزهای باقی‌مانده، حجم مصرف‌شده/باقی‌مانده/کل، نام سرور، نام نود، وضعیت') }}</span></label>
+        <label class="f">{{ t('آدرس (دامنه یا IP)') }}<input v-model.trim="form.address" class="ltr" required></label>
+        <label class="f">{{ t('پروتکل') }}
+          <select v-model="form.protocol" @change="form.core_id = null; form.inbound_id = null; form.node_id = null"><option v-for="p in protos" :key="p" :value="p">{{ p.toUpperCase() }}</option></select></label>
+        <template v-if="isXray">
+          <label class="f full">{{ t('اینباند') }}
+            <select :value="form.inbound_id" @change="pickInbound(Number($event.target.value))" required>
+              <option :value="null" disabled>{{ t('انتخاب اینباند ساخته‌شده در هسته‌ها') }}</option>
+              <option v-for="ib in xrayInbounds" :key="ib.id" :value="ib.id">{{ ib.core.name }} / {{ ib.tag }} — {{ ib.transport }} {{ ib.security }} :{{ ib.port }}</option>
+            </select>
+            <span class="hint" v-if="!xrayInbounds.length">{{ t('ابتدا در «هسته‌ها» یک اینباند با این پروتکل بسازید') }}</span></label>
+        </template>
+        <label class="f" :class="{ full: !isXray }" v-else>{{ t('هسته') }}
+          <select v-model="form.core_id" required><option :value="null" disabled>—</option><option v-for="c in protoCores" :key="c.id" :value="c.id">{{ c.name }}</option></select>
+          <span class="hint" v-if="!protoCores.length">{{ t('ابتدا در «هسته‌ها» یک هسته از این پروتکل بسازید') }}</span></label>
+        <label class="f full">{{ t('نود') }}
+          <select v-model="form.node_id"><option :value="null">{{ t('همه نودهایی که هسته روی آن‌ها فعال است') }}</option><option v-for="n in coreNodes" :key="n.id" :value="n.id">{{ n.name }} ({{ n.address }})</option></select></label>
+        <template v-if="isXray && selectedInbound">
+          <div class="full sep"></div>
+          <div class="full muted small">{{ t('مقادیر خالی از اینباند خوانده می‌شوند') }}: port {{ selectedInbound.port }}, sni {{ selectedInbound.config.sni || '—' }}, {{ selectedInbound.transport }}/{{ selectedInbound.security }}</div>
+          <label class="f">{{ t('پورت اختصاصی') }}<input v-model="form.port" type="number" min="1" max="65535" class="ltr" :placeholder="String(selectedInbound.port)"></label>
+          <label class="f">{{ t('SNI اختصاصی') }}<input v-model.trim="form.sni" class="ltr" :placeholder="selectedInbound.config.sni"></label>
+          <label class="f">ALPN<select v-model="form.alpn"><option value="">{{ t('از اینباند') }}</option><option value="h2">h2</option><option value="http/1.1">http/1.1</option><option value="h2,http/1.1">h2,http/1.1</option><option value="h3">h3</option></select></label>
+          <label class="f">{{ t('اثرانگشت') }}<select v-model="form.fingerprint"><option value="">{{ t('از هسته') }}</option><option v-for="fp in meta.fingerprints" :key="fp" :value="fp">{{ fp }}</option></select></label>
+          <label class="f" v-if="selectedInbound.transport === 'ws'">{{ t('مسیر اختصاصی') }}<input v-model.trim="form.path" class="ltr" :placeholder="selectedInbound.config.path"></label>
+          <label class="f" v-if="selectedInbound.transport === 'ws'">Host header<input v-model.trim="form.host_header" class="ltr" :placeholder="selectedInbound.config.host_header"></label>
+          <label class="f">{{ t('امنیت اختصاصی') }}<select v-model="form.security"><option value="">{{ t('از هسته') }}</option><option value="tls">TLS</option><option value="none">{{ t('بدون TLS') }}</option><option value="reality">REALITY</option></select></label>
+          <div class="f"><Switch v-model="form.allow_insecure" label="allowInsecure" /><span class="hint">{{ t('رد کردن خطای گواهی (برای کلاینت‌های قدیمی)') }}</span></div>
+          <div class="full card" style="background:var(--soft)">
+            <Switch v-model="form.fragment_enabled" :label="t('تکه‌تکه کردن TLS (ضدفیلترینگ)')" />
+            <div class="form" v-if="form.fragment_enabled" style="margin-top:10px">
+              <label class="f">{{ t('طول تکه‌ها (bytes)') }}<input v-model.trim="form.fragment_length" class="ltr" placeholder="40-60"></label>
+              <label class="f">{{ t('فاصله بین تکه‌ها (ms)') }}<input v-model.trim="form.fragment_interval" class="ltr" placeholder="10-20"></label>
+              <label class="f">{{ t('بسته هدف') }}<input v-model.trim="form.fragment_packets" class="ltr" placeholder="tlshello"></label>
+            </div>
+          </div>
+        </template>
+        <div class="alert bad full" v-if="err">{{ err }}</div>
+      </form>
+      <template #footer>
+        <button @click="form = null">{{ t('انصراف') }}</button>
+        <button class="primary" @click="save">{{ form.id ? t('ذخیره') : t('ساخت هاست') }}</button>
+      </template>
+    </Modal>
+  </div>
+</template>
