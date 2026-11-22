@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>اشتراک {{.User.Username}}</title>
+<style nonce="{{.Nonce}}">
+:root{--bg:#f4f6fb;--card:#fff;--fg:#172033;--muted:#667085;--line:#e4e7ec;--brand:#2f6bff;--ok:#12b76a;--warn:#f79009;--bad:#f04438;--chip:#eef2ff}
+@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b26;--fg:#e6e9f0;--muted:#98a2b3;--line:#262f3f;--brand:#6c94ff;--chip:#1d2740}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.7 Vazirmatn,Tahoma,"Segoe UI",system-ui,sans-serif;padding:16px;padding-bottom:40px}
+.wrap{max-width:860px;margin:0 auto}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:14px}
+h1{font-size:20px;margin:0 0 4px}
+h2{font-size:16px;margin:0 0 10px}
+.muted{color:var(--muted);font-size:13px}
+.badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:600;background:var(--chip)}
+.b-active{color:var(--ok)}.b-limited,.b-expired,.b-disabled{color:var(--bad)}.b-on_hold{color:var(--warn)}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-top:12px}
+.stat{background:var(--bg);border-radius:12px;padding:10px 12px}
+.stat b{display:block;font-size:17px}
+.bar{height:8px;background:var(--line);border-radius:8px;overflow:hidden;margin-top:12px}
+.bar i{display:block;height:100%;background:var(--brand)}
+.item{border-top:1px solid var(--line);padding:12px 0}
+.item:first-of-type{border-top:0;padding-top:0}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.remark{font-weight:600;word-break:break-word}
+code,pre{direction:ltr;text-align:left;font:12.5px/1.5 ui-monospace,Menlo,Consolas,monospace;background:var(--bg);border-radius:10px;display:block;padding:10px;overflow:auto;white-space:pre-wrap;word-break:break-all;margin:8px 0}
+button,.btn{appearance:none;border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:10px;padding:7px 14px;font:inherit;font-size:13px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px;min-height:36px}
+.primary{background:var(--brand);border-color:var(--brand);color:#fff}
+.danger{color:var(--bad)}
+.qr{width:180px;max-width:60vw;margin:8px 0;background:#fff;border-radius:10px;padding:6px}
+details summary{cursor:pointer;color:var(--brand);font-size:13px}
+.note{font-size:12px;color:var(--warn)}
+.toast{position:fixed;inset-inline:16px;bottom:16px;max-width:420px;margin:auto;background:var(--fg);color:var(--bg);padding:10px 14px;border-radius:12px;text-align:center;opacity:0;transition:.2s;pointer-events:none}
+.toast.on{opacity:1}
+.empty{color:var(--muted);text-align:center;padding:20px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <div><h1>{{.User.Username}}</h1><span class="badge b-{{.StatusKey}}">{{.Status}}</span></div>
+    </div>
+    <div class="stats">
+      <div class="stat"><span class="muted">مصرف شده</span><b>{{.Used}}</b></div>
+      <div class="stat"><span class="muted">باقی‌مانده</span><b>{{.Remaining}}</b></div>
+      <div class="stat"><span class="muted">حجم کل</span><b>{{.Limit}}</b></div>
+      <div class="stat"><span class="muted">زمان باقی‌مانده</span><b>{{.DaysLeft}}</b>{{if .ExpireDate}}<span class="muted">تا {{.ExpireDate}}</span>{{end}}{{if .OnHold}}<span class="muted">شمارش از اولین اتصال</span>{{end}}</div>
+    </div>
+    {{if gt .Percent 0}}<div class="bar"><i style="width:{{.Percent}}%"></i></div>{{end}}
+  </div>
+
+  <div class="card">
+    <h2>لینک اشتراک کامل</h2>
+    <code id="sub">{{.SubURL}}</code>
+    <div class="row">
+      <button class="primary" data-copy="sub">کپی لینک اشتراک</button>
+      <details><summary>QR</summary><div class="qr">{{qr .SubURL}}</div></details>
+    </div>
+  </div>
+
+  {{range .Groups}}{{$g := .}}
+  <div class="card">
+    <h2>{{.Title}}</h2>
+    {{range $i, $it := .Items}}
+    <div class="item">
+      <div class="remark">{{$it.Remark}}</div>
+      <div class="muted" dir="ltr" style="text-align:right">{{$it.Address}}{{if $it.Port}}:{{$it.Port}}{{end}}</div>
+      {{if $it.Link}}
+        <code id="l-{{$it.HostID}}">{{$it.Link}}</code>
+        <div class="row">
+          <button class="primary" data-copy="l-{{$it.HostID}}">کپی لینک</button>
+          <details><summary>QR</summary><div class="qr">{{qr $it.Link}}</div></details>
+        </div>
+      {{end}}
+      {{if $it.Text}}
+        {{if eq $g.Kind "wireguard"}}<div class="muted">متن کانفیگ برای وارد کردن در WireGuard، v2box یا Hiddify:</div>{{end}}
+        <pre id="t-{{$it.HostID}}">{{$it.Text}}</pre>
+        <div class="row"><button data-copy="t-{{$it.HostID}}">کپی متن</button>
+        {{if eq $g.Kind "wireguard"}}<details><summary>QR برای اپ WireGuard</summary><div class="qr">{{qr $it.Text}}</div></details>{{end}}
+        </div>
+      {{end}}
+      {{if $it.Files}}<div class="row" style="margin-top:8px">
+        {{range $it.Files}}<a class="btn" href="{{$.FileBase}}/{{$it.HostID}}/{{.Kind}}" download="{{.Name}}">دانلود {{.Name}}</a>{{end}}
+      </div>{{end}}
+      {{range $it.Notes}}<div class="note">{{.}}</div>{{end}}
+    </div>
+    {{end}}
+  </div>
+  {{else}}
+  <div class="card empty">{{if eq .StatusKey "active"}}هنوز سرویسی برای شما فعال نشده است.{{else}}اشتراک شما در حال حاضر {{.Status}} است.{{end}}</div>
+  {{end}}
+
+  <div class="card">
+    <h2>بازنشانی کلید دسترسی</h2>
+    <p class="muted">با بازنشانی، همه لینک‌ها و کانفیگ‌های فعلی شما از کار می‌افتند و لینک‌های جدید ساخته می‌شوند. لینک جدید اشتراک را حتماً ذخیره کنید.</p>
+    <form method="post" action="{{.ResetURL}}" id="reset">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button class="danger" type="submit">بازنشانی کلید دسترسی</button>
+    </form>
+  </div>
+</div>
+<div class="toast" id="toast">کپی شد</div>
+<script nonce="{{.Nonce}}">
+(function(){
+  var t=document.getElementById('toast');
+  function toast(m){t.textContent=m;t.classList.add('on');setTimeout(function(){t.classList.remove('on')},1600)}
+  function copy(text){
+    if(navigator.clipboard&&window.isSecureContext){return navigator.clipboard.writeText(text)}
+    var a=document.createElement('textarea');a.value=text;a.style.position='fixed';a.style.opacity='0';document.body.appendChild(a);a.select();
+    try{document.execCommand('copy')}finally{document.body.removeChild(a)}return Promise.resolve()
+  }
+  document.querySelectorAll('[data-copy]').forEach(function(b){
+    b.addEventListener('click',function(){var el=document.getElementById(b.getAttribute('data-copy'));copy(el.textContent.trim()).then(function(){toast('کپی شد')},function(){toast('کپی ناموفق بود')})})
+  });
+  document.getElementById('reset').addEventListener('submit',function(e){
+    if(!confirm('همه لینک‌های شما تغییر می‌کند. مطمئن هستید؟')){e.preventDefault()}
+  });
+})();
+</script>
+</body>
+</html>

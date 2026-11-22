@@ -1,0 +1,280 @@
+package protocols
+
+import (
+	"context"
+	"encoding/json"
+	"sort"
+	"strings"
+
+	"github.com/amindarwishorg/vaslid-panel/internal/contract"
+	"github.com/amindarwishorg/vaslid-panel/internal/keys"
+	"github.com/amindarwishorg/vaslid-panel/internal/store"
+)
+
+// Address pools for PPP / IPsec clients (documented in docs/architecture.md).
+const (
+	PoolIKEv2   = "10.73.0.0/16"
+	PoolXAuth   = "10.72.0.0/16"
+	L2TPLocalIP = "10.71.0.1"
+	L2TPRange   = "10.71.0.10-10.71.3.250"
+	PPTPLocalIP = "10.74.0.1"
+	PPTPRange   = "10.74.0.10-10.74.3.250"
+)
+
+// hostAccess answers "may user U use host H" with the group rule.
+func hostAccess(h *store.Host, userGroups map[int64]bool) bool {
+	if len(h.GroupIDs) == 0 {
+		return true
+	}
+	for _, g := range h.GroupIDs {
+		if userGroups[g] {
+			return true
+		}
+	}
+	return false
+}
+
+func hostOnNode(h *store.Host, nodeID int64) bool { return h.NodeID == nil || *h.NodeID == nodeID }
+
+// Snapshot is the data a renderer needs; loaded once per render cycle.
+type Snapshot struct {
+	Users []*store.User
+	Hosts []*store.Host
+	Cores []*store.Core
+	DNS   []string
+	Env   Env
+}
+
+// LoadSnapshot reads everything required to render node states.
+func LoadSnapshot(ctx context.Context, s *store.Store, env Env) (*Snapshot, error) {
+	users, err := s.AllUsers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	hosts, err := s.ListHosts(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	cores, err := s.ListCores(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	dns := []string{}
+	for _, d := range strings.Split(s.Setting(ctx, store.SetDNS), ",") {
+		if d = strings.TrimSpace(d); d != "" {
+			dns = append(dns, d)
+		}
+	}
+	return &Snapshot{Users: users, Hosts: hosts, Cores: cores, DNS: dns, Env: env}, nil
+}
+
+type authKey struct{ core, inbound int64 }
+
+// authorized returns, for a node, the set of users allowed per (core, inbound).
+func (sn *Snapshot) authorized(nodeID int64) map[authKey][]*store.User {
+	out := map[authKey][]*store.User{}
+	seen := map[authKey]map[int64]bool{}
+	for _, u := range sn.Users {
+		if !store.Allowed(u.Status) {
+			continue
+		}
+		ug := map[int64]bool{}
+		for _, g := range u.GroupIDs {
+			ug[g] = true
+		}
+		for _, h := range sn.Hosts {
+			if !hostOnNode(h, nodeID) || !hostAccess(h, ug) {
+				continue
+			}
+			k := authKey{core: h.CoreID}
+			if h.InboundID != nil {
+				k.inbound = *h.InboundID
+			}
+			if seen[k] == nil {
+				seen[k] = map[int64]bool{}
+			}
+			if !seen[k][u.ID] {
+				seen[k][u.ID] = true
+				out[k] = append(out[k], u)
+			}
+		}
+	}
+	return out
+}
+
+func coreActiveOn(c *store.Core, nodeID int64) bool {
+	for _, n := range c.Nodes {
+		if n.NodeID == nodeID {
+			return true
+		}
+	}
+	return false
+}
+
+func passUsers(us []*store.User) []contract.PassUser {
+	out := make([]contract.PassUser, 0, len(us))
+	for _, u := range us {
+		out = append(out, contract.PassUser{UserID: u.ID, Name: contract.UserEmail(u.ID), Password: u.Secret})
+	}
+	return out
+}
+
+// SSUserKey returns the per-user Shadowsocks password for an inbound.
+func SSUserKey(ib *store.Inbound, u *store.User) string {
+	if n := keys.SS2022KeyLen(ib.Config.SSMethod); n > 0 {
+		return keys.DeriveSS2022UserKey(u.Secret, n)
+	}
+	return u.Secret
+}
+
+// BuildNodeState renders the desired state of a node.
+func (sn *Snapshot) BuildNodeState(nodeID, revision int64) *contract.NodeState {
+	st := &contract.NodeState{Revision: revision, NodeID: nodeID, SpeedLimits: map[int64]int{}}
+	auth := sn.authorized(nodeID)
+	onNode := map[int64]bool{}
+	var xs *contract.XraySpec
+	for _, c := range sn.Cores {
+		if !coreActiveOn(c, nodeID) {
+			continue
+		}
+		switch c.Protocol {
+		case contract.ProtoXray:
+			if xs == nil {
+				xs = &contract.XraySpec{}
+			}
+			var xc XrayConfig
+			json.Unmarshal(c.Config, &xc)
+			xs.Rules = append(xs.Rules, xc.Rules...)
+			for _, o := range c.Outbounds {
+				xs.Outbounds = append(xs.Outbounds, o.Config)
+			}
+			for _, ib := range c.Inbounds {
+				ci := contract.XrayInbound{CoreID: c.ID, Tag: ib.Tag, Protocol: ib.Protocol, Port: ib.Port, Transport: ib.Transport, Security: ib.Security,
+					SNI: ib.Config.SNI, ALPN: ib.Config.ALPN, Path: ib.Config.Path, HostHeader: ib.Config.HostHeader, ServiceName: ib.Config.ServiceName,
+					SSMethod: ib.Config.SSMethod, SSServerKey: ib.Secrets["ss_server_key"], Users: []contract.XrayUser{}}
+				switch ib.Security {
+				case "reality":
+					ci.Reality = &contract.Reality{PrivateKey: ib.Secrets["reality_private_key"], Dest: ib.Config.RealityDest, ServerNames: []string{ib.Config.SNI}, ShortIDs: ib.Config.ShortIDs}
+				case "tls":
+					src := &contract.TLSSource{Mode: ib.Config.TLSMode, Domain: ib.Config.SNI}
+					if ib.Config.TLSMode == "panel" {
+						src.CertPEM, src.KeyPEM = sn.Env.PanelCertPEM, sn.Env.PanelKeyPEM
+					}
+					ci.TLS = src
+				}
+				flow := VisionFlow(ib)
+				for _, u := range auth[authKey{c.ID, ib.ID}] {
+					xu := contract.XrayUser{UserID: u.ID}
+					switch ib.Protocol {
+					case "vless":
+						xu.UUID, xu.Flow = u.UUID, flow
+					case "vmess":
+						xu.UUID = u.UUID
+					case "trojan":
+						xu.Password = u.Secret
+					case "shadowsocks":
+						xu.Password = SSUserKey(ib, u)
+					}
+					ci.Users = append(ci.Users, xu)
+					onNode[u.ID] = true
+				}
+				xs.Inbounds = append(xs.Inbounds, ci)
+			}
+		case contract.ProtoWireGuard:
+			var wc WireGuardConfig
+			json.Unmarshal(c.Config, &wc)
+			spec := contract.WireGuardSpec{CoreID: c.ID, Port: wc.Port, MTU: wc.MTU, PrivateKey: c.Secrets["private_key"], Address: WireGuardServerIP(wc.Subnet), Peers: []contract.WGPeer{}}
+			for _, u := range auth[authKey{c.ID, 0}] {
+				ip, err := WireGuardPeerIP(wc.Subnet, u.ID)
+				if err != nil {
+					continue
+				}
+				spec.Peers = append(spec.Peers, contract.WGPeer{UserID: u.ID, PublicKey: u.WGPublicKey, AllowedIP: ip + "/32"})
+				onNode[u.ID] = true
+			}
+			st.WireGuard = append(st.WireGuard, spec)
+		case contract.ProtoHysteria2:
+			var hc HysteriaConfig
+			json.Unmarshal(c.Config, &hc)
+			spec := contract.Hysteria2Spec{CoreID: c.ID, Port: hc.Port, ObfsPassword: c.Secrets["obfs_password"], BandwidthMbps: hc.BandwidthMbps,
+				TLS: contract.TLSSource{Mode: "inline", Domain: hc.SNI, CertPEM: c.Secrets["cert_pem"], KeyPEM: c.Secrets["key_pem"]}, Users: []contract.HyUser{}}
+			for _, u := range auth[authKey{c.ID, 0}] {
+				spec.Users = append(spec.Users, contract.HyUser{UserID: u.ID, Password: u.Secret})
+				onNode[u.ID] = true
+			}
+			st.Hysteria2 = append(st.Hysteria2, spec)
+		case contract.ProtoIKEv2, contract.ProtoIPsec, contract.ProtoL2TP:
+			if st.StrongSwan == nil {
+				st.StrongSwan = &contract.StrongSwanSpec{}
+			}
+			us := auth[authKey{c.ID, 0}]
+			for _, u := range us {
+				onNode[u.ID] = true
+			}
+			switch c.Protocol {
+			case contract.ProtoIKEv2:
+				if st.StrongSwan.IKEv2 != nil {
+					continue // one IKEv2 core per node (enforced at activation)
+				}
+				var ic IKEv2Config
+				json.Unmarshal(c.Config, &ic)
+				st.StrongSwan.IKEv2 = &contract.IKEv2Spec{CoreID: c.ID, Mode: ic.AuthMode, ServerID: ic.ServerAddress, PSK: c.Secrets["psk"],
+					CertPEM: c.Secrets["cert_pem"], KeyPEM: c.Secrets["key_pem"], Pool: PoolIKEv2, DNS: sn.DNS, Users: passUsers(us)}
+			case contract.ProtoIPsec:
+				if st.StrongSwan.XAuth == nil {
+					st.StrongSwan.XAuth = &contract.XAuthSpec{CoreID: c.ID, PSK: c.Secrets["psk"], Pool: PoolXAuth, DNS: sn.DNS, Users: passUsers(us)}
+				}
+			case contract.ProtoL2TP:
+				if st.StrongSwan.L2TP == nil {
+					st.StrongSwan.L2TP = &contract.L2TPSpec{CoreID: c.ID, PSK: c.Secrets["psk"], LocalIP: L2TPLocalIP, Range: L2TPRange, DNS: sn.DNS, Users: passUsers(us)}
+				}
+			}
+		case contract.ProtoPPTP:
+			if st.PPTP == nil {
+				us := auth[authKey{c.ID, 0}]
+				for _, u := range us {
+					onNode[u.ID] = true
+				}
+				st.PPTP = &contract.PPTPSpec{CoreID: c.ID, LocalIP: PPTPLocalIP, Range: PPTPRange, DNS: sn.DNS, Users: passUsers(us)}
+			}
+		}
+	}
+	if xs != nil {
+		sort.Slice(xs.Inbounds, func(i, j int) bool { return xs.Inbounds[i].Tag < xs.Inbounds[j].Tag })
+		st.Xray = xs
+	}
+	for _, u := range sn.Users {
+		if onNode[u.ID] && u.SpeedLimitMbps > 0 {
+			st.SpeedLimits[u.ID] = u.SpeedLimitMbps
+		}
+	}
+	return st
+}
+
+// PortConflicts checks whether activating the given cores together on one
+// node would bind the same port twice, or run two cores of a protocol that
+// only supports one instance per node.
+func PortConflicts(cores []*store.Core) error {
+	used := map[string]string{}
+	single := map[string]string{}
+	for _, c := range cores {
+		switch c.Protocol {
+		case contract.ProtoIKEv2, contract.ProtoIPsec, contract.ProtoL2TP, contract.ProtoPPTP:
+			if other, ok := single[c.Protocol]; ok {
+				return verr("روی هر نود فقط یک هسته %s قابل فعال‌سازی است (%s فعال است)", c.Protocol, other)
+			}
+			single[c.Protocol] = c.Name
+			continue // 500/4500 are shared by the strongSwan daemon
+		}
+		a, _ := Adapter(c.Protocol)
+		for _, p := range a.Ports(c) {
+			if other, ok := used[p]; ok && other != c.Name {
+				return verr("پورت %s بین هسته‌های %s و %s تداخل دارد", p, other, c.Name)
+			} else if ok {
+				return verr("پورت %s در هسته %s تکراری است", p, c.Name)
+			}
+			used[p] = c.Name
+		}
+	}
+	return nil
+}
