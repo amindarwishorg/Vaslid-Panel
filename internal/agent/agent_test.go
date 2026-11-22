@@ -207,6 +207,47 @@ func TestWGCollectorDeltas(t *testing.T) {
 	}
 }
 
+// Regression (known gap 5): a peer added to an interface the journal already
+// knows is counted from zero, so its first sample is not lost; a peer that
+// leaves and comes back is counted from zero again; unknown history (fresh
+// journal) still only sets the baseline.
+func TestWGNewPeerFirstSampleCounted(t *testing.T) {
+	now := time.Now()
+	row := func(key string, rx, tx int64) string {
+		return key + "\t(none)\t1.2.3.4:5\t10.66.0.8/32\t" + itoa(now.Unix()-5) + "\t" + itoa(rx) + "\t" + itoa(tx) + "\t0\n"
+	}
+	hdr := "p\tq\t51820\toff\n"
+	a, b := "PEERKEYAxxxxxxxxxx", "PEERKEYBxxxxxxxxxx"
+	r := &FakeRunner{Outputs: map[string][]byte{"wg show": []byte(hdr + row(a, 1000, 2000))}}
+	w := &WGCollector{Runner: r, Base: map[string][2]int64{}}
+	spec := contract.WireGuardSpec{CoreID: 3, Peers: []contract.WGPeer{{UserID: 1, PublicKey: a}, {UserID: 2, PublicKey: b}}}
+	if d, _, _ := w.Collect(context.Background(), spec, now); len(d) != 0 {
+		t.Fatalf("fresh journal must only set baselines: %v", d)
+	}
+	// peer B appears with 300/400 bytes already transferred before the sample
+	r.Outputs["wg show"] = []byte(hdr + row(a, 1100, 2100) + row(b, 300, 400))
+	d, _, _ := w.Collect(context.Background(), spec, now)
+	if d[1] != [2]int64{100, 100} || d[2] != [2]int64{300, 400} {
+		t.Fatalf("new peer on known interface must be counted in full: %v", d)
+	}
+	// B removed (kick), then re-added with fresh counters
+	r.Outputs["wg show"] = []byte(hdr + row(a, 1100, 2100))
+	w.Collect(context.Background(), spec, now)
+	r.Outputs["wg show"] = []byte(hdr + row(a, 1100, 2100) + row(b, 50, 60))
+	d, _, _ = w.Collect(context.Background(), spec, now)
+	if d[2] != [2]int64{50, 60} || d[1] != [2]int64{} {
+		t.Fatalf("re-added peer: %v", d)
+	}
+	// baselines survive an agent restart through the journal: no double count
+	w2 := &WGCollector{Runner: r, Base: map[string][2]int64{}}
+	for k, v := range w.Base {
+		w2.Base[k] = v
+	}
+	if d, _, _ := w2.Collect(context.Background(), spec, now); len(d) != 0 {
+		t.Fatalf("restart must not recount: %v", d)
+	}
+}
+
 func TestPPPCollector(t *testing.T) {
 	dir := t.TempDir()
 	live, done, sys := filepath.Join(dir, "live"), filepath.Join(dir, "done"), filepath.Join(dir, "sys")

@@ -7,6 +7,9 @@
 #
 # Usage: bash install.sh [--domain panel.example.com] [--email you@example.com]
 #                        [--port 443] [--restore backup.tar.gz] [--yes] [--force]
+#                        [--bundle vaslid-panel-linux-ARCH.tar.gz]
+# --bundle installs from a local copy of this release's bundle (offline
+# install); it must still match the sha256 pinned below.
 set -Eeuo pipefail
 
 VERSION="@VERSION@"
@@ -14,7 +17,7 @@ REPO="@REPO@"
 SHA_AMD64="@SHA_PANEL_AMD64@"
 SHA_ARM64="@SHA_PANEL_ARM64@"
 
-DOMAIN="" EMAIL="" PORT="443" RESTORE="" YES=0 FORCE=0
+DOMAIN="" EMAIL="" PORT="443" RESTORE="" YES=0 FORCE=0 BUNDLE=""
 c_red=$'\e[31m' c_grn=$'\e[32m' c_ylw=$'\e[33m' c_rst=$'\e[0m'
 info() { printf '%s\n' "${c_grn}Vaslid:${c_rst} $*"; }
 warn() { printf '%s\n' "${c_ylw}Vaslid:${c_rst} $*" >&2; }
@@ -29,6 +32,7 @@ while [ $# -gt 0 ]; do
     --restore) RESTORE="${2:-}"; shift 2 ;;
     --yes|-y) YES=1; shift ;;
     --force) FORCE=1; shift ;;
+    --bundle) BUNDLE="${2:-}"; shift 2 ;;
     *) die "unknown option: $1" ;;
   esac
 done
@@ -37,10 +41,13 @@ done
 case "$VERSION" in @*) die "this is an unreleased template; use install.sh from a GitHub release" ;; esac
 
 # --- environment checks -------------------------------------------------
-. /etc/os-release 2>/dev/null || true
-if [ "${ID:-}" != "ubuntu" ] || [ "${VERSION_ID:-}" != "24.04" ]; then
-  [ "$FORCE" = 1 ] || die "Ubuntu Server 24.04 is required (found ${PRETTY_NAME:-unknown}); use --force to try anyway"
-  warn "unsupported OS ${PRETTY_NAME:-unknown}, continuing because of --force"
+# Read os-release in a subshell: it defines VERSION, which would overwrite
+# the release version of this script (and break the download URL).
+read -r OS_ID OS_VERSION_ID < <(. /etc/os-release 2>/dev/null; echo "${ID:-unknown} ${VERSION_ID:-unknown}") || true
+OS_PRETTY="$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-unknown}")"
+if [ "${OS_ID:-}" != "ubuntu" ] || [ "${OS_VERSION_ID:-}" != "24.04" ]; then
+  [ "$FORCE" = 1 ] || die "Ubuntu Server 24.04 is required (found $OS_PRETTY); use --force to try anyway"
+  warn "unsupported OS $OS_PRETTY, continuing because of --force"
 fi
 command -v systemctl >/dev/null || die "systemd is required"
 case "$(uname -m)" in
@@ -99,8 +106,14 @@ done
 # --- download and verify ----------------------------------------------------
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 url="https://github.com/$REPO/releases/download/$VERSION/vaslid-panel-linux-$ARCH.tar.gz"
-info "downloading $url"
-curl -fL --proto '=https' --tlsv1.2 --retry 3 -o "$tmp/panel.tgz" "$url" || die "download failed (check internet access to github.com)"
+if [ -n "$BUNDLE" ]; then
+  [ -f "$BUNDLE" ] || die "bundle not found: $BUNDLE"
+  info "using local bundle $BUNDLE"
+  cp "$BUNDLE" "$tmp/panel.tgz"
+else
+  info "downloading $url"
+  curl -fL --proto '=https' --tlsv1.2 --retry 3 -o "$tmp/panel.tgz" "$url" || die "download failed (check internet access to github.com)"
+fi
 echo "$SHA  $tmp/panel.tgz" | sha256sum -c - >/dev/null 2>&1 || die "checksum mismatch for the panel bundle - aborting"
 tar -xzf "$tmp/panel.tgz" -C "$tmp"
 [ -x "$tmp/vaslid-panel" ] || die "bundle is missing the vaslid-panel binary"

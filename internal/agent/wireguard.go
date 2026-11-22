@@ -81,21 +81,32 @@ func (w *WGCollector) Collect(ctx context.Context, s contract.WireGuardSpec, now
 	}
 	deltas := map[int64][2]int64{}
 	var sessions []contract.Session
+	iface := WGIface(s.CoreID)
+	// The interface marker says "this journal has observed the interface
+	// before". With it, a peer without a baseline is a peer that appeared
+	// after the last sample (new user, or re-added after a kick) and its
+	// counters started at zero, so they are counted in full. Without it (a
+	// fresh or pre-0.1 journal) the current counters are the baseline, so an
+	// agent that lost its journal never double counts old traffic.
+	marker := iface + "/@"
+	_, known := w.Base[marker]
+	present := map[string]bool{marker: true}
 	for _, p := range ParseWGDump(out) {
 		uid, ok := byKey[p.PublicKey]
 		if !ok {
 			continue
 		}
-		k := WGIface(s.CoreID) + "/" + p.PublicKey
+		k := iface + "/" + p.PublicKey
+		present[k] = true
 		prev, seen := w.Base[k]
 		w.Base[k] = [2]int64{p.RX, p.TX}
-		if !seen || p.RX < prev[0] || p.TX < prev[1] {
-			// first observation or interface was recreated: counters restarted
-			if seen {
-				prev = [2]int64{0, 0}
-			} else {
-				prev = [2]int64{p.RX, p.TX}
-			}
+		switch {
+		case !seen && known:
+			prev = [2]int64{0, 0} // new peer on a known interface
+		case !seen:
+			prev = [2]int64{p.RX, p.TX} // unknown history: baseline only
+		case p.RX < prev[0] || p.TX < prev[1]:
+			prev = [2]int64{0, 0} // interface or peer recreated: counters restarted
 		}
 		// rx on the server = upload by the client
 		up, down := p.RX-prev[0], p.TX-prev[1]
@@ -111,5 +122,13 @@ func (w *WGCollector) Collect(ctx context.Context, s contract.WireGuardSpec, now
 			sessions = append(sessions, contract.Session{UserID: uid, Protocol: contract.ProtoWireGuard, DeviceKey: "wg:" + p.PublicKey[:12], RemoteIP: ip, StartedAt: p.Handshake})
 		}
 	}
+	// Forget peers that left the interface: if they come back their counters
+	// restart at zero and must be counted from zero.
+	for k := range w.Base {
+		if strings.HasPrefix(k, iface+"/") && !present[k] {
+			delete(w.Base, k)
+		}
+	}
+	w.Base[marker] = [2]int64{0, 0}
 	return deltas, sessions, nil
 }

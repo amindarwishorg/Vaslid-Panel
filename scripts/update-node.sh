@@ -7,8 +7,8 @@ VERSION="@VERSION@"
 REPO="@REPO@"
 SHA_AMD64="@SHA_NODE_AMD64@"
 SHA_ARM64="@SHA_NODE_ARM64@"
-WANT=""
-while [ $# -gt 0 ]; do case "$1" in --version) WANT="${2:-}"; shift 2 ;; *) shift ;; esac; done
+WANT="" BUNDLE=""
+while [ $# -gt 0 ]; do case "$1" in --version) WANT="${2:-}"; shift 2 ;; --bundle) BUNDLE="${2:-}"; shift 2 ;; *) shift ;; esac; done
 
 c_red=$'\e[31m' c_grn=$'\e[32m' c_rst=$'\e[0m'
 info() { printf '%s\n' "${c_grn}Vaslid:${c_rst} $*"; }
@@ -22,10 +22,29 @@ BIN=/usr/local/lib/vaslid/bin
 case "$(uname -m)" in x86_64|amd64) ARCH=amd64; SHA="$SHA_AMD64" ;; aarch64|arm64) ARCH=arm64; SHA="$SHA_ARM64" ;; *) die "unsupported arch" ;; esac
 
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
-curl -fL --proto '=https' --tlsv1.2 --retry 3 -o "$tmp/node.tgz" "https://github.com/$REPO/releases/download/$VERSION/vaslid-node-linux-$ARCH.tar.gz" || die "download failed"
+if [ -n "$BUNDLE" ]; then
+  cp "$BUNDLE" "$tmp/node.tgz" || die "bundle not found: $BUNDLE"
+else
+  curl -fL --proto '=https' --tlsv1.2 --retry 3 -o "$tmp/node.tgz" "https://github.com/$REPO/releases/download/$VERSION/vaslid-node-linux-$ARCH.tar.gz" || die "download failed"
+fi
 echo "$SHA  $tmp/node.tgz" | sha256sum -c - >/dev/null 2>&1 || die "checksum mismatch - aborting"
 tar -xzf "$tmp/node.tgz" -C "$tmp"
 "$tmp/vaslid-agent" version >/dev/null || die "new agent does not run on this system"
+
+# Packages added by newer releases (idempotent; already installed ones are kept).
+export DEBIAN_FRONTEND=noninteractive
+need=""
+for p in wireguard-tools strongswan-swanctl charon-systemd libcharon-extra-plugins libstrongswan-extra-plugins xl2tpd pptpd ppp iptables kmod; do
+  dpkg -s "$p" >/dev/null 2>&1 || need="$need $p"
+done
+modinfo l2tp_ppp >/dev/null 2>&1 || need="$need linux-modules-extra-$(uname -r)"
+if [ -n "$need" ]; then
+  info "installing missing packages:$need"
+  apt-get update -qq || true
+  # shellcheck disable=SC2086
+  apt-get install -y -qq $need >/dev/null 2>&1 || echo "Vaslid: some packages could not be installed:$need" >&2
+  systemctl disable --now strongswan-starter >/dev/null 2>&1 || true
+fi
 
 info "current: $("$BIN/vaslid-agent" version)"
 rm -rf "$BIN.prev"; cp -a "$BIN" "$BIN.prev"

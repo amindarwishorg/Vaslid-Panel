@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# Build a complete Vaslid release into ./dist: panel and node bundles for
+# amd64/arm64 (Xray and Hysteria2 compiled from pinned upstream source), the
+# four installers with embedded sha256 pins, SHA256SUMS and release notes.
+#
+# Used by .github/workflows/release.yml and for local test releases, so a
+# test install exercises exactly the release artifacts.
+#
+# usage: scripts/release/build.sh VERSION [REPO]
+#   env: ARCHES="amd64 arm64"  SKIP_WEB=1 (reuse an existing web build)
+set -euo pipefail
+V="${1:?usage: build.sh VERSION [REPO]}"
+REPO="${2:-amindarwishorg/Vaslid-Panel}"
+[[ "$V" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "invalid version '$V'" >&2; exit 1; }
+XRAY_MODULE_VERSION="${XRAY_MODULE_VERSION:-v1.260327.0}" # Xray-core v26.3.27
+HYSTERIA_TAG="${HYSTERIA_TAG:-app/v2.14.0}"
+ARCHES="${ARCHES:-amd64 arm64}"
+cd "$(dirname "$0")/../.."
+ROOT="$PWD"
+C="$(git rev-parse --short HEAD 2>/dev/null || echo "${COMMIT:-unknown}")"
+PKG=github.com/amindarwishorg/vaslid-panel/internal/version
+OUT="$ROOT/out"
+rm -rf dist "$OUT/node-"* "$OUT/panel-"*
+mkdir -p dist "$OUT"
+
+if [ "${SKIP_WEB:-0}" != 1 ]; then make web; fi
+
+# --- data planes from pinned source ------------------------------------
+if [ ! -d "$OUT/src" ]; then
+  mkdir -p "$OUT/src"
+  (cd "$OUT/src" && go mod init vaslid-xray-build >/dev/null 2>&1 && go get "github.com/xtls/xray-core/main@${XRAY_MODULE_VERSION}")
+fi
+if [ ! -d "$OUT/hysteria" ]; then
+  git clone -q --depth 1 --branch "${HYSTERIA_TAG}" https://github.com/apernet/hysteria "$OUT/hysteria"
+fi
+HY_VER="${HYSTERIA_TAG#app/}"
+HY_COMMIT="$(git -C "$OUT/hysteria" rev-parse HEAD)"
+for a in $ARCHES; do
+  mkdir -p "$OUT/node-$a/systemd"
+  (cd "$OUT/src" && CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -trimpath -ldflags "-s -w -buildid=" -o "$OUT/node-$a/xray" github.com/xtls/xray-core/main)
+  # hysteria reads its version from ldflags like its own build script does
+  HYPKG=github.com/apernet/hysteria/app/v2/cmd
+  (cd "$OUT/hysteria/app" && CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -trimpath \
+    -ldflags "-s -w -buildid= -X $HYPKG.appVersion=$HY_VER -X $HYPKG.appCommit=$HY_COMMIT -X $HYPKG.appType=release -X $HYPKG.appPlatform=linux -X $HYPKG.appArch=$a" \
+    -o "$OUT/node-$a/hysteria" .)
+done
+
+# --- geo data (checksummed) ----------------------------------------------
+for f in geoip.dat geosite.dat; do
+  if [ ! -f "$OUT/$f" ] || ! (cd "$OUT" && sha256sum -c "$f.sha256sum" >/dev/null 2>&1); then
+    curl -fsSL -o "$OUT/$f" "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/$f"
+    curl -fsSL -o "$OUT/$f.sha256sum" "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/$f.sha256sum"
+    (cd "$OUT" && sha256sum -c "$f.sha256sum")
+  fi
+done
+
+sha() { sha256sum "$1" | awk '{print $1}'; }
+# --- node bundles + node installers ----------------------------------------
+for a in $ARCHES; do
+  CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -trimpath -ldflags "-s -w -X $PKG.Version=$V -X $PKG.Commit=$C -X $PKG.Repo=$REPO" -o "$OUT/node-$a/vaslid-agent" ./cmd/vaslid-agent
+  cp scripts/node/systemd/*.service "$OUT/node-$a/systemd/"
+  cp scripts/node/sysctl.conf "$OUT/geoip.dat" "$OUT/geosite.dat" "$OUT/node-$a/"
+  tar -C "$OUT/node-$a" --owner=0 --group=0 -czf "dist/vaslid-node-linux-$a.tar.gz" .
+done
+pin() { # KEY=sha for every built arch; absent arches get an impossible pin
+  local kind="$1" a u
+  for a in amd64 arm64; do
+    u="$(echo "$a" | tr a-z A-Z)"
+    if [ -f "dist/vaslid-$kind-linux-$a.tar.gz" ]; then
+      echo "SHA_${kind^^}_$u=$(sha "dist/vaslid-$kind-linux-$a.tar.gz")"
+    else
+      echo "SHA_${kind^^}_$u=unavailable"
+    fi
+  done
+}
+# shellcheck disable=SC2046
+scripts/release/render.sh scripts/install-node.sh dist/install-node.sh VERSION="$V" REPO="$REPO" $(pin node)
+# shellcheck disable=SC2046
+scripts/release/render.sh scripts/update-node.sh dist/update-node.sh VERSION="$V" REPO="$REPO" $(pin node)
+NI=$(sha dist/install-node.sh); NU=$(sha dist/update-node.sh)
+
+# --- panel bundles + panel installers ----------------------------------------
+for a in $ARCHES; do
+  mkdir -p "$OUT/panel-$a"
+  CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -trimpath -ldflags "-s -w -X $PKG.Version=$V -X $PKG.Commit=$C -X $PKG.Repo=$REPO -X $PKG.NodeInstallerSHA256=$NI -X $PKG.NodeUpdaterSHA256=$NU" -o "$OUT/panel-$a/vaslid-panel" ./cmd/vaslid-panel
+  tar -C "$OUT/panel-$a" --owner=0 --group=0 -czf "dist/vaslid-panel-linux-$a.tar.gz" .
+done
+# shellcheck disable=SC2046
+scripts/release/render.sh scripts/install.sh dist/install.sh VERSION="$V" REPO="$REPO" $(pin panel)
+# shellcheck disable=SC2046
+scripts/release/render.sh scripts/update-panel.sh dist/update-panel.sh VERSION="$V" REPO="$REPO" $(pin panel)
+(cd dist && sha256sum -- * > SHA256SUMS)
+
+# --- release notes with the four pinned commands ----------------------------
+one() { # pinned one-liner: download, verify, run
+  echo "( f=\$(mktemp) || exit 1; if ! curl -fsSL --proto '=https' --tlsv1.2 https://github.com/$REPO/releases/download/$V/$1 -o \"\$f\"; then echo 'Vaslid: could not download $1' >&2; r=1; elif ! echo \"$(sha "dist/$1")  \$f\" | sha256sum -c - >/dev/null 2>&1; then echo 'Vaslid: $1 checksum mismatch - not running it' >&2; r=1; else bash \"\$f\" $2; r=\$?; fi; rm -f \"\$f\"; exit \$r )"
+}
+PRE=""
+case "$V" in *-*) PRE="> **Pre-release** — not production-ready until every gate in docs/release-readiness.md is green." ;; esac
+cat > "$OUT/notes.md" <<NOTES
+# Vaslid Panel $V
+$PRE
+
+Commit: \`$C\` · Xray-core ${XRAY_MODULE_VERSION} (v26.3.27) · Hysteria ${HYSTERIA_TAG}
+
+## 1) Install the panel (Ubuntu Server 24.04, run as root — asks only for the domain)
+\`\`\`bash
+$(one install.sh "")
+\`\`\`
+
+## 2) Install a node
+Panel → Nodes → select node → **Install command** (contains a one-time token), or **SSH → Auto install**.
+Template (token comes from the panel):
+\`\`\`bash
+$(one install-node.sh "--panel https://PANEL_DOMAIN --token TOKEN --port 62050 --version $V")
+\`\`\`
+
+## 3) Update the panel
+\`\`\`bash
+$(one update-panel.sh "")
+\`\`\`
+
+## 4) Update a node (or Panel → Nodes → SSH → Update)
+\`\`\`bash
+$(one update-node.sh "--version $V")
+\`\`\`
+
+SHA256SUMS is attached; every installer pins the sha256 of the bundles of this release.
+NOTES
+echo "release $V built in dist/ (notes: out/notes.md)"
+ls -l dist

@@ -37,88 +37,12 @@ jobs:
         run: make web
       - name: Tests
         run: make test && make e2e
-      - name: Build data-plane binaries from pinned source
-        run: |
-          set -euo pipefail
-          mkdir -p out/src
-          (cd out/src && go mod init vaslid-xray-build >/dev/null && go get github.com/xtls/xray-core@${XRAY_MODULE_VERSION})
-          git clone --depth 1 --branch "${HYSTERIA_TAG}" https://github.com/apernet/hysteria out/hysteria
-          for a in amd64 arm64; do
-            mkdir -p out/node-$a/systemd
-            (cd out/src && CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -trimpath -ldflags "-s -w -buildid=" -o ../node-$a/xray github.com/xtls/xray-core/main)
-            (cd out/hysteria/app && CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -trimpath -ldflags "-s -w -buildid=" -o ../../node-$a/hysteria .)
-          done
-      - name: Geo data
-        run: |
-          set -euo pipefail
-          for f in geoip.dat geosite.dat; do
-            curl -fsSL -o out/$f https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/$f
-            curl -fsSL -o out/$f.sha256sum https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/$f.sha256sum
-            (cd out && sha256sum -c $f.sha256sum)
-          done
-      - name: Assemble bundles and installers
-        run: |
-          set -euo pipefail
-          C="$(git rev-parse --short HEAD)"
-          PKG=github.com/amindarwishorg/vaslid-panel/internal/version
-          mkdir -p dist
-          for a in amd64 arm64; do
-            CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -trimpath -ldflags "-s -w -X $PKG.Version=$V -X $PKG.Commit=$C -X $PKG.Repo=$REPO" -o out/node-$a/vaslid-agent ./cmd/vaslid-agent
-            cp scripts/node/systemd/*.service out/node-$a/systemd/
-            cp scripts/node/sysctl.conf out/geoip.dat out/geosite.dat out/node-$a/
-            tar -C out/node-$a -czf dist/vaslid-node-linux-$a.tar.gz .
-          done
-          sha() { sha256sum "$1" | awk '{print $1}'; }
-          scripts/release/render.sh scripts/install-node.sh dist/install-node.sh VERSION=$V REPO=$REPO SHA_NODE_AMD64=$(sha dist/vaslid-node-linux-amd64.tar.gz) SHA_NODE_ARM64=$(sha dist/vaslid-node-linux-arm64.tar.gz)
-          scripts/release/render.sh scripts/update-node.sh dist/update-node.sh VERSION=$V REPO=$REPO SHA_NODE_AMD64=$(sha dist/vaslid-node-linux-amd64.tar.gz) SHA_NODE_ARM64=$(sha dist/vaslid-node-linux-arm64.tar.gz)
-          NI=$(sha dist/install-node.sh); NU=$(sha dist/update-node.sh)
-          for a in amd64 arm64; do
-            mkdir -p out/panel-$a
-            CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -trimpath -ldflags "-s -w -X $PKG.Version=$V -X $PKG.Commit=$C -X $PKG.Repo=$REPO -X $PKG.NodeInstallerSHA256=$NI -X $PKG.NodeUpdaterSHA256=$NU" -o out/panel-$a/vaslid-panel ./cmd/vaslid-panel
-            tar -C out/panel-$a -czf dist/vaslid-panel-linux-$a.tar.gz .
-          done
-          scripts/release/render.sh scripts/install.sh dist/install.sh VERSION=$V REPO=$REPO SHA_PANEL_AMD64=$(sha dist/vaslid-panel-linux-amd64.tar.gz) SHA_PANEL_ARM64=$(sha dist/vaslid-panel-linux-arm64.tar.gz)
-          scripts/release/render.sh scripts/update-panel.sh dist/update-panel.sh VERSION=$V REPO=$REPO SHA_PANEL_AMD64=$(sha dist/vaslid-panel-linux-amd64.tar.gz) SHA_PANEL_ARM64=$(sha dist/vaslid-panel-linux-arm64.tar.gz)
-          (cd dist && sha256sum * > SHA256SUMS)
-          one() { # pinned one-liner: download, verify, run
-            echo "( f=\$(mktemp) || exit 1; if ! curl -fsSL --proto '=https' --tlsv1.2 https://github.com/$REPO/releases/download/$V/$1 -o \"\$f\"; then echo 'Vaslid: could not download $1' >&2; r=1; elif ! echo \"$(sha dist/$1)  \$f\" | sha256sum -c - >/dev/null 2>&1; then echo 'Vaslid: $1 checksum mismatch - not running it' >&2; r=1; else bash \"\$f\" $2; r=\$?; fi; rm -f \"\$f\"; exit \$r )"
-          }
-          PRE=""; case "$V" in *-*) PRE="> **Pre-release** — not production-ready until validated on Ubuntu 24.04 with real nodes (see docs/release-readiness.md).";; esac
-          cat > notes.md <<NOTES
-          # Vaslid Panel $V
-          $PRE
-
-          Commit: \`$C\` · Xray-core ${XRAY_MODULE_VERSION} (v26.3.27) · Hysteria ${HYSTERIA_TAG}
-
-          ## 1) Install the panel (Ubuntu Server 24.04, run as root — asks only for the domain)
-          \`\`\`bash
-          $(one install.sh "")
-          \`\`\`
-
-          ## 2) Install a node
-          Panel → Nodes → select node → **Install command** (contains a one-time token), or **SSH → Auto install**.
-          Template (token comes from the panel):
-          \`\`\`bash
-          $(one install-node.sh "--panel https://PANEL_DOMAIN --token TOKEN --port 62050 --version $V")
-          \`\`\`
-
-          ## 3) Update the panel
-          \`\`\`bash
-          $(one update-panel.sh "")
-          \`\`\`
-
-          ## 4) Update a node (or Panel → Nodes → SSH → Update)
-          \`\`\`bash
-          $(one update-node.sh "--version $V")
-          \`\`\`
-
-          SHA256SUMS is attached; every installer pins the sha256 of the bundles of this release.
-          NOTES
-          sed -i 's/^          //' notes.md
+      - name: Build release (bundles, pinned installers, SHA256SUMS, notes)
+        run: SKIP_WEB=1 scripts/release/build.sh "$V" "$REPO"
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           flags=""
           case "$V" in *-*) flags="--prerelease";; esac
-          gh release create "$V" dist/* --target "$GITHUB_SHA" --title "Vaslid Panel $V" --notes-file notes.md $flags
+          gh release create "$V" dist/* --target "$GITHUB_SHA" --title "Vaslid Panel $V" --notes-file out/notes.md $flags

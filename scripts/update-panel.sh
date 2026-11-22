@@ -13,6 +13,8 @@ info() { printf '%s\n' "${c_grn}Vaslid:${c_rst} $*"; }
 die() { printf '%s\n' "${c_red}Vaslid error:${c_rst} $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die "run as root"
 case "$VERSION" in @*) die "unreleased template; use update-panel.sh from a GitHub release" ;; esac
+BUNDLE=""
+while [ $# -gt 0 ]; do case "$1" in --bundle) BUNDLE="${2:-}"; shift 2 ;; *) shift ;; esac; done
 BIN=/usr/local/bin/vaslid-panel
 [ -x "$BIN" ] || die "Vaslid panel is not installed (use install.sh)"
 case "$(uname -m)" in x86_64|amd64) ARCH=amd64; SHA="$SHA_AMD64" ;; aarch64|arm64) ARCH=arm64; SHA="$SHA_ARM64" ;; *) die "unsupported arch" ;; esac
@@ -21,7 +23,11 @@ CUR="$($BIN version | awk '{print $2}')"
 info "current version $CUR, target $VERSION"
 
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
-curl -fL --proto '=https' --tlsv1.2 --retry 3 -o "$tmp/panel.tgz" "https://github.com/$REPO/releases/download/$VERSION/vaslid-panel-linux-$ARCH.tar.gz" || die "download failed"
+if [ -n "$BUNDLE" ]; then
+  cp "$BUNDLE" "$tmp/panel.tgz" || die "bundle not found: $BUNDLE"
+else
+  curl -fL --proto '=https' --tlsv1.2 --retry 3 -o "$tmp/panel.tgz" "https://github.com/$REPO/releases/download/$VERSION/vaslid-panel-linux-$ARCH.tar.gz" || die "download failed"
+fi
 echo "$SHA  $tmp/panel.tgz" | sha256sum -c - >/dev/null 2>&1 || die "checksum mismatch - aborting"
 tar -xzf "$tmp/panel.tgz" -C "$tmp"
 "$tmp/vaslid-panel" version >/dev/null || die "new binary does not run on this system"
