@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"strconv"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -24,14 +25,17 @@ type Target struct {
 	Password   string
 	PrivateKey string
 	Passphrase string
-	// HostKey is the pinned key ("" on first connection).
+	// HostKey is the pinned key ("" on first connection), or an expected
+	// "SHA256:..." fingerprint (as printed by ssh-keygen -lf / the cloud
+	// console) that the first connection must match.
 	HostKey string
 }
 
 // Client is an open SSH connection.
 type Client struct {
-	c       *ssh.Client
-	HostKey string // key seen (base64 wire format, with type prefix)
+	c           *ssh.Client
+	HostKey     string // key seen (base64 wire format, with type prefix)
+	Fingerprint string // SHA256 fingerprint of the key seen
 }
 
 // Dial connects. With an empty pin the presented key is accepted and
@@ -64,11 +68,18 @@ func Dial(ctx context.Context, t Target) (*Client, error) {
 	if len(methods) == 0 {
 		return nil, errors.New("رمز عبور یا کلید خصوصی SSH وارد نشده است")
 	}
-	seen := ""
+	seen, fp := "", ""
 	cfg := &ssh.ClientConfig{
 		User: t.User, Auth: methods, Timeout: 15 * time.Second,
 		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 			seen = key.Type() + " " + base64.StdEncoding.EncodeToString(key.Marshal())
+			fp = ssh.FingerprintSHA256(key)
+			if strings.HasPrefix(t.HostKey, "SHA256:") {
+				if t.HostKey != fp {
+					return errors.New("اثرانگشت کلید میزبان SSH (" + fp + ") با اثرانگشت واردشده مطابقت ندارد؛ اتصال قطع شد (احتمال حمله میانی)")
+				}
+				return nil
+			}
 			if t.HostKey != "" && t.HostKey != seen {
 				return errors.New("کلید میزبان SSH با کلید ذخیره‌شده مطابقت ندارد (احتمال حمله میانی). اگر سرور را دوباره نصب کرده‌اید، اطلاعات SSH را دوباره ذخیره کنید")
 			}
@@ -89,7 +100,7 @@ func Dial(ctx context.Context, t Target) (*Client, error) {
 		conn.Close()
 		return nil, fmt.Errorf("ورود SSH ناموفق بود: %w", err)
 	}
-	return &Client{c: ssh.NewClient(cc, chans, reqs), HostKey: seen}, nil
+	return &Client{c: ssh.NewClient(cc, chans, reqs), HostKey: seen, Fingerprint: fp}, nil
 }
 
 // Run executes a command, streaming stdout/stderr to w. stdin may be nil.

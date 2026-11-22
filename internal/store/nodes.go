@@ -278,7 +278,9 @@ func (s *Store) SaveSSH(ctx context.Context, c SSHCred) error {
 			return errf("رمز عبور یا کلید خصوصی SSH الزامی است")
 		}
 		c.Secret, c.Passphrase = old.Secret, old.Passphrase
-		c.HostKey = old.HostKey
+		if c.HostKey == "" {
+			c.HostKey = old.HostKey
+		}
 	}
 	_, err := s.DB.ExecContext(ctx, `INSERT INTO node_ssh(node_id,username,port,auth_method,secret,passphrase,host_key,updated_at) VALUES(?,?,?,?,?,?,?,?)
 		ON CONFLICT(node_id) DO UPDATE SET username=excluded.username,port=excluded.port,auth_method=excluded.auth_method,secret=excluded.secret,passphrase=excluded.passphrase,host_key=excluded.host_key,updated_at=excluded.updated_at`,
@@ -301,7 +303,8 @@ func (s *Store) GetSSH(ctx context.Context, nodeID int64) (*SSHCred, error) {
 
 // PinSSHHostKey stores the host key seen on first connection.
 func (s *Store) PinSSHHostKey(ctx context.Context, nodeID int64, key string) {
-	s.DB.ExecContext(ctx, `UPDATE node_ssh SET host_key=? WHERE node_id=? AND host_key=''`, key, nodeID)
+	// replaces an empty pin or a verified "SHA256:" fingerprint by the full key
+	s.DB.ExecContext(ctx, `UPDATE node_ssh SET host_key=? WHERE node_id=? AND (host_key='' OR host_key LIKE 'SHA256:%')`, key, nodeID)
 }
 
 // DeleteSSH removes stored SSH credentials.

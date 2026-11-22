@@ -247,7 +247,12 @@ type sshReq struct {
 	PrivateKey string `json:"private_key"`
 	Passphrase string `json:"passphrase"`
 	Command    string `json:"command"`
+	// HostKeyFingerprint optionally pins the node's SSH host key before the
+	// first connection ("SHA256:..." from the provider console).
+	HostKeyFingerprint string `json:"host_key_fingerprint"`
 }
+
+var sshFPRe = regexp.MustCompile(`^SHA256:[A-Za-z0-9+/]{43}$`)
 
 func (s *Server) getSSH(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r, "id")
@@ -282,7 +287,12 @@ func (s *Server) saveSSH(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if err := s.S.SaveSSH(r.Context(), store.SSHCred{NodeID: id, Username: in.Username, Port: in.Port, AuthMethod: in.AuthMethod, Secret: secret, Passphrase: in.Passphrase}); err != nil {
+	fp := strings.TrimSpace(in.HostKeyFingerprint)
+	if fp != "" && !sshFPRe.MatchString(fp) {
+		badRequest(w, "اثرانگشت کلید میزبان باید به شکل SHA256:... باشد (خروجی ssh-keygen -lf)")
+		return
+	}
+	if err := s.S.SaveSSH(r.Context(), store.SSHCred{NodeID: id, Username: in.Username, Port: in.Port, AuthMethod: in.AuthMethod, Secret: secret, Passphrase: in.Passphrase, HostKey: fp}); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -332,9 +342,13 @@ func (s *Server) runSSHJob(w http.ResponseWriter, r *http.Request, kind string, 
 			return err
 		}
 		defer c.Close()
-		if t.HostKey == "" {
+		if t.HostKey == "" || strings.HasPrefix(t.HostKey, "SHA256:") {
 			s.S.PinSSHHostKey(context.Background(), n.ID, c.HostKey)
-			j.Logf("» کلید میزبان SSH ذخیره شد: " + c.HostKey[:min(len(c.HostKey), 60)] + "…")
+			if t.HostKey == "" {
+				j.Logf("» کلید میزبان SSH (بدون اثرانگشت از پیش تأییدشده) ذخیره شد: " + c.Fingerprint + " — آن را با کنسول ارائه‌دهنده مقایسه کنید")
+			} else {
+				j.Logf("» اثرانگشت کلید میزبان SSH تأیید و ذخیره شد: " + c.Fingerprint)
+			}
 		}
 		j.Logf("» اجرای دستور روی سرور نود ...")
 		if err := c.Run(ctx, cmd, nil, j); err != nil {

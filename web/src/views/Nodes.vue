@@ -54,18 +54,18 @@ async function remove() {
 // --- SSH: auto install / update / terminal ---
 async function openSSH() {
   const s = await get(`/nodes/${selId.value}/ssh`)
-  ssh.value = { tab: 'install', saved: s.saved, username: s.username || 'root', port: s.port || 22, auth_method: s.auth_method || 'password', password: '', private_key: '', passphrase: '', host_key: s.host_key, command: '', lines: [], running: false, done: null, err: '' }
+  ssh.value = { tab: 'install', saved: s.saved, username: s.username || 'root', port: s.port || 22, auth_method: s.auth_method || 'password', password: '', private_key: '', passphrase: '', host_key: s.host_key, host_key_fingerprint: '', command: '', lines: [], running: false, done: null, err: '' }
 }
 async function saveSSH() {
   const s = ssh.value
-  await put(`/nodes/${selId.value}/ssh`, { username: s.username, port: Number(s.port), auth_method: s.auth_method, password: s.password, private_key: s.private_key, passphrase: s.passphrase })
+  await put(`/nodes/${selId.value}/ssh`, { username: s.username, port: Number(s.port), auth_method: s.auth_method, password: s.password, private_key: s.private_key, passphrase: s.passphrase, host_key_fingerprint: s.host_key_fingerprint })
   s.saved = true; s.password = ''; s.private_key = ''
 }
 async function runJob(kind) {
   const s = ssh.value
   s.err = ''; s.lines = []; s.done = null
   try {
-    if (s.password || s.private_key || !s.saved) await saveSSH()
+    if (s.password || s.private_key || s.host_key_fingerprint || !s.saved) await saveSSH()
     s.running = true
     const body = kind === 'exec' ? { command: s.command } : {}
     const r = await post(`/nodes/${selId.value}/ssh/${kind}`, body)
@@ -188,7 +188,8 @@ async function runJob(kind) {
           <label class="f full">{{ t('کلید خصوصی') }}<textarea v-model="ssh.private_key" class="ltr mono" :placeholder="ssh.saved ? t('ذخیره شده — برای تغییر وارد کنید') : '-----BEGIN OPENSSH PRIVATE KEY-----'"></textarea></label>
           <label class="f">{{ t('رمز کلید (اختیاری)') }}<input v-model="ssh.passphrase" type="password" class="ltr"></label>
         </template>
-        <div class="full muted small">{{ t('اطلاعات ورود رمزنگاری‌شده ذخیره می‌شود. کلید میزبان SSH در اولین اتصال ثبت و در اتصال‌های بعدی بررسی می‌شود.') }}<span v-if="ssh.host_key" class="ltr"> {{ ssh.host_key.slice(0, 40) }}…</span></div>
+        <label class="f full">{{ t('اثرانگشت کلید میزبان (اختیاری، توصیه‌شده)') }}<input v-model.trim="ssh.host_key_fingerprint" class="ltr mono" placeholder="SHA256:..." autocomplete="off"></label>
+        <div class="full muted small">{{ t('اطلاعات ورود رمزنگاری‌شده ذخیره می‌شود. اگر اثرانگشت را از کنسول ارائه‌دهنده (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub) وارد کنید، اتصال اول فقط با همان سرور برقرار می‌شود؛ در غیر این صورت کلید میزبان در اولین اتصال ثبت و در اتصال‌های بعدی بررسی می‌شود.') }}<span v-if="ssh.host_key" class="ltr"> {{ ssh.host_key.slice(0, 40) }}…</span></div>
         <div class="full" v-if="ssh.tab === 'install'"><div class="small muted">{{ t('روش نصب: بسته کامل نود به‌صورت آنلاین از GitHub (نسخه هم‌خوان با پنل، با بررسی checksum)') }}</div></div>
         <label class="f full" v-if="ssh.tab === 'terminal'">{{ t('دستور') }}<input v-model="ssh.command" class="ltr mono" placeholder="systemctl status vaslid-agent" @keyup.enter="runJob('exec')"></label>
       </div>

@@ -40,6 +40,8 @@ const en = {
   'نصب خودکار': 'Auto install', 'آپدیت': 'Update', 'ترمینال': 'Terminal', 'شروع نصب': 'Start install', 'سلامت و خطاها': 'Health & errors',
   'ترافیک امروز': 'Today', 'ترافیک ۱۴ روز': '14 days', 'ترافیک ۳۰ روز': '30 days', 'آخرین همگام‌سازی': 'Last sync', 'نسخه Xray': 'Xray version',
   'سرویس‌های نود': 'Node services', 'ترافیک روزانه': 'Daily traffic', 'تاریخچه فعالیت': 'Activity', 'زبان': 'Language',
+  'اثرانگشت کلید میزبان (اختیاری، توصیه‌شده)': 'Host key fingerprint (optional, recommended)',
+  'اطلاعات ورود رمزنگاری‌شده ذخیره می‌شود. اگر اثرانگشت را از کنسول ارائه‌دهنده (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub) وارد کنید، اتصال اول فقط با همان سرور برقرار می‌شود؛ در غیر این صورت کلید میزبان در اولین اتصال ثبت و در اتصال‌های بعدی بررسی می‌شود.': 'Credentials are stored encrypted. If you enter the fingerprint from the provider console (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub), the first connection only succeeds with that exact server; otherwise the host key is recorded on first connection and checked afterwards.'
 }
 
 /** Translate: Persian text is the key; English falls back to the key. */
