@@ -83,9 +83,12 @@ func RenderIPTables(p NetPlan) string {
 	vips := sortedKeys(p.VIPShape)
 	for _, ip := range vips {
 		mbps := p.VIPShape[ip]
-		// upload (client -> internet) rate limit by token bucket, in kB/s
-		fmt.Fprintf(&b, "-A VASLID-FWD -s %s/32 -m hashlimit --hashlimit-name vsl%s --hashlimit-above %dkb/s --hashlimit-burst %d --hashlimit-mode srcip -j DROP\n",
-			ip, strings.ReplaceAll(ip, ".", ""), mbps*125, mbps*125)
+		// upload (client -> internet) rate limit by token bucket, in kB/s.
+		// With a byte rate the burst is in bytes too and must cover at least
+		// one second of the rate (nft backend on Ubuntu 24.04 rejected the
+		// old value: "burst cannot be smaller than 640000b"); use two seconds.
+		fmt.Fprintf(&b, "-A VASLID-FWD -s %s/32 -m hashlimit --hashlimit-name vsl%s --hashlimit-above %dkb/s --hashlimit-burst %dkb --hashlimit-mode srcip -j DROP\n",
+			ip, strings.ReplaceAll(ip, ".", ""), mbps*125, mbps*125*2)
 	}
 	b.WriteString("COMMIT\n*mangle\n:VASLID-MARK - [0:0]\n-F VASLID-MARK\n:VASLID-MSS - [0:0]\n-F VASLID-MSS\n")
 	// TCP MSS clamping for tunnelled clients. Without it, full-size segments
