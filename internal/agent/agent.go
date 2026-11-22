@@ -145,7 +145,9 @@ func (a *Agent) setService(name string, cores []int64, running bool, err error, 
 	if err != nil {
 		st.Error = err.Error()
 	}
+	a.mu.Lock() // Status() reads services concurrently (race found by CI)
 	a.services[name] = st
+	a.mu.Unlock()
 }
 
 func (a *Agent) systemctl(ctx context.Context, args ...string) error {
