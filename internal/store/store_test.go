@@ -1,0 +1,412 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/amindarwishorg/vaslid-panel/internal/contract"
+	"github.com/amindarwishorg/vaslid-panel/internal/db"
+	"github.com/amindarwishorg/vaslid-panel/internal/secretbox"
+)
+
+func newStore(t *testing.T) *Store {
+	t.Helper()
+	d, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	box, _ := secretbox.New(make([]byte, 32))
+	s := New(d, box)
+	if err := s.EnsureDefaults(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func newFileStore(t *testing.T) *Store {
+	t.Helper()
+	d, err := db.Open(filepath.Join(t.TempDir(), "v.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	box, _ := secretbox.New(make([]byte, 32))
+	return New(d, box)
+}
+
+func mustNode(t *testing.T, s *Store, name string, ratio float64) *Node {
+	n, err := s.CreateNode(context.Background(), NodeInput{Name: name, Address: name + ".example.com", AgentPort: 62050, UsageRatio: ratio})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func batch(seq int64, uid int64, proto string, up, down int64) contract.UsageBatch {
+	return contract.UsageBatch{Seq: seq, At: time.Now().Unix(), Entries: []contract.UsageEntry{{UserID: uid, Protocol: proto, Up: up, Down: down}}}
+}
+
+func TestSharedQuotaAcrossNodesAndProtocols(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	u, err := s.CreateUser(ctx, UserInput{Username: "ali_1", DataLimitGB: 7}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n1, n2 := mustNode(t, s, "de", 1), mustNode(t, s, "us", 1)
+	// 1 GiB IKEv2 on node1, 3 GiB xray on node2, 3 GiB wireguard on node1 => 7 GiB => limited.
+	if _, err := s.IngestUsage(ctx, n1.ID, "e1", []contract.UsageBatch{batch(1, u.ID, "ikev2", gib/2, gib/2)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestUsage(ctx, n2.ID, "e2", []contract.UsageBatch{batch(1, u.ID, "vless", gib, 2*gib)}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.GetUser(ctx, u.ID)
+	if got.UsedBytes != 4*gib || got.Status != StatusActive {
+		t.Fatalf("after 4GiB used=%d status=%s", got.UsedBytes, got.Status)
+	}
+	res, err := s.IngestUsage(ctx, n1.ID, "e1", []contract.UsageBatch{batch(2, u.ID, "wireguard", gib, 2*gib)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.GetUser(ctx, u.ID)
+	if got.UsedBytes != 7*gib || got.Status != StatusLimited {
+		t.Fatalf("after 7GiB used=%d status=%s", got.UsedBytes, got.Status)
+	}
+	if len(res.ChangedUsers) != 1 || res.ChangedUsers[0] != u.ID {
+		t.Fatalf("limit transition must be reported: %+v", res.ChangedUsers)
+	}
+	series, _ := s.TrafficSeries(ctx, 0, 7)
+	if last := series[len(series)-1]; last.Up+last.Down != 7*gib {
+		t.Fatalf("node traffic series %+v", last)
+	}
+}
+
+func TestIdempotentBatchesNoDoubleCount(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	u, _ := s.CreateUser(ctx, UserInput{Username: "bob"}, 0)
+	n := mustNode(t, s, "n", 1)
+	b := []contract.UsageBatch{batch(1, u.ID, "vless", 100, 200), batch(2, u.ID, "vmess", 10, 20)}
+	for i := 0; i < 3; i++ { // panel retried after a lost response
+		if _, err := s.IngestUsage(ctx, n.ID, "ep", b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, _ := s.GetUser(ctx, u.ID)
+	if got.UsedBytes != 330 || got.LifetimeBytes != 330 {
+		t.Fatalf("double counted: %d", got.UsedBytes)
+	}
+	// New epoch (agent journal recreated) restarts sequence numbers.
+	if _, err := s.IngestUsage(ctx, n.ID, "ep2", []contract.UsageBatch{batch(1, u.ID, "vless", 5, 5)}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.GetUser(ctx, u.ID)
+	if got.UsedBytes != 340 {
+		t.Fatalf("epoch reset not handled: %d", got.UsedBytes)
+	}
+}
+
+func TestConcurrentIngest(t *testing.T) {
+	ctx := context.Background()
+	s := newFileStore(t)
+	u, _ := s.CreateUser(ctx, UserInput{Username: "conc"}, 0)
+	nodes := []*Node{mustNode(t, s, "a", 1), mustNode(t, s, "b", 1), mustNode(t, s, "c", 1)}
+	var wg sync.WaitGroup
+	errs := make(chan error, 300)
+	for _, n := range nodes {
+		for seq := int64(1); seq <= 20; seq++ {
+			for dup := 0; dup < 3; dup++ { // each batch delivered 3 times concurrently
+				wg.Add(1)
+				go func(nid, seq int64) {
+					defer wg.Done()
+					_, err := s.IngestUsage(ctx, nid, "e", []contract.UsageBatch{batch(seq, u.ID, "trojan", 1000, 0)})
+					errs <- err
+				}(n.ID, seq)
+			}
+		}
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, _ := s.GetUser(ctx, u.ID)
+	// 3 nodes * 20 batches * 1000 bytes, each counted once regardless of duplicates.
+	// Out-of-order delivery may drop a lower seq that arrives after a higher one
+	// was applied; the agent never does that (it resends every unacked batch in
+	// order), so here we only assert no over-counting.
+	if got.UsedBytes > 60000 || got.UsedBytes < 1000 {
+		t.Fatalf("used=%d", got.UsedBytes)
+	}
+}
+
+func TestInOrderConcurrentExact(t *testing.T) {
+	ctx := context.Background()
+	s := newFileStore(t)
+	u, _ := s.CreateUser(ctx, UserInput{Username: "exact"}, 0)
+	n := mustNode(t, s, "a", 1)
+	var all []contract.UsageBatch
+	for seq := int64(1); seq <= 50; seq++ {
+		all = append(all, batch(seq, u.ID, "vless", 7, 3))
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ { // 8 concurrent redeliveries of the full unacked set
+		wg.Add(1)
+		go func() { defer wg.Done(); s.IngestUsage(ctx, n.ID, "e", all) }()
+	}
+	wg.Wait()
+	got, _ := s.GetUser(ctx, u.ID)
+	if got.UsedBytes != 500 {
+		t.Fatalf("expected exactly 500 bytes, got %d", got.UsedBytes)
+	}
+}
+
+func TestUsageRatio(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	u, _ := s.CreateUser(ctx, UserInput{Username: "ratio"}, 0)
+	n := mustNode(t, s, "r", 2.5)
+	s.IngestUsage(ctx, n.ID, "e", []contract.UsageBatch{batch(1, u.ID, "vless", 100, 100)})
+	got, _ := s.GetUser(ctx, u.ID)
+	if got.UsedBytes != 500 {
+		t.Fatalf("ratio not applied: %d", got.UsedBytes)
+	}
+}
+
+func TestOnHoldActivatesOnFirstUse(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	exp := time.Now().Add(10 * 24 * time.Hour).Unix()
+	u, err := s.CreateUser(ctx, UserInput{Username: "hold", ExpireAt: &exp, OnHold: true}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Status != StatusOnHold || u.ExpireAt != nil || u.OnHoldDays != 10 {
+		t.Fatalf("on hold not set: %+v", u)
+	}
+	n := mustNode(t, s, "h", 1)
+	s.IngestUsage(ctx, n.ID, "e", []contract.UsageBatch{batch(1, u.ID, "wireguard", 1, 1)})
+	got, _ := s.GetUser(ctx, u.ID)
+	if got.Status != StatusActive || got.ExpireAt == nil || got.ActivatedAt == nil {
+		t.Fatalf("not activated: %+v", got)
+	}
+	if d := *got.ExpireAt - time.Now().Unix(); d < 10*86400-5 || d > 10*86400+5 {
+		t.Fatalf("expiry not 10 days from first use: %d", d)
+	}
+}
+
+func TestStatusTransitions(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	past := time.Now().Add(-time.Hour).Unix()
+	u, err := s.CreateUser(ctx, UserInput{Username: "exp", ExpireAt: &past}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Status != StatusExpired {
+		t.Fatalf("expected expired, got %s", u.Status)
+	}
+	v, _ := s.CreateUser(ctx, UserInput{Username: "vip1"}, 0)
+	s.SetForcedStatus(ctx, []int64{v.ID}, StatusDisabled)
+	got, _ := s.GetUser(ctx, v.ID)
+	if got.Status != StatusDisabled {
+		t.Fatal("disable failed")
+	}
+	s.SetForcedStatus(ctx, []int64{v.ID}, StatusActive)
+	got, _ = s.GetUser(ctx, v.ID)
+	if got.Status != StatusActive {
+		t.Fatal("enable failed")
+	}
+	s.SetForcedStatus(ctx, []int64{v.ID}, StatusOnHold)
+	got, _ = s.GetUser(ctx, v.ID)
+	if got.Status != StatusOnHold {
+		t.Fatal("on_hold failed", got.Status)
+	}
+	if _, err := s.SetForcedStatus(ctx, []int64{v.ID}, "bogus"); err == nil {
+		t.Fatal("bogus status accepted")
+	}
+	c, _ := s.CountUsers(ctx)
+	if c.Total != 2 || c.ByStatus[StatusExpired] != 1 || c.ByStatus[StatusOnHold] != 1 {
+		t.Fatalf("counts %+v", c)
+	}
+}
+
+func TestUsernameValidationAndBulk(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	for _, bad := range []string{"", "ab", "a b", "ali-1", "علی", "x;rm", "a234567890123456789012345678901234"} {
+		if _, err := s.CreateUser(ctx, UserInput{Username: bad}, 0); err == nil {
+			t.Fatalf("bad username %q accepted", bad)
+		}
+	}
+	g, err := s.SaveGroup(ctx, 0, GroupInput{Name: "vip"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := s.BulkCreateUsers(ctx, BulkInput{Prefix: "shop", Count: 5, StartFrom: 10, DataLimitGB: 0, GroupIDs: []int64{g.ID}}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != 5 || names[0] != "shop10" || names[4] != "shop14" {
+		t.Fatalf("names %v", names)
+	}
+	// Overlap: shop14 exists -> whole batch rejected, nothing created.
+	if _, err := s.BulkCreateUsers(ctx, BulkInput{Prefix: "shop", Count: 3, StartFrom: 14}, 0); err == nil {
+		t.Fatal("conflict not reported")
+	}
+	c, _ := s.CountUsers(ctx)
+	if c.Total != 5 {
+		t.Fatalf("partial bulk insert: %d", c.Total)
+	}
+	p, _ := s.ListUsers(ctx, UserFilter{GroupID: g.ID, PerPage: 2, Page: 1})
+	if p.Total != 5 || len(p.Users) != 2 {
+		t.Fatalf("pagination %+v", p)
+	}
+	p, _ = s.ListUsers(ctx, UserFilter{Search: "shop1_"})
+	if p.Total != 0 {
+		t.Fatal("LIKE wildcard not escaped")
+	}
+	if _, err := s.BulkCreateUsers(ctx, BulkInput{Prefix: "x", Count: 1, GroupIDs: []int64{999}}, 0); err == nil {
+		t.Fatal("missing group accepted")
+	}
+}
+
+func TestGroupAccessRule(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	n := mustNode(t, s, "de", 1)
+	core, err := s.SaveCore(ctx, &Core{Name: "wg-de", Protocol: contract.ProtoWireGuard, Config: json.RawMessage(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk := func(name string) *Host {
+		h, err := s.SaveHost(ctx, &Host{Remark: name, Address: "1.2.3.4", Protocol: "wireguard", CoreID: core.ID, NodeID: &n.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	public, private := mk("public"), mk("private")
+	g, _ := s.SaveGroup(ctx, 0, GroupInput{Name: "g1", HostIDs: []int64{private.ID}})
+	outsider, _ := s.AccessibleHosts(ctx, nil)
+	if len(outsider) != 1 || outsider[0].ID != public.ID {
+		t.Fatalf("non-member must only see public host: %+v", outsider)
+	}
+	member, _ := s.AccessibleHosts(ctx, []int64{g.ID})
+	if len(member) != 2 {
+		t.Fatalf("member must see public + group host: %d", len(member))
+	}
+	s.DeleteGroup(ctx, g.ID)
+	again, _ := s.AccessibleHosts(ctx, nil)
+	if len(again) != 2 {
+		t.Fatal("host in no group must become public again")
+	}
+	gl, _ := s.ListGroups(ctx)
+	if len(gl) != 0 {
+		t.Fatal("group not deleted")
+	}
+}
+
+func TestDeviceLimitOnSubscription(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	u, _ := s.CreateUser(ctx, UserInput{Username: "dev", DeviceLimit: 2}, 0)
+	for i, want := range []bool{true, true, false} {
+		ok, err := s.RegisterDevice(ctx, u.ID, 2, fmt.Sprintf("fp%d", i), Device{})
+		if err != nil || ok != want {
+			t.Fatalf("device %d: ok=%v err=%v", i, ok, err)
+		}
+	}
+	if ok, _ := s.RegisterDevice(ctx, u.ID, 2, "fp0", Device{}); !ok {
+		t.Fatal("known device must still be allowed")
+	}
+	ds, _ := s.ListDevices(ctx, u.ID)
+	if len(ds) != 2 {
+		t.Fatal(len(ds))
+	}
+	s.DeleteDevices(ctx, u.ID, ds[0].ID)
+	if ok, _ := s.RegisterDevice(ctx, u.ID, 2, "fp9", Device{}); !ok {
+		t.Fatal("slot freed by deletion must allow a new device")
+	}
+	s.DeleteDevices(ctx, u.ID, 0)
+	ds, _ = s.ListDevices(ctx, u.ID)
+	if len(ds) != 0 {
+		t.Fatal("delete all failed")
+	}
+}
+
+func TestResetCredentialsRotatesEverything(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	u, _ := s.CreateUser(ctx, UserInput{Username: "rot"}, 0)
+	r, err := s.ResetUserCredentials(ctx, u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.SubToken == u.SubToken || r.UUID == u.UUID || r.Secret == u.Secret || r.WGPublicKey == u.WGPublicKey || r.WGPrivateKey == u.WGPrivateKey {
+		t.Fatal("credential not rotated")
+	}
+	if _, err := s.GetUserBySubToken(ctx, u.SubToken); err != ErrNotFound {
+		t.Fatal("old sub token still valid")
+	}
+}
+
+func TestSecretsSealedAtRest(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	u, _ := s.CreateUser(ctx, UserInput{Username: "sealed"}, 0)
+	var raw string
+	s.DB.QueryRowContext(ctx, `SELECT secret FROM users WHERE id=?`, u.ID).Scan(&raw)
+	if raw == u.Secret || len(raw) < 10 || raw[:5] != "vsb1:" {
+		t.Fatalf("secret stored in plaintext: %q", raw)
+	}
+}
+
+func TestEnrollTokenOneTime(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	n := mustNode(t, s, "e", 1)
+	tok, _ := s.CreateEnrollToken(ctx, n.ID, time.Hour)
+	id, err := s.ConsumeEnrollToken(ctx, tok)
+	if err != nil || id != n.ID {
+		t.Fatal(err)
+	}
+	if _, err := s.ConsumeEnrollToken(ctx, tok); err == nil {
+		t.Fatal("token reused")
+	}
+	tok2, _ := s.CreateEnrollToken(ctx, n.ID, -time.Second)
+	if _, err := s.ConsumeEnrollToken(ctx, tok2); err == nil {
+		t.Fatal("expired token accepted")
+	}
+}
+
+func TestMigrationsOnFileDB(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "m.db")
+	d, err := db.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, _ := db.CurrentVersion(context.Background(), d)
+	if v != db.LatestVersion() || v < 1 {
+		t.Fatal(v)
+	}
+	d.Close()
+	d, err = db.Open(p) // reopen is a no-op
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	if _, err := os.Stat(p); err != nil {
+		t.Fatal(err)
+	}
+}

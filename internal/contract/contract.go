@@ -1,0 +1,321 @@
+// Package contract defines the versioned JSON API between the panel (control
+// plane) and node agents (data plane). The panel renders a typed, per
+// protocol desired state; the agent validates it, renders daemon
+// configuration files, manages services and reports usage/sessions.
+//
+// Compatibility rule: fields may be added (agents ignore unknown fields);
+// removing or changing the meaning of a field requires bumping
+// version.ContractVersion.
+package contract
+
+import (
+	"encoding/json"
+	"strconv"
+)
+
+// Protocol identifiers (core level).
+const (
+	ProtoXray      = "xray"
+	ProtoIKEv2     = "ikev2"
+	ProtoIPsec     = "ipsec" // IKEv1 XAuth-PSK ("Cisco IPsec")
+	ProtoL2TP      = "l2tp"  // L2TP over IPsec (PSK)
+	ProtoPPTP      = "pptp"
+	ProtoWireGuard = "wireguard"
+	ProtoHysteria2 = "hysteria2"
+)
+
+// AllProtocols lists every core protocol in UI order.
+var AllProtocols = []string{ProtoXray, ProtoIKEv2, ProtoL2TP, ProtoPPTP, ProtoHysteria2, ProtoWireGuard, ProtoIPsec}
+
+// XrayProtocols lists inbound protocols handled by Xray.
+var XrayProtocols = []string{"vless", "vmess", "trojan", "shadowsocks"}
+
+// UserEmail is the identity string used for a user inside every data plane
+// (xray email, hysteria2 user id, EAP/XAuth/PPP username). It is stable
+// across username changes and link resets, so accounting never splits.
+func UserEmail(userID int64) string { return "u" + strconv.FormatInt(userID, 10) }
+
+// ParseUserEmail is the inverse of UserEmail.
+func ParseUserEmail(s string) (int64, bool) {
+	if len(s) < 2 || s[0] != 'u' {
+		return 0, false
+	}
+	v, err := strconv.ParseInt(s[1:], 10, 64)
+	return v, err == nil && v > 0
+}
+
+// NodeState is the full desired state of a node (PUT /v1/state).
+type NodeState struct {
+	Revision   int64           `json:"revision"`
+	NodeID     int64           `json:"node_id"`
+	Xray       *XraySpec       `json:"xray,omitempty"`
+	WireGuard  []WireGuardSpec `json:"wireguard,omitempty"`
+	Hysteria2  []Hysteria2Spec `json:"hysteria2,omitempty"`
+	StrongSwan *StrongSwanSpec `json:"strongswan,omitempty"`
+	PPTP       *PPTPSpec       `json:"pptp,omitempty"`
+	// Limits applied by the agent's shaper (Mbps, 0 = unlimited) keyed by user id.
+	SpeedLimits map[int64]int `json:"speed_limits,omitempty"`
+}
+
+// ---- Xray ----
+
+// XraySpec merges every xray core activated on the node into one process.
+type XraySpec struct {
+	Inbounds  []XrayInbound     `json:"inbounds"`
+	Outbounds []json.RawMessage `json:"outbounds,omitempty"`
+	Rules     []json.RawMessage `json:"rules,omitempty"`
+	// Extra is a raw xray JSON document (from "import config") merged as base.
+	Extra json.RawMessage `json:"extra,omitempty"`
+}
+
+// XrayInbound is one inbound with its authorised users.
+type XrayInbound struct {
+	CoreID      int64      `json:"core_id"`
+	Tag         string     `json:"tag"`
+	Protocol    string     `json:"protocol"` // vless|vmess|trojan|shadowsocks
+	Port        int        `json:"port"`
+	Transport   string     `json:"transport"` // tcp|ws|grpc
+	Security    string     `json:"security"`  // none|tls|reality
+	SNI         string     `json:"sni,omitempty"`
+	ALPN        []string   `json:"alpn,omitempty"`
+	Path        string     `json:"path,omitempty"`
+	HostHeader  string     `json:"host_header,omitempty"`
+	ServiceName string     `json:"service_name,omitempty"`
+	Reality     *Reality   `json:"reality,omitempty"`
+	TLS         *TLSSource `json:"tls,omitempty"`
+	SSMethod    string     `json:"ss_method,omitempty"`
+	SSServerKey string     `json:"ss_server_key,omitempty"` // 2022 methods only
+	Users       []XrayUser `json:"users"`
+}
+
+// Reality server parameters.
+type Reality struct {
+	PrivateKey  string   `json:"private_key"`
+	Dest        string   `json:"dest"` // host:port of the cover site
+	ServerNames []string `json:"server_names"`
+	ShortIDs    []string `json:"short_ids"`
+}
+
+// TLSSource tells the agent where TLS material comes from.
+type TLSSource struct {
+	// Mode: "acme" (agent obtains a certificate for Domain via HTTP-01),
+	// "inline" (CertPEM/KeyPEM pushed by the panel) or "self" (self-signed).
+	Mode    string `json:"mode"`
+	Domain  string `json:"domain"`
+	CertPEM string `json:"cert_pem,omitempty"`
+	KeyPEM  string `json:"key_pem,omitempty"`
+}
+
+// XrayUser is a client credential.
+type XrayUser struct {
+	UserID   int64  `json:"user_id"`
+	UUID     string `json:"uuid,omitempty"`
+	Password string `json:"password,omitempty"`
+	Flow     string `json:"flow,omitempty"`
+}
+
+// ---- WireGuard ----
+
+// WireGuardSpec is one wg interface (one core).
+type WireGuardSpec struct {
+	CoreID     int64    `json:"core_id"`
+	Port       int      `json:"port"`
+	MTU        int      `json:"mtu"`
+	PrivateKey string   `json:"private_key"`
+	Address    string   `json:"address"` // server address with prefix, e.g. 10.66.0.1/16
+	Peers      []WGPeer `json:"peers"`
+}
+
+// WGPeer is a user's peer.
+type WGPeer struct {
+	UserID    int64  `json:"user_id"`
+	PublicKey string `json:"public_key"`
+	AllowedIP string `json:"allowed_ip"` // /32
+}
+
+// ---- Hysteria2 ----
+
+// Hysteria2Spec is one hysteria2 server instance (one core).
+type Hysteria2Spec struct {
+	CoreID        int64     `json:"core_id"`
+	Port          int       `json:"port"`
+	ObfsPassword  string    `json:"obfs_password,omitempty"`
+	BandwidthMbps int       `json:"bandwidth_mbps"` // 0 = unlimited
+	TLS           TLSSource `json:"tls"`
+	Users         []HyUser  `json:"users"`
+}
+
+// HyUser is a hysteria2 credential.
+type HyUser struct {
+	UserID   int64  `json:"user_id"`
+	Password string `json:"password"`
+}
+
+// ---- strongSwan (IKEv2, IPsec XAuth, L2TP/IPsec) ----
+
+// StrongSwanSpec contains every IPsec based core active on the node.
+type StrongSwanSpec struct {
+	IKEv2 *IKEv2Spec `json:"ikev2,omitempty"`
+	XAuth *XAuthSpec `json:"xauth,omitempty"`
+	L2TP  *L2TPSpec  `json:"l2tp,omitempty"`
+}
+
+// IKEv2Spec: Mode "cert" = server certificate + EAP-MSCHAPv2 username/password,
+// "psk" = PSK server authentication + EAP-MSCHAPv2 per-user credentials.
+type IKEv2Spec struct {
+	CoreID   int64      `json:"core_id"`
+	Mode     string     `json:"mode"`
+	ServerID string     `json:"server_id"` // domain or IP clients dial
+	PSK      string     `json:"psk,omitempty"`
+	CertPEM  string     `json:"cert_pem,omitempty"`
+	KeyPEM   string     `json:"key_pem,omitempty"`
+	Pool     string     `json:"pool"`
+	DNS      []string   `json:"dns"`
+	Users    []PassUser `json:"users"`
+}
+
+// XAuthSpec is IKEv1 with PSK + XAuth username/password.
+type XAuthSpec struct {
+	CoreID int64      `json:"core_id"`
+	PSK    string     `json:"psk"`
+	Pool   string     `json:"pool"`
+	DNS    []string   `json:"dns"`
+	Users  []PassUser `json:"users"`
+}
+
+// L2TPSpec is IPsec transport (PSK) + xl2tpd/pppd with CHAP users.
+type L2TPSpec struct {
+	CoreID  int64      `json:"core_id"`
+	PSK     string     `json:"psk"`
+	LocalIP string     `json:"local_ip"`
+	Range   string     `json:"range"` // e.g. 10.70.0.10-10.70.3.250
+	DNS     []string   `json:"dns"`
+	Users   []PassUser `json:"users"`
+}
+
+// PPTPSpec is pptpd/pppd with MS-CHAPv2 users (insecure, legacy).
+type PPTPSpec struct {
+	CoreID  int64      `json:"core_id"`
+	LocalIP string     `json:"local_ip"`
+	Range   string     `json:"range"`
+	DNS     []string   `json:"dns"`
+	Users   []PassUser `json:"users"`
+}
+
+// PassUser is a username/password credential (username = UserEmail(id)).
+type PassUser struct {
+	UserID   int64  `json:"user_id"`
+	Name     string `json:"name"`
+	Password string `json:"password"`
+}
+
+// ---- Reports ----
+
+// Status is returned by GET /v1/status.
+type Status struct {
+	AgentVersion    string          `json:"agent_version"`
+	ContractVersion int             `json:"contract_version"`
+	AppliedRevision int64           `json:"applied_revision"`
+	ApplyError      string          `json:"apply_error,omitempty"`
+	XrayVersion     string          `json:"xray_version"`
+	PublicIP        string          `json:"public_ip"`
+	Services        []ServiceStatus `json:"services"`
+	System          SystemStats     `json:"system"`
+	Warnings        []string        `json:"warnings,omitempty"`
+}
+
+// ServiceStatus describes a data-plane daemon.
+type ServiceStatus struct {
+	Name    string   `json:"name"`
+	CoreIDs []int64  `json:"core_ids"`
+	Running bool     `json:"running"`
+	Error   string   `json:"error,omitempty"`
+	Ports   []string `json:"ports,omitempty"` // "443/tcp"
+}
+
+// SystemStats is host telemetry.
+type SystemStats struct {
+	CPUPercent float64 `json:"cpu_percent"`
+	CPUCores   int     `json:"cpu_cores"`
+	MemTotal   uint64  `json:"mem_total"`
+	MemUsed    uint64  `json:"mem_used"`
+	DiskTotal  uint64  `json:"disk_total"`
+	DiskUsed   uint64  `json:"disk_used"`
+	NetRxRate  uint64  `json:"net_rx_rate"` // bytes/s
+	NetTxRate  uint64  `json:"net_tx_rate"`
+	UptimeSec  uint64  `json:"uptime_sec"`
+	Load1      float64 `json:"load1"`
+}
+
+// UsageRequest acknowledges batches up to AckSeq (POST /v1/usage).
+type UsageRequest struct {
+	AckSeq int64 `json:"ack_seq"`
+}
+
+// UsageResponse returns all unacknowledged batches and current sessions.
+type UsageResponse struct {
+	// Epoch identifies the agent's usage journal; it changes only if the
+	// journal is recreated, telling the panel that seq restarted.
+	Epoch    string       `json:"epoch"`
+	Batches  []UsageBatch `json:"batches"`
+	Sessions []Session    `json:"sessions"`
+}
+
+// UsageBatch is an immutable, sequence-numbered traffic delta. The panel
+// applies each (node, seq) exactly once, so retries never double count.
+type UsageBatch struct {
+	Seq     int64        `json:"seq"`
+	At      int64        `json:"at"`
+	Entries []UsageEntry `json:"entries"`
+}
+
+// UsageEntry is a per user/protocol traffic delta in bytes.
+type UsageEntry struct {
+	UserID   int64  `json:"user_id"`
+	Protocol string `json:"protocol"`
+	Up       int64  `json:"up"`
+	Down     int64  `json:"down"`
+}
+
+// Session is a live data-plane session (one per device as far as the
+// protocol can tell; see docs/engineering-decisions.md "device identity").
+type Session struct {
+	UserID    int64  `json:"user_id"`
+	Protocol  string `json:"protocol"`
+	DeviceKey string `json:"device_key"`
+	RemoteIP  string `json:"remote_ip"`
+	StartedAt int64  `json:"started_at"`
+}
+
+// KickRequest terminates sessions (POST /v1/kick).
+type KickRequest struct {
+	UserID    int64  `json:"user_id"`
+	Protocol  string `json:"protocol,omitempty"`   // empty = all
+	DeviceKey string `json:"device_key,omitempty"` // empty = all of the user's sessions
+}
+
+// EnrollRequest is sent by a fresh agent to the panel (POST /api/agent/enroll).
+type EnrollRequest struct {
+	Token        string `json:"token"`
+	CSRPEM       string `json:"csr_pem"`
+	Hostname     string `json:"hostname"`
+	PublicIP     string `json:"public_ip"`
+	Port         int    `json:"port"`
+	AgentVersion string `json:"agent_version"`
+}
+
+// EnrollResponse returns the agent certificate and the CA to trust.
+type EnrollResponse struct {
+	NodeID    int64  `json:"node_id"`
+	CertPEM   string `json:"cert_pem"`
+	CACertPEM string `json:"ca_cert_pem"`
+	PanelCN   string `json:"panel_cn"`
+	PanelIP   string `json:"panel_ip,omitempty"`
+}
+
+// PingResult is returned by GET /v1/ping.
+type PingResult struct {
+	Target string `json:"target"`
+	RTTms  int64  `json:"rtt_ms"`
+	Error  string `json:"error,omitempty"`
+}

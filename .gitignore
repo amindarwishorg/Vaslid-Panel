@@ -1,0 +1,21 @@
+# build output
+/dist/
+/bin/
+/web/node_modules/
+/web/dist/
+/internal/webui/dist/*
+!/internal/webui/dist/.keep
+*.test
+*.out
+coverage.*
+# never commit secrets or runtime state
+.env
+*.env
+!*.env.example
+*.key
+*.pem
+!**/testdata/*.pem
+*.db
+*.db-wal
+*.db-shm
+/var/
