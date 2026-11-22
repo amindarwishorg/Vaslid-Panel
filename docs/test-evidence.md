@@ -10,6 +10,7 @@
 | Web build | `npm run build` | ~280 KB JS/CSS, lazy-loaded pages |
 | UI smoke (Playwright, real panel binary, embedded UI) | `node tests/ui/smoke.js` | Full flow passed: login, node, WireGuard core + node activation, Xray core + REALITY inbound with key generation, host, group, user, bulk users, user popup, links popup, settings, fa→en switch (LTR). Only console error: the expected 401 of `/auth/me` before login |
 | UI mobile (iPhone 13 emulation) | `node tests/ui/mobile.js` | 0 px horizontal overflow on dashboard, users, nodes, cores, hosts, settings; no page errors |
+| GitHub Actions CI (ubuntu-24.04) | `.github/workflows/ci.yml` | run #1 success: https://github.com/amindarwishorg/Vaslid-Panel/actions/runs/45046297861 (web build+tests, gofmt/vet, race tests, real Xray e2e, shellcheck, build) |
 | Installer one-liner | release notes generator simulated locally | generated command passes `bash -n`, verifies sha256 and runs the script |
 
 ### Key integration tests (internal/api/api_test.go)

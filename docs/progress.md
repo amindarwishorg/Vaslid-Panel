@@ -23,5 +23,7 @@ Done and pushed (branch `claude/affectionate-hamilton-u6wtld`):
 Tests: 48 Go tests (race) + real Xray e2e + 4 web tests + Playwright smoke
 (desktop + iPhone) — all passing. See docs/test-evidence.md.
 
-Blocked: GitHub Actions has not produced a run yet; real Ubuntu 24.04 panel +
+CI on GitHub Actions: green (https://github.com/amindarwishorg/Vaslid-Panel/actions/runs/45046297861).
+PR: https://github.com/amindarwishorg/Vaslid-Panel/pull/1 (draft).
+Blocked: real Ubuntu 24.04 panel +
 ≥ 2 nodes validation not possible in this container (no systemd/kernel).

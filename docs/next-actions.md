@@ -1,7 +1,6 @@
 # Next actions (in order)
 
-1. **Enable GitHub Actions** for the repository (Settings → Actions → Allow) so
-   CI runs; fix anything shellcheck/CI reports.
+1. CI is green on GitHub Actions (run #1); keep it green.
 2. **First pre-release** `v0.1.0-alpha.1`: push the tag (workflow `release.yml`)
    → verify assets, SHA256SUMS and the four commands in the notes.
 3. **Real validation** (docs/release-readiness.md plan): 1 panel VM + 2 node

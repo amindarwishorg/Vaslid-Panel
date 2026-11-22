@@ -6,8 +6,8 @@
    Let's Encrypt issuance, WireGuard/strongSwan/xl2tpd/pptpd/Hysteria2
    daemons, the tc/iptables shaper, SSH install/update/migration, WARP
    registration, GeoIP lookups. Their configs are covered by rendering tests only.
-2. **GitHub Actions has not run yet** — no workflow runs appeared after push
-   (Actions may be disabled for the repository). No release exists yet.
+2. **No release published yet**: CI is green on GitHub Actions, but the release
+   workflow (tag push) has not produced assets yet.
 3. **Hysteria2** is not compiled in this environment (its module uses replace
    directives; the release workflow builds it from the git tag). Its config
    format and `/traffic`/`/online`/`/kick` API use are unverified against a live binary.

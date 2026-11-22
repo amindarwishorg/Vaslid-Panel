@@ -50,7 +50,7 @@ internal/protocols/protocols_test.go, `sub` = internal/subscription/sub_test.go,
 | INST-05 | Node install over SSH from the panel with live output | api/settings.go sshInstall, sshx, jobs (SSE) | — | BLOCKED_EXTERNAL |
 | INST-06 | Panel update command (backup, migrate, health, rollback) | scripts/update-panel.sh | — | BLOCKED_EXTERNAL |
 | INST-07 | Node update command + "Update" tab in panel | scripts/update-node.sh, sshUpdate | — | BLOCKED_EXTERNAL |
-| INST-08 | Release with assets + checksums from GitHub | .github/workflows/release.yml | — | BLOCKED_EXTERNAL (Actions not yet run) |
+| INST-08 | Release with assets + checksums from GitHub | .github/workflows/release.yml | — | IMPLEMENTED_UNVERIFIED (release workflow not yet run) |
 | INST-09 | Example command in source is not used verbatim; real command is generated and verified | nodes.pinnedScript | one-liner simulation | VERIFIED |
 
 ## C. Dashboard
