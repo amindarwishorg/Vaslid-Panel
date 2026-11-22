@@ -2,6 +2,7 @@ name: Release
 # Builds a versioned release: panel and node bundles for amd64/arm64,
 # Xray and Hysteria2 compiled from pinned upstream source, installers with
 # embedded sha256 pins, SHA256SUMS, and release notes with the 4 commands.
+# Trigger: the repository owner pushes a tag "vX.Y.Z" (or "vX.Y.Z-alpha.N").
 on:
   push:
     tags: ["v*"]
@@ -16,6 +17,14 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Resolve version
+        run: |
+          V="${GITHUB_REF_NAME}"
+          [[ "$V" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "invalid version '$V'"; exit 1; }
+          if gh release view "$V" >/dev/null 2>&1; then echo "release $V already exists"; exit 1; fi
+          echo "V=$V" >> "$GITHUB_ENV"
+        env:
+          GH_TOKEN: ${{ github.token }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -50,7 +59,6 @@ jobs:
       - name: Assemble bundles and installers
         run: |
           set -euo pipefail
-          V="${GITHUB_REF_NAME}"
           C="$(git rev-parse --short HEAD)"
           PKG=github.com/amindarwishorg/vaslid-panel/internal/version
           mkdir -p dist
@@ -112,5 +120,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           flags=""
-          case "${GITHUB_REF_NAME}" in *-*) flags="--prerelease";; esac
-          gh release create "${GITHUB_REF_NAME}" dist/* --title "Vaslid Panel ${GITHUB_REF_NAME}" --notes-file notes.md $flags
+          case "$V" in *-*) flags="--prerelease";; esac
+          gh release create "$V" dist/* --target "$GITHUB_SHA" --title "Vaslid Panel $V" --notes-file notes.md $flags
