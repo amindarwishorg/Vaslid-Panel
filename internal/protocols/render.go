@@ -157,8 +157,11 @@ func (sn *Snapshot) BuildNodeState(nodeID, revision int64) *contract.NodeState {
 					ci.Reality = &contract.Reality{PrivateKey: ib.Secrets["reality_private_key"], Dest: ib.Config.RealityDest, ServerNames: []string{ib.Config.SNI}, ShortIDs: ib.Config.ShortIDs}
 				case "tls":
 					src := &contract.TLSSource{Mode: ib.Config.TLSMode, Domain: ib.Config.SNI}
-					if ib.Config.TLSMode == "panel" {
+					switch ib.Config.TLSMode {
+					case "panel":
 						src.CertPEM, src.KeyPEM = sn.Env.PanelCertPEM, sn.Env.PanelKeyPEM
+					case "self":
+						src.Mode, src.CertPEM, src.KeyPEM = "inline", ib.Secrets["tls_cert_pem"], ib.Secrets["tls_key_pem"]
 					}
 					ci.TLS = src
 				}

@@ -1,0 +1,223 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// NetPlan is what the firewall/shaper must enforce on the node.
+type NetPlan struct {
+	MainIface string
+	Pools     []string                  // client address pools to NAT and forward
+	Ports     []string                  // "443/tcp" service ports to open when ufw is active
+	XrayShape map[int64]int             // uid -> Mbps for xray users (fwmark based)
+	VIPShape  map[string]int            // client virtual IP -> Mbps (IKEv2/XAuth)
+	WGShape   map[string]map[string]int // iface -> client IP -> Mbps
+	PPPShape  map[string]int            // ppp iface -> Mbps
+	L2TP      bool
+}
+
+// DetectMainIface returns the interface of the default route.
+func DetectMainIface(ctx context.Context, r Runner) string {
+	out, err := r.Run(ctx, "ip", "-o", "route", "get", "1.1.1.1")
+	if err != nil {
+		return "eth0"
+	}
+	f := strings.Fields(string(out))
+	for i := 0; i+1 < len(f); i++ {
+		if f[i] == "dev" {
+			return f[i+1]
+		}
+	}
+	return "eth0"
+}
+
+// RenderIPTables renders an iptables-restore --noflush document that owns the
+// VASLID-* chains only, so admin rules are never touched.
+func RenderIPTables(p NetPlan) string {
+	var b strings.Builder
+	b.WriteString("*nat\n:VASLID-NAT - [0:0]\n-F VASLID-NAT\n")
+	for _, pool := range p.Pools {
+		fmt.Fprintf(&b, "-A VASLID-NAT -s %s -o %s -j MASQUERADE\n", pool, p.MainIface)
+	}
+	b.WriteString("COMMIT\n*filter\n:VASLID-FWD - [0:0]\n:VASLID-IN - [0:0]\n-F VASLID-FWD\n-F VASLID-IN\n")
+	b.WriteString("-A VASLID-FWD -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\n")
+	for _, pool := range p.Pools {
+		fmt.Fprintf(&b, "-A VASLID-FWD -s %s -j ACCEPT\n-A VASLID-FWD -d %s -j ACCEPT\n", pool, pool)
+	}
+	if p.L2TP {
+		// L2TP must only be reachable through IPsec, never in clear text.
+		b.WriteString("-A VASLID-IN -p udp --dport 1701 -m policy --dir in --pol none -j DROP\n")
+	}
+	vips := sortedKeys(p.VIPShape)
+	for _, ip := range vips {
+		mbps := p.VIPShape[ip]
+		// upload (client -> internet) rate limit by token bucket, in kB/s
+		fmt.Fprintf(&b, "-A VASLID-FWD -s %s/32 -m hashlimit --hashlimit-name vsl%s --hashlimit-above %dkb/s --hashlimit-burst %d --hashlimit-mode srcip -j DROP\n",
+			ip, strings.ReplaceAll(ip, ".", ""), mbps*125, mbps*125)
+	}
+	b.WriteString("COMMIT\n*mangle\n:VASLID-MARK - [0:0]\n-F VASLID-MARK\n")
+	for i, ip := range vips {
+		fmt.Fprintf(&b, "-A VASLID-MARK -d %s/32 -j MARK --set-mark 0x%x\n", ip, vipMark(i))
+	}
+	for _, uid := range sortedUIDs(p.XrayShape) {
+		fmt.Fprintf(&b, "-A VASLID-MARK -m mark --mark 0x%x -j CONNMARK --save-mark\n", ShapedMark(uid))
+	}
+	b.WriteString("COMMIT\n")
+	return b.String()
+}
+
+func vipMark(i int) uint32 { return 0x20000000 | uint32(i+1) }
+
+func sortedKeys[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func sortedUIDs(m map[int64]int) []int64 {
+	out := make([]int64, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+func burst(mbps int) string {
+	kb := mbps * 16 // ~128 ms worth of traffic, min 32k
+	if kb < 32 {
+		kb = 32
+	}
+	return strconv.Itoa(kb) + "k"
+}
+
+// RenderTC renders a `tc -force -batch` script implementing per-user limits.
+// Download direction is shaped with HTB on egress; upload is policed on ingress.
+func RenderTC(p NetPlan) string {
+	var b strings.Builder
+	dev := p.MainIface
+	fmt.Fprintf(&b, "qdisc del dev %s root\nqdisc del dev %s ingress\n", dev, dev)
+	if len(p.XrayShape) > 0 || len(p.VIPShape) > 0 {
+		fmt.Fprintf(&b, "qdisc add dev %s root handle 1: htb default ffff\nclass add dev %s parent 1: classid 1:ffff htb rate 100gbit\n", dev, dev)
+		fmt.Fprintf(&b, "qdisc add dev %s handle ffff: ingress\nfilter add dev %s parent ffff: prio 1 protocol all matchall action connmark continue\n", dev, dev)
+		minor := 0x10
+		for _, uid := range sortedUIDs(p.XrayShape) {
+			mbps := p.XrayShape[uid]
+			// egress (client upload leaving to the internet via xray)
+			fmt.Fprintf(&b, "class add dev %s parent 1: classid 1:%x htb rate %dmbit ceil %dmbit\n", dev, minor, mbps, mbps)
+			fmt.Fprintf(&b, "filter add dev %s parent 1: prio 2 protocol all handle 0x%x fw flowid 1:%x\n", dev, ShapedMark(uid), minor)
+			// ingress (replies from the internet = client download), restored connmark
+			fmt.Fprintf(&b, "filter add dev %s parent ffff: prio 2 protocol all handle 0x%x fw action police rate %dmbit burst %s drop\n", dev, ShapedMark(uid), mbps, burst(mbps))
+			minor++
+		}
+		for i, ip := range sortedKeys(p.VIPShape) {
+			mbps := p.VIPShape[ip]
+			fmt.Fprintf(&b, "class add dev %s parent 1: classid 1:%x htb rate %dmbit ceil %dmbit\n", dev, minor, mbps, mbps)
+			fmt.Fprintf(&b, "filter add dev %s parent 1: prio 3 protocol all handle 0x%x fw flowid 1:%x\n", dev, vipMark(i), minor)
+			minor++
+		}
+	}
+	for _, iface := range sortedKeys(p.WGShape) {
+		ips := p.WGShape[iface]
+		fmt.Fprintf(&b, "qdisc del dev %s root\nqdisc del dev %s ingress\n", iface, iface)
+		if len(ips) == 0 {
+			continue
+		}
+		fmt.Fprintf(&b, "qdisc add dev %s root handle 1: htb default ffff\nclass add dev %s parent 1: classid 1:ffff htb rate 100gbit\nqdisc add dev %s handle ffff: ingress\n", iface, iface, iface)
+		minor := 0x10
+		for _, ip := range sortedKeys(ips) {
+			mbps := ips[ip]
+			fmt.Fprintf(&b, "class add dev %s parent 1: classid 1:%x htb rate %dmbit ceil %dmbit\n", iface, minor, mbps, mbps)
+			fmt.Fprintf(&b, "filter add dev %s parent 1: prio 1 protocol ip u32 match ip dst %s/32 flowid 1:%x\n", iface, ip, minor)
+			fmt.Fprintf(&b, "filter add dev %s parent ffff: prio 1 protocol ip u32 match ip src %s/32 police rate %dmbit burst %s drop flowid :1\n", iface, ip, mbps, burst(mbps))
+			minor++
+		}
+	}
+	for _, iface := range sortedKeys(p.PPPShape) {
+		mbps := p.PPPShape[iface]
+		fmt.Fprintf(&b, "qdisc del dev %s root\nqdisc del dev %s ingress\n", iface, iface)
+		fmt.Fprintf(&b, "qdisc add dev %s root tbf rate %dmbit burst %s latency 50ms\n", iface, mbps, burst(mbps))
+		fmt.Fprintf(&b, "qdisc add dev %s handle ffff: ingress\nfilter add dev %s parent ffff: prio 1 protocol all matchall action police rate %dmbit burst %s drop\n", iface, iface, mbps, burst(mbps))
+	}
+	return b.String()
+}
+
+// Netfilter applies NAT, forwarding and shaping.
+type Netfilter struct {
+	Runner  Runner
+	TmpDir  string
+	lastTC  string
+	lastIPT string
+}
+
+func (n *Netfilter) hook(ctx context.Context, table, chain, target string, pos string) {
+	if _, err := n.Runner.Run(ctx, "iptables", "-t", table, "-C", chain, "-j", target); err != nil {
+		if pos == "I" {
+			n.Runner.Run(ctx, "iptables", "-t", table, "-I", chain, "1", "-j", target)
+		} else {
+			n.Runner.Run(ctx, "iptables", "-t", table, "-A", chain, "-j", target)
+		}
+	}
+}
+
+// Apply enforces the plan; unchanged plans are skipped.
+func (n *Netfilter) Apply(ctx context.Context, p NetPlan) error {
+	n.Runner.Run(ctx, "sysctl", "-q", "-w", "net.ipv4.ip_forward=1")
+	ipt := RenderIPTables(p)
+	var errs []string
+	if ipt != n.lastIPT {
+		f, err := os.CreateTemp(n.TmpDir, "ipt-*")
+		if err != nil {
+			return err
+		}
+		f.WriteString(ipt)
+		f.Close()
+		defer os.Remove(f.Name())
+		if _, err := n.Runner.Run(ctx, "iptables-restore", "--noflush", f.Name()); err != nil {
+			errs = append(errs, err.Error())
+		} else {
+			n.lastIPT = ipt
+		}
+		n.hook(ctx, "nat", "POSTROUTING", "VASLID-NAT", "A")
+		n.hook(ctx, "filter", "FORWARD", "VASLID-FWD", "I")
+		n.hook(ctx, "filter", "INPUT", "VASLID-IN", "I")
+		n.hook(ctx, "mangle", "FORWARD", "VASLID-MARK", "A")
+		n.hook(ctx, "mangle", "OUTPUT", "VASLID-MARK", "A")
+	}
+	tc := RenderTC(p)
+	if tc != n.lastTC {
+		f, err := os.CreateTemp(n.TmpDir, "tc-*")
+		if err != nil {
+			return err
+		}
+		f.WriteString(tc)
+		f.Close()
+		defer os.Remove(f.Name())
+		// -force continues past "del" of absent qdiscs; real failures still surface.
+		if out, err := n.Runner.Run(ctx, "tc", "-force", "-batch", f.Name()); err != nil && strings.Contains(string(out), "add") {
+			errs = append(errs, "shaper: "+lastLines(string(out), 3))
+		} else {
+			n.lastTC = tc
+		}
+	}
+	if st, err := n.Runner.Run(ctx, "ufw", "status"); err == nil && strings.Contains(string(st), "Status: active") {
+		for _, port := range p.Ports {
+			if port == "gre" {
+				continue
+			}
+			n.Runner.Run(ctx, "ufw", "allow", port)
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("%s", strings.Join(errs, "; "))
+	}
+	return nil
+}

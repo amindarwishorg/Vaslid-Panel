@@ -1,0 +1,790 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/amindarwishorg/vaslid-panel/internal/auth"
+	"github.com/amindarwishorg/vaslid-panel/internal/contract"
+	"github.com/amindarwishorg/vaslid-panel/internal/telemetry"
+	"github.com/amindarwishorg/vaslid-panel/internal/version"
+)
+
+// Config holds agent paths and settings (from /etc/vaslid-agent/agent.json).
+type Config struct {
+	PanelURL   string `json:"panel_url"`
+	ListenPort int    `json:"listen_port"`
+	NodeID     int64  `json:"node_id"`
+	EtcDir     string `json:"etc_dir"`  // /etc/vaslid-agent
+	DataDir    string `json:"data_dir"` // /var/lib/vaslid-agent
+	BinDir     string `json:"bin_dir"`  // /usr/local/lib/vaslid/bin
+	// DryRun renders files but does not touch services (tests / CI).
+	DryRun bool `json:"dry_run,omitempty"`
+	// SysRoot prefixes system paths (/etc/swanctl, /etc/ppp...) in tests.
+	SysRoot string `json:"sys_root,omitempty"`
+}
+
+// DefaultConfig returns production paths.
+func DefaultConfig() Config {
+	return Config{ListenPort: 62050, EtcDir: "/etc/vaslid-agent", DataDir: "/var/lib/vaslid-agent", BinDir: "/usr/local/lib/vaslid/bin"}
+}
+
+// LoadConfig reads agent.json.
+func LoadConfig(path string) (Config, error) {
+	c := DefaultConfig()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return c, err
+	}
+	err = json.Unmarshal(b, &c)
+	return c, err
+}
+
+type kick struct {
+	until time.Time
+}
+
+// Agent is the node runtime.
+type Agent struct {
+	Cfg     Config
+	Runner  Runner
+	Log     *slog.Logger
+	journal *Journal
+	sampler *telemetry.Sampler
+	net     *Netfilter
+	certs   *CertManager
+	hy      *HysteriaClient
+
+	mu          sync.Mutex
+	state       *contract.NodeState
+	applied     int64
+	applyErr    string
+	services    map[string]*contract.ServiceStatus
+	kickedUsers map[int64]kick  // device-limit kicks: user blocked on protocols that cannot drop one device
+	kickedXray  map[string]kick // "uid|ip" blocked in xray routing
+	lastSess    []contract.Session
+	xrayVersion string
+	publicIP    string
+	warnings    []string
+	applyMu     sync.Mutex
+
+	wg   *WGCollector
+	swan *SwanCollector
+	ppp  *PPPCollector
+}
+
+// New creates an agent.
+func New(cfg Config, r Runner, log *slog.Logger) (*Agent, error) {
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+		return nil, err
+	}
+	j, err := OpenJournal(filepath.Join(cfg.DataDir, "usage.json"))
+	if err != nil {
+		return nil, err
+	}
+	secret := loadOrCreateSecret(filepath.Join(cfg.DataDir, "hysteria-stats.secret"))
+	base := j.Baseline()
+	a := &Agent{Cfg: cfg, Runner: r, Log: log, journal: j, sampler: telemetry.New(),
+		net:      &Netfilter{Runner: r, TmpDir: cfg.DataDir},
+		certs:    &CertManager{Dir: filepath.Join(cfg.EtcDir, "certs"), CacheDir: filepath.Join(cfg.DataDir, "acme"), Log: log},
+		hy:       &HysteriaClient{HTTP: &http.Client{Timeout: 5 * time.Second}, Secret: secret},
+		services: map[string]*contract.ServiceStatus{}, kickedUsers: map[int64]kick{}, kickedXray: map[string]kick{},
+		wg:   &WGCollector{Runner: r, Base: filterBase(base, "wg:")},
+		swan: &SwanCollector{Runner: r, Base: filterBase(base, "swan:")},
+		ppp:  &PPPCollector{Runner: r, LiveDir: cfg.sys(PPPLiveDir), DoneDir: cfg.sys(PPPDoneDir), SysNet: cfg.sys("/sys/class/net"), Base: filterBase(base, "ppp:")},
+	}
+	if b, err := os.ReadFile(filepath.Join(cfg.DataDir, "state.json")); err == nil {
+		var st contract.NodeState
+		if json.Unmarshal(b, &st) == nil {
+			a.state = &st
+		}
+	}
+	return a, nil
+}
+
+func (c Config) sys(p string) string { return filepath.Join(c.SysRoot, p) }
+
+func filterBase(all map[string][2]int64, prefix string) map[string][2]int64 {
+	out := map[string][2]int64{}
+	for k, v := range all {
+		if strings.HasPrefix(k, prefix) {
+			out[strings.TrimPrefix(k, prefix)] = v
+		}
+	}
+	return out
+}
+
+func loadOrCreateSecret(path string) string {
+	if b, err := os.ReadFile(path); err == nil && len(b) > 10 {
+		return strings.TrimSpace(string(b))
+	}
+	s := auth.RandomAlnum(32)
+	os.WriteFile(path, []byte(s), 0o600)
+	return s
+}
+
+// ---- apply ----
+
+func (a *Agent) setService(name string, cores []int64, running bool, err error, ports []string) {
+	st := &contract.ServiceStatus{Name: name, CoreIDs: cores, Running: running, Ports: ports}
+	if err != nil {
+		st.Error = err.Error()
+	}
+	a.services[name] = st
+}
+
+func (a *Agent) systemctl(ctx context.Context, args ...string) error {
+	if a.Cfg.DryRun {
+		return nil
+	}
+	_, err := a.Runner.Run(ctx, "systemctl", args...)
+	return err
+}
+
+func (a *Agent) active(ctx context.Context, unit string) bool {
+	if a.Cfg.DryRun {
+		return true
+	}
+	out, err := a.Runner.Run(ctx, "systemctl", "is-active", unit)
+	return err == nil && strings.TrimSpace(string(out)) == "active"
+}
+
+// Apply renders and activates a desired state. Every protocol is applied
+// independently so one failing daemon does not block the others.
+func (a *Agent) Apply(ctx context.Context, st *contract.NodeState) error {
+	a.applyMu.Lock()
+	defer a.applyMu.Unlock()
+	a.mu.Lock()
+	blockedUsers := map[int64]bool{}
+	for uid, k := range a.kickedUsers {
+		if time.Now().Before(k.until) {
+			blockedUsers[uid] = true
+		} else {
+			delete(a.kickedUsers, uid)
+		}
+	}
+	xrayBlocks := []string{}
+	for key, k := range a.kickedXray {
+		if time.Now().Before(k.until) {
+			xrayBlocks = append(xrayBlocks, key)
+		} else {
+			delete(a.kickedXray, key)
+		}
+	}
+	a.mu.Unlock()
+	sort.Strings(xrayBlocks)
+
+	var errs []string
+	plan := NetPlan{MainIface: DetectMainIface(ctx, a.Runner), XrayShape: map[int64]int{}, VIPShape: map[string]int{}, WGShape: map[string]map[string]int{}, PPPShape: map[string]int{}}
+	note := func(svc string, err error) {
+		if err != nil {
+			errs = append(errs, svc+": "+err.Error())
+			a.Log.Error("apply failed", "service", svc, "err", err)
+		}
+	}
+	a.mu.Lock()
+	a.services = map[string]*contract.ServiceStatus{}
+	a.mu.Unlock()
+
+	note("xray", a.applyXray(ctx, st, xrayBlocks, &plan))
+	note("wireguard", a.applyWireGuard(ctx, st, blockedUsers, &plan))
+	note("hysteria2", a.applyHysteria(ctx, st, blockedUsers, &plan))
+	note("strongswan", a.applyStrongSwan(ctx, st, blockedUsers, &plan))
+	note("ppp", a.applyPPP(ctx, st, blockedUsers, &plan))
+	for uid, mbps := range st.SpeedLimits {
+		if st.Xray != nil {
+			plan.XrayShape[uid] = mbps
+		}
+	}
+	a.shapeDynamic(st, &plan)
+	if !a.Cfg.DryRun {
+		note("netfilter", a.net.Apply(ctx, plan))
+	}
+	b, _ := json.Marshal(st)
+	writeFileAtomic(filepath.Join(a.Cfg.DataDir, "state.json"), b, 0o600)
+	a.mu.Lock()
+	a.state = st
+	a.applied = st.Revision
+	a.applyErr = strings.Join(errs, "\n")
+	a.mu.Unlock()
+	if len(errs) > 0 {
+		return errors.New(strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+// shapeDynamic adds limits for sessions whose addresses are only known at runtime.
+func (a *Agent) shapeDynamic(st *contract.NodeState, plan *NetPlan) {
+	if len(st.SpeedLimits) == 0 {
+		return
+	}
+	for _, w := range st.WireGuard {
+		ips := map[string]int{}
+		for _, p := range w.Peers {
+			if m := st.SpeedLimits[p.UserID]; m > 0 {
+				ips[strings.TrimSuffix(p.AllowedIP, "/32")] = m
+			}
+		}
+		plan.WGShape[WGIface(w.CoreID)] = ips
+	}
+	for _, s := range a.ppp.Live() {
+		if uid, ok := contract.ParseUserEmail(s.User); ok && st.SpeedLimits[uid] > 0 {
+			plan.PPPShape[s.Iface] = st.SpeedLimits[uid]
+		}
+	}
+	if out, err := a.Runner.Run(context.Background(), "swanctl", "--list-sas"); err == nil {
+		for _, sa := range ParseListSAs(out) {
+			if uid, ok := contract.ParseUserEmail(sa.Identity); ok && sa.VirtualIP != "" && st.SpeedLimits[uid] > 0 {
+				plan.VIPShape[sa.VirtualIP] = st.SpeedLimits[uid]
+			}
+		}
+	}
+}
+
+func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []string, plan *NetPlan) error {
+	rt := &XrayRuntime{Bin: filepath.Join(a.Cfg.BinDir, "xray"), Dir: filepath.Join(a.Cfg.EtcDir, "xray"), Runner: a.Runner}
+	if st.Xray == nil || len(st.Xray.Inbounds) == 0 {
+		os.Remove(rt.ConfigPath())
+		a.systemctl(ctx, "disable", "--now", "vaslid-xray")
+		return nil
+	}
+	spec := *st.Xray
+	// Device-limit kicks: block that user+source IP at the top of routing.
+	kickRules := []json.RawMessage{}
+	for _, k := range blocks {
+		uid, ip, _ := strings.Cut(k, "|")
+		r, _ := json.Marshal(map[string]any{"type": "field", "user": []string{"u" + uid}, "source": []string{ip}, "outboundTag": "block"})
+		kickRules = append(kickRules, r)
+	}
+	spec.Rules = append(kickRules, spec.Rules...)
+	var certErr []string
+	cfg, err := RenderXray(&spec, st.SpeedLimits, func(ib contract.XrayInbound) (string, string) {
+		c, k, err := a.certs.Ensure(ctx, ib.TLS)
+		if err != nil {
+			certErr = append(certErr, ib.Tag+": "+err.Error())
+		}
+		return c, k
+	})
+	if err != nil {
+		a.setService("xray", nil, false, err, nil)
+		return err
+	}
+	ports := []string{}
+	cores := []int64{}
+	for _, ib := range spec.Inbounds {
+		ports = append(ports, strconv.Itoa(ib.Port)+"/tcp")
+		if ib.Protocol == "shadowsocks" {
+			ports = append(ports, strconv.Itoa(ib.Port)+"/udp")
+		}
+		cores = append(cores, ib.CoreID)
+	}
+	plan.Ports = append(plan.Ports, ports...)
+	tmp := rt.ConfigPath() + ".new"
+	if _, err := writeFileAtomic(tmp, cfg, 0o600); err != nil {
+		return err
+	}
+	if !a.Cfg.DryRun {
+		if _, err := a.Runner.Run(ctx, rt.Bin, "run", "-test", "-c", tmp); err != nil {
+			os.Remove(tmp)
+			a.setService("xray", cores, a.active(ctx, "vaslid-xray"), err, ports)
+			return fmt.Errorf("config test failed: %w", err)
+		}
+	}
+	old, _ := os.ReadFile(rt.ConfigPath())
+	if err := os.Rename(tmp, rt.ConfigPath()); err != nil {
+		return err
+	}
+	var runErr error
+	if string(old) != string(cfg) || !a.active(ctx, "vaslid-xray") {
+		a.systemctl(ctx, "enable", "vaslid-xray")
+		runErr = a.systemctl(ctx, "restart", "vaslid-xray")
+	}
+	if len(certErr) > 0 && runErr == nil {
+		runErr = errors.New("certificate: " + strings.Join(certErr, "; "))
+	}
+	a.setService("xray", cores, a.active(ctx, "vaslid-xray"), runErr, ports)
+	if out, err := a.Runner.Run(ctx, rt.Bin, "version"); err == nil {
+		f := strings.Fields(string(out))
+		if len(f) > 1 {
+			a.mu.Lock()
+			a.xrayVersion = f[1]
+			a.mu.Unlock()
+		}
+	}
+	return runErr
+}
+
+func (a *Agent) applyWireGuard(ctx context.Context, st *contract.NodeState, blocked map[int64]bool, plan *NetPlan) error {
+	dir := a.Cfg.sys("/etc/wireguard")
+	want := map[string]bool{}
+	var errs []string
+	for _, w := range st.WireGuard {
+		iface := WGIface(w.CoreID)
+		want[iface] = true
+		bk := map[string]bool{}
+		for _, p := range w.Peers {
+			if blocked[p.UserID] {
+				bk[p.PublicKey] = true
+			}
+		}
+		path := filepath.Join(dir, iface+".conf")
+		changed, err := writeFileAtomic(path, []byte(RenderWireGuard(w, bk)), 0o600)
+		if err != nil {
+			errs = append(errs, err.Error())
+			continue
+		}
+		plan.Pools = append(plan.Pools, networkOf(w.Address))
+		plan.Ports = append(plan.Ports, strconv.Itoa(w.Port)+"/udp")
+		unit := "wg-quick@" + iface
+		var aerr error
+		if !a.active(ctx, unit) {
+			a.systemctl(ctx, "enable", unit)
+			aerr = a.systemctl(ctx, "restart", unit)
+		} else if changed && !a.Cfg.DryRun {
+			// Live peer update without dropping established tunnels.
+			stripped, err := a.Runner.Run(ctx, "wg-quick", "strip", iface)
+			if err == nil {
+				tmp := filepath.Join(a.Cfg.DataDir, iface+".strip")
+				os.WriteFile(tmp, stripped, 0o600)
+				_, aerr = a.Runner.Run(ctx, "wg", "syncconf", iface, tmp)
+				os.Remove(tmp)
+			} else {
+				aerr = err
+			}
+		}
+		if aerr != nil {
+			errs = append(errs, iface+": "+aerr.Error())
+		}
+		a.setService(unit, []int64{w.CoreID}, a.active(ctx, unit), aerr, []string{strconv.Itoa(w.Port) + "/udp"})
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, "vsl*.conf"))
+	for _, f := range files {
+		iface := strings.TrimSuffix(filepath.Base(f), ".conf")
+		if !want[iface] {
+			a.systemctl(ctx, "disable", "--now", "wg-quick@"+iface)
+			os.Remove(f)
+		}
+	}
+	if len(errs) > 0 {
+		return errors.New(strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+func networkOf(cidr string) string {
+	_, n, err := net.ParseCIDR(cidr)
+	if err != nil {
+		return cidr
+	}
+	return n.String()
+}
+
+func (a *Agent) applyHysteria(ctx context.Context, st *contract.NodeState, blocked map[int64]bool, plan *NetPlan) error {
+	dir := filepath.Join(a.Cfg.EtcDir, "hysteria")
+	want := map[string]bool{}
+	var errs []string
+	for _, h := range st.Hysteria2 {
+		name := strconv.FormatInt(h.CoreID, 10)
+		want[name] = true
+		cert, key, err := a.certs.Ensure(ctx, &h.TLS)
+		if err != nil {
+			errs = append(errs, err.Error())
+			continue
+		}
+		changed, err := writeFileAtomic(filepath.Join(dir, name+".yaml"), []byte(RenderHysteria(h, cert, key, a.hy.Secret, blocked)), 0o600)
+		if err != nil {
+			errs = append(errs, err.Error())
+			continue
+		}
+		plan.Ports = append(plan.Ports, strconv.Itoa(h.Port)+"/udp")
+		unit := "vaslid-hysteria@" + name
+		var aerr error
+		if changed || !a.active(ctx, unit) {
+			a.systemctl(ctx, "enable", unit)
+			aerr = a.systemctl(ctx, "restart", unit)
+		}
+		if aerr != nil {
+			errs = append(errs, unit+": "+aerr.Error())
+		}
+		a.setService(unit, []int64{h.CoreID}, a.active(ctx, unit), aerr, []string{strconv.Itoa(h.Port) + "/udp"})
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, "*.yaml"))
+	for _, f := range files {
+		name := strings.TrimSuffix(filepath.Base(f), ".yaml")
+		if !want[name] {
+			a.systemctl(ctx, "disable", "--now", "vaslid-hysteria@"+name)
+			os.Remove(f)
+		}
+	}
+	if len(errs) > 0 {
+		return errors.New(strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+func (a *Agent) applyStrongSwan(ctx context.Context, st *contract.NodeState, blocked map[int64]bool, plan *NetPlan) error {
+	confPath := a.Cfg.sys("/etc/swanctl/conf.d/vaslid.conf")
+	ss := st.StrongSwan
+	if ss == nil || (ss.IKEv2 == nil && ss.XAuth == nil && ss.L2TP == nil) {
+		if _, err := os.Stat(confPath); err == nil {
+			os.Remove(confPath)
+			if !a.Cfg.DryRun {
+				a.Runner.Run(ctx, "swanctl", "--load-all", "--clear")
+			}
+		}
+		return nil
+	}
+	if ss.IKEv2 != nil && ss.IKEv2.Mode == "cert" {
+		if _, err := writeFileAtomic(a.Cfg.sys("/etc/swanctl/x509/vaslid-ikev2.pem"), []byte(ss.IKEv2.CertPEM), 0o644); err != nil {
+			return err
+		}
+		if _, err := writeFileAtomic(a.Cfg.sys("/etc/swanctl/private/vaslid-ikev2.pem"), []byte(ss.IKEv2.KeyPEM), 0o600); err != nil {
+			return err
+		}
+	}
+	if _, err := writeFileAtomic(confPath, []byte(RenderSwanctl(ss, blocked)), 0o600); err != nil {
+		return err
+	}
+	cores := []int64{}
+	if ss.IKEv2 != nil {
+		plan.Pools = append(plan.Pools, ss.IKEv2.Pool)
+		cores = append(cores, ss.IKEv2.CoreID)
+	}
+	if ss.XAuth != nil {
+		plan.Pools = append(plan.Pools, ss.XAuth.Pool)
+		cores = append(cores, ss.XAuth.CoreID)
+	}
+	if ss.L2TP != nil {
+		cores = append(cores, ss.L2TP.CoreID)
+	}
+	plan.Ports = append(plan.Ports, "500/udp", "4500/udp")
+	var err error
+	if !a.active(ctx, "strongswan") {
+		a.systemctl(ctx, "enable", "strongswan")
+		err = a.systemctl(ctx, "restart", "strongswan")
+		time.Sleep(time.Second)
+	}
+	if err == nil && !a.Cfg.DryRun {
+		_, err = a.Runner.Run(ctx, "swanctl", "--load-all", "--clear")
+	}
+	a.setService("strongswan", cores, a.active(ctx, "strongswan"), err, []string{"500/udp", "4500/udp"})
+	return err
+}
+
+func (a *Agent) applyPPP(ctx context.Context, st *contract.NodeState, blocked map[int64]bool, plan *NetPlan) error {
+	var errs []string
+	if _, err := writeFileAtomic(a.Cfg.sys("/etc/ppp/chap-secrets"), []byte(RenderChapSecrets(l2tpOf(st), st.PPTP, blocked)), 0o600); err != nil {
+		return err
+	}
+	writeFileAtomic(a.Cfg.sys("/etc/ppp/ip-up.d/vaslid"), []byte(pppIPUp), 0o755)
+	writeFileAtomic(a.Cfg.sys("/etc/ppp/ip-down.d/vaslid"), []byte(pppIPDown), 0o755)
+	if l := l2tpOf(st); l != nil {
+		conf, opts := RenderXL2TPD(l)
+		c1, _ := writeFileAtomic(a.Cfg.sys("/etc/xl2tpd/xl2tpd.conf"), []byte(conf), 0o644)
+		c2, _ := writeFileAtomic(a.Cfg.sys("/etc/ppp/options.xl2tpd"), []byte(opts), 0o644)
+		plan.Pools = append(plan.Pools, "10.71.0.0/22")
+		plan.Ports = append(plan.Ports, "1701/udp")
+		plan.L2TP = true
+		var err error
+		if c1 || c2 || !a.active(ctx, "xl2tpd") {
+			a.systemctl(ctx, "enable", "xl2tpd")
+			err = a.systemctl(ctx, "restart", "xl2tpd")
+		}
+		if err != nil {
+			errs = append(errs, "xl2tpd: "+err.Error())
+		}
+		a.setService("xl2tpd", []int64{l.CoreID}, a.active(ctx, "xl2tpd"), err, []string{"1701/udp"})
+	} else if a.active(ctx, "xl2tpd") && !a.Cfg.DryRun {
+		a.systemctl(ctx, "disable", "--now", "xl2tpd")
+	}
+	if p := st.PPTP; p != nil {
+		conf, opts := RenderPPTPD(p)
+		c1, _ := writeFileAtomic(a.Cfg.sys("/etc/pptpd.conf"), []byte(conf), 0o644)
+		c2, _ := writeFileAtomic(a.Cfg.sys("/etc/ppp/pptpd-options"), []byte(opts), 0o644)
+		plan.Pools = append(plan.Pools, "10.74.0.0/22")
+		plan.Ports = append(plan.Ports, "1723/tcp", "gre")
+		if !a.Cfg.DryRun {
+			a.Runner.Run(ctx, "modprobe", "nf_conntrack_pptp")
+		}
+		var err error
+		if c1 || c2 || !a.active(ctx, "pptpd") {
+			a.systemctl(ctx, "enable", "pptpd")
+			err = a.systemctl(ctx, "restart", "pptpd")
+		}
+		if err != nil {
+			errs = append(errs, "pptpd: "+err.Error())
+		}
+		a.setService("pptpd", []int64{p.CoreID}, a.active(ctx, "pptpd"), err, []string{"1723/tcp"})
+	} else if a.active(ctx, "pptpd") && !a.Cfg.DryRun {
+		a.systemctl(ctx, "disable", "--now", "pptpd")
+	}
+	if len(errs) > 0 {
+		return errors.New(strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+func l2tpOf(st *contract.NodeState) *contract.L2TPSpec {
+	if st.StrongSwan == nil {
+		return nil
+	}
+	return st.StrongSwan.L2TP
+}
+
+// ---- collection ----
+
+// CollectOnce gathers deltas from every data plane and records a batch.
+func (a *Agent) CollectOnce(ctx context.Context) error {
+	a.mu.Lock()
+	st := a.state
+	a.mu.Unlock()
+	if st == nil {
+		return nil
+	}
+	now := time.Now()
+	agg := map[[2]any][2]int64{}
+	add := func(proto string, m map[int64][2]int64) {
+		for uid, v := range m {
+			k := [2]any{uid, proto}
+			c := agg[k]
+			agg[k] = [2]int64{c[0] + v[0], c[1] + v[1]}
+		}
+	}
+	var sessions []contract.Session
+	if st.Xray != nil && len(st.Xray.Inbounds) > 0 {
+		rt := &XrayRuntime{Bin: filepath.Join(a.Cfg.BinDir, "xray"), Runner: a.Runner}
+		if d, err := rt.Collect(ctx); err == nil {
+			// xray reports per user, not per inbound protocol: attribute to the
+			// protocol of the user's inbound (first match) for the per-protocol charts.
+			proto := map[int64]string{}
+			for _, ib := range st.Xray.Inbounds {
+				for _, u := range ib.Users {
+					if _, ok := proto[u.UserID]; !ok {
+						proto[u.UserID] = ib.Protocol
+					}
+				}
+			}
+			for uid, v := range d {
+				p := proto[uid]
+				if p == "" {
+					p = "vless"
+				}
+				add(p, map[int64][2]int64{uid: v})
+			}
+			for uid, ips := range rt.OnlineIPs(ctx) {
+				for _, ip := range ips {
+					sessions = append(sessions, contract.Session{UserID: uid, Protocol: firstNonEmpty(proto[uid], "vless"), DeviceKey: "ip:" + ip, RemoteIP: ip})
+				}
+			}
+		} else {
+			a.Log.Warn("xray stats", "err", err)
+		}
+	}
+	for _, w := range st.WireGuard {
+		if d, s, err := a.wg.Collect(ctx, w, now); err == nil {
+			add(contract.ProtoWireGuard, d)
+			sessions = append(sessions, s...)
+		}
+	}
+	for _, h := range st.Hysteria2 {
+		if d, s, err := a.hy.Collect(ctx, h.CoreID, now); err == nil {
+			add(contract.ProtoHysteria2, d)
+			sessions = append(sessions, s...)
+		}
+	}
+	if ss := st.StrongSwan; ss != nil && (ss.IKEv2 != nil || ss.XAuth != nil) {
+		if d, s, _, err := a.swan.Collect(ctx, now); err == nil {
+			for p, m := range d {
+				add(p, m)
+			}
+			sessions = append(sessions, s...)
+		}
+	}
+	pd, ps := a.ppp.Collect(now)
+	for p, m := range pd {
+		add(p, m)
+	}
+	sessions = append(sessions, ps...)
+
+	entries := make([]contract.UsageEntry, 0, len(agg))
+	for k, v := range agg {
+		if v[0] <= 0 && v[1] <= 0 {
+			continue
+		}
+		entries = append(entries, contract.UsageEntry{UserID: k[0].(int64), Protocol: k[1].(string), Up: v[0], Down: v[1]})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].UserID != entries[j].UserID {
+			return entries[i].UserID < entries[j].UserID
+		}
+		return entries[i].Protocol < entries[j].Protocol
+	})
+	base := map[string][2]int64{}
+	for k, v := range a.wg.Base {
+		base["wg:"+k] = v
+	}
+	for k, v := range a.swan.Base {
+		base["swan:"+k] = v
+	}
+	for k, v := range a.ppp.Base {
+		base["ppp:"+k] = v
+	}
+	a.mu.Lock()
+	a.lastSess = sessions
+	a.mu.Unlock()
+	return a.journal.Record(entries, base, now)
+}
+
+func firstNonEmpty(v ...string) string {
+	for _, s := range v {
+		if s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+// Usage returns unacknowledged batches and live sessions.
+func (a *Agent) Usage(ack int64) (*contract.UsageResponse, error) {
+	epoch, batches, err := a.journal.Pending(ack)
+	if err != nil {
+		return nil, err
+	}
+	a.mu.Lock()
+	sess := append([]contract.Session(nil), a.lastSess...)
+	a.mu.Unlock()
+	return &contract.UsageResponse{Epoch: epoch, Batches: batches, Sessions: sess}, nil
+}
+
+// Status reports health.
+func (a *Agent) Status() *contract.Status {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	st := &contract.Status{AgentVersion: version.Version, ContractVersion: version.ContractVersion, AppliedRevision: a.applied, ApplyError: a.applyErr,
+		XrayVersion: a.xrayVersion, PublicIP: a.publicIP, System: a.sampler.Last(), Services: []contract.ServiceStatus{}, Warnings: a.warnings}
+	names := make([]string, 0, len(a.services))
+	for n := range a.services {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		st.Services = append(st.Services, *a.services[n])
+	}
+	return st
+}
+
+// Kick terminates sessions (device-limit enforcement or quota cut-off).
+func (a *Agent) Kick(ctx context.Context, k contract.KickRequest) error {
+	a.mu.Lock()
+	st := a.state
+	a.mu.Unlock()
+	if st == nil {
+		return nil
+	}
+	reapply := false
+	until := time.Now().Add(10 * time.Minute)
+	switch {
+	case k.Protocol == contract.ProtoL2TP || k.Protocol == contract.ProtoPPTP:
+		a.ppp.Kick(ctx, k.UserID, k.Protocol, k.DeviceKey)
+	case k.Protocol == contract.ProtoIKEv2 || k.Protocol == contract.ProtoIPsec:
+		if strings.HasPrefix(k.DeviceKey, "ike:") {
+			a.Runner.Run(ctx, "swanctl", "--terminate", "--ike-id", strings.TrimPrefix(k.DeviceKey, "ike:"), "--force")
+		}
+	case k.Protocol == contract.ProtoHysteria2:
+		for _, h := range st.Hysteria2 {
+			a.hy.Kick(ctx, h.CoreID, []int64{k.UserID})
+		}
+	case k.Protocol == contract.ProtoWireGuard:
+		// A wireguard key is one device: remove the peer temporarily.
+		a.mu.Lock()
+		a.kickedUsers[k.UserID] = kick{until: until}
+		a.mu.Unlock()
+		reapply = true
+	case strings.HasPrefix(k.DeviceKey, "ip:"):
+		a.mu.Lock()
+		a.kickedXray[strconv.FormatInt(k.UserID, 10)+"|"+strings.TrimPrefix(k.DeviceKey, "ip:")] = kick{until: until}
+		a.mu.Unlock()
+		reapply = true
+	case k.Protocol == "" && k.DeviceKey == "":
+		// Full cut-off (quota/expiry): terminate everything of the user now.
+		a.ppp.Kick(ctx, k.UserID, "", "")
+		for _, h := range st.Hysteria2 {
+			a.hy.Kick(ctx, h.CoreID, []int64{k.UserID})
+		}
+		if out, err := a.Runner.Run(ctx, "swanctl", "--list-sas"); err == nil {
+			for _, sa := range ParseListSAs(out) {
+				if sa.Identity == contract.UserEmail(k.UserID) {
+					a.Runner.Run(ctx, "swanctl", "--terminate", "--ike-id", strconv.Itoa(sa.ID), "--force")
+				}
+			}
+		}
+	}
+	if reapply {
+		return a.Apply(ctx, st)
+	}
+	return nil
+}
+
+// Loop runs periodic collection and telemetry until ctx ends.
+func (a *Agent) Loop(ctx context.Context) {
+	a.sampler.Sample()
+	if a.state != nil {
+		if err := a.Apply(ctx, a.state); err != nil {
+			a.Log.Warn("re-apply on start", "err", err)
+		}
+	}
+	go a.discoverPublicIP(ctx)
+	collect := time.NewTicker(10 * time.Second)
+	sample := time.NewTicker(5 * time.Second)
+	defer collect.Stop()
+	defer sample.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			a.CollectOnce(context.Background())
+			return
+		case <-sample.C:
+			a.sampler.Sample()
+		case <-collect.C:
+			if err := a.CollectOnce(ctx); err != nil {
+				a.Log.Error("collect", "err", err)
+			}
+		}
+	}
+}
+
+func (a *Agent) discoverPublicIP(ctx context.Context) {
+	// Ask the kernel which source address reaches the internet; no external call.
+	conn, err := net.Dial("udp", "1.1.1.1:53")
+	if err == nil {
+		ip := conn.LocalAddr().(*net.UDPAddr).IP.String()
+		conn.Close()
+		a.mu.Lock()
+		a.publicIP = ip
+		a.mu.Unlock()
+	}
+}
+
+// Ping measures TCP connect latency from the node to target.
+func Ping(ctx context.Context, target string) contract.PingResult {
+	start := time.Now()
+	d := net.Dialer{Timeout: 5 * time.Second}
+	c, err := d.DialContext(ctx, "tcp", target)
+	if err != nil {
+		return contract.PingResult{Target: target, RTTms: -1, Error: err.Error()}
+	}
+	c.Close()
+	return contract.PingResult{Target: target, RTTms: time.Since(start).Milliseconds()}
+}

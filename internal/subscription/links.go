@@ -134,6 +134,7 @@ type effective struct {
 	alpn                               []string
 	pbk, svc                           string
 	insecure                           bool
+	pin                                string
 }
 
 func resolve(h *store.Host, ib *store.Inbound) effective {
@@ -164,7 +165,7 @@ func resolve(h *store.Host, ib *store.Inbound) effective {
 		e.security = h.Security
 	}
 	if ib.Security == "tls" && ib.Config.TLSMode == "self" {
-		e.insecure = true
+		e.insecure, e.pin = true, ib.Config.CertPin
 	}
 	return e
 }
@@ -185,7 +186,10 @@ func (e effective) query(ib *store.Inbound, h *store.Host) url.Values {
 			q.Set("alpn", strings.Join(e.alpn, ","))
 		}
 		if e.insecure {
-			q.Set("allowInsecure", "1")
+			q.Set("allowInsecure", "1") // legacy clients
+		}
+		if e.pin != "" {
+			q.Set("pcs", e.pin) // Xray >= 26 pinnedPeerCertSha256
 		}
 	case "reality":
 		q.Set("sni", e.sni)
@@ -262,6 +266,9 @@ func (c *Context) XrayLink(h *store.Host, ib *store.Inbound) string {
 			v["tls"], v["sni"], v["alpn"], v["fp"] = "tls", e.sni, strings.Join(e.alpn, ","), e.fp
 			if e.insecure {
 				v["allowInsecure"] = true
+			}
+			if e.pin != "" {
+				v["pcs"] = e.pin
 			}
 		}
 		if h.FragmentEnabled && e.security == "tls" {

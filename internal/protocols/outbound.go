@@ -52,8 +52,9 @@ func streamFromQuery(q url.Values, defaultHost string) map[string]any {
 		if a := q.Get("alpn"); a != "" {
 			t["alpn"] = strings.Split(a, ",")
 		}
-		if q.Get("allowInsecure") == "1" {
-			t["allowInsecure"] = true
+		// Xray >= 26 rejects allowInsecure; certificate pinning replaces it.
+		if pcs := q.Get("pcs"); pcs != "" {
+			t["pinnedPeerCertSha256"] = pcs
 		}
 		ss["security"] = "tls"
 		ss["tlsSettings"] = t
@@ -134,6 +135,7 @@ func ParseOutboundLink(tag, link string) (*ParsedOutbound, error) {
 		q.Set("security", str("tls"))
 		q.Set("sni", str("sni"))
 		q.Set("fp", str("fp"))
+		q.Set("pcs", str("pcs"))
 		q.Set("alpn", str("alpn"))
 		q.Set("path", str("path"))
 		q.Set("host", str("host"))

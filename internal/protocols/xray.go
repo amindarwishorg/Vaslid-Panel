@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/amindarwishorg/vaslid-panel/internal/keys"
 	"github.com/amindarwishorg/vaslid-panel/internal/store"
@@ -152,6 +153,26 @@ func NormalizeInbound(coreID int64, in InboundInput, prev *store.Inbound) (*stor
 			return nil, verr("منبع گواهی نامعتبر است")
 		}
 		delete(ib.Secrets, "reality_private_key")
+		if c.TLSMode == "self" {
+			// The panel generates the self-signed certificate so that it can
+			// pin it in client links (pcs / pinnedPeerCertSha256); Xray >= 26
+			// no longer accepts allowInsecure.
+			if ib.Secrets["tls_cert_pem"] == "" || prev == nil || prev.Config.SNI != in.SNI {
+				cert, key, err := SelfSigned(in.SNI, 10*365*24*time.Hour)
+				if err != nil {
+					return nil, err
+				}
+				ib.Secrets["tls_cert_pem"], ib.Secrets["tls_key_pem"] = cert, key
+			}
+			pin, err := CertPin(ib.Secrets["tls_cert_pem"])
+			if err != nil {
+				return nil, err
+			}
+			c.CertPin = pin
+		} else {
+			delete(ib.Secrets, "tls_cert_pem")
+			delete(ib.Secrets, "tls_key_pem")
+		}
 	case "reality":
 		if !store.ValidAddress(in.SNI) || net.ParseIP(in.SNI) != nil {
 			return nil, verr("سایت پوششی (SNI) باید دامنه باشد")

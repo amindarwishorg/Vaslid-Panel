@@ -1,0 +1,270 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/amindarwishorg/vaslid-panel/internal/contract"
+)
+
+// XrayAPIPort is the loopback port of the xray gRPC API (stats + handler).
+const XrayAPIPort = 10085
+
+// ShapedMark returns the fwmark used for a speed-limited user's xray traffic.
+func ShapedMark(userID int64) uint32 { return 0x10000000 | uint32(userID&0x0fffffff) }
+
+// XrayPaths are resolved file locations for the xray runtime.
+type XrayPaths struct {
+	Config  string
+	CertDir string
+}
+
+// RenderXray builds the xray server JSON for the merged xray spec.
+// certFor returns the (cert, key) file paths for a TLS inbound.
+func RenderXray(spec *contract.XraySpec, limits map[int64]int, certFor func(ib contract.XrayInbound) (string, string)) ([]byte, error) {
+	base := map[string]any{}
+	if len(spec.Extra) > 0 {
+		if err := json.Unmarshal(spec.Extra, &base); err != nil {
+			return nil, fmt.Errorf("extra config: %w", err)
+		}
+	}
+	base["log"] = map[string]any{"loglevel": "warning", "access": "none"}
+	base["api"] = map[string]any{"tag": "api", "services": []string{"StatsService", "HandlerService"}}
+	base["stats"] = map[string]any{}
+	base["policy"] = map[string]any{
+		"levels": map[string]any{"0": map[string]any{"statsUserUplink": true, "statsUserDownlink": true, "statsUserOnline": true, "handshake": 4, "connIdle": 300}},
+		"system": map[string]any{"statsInboundUplink": true, "statsInboundDownlink": true},
+	}
+	inbounds := []any{map[string]any{"tag": "api", "listen": "127.0.0.1", "port": XrayAPIPort, "protocol": "dokodemo-door", "settings": map[string]any{"address": "127.0.0.1"}}}
+	for _, ib := range spec.Inbounds {
+		m, err := xrayInbound(ib, certFor)
+		if err != nil {
+			return nil, fmt.Errorf("inbound %s: %w", ib.Tag, err)
+		}
+		inbounds = append(inbounds, m)
+	}
+	base["inbounds"] = inbounds
+	outbounds := []any{
+		map[string]any{"tag": "direct", "protocol": "freedom", "settings": map[string]any{"domainStrategy": "UseIPv4v6"}},
+		map[string]any{"tag": "block", "protocol": "blackhole"},
+	}
+	for _, o := range spec.Outbounds {
+		var m map[string]any
+		if err := json.Unmarshal(o, &m); err != nil {
+			return nil, fmt.Errorf("outbound: %w", err)
+		}
+		outbounds = append(outbounds, m)
+	}
+	rules := []any{map[string]any{"type": "field", "inboundTag": []string{"api"}, "outboundTag": "api"}}
+	// Users with a speed limit egress through a marked freedom outbound so the
+	// kernel shaper can classify their packets (see shaper.go).
+	uids := make([]int64, 0, len(limits))
+	for uid := range limits {
+		uids = append(uids, uid)
+	}
+	sort.Slice(uids, func(i, j int) bool { return uids[i] < uids[j] })
+	shaped := []string{}
+	for _, uid := range uids {
+		tag := "shaped-" + contract.UserEmail(uid)
+		outbounds = append(outbounds, map[string]any{"tag": tag, "protocol": "freedom", "settings": map[string]any{"domainStrategy": "UseIPv4v6"},
+			"streamSettings": map[string]any{"sockopt": map[string]any{"mark": ShapedMark(uid)}}})
+		shaped = append(shaped, contract.UserEmail(uid))
+		_ = tag
+	}
+	for _, r := range spec.Rules {
+		var m map[string]any
+		if err := json.Unmarshal(r, &m); err != nil {
+			return nil, fmt.Errorf("rule: %w", err)
+		}
+		if _, ok := m["type"]; !ok {
+			m["type"] = "field"
+		}
+		rules = append(rules, m)
+	}
+	// Catch-all for shaped users comes after admin rules (admin routing wins).
+	for _, email := range shaped {
+		rules = append(rules, map[string]any{"type": "field", "user": []string{email}, "outboundTag": "shaped-" + email})
+	}
+	base["outbounds"] = outbounds
+	base["routing"] = map[string]any{"domainStrategy": "AsIs", "rules": rules}
+	return json.MarshalIndent(base, "", "  ")
+}
+
+func xrayInbound(ib contract.XrayInbound, certFor func(contract.XrayInbound) (string, string)) (map[string]any, error) {
+	clients := []any{}
+	settings := map[string]any{}
+	for _, u := range ib.Users {
+		email := contract.UserEmail(u.UserID)
+		switch ib.Protocol {
+		case "vless":
+			c := map[string]any{"id": u.UUID, "email": email, "level": 0}
+			if u.Flow != "" {
+				c["flow"] = u.Flow
+			}
+			clients = append(clients, c)
+		case "vmess":
+			clients = append(clients, map[string]any{"id": u.UUID, "email": email, "level": 0})
+		case "trojan":
+			clients = append(clients, map[string]any{"password": u.Password, "email": email, "level": 0})
+		case "shadowsocks":
+			c := map[string]any{"password": u.Password, "email": email, "level": 0}
+			if ib.SSServerKey == "" {
+				c["method"] = ib.SSMethod
+			}
+			clients = append(clients, c)
+		default:
+			return nil, fmt.Errorf("unsupported protocol %q", ib.Protocol)
+		}
+	}
+	settings["clients"] = clients
+	switch ib.Protocol {
+	case "vless":
+		settings["decryption"] = "none"
+	case "shadowsocks":
+		settings["network"] = "tcp,udp"
+		if ib.SSServerKey != "" {
+			settings["method"] = ib.SSMethod
+			settings["password"] = ib.SSServerKey
+		}
+	}
+	m := map[string]any{"tag": ib.Tag, "listen": "0.0.0.0", "port": ib.Port, "protocol": ib.Protocol, "settings": settings,
+		"sniffing": map[string]any{"enabled": true, "destOverride": []string{"http", "tls", "quic"}}}
+	if ib.Protocol == "shadowsocks" {
+		return m, nil
+	}
+	network := ib.Transport
+	if network == "tcp" {
+		network = "raw"
+	}
+	ss := map[string]any{"network": network, "security": ib.Security}
+	switch ib.Security {
+	case "tls":
+		cert, key := certFor(ib)
+		t := map[string]any{"serverName": ib.SNI, "certificates": []any{map[string]any{"certificateFile": cert, "keyFile": key}}, "minVersion": "1.2"}
+		if len(ib.ALPN) > 0 {
+			t["alpn"] = ib.ALPN
+		}
+		ss["tlsSettings"] = t
+	case "reality":
+		if ib.Reality == nil {
+			return nil, fmt.Errorf("reality settings missing")
+		}
+		ss["realitySettings"] = map[string]any{"show": false, "target": ib.Reality.Dest, "xver": 0, "serverNames": ib.Reality.ServerNames,
+			"privateKey": ib.Reality.PrivateKey, "shortIds": ib.Reality.ShortIDs}
+	case "none", "":
+		ss["security"] = "none"
+	}
+	switch ib.Transport {
+	case "ws":
+		w := map[string]any{"path": ib.Path}
+		if ib.HostHeader != "" {
+			w["host"] = ib.HostHeader
+		}
+		ss["wsSettings"] = w
+	case "grpc":
+		ss["grpcSettings"] = map[string]any{"serviceName": ib.ServiceName}
+	}
+	m["streamSettings"] = ss
+	return m, nil
+}
+
+// ---- stats ----
+
+// xrayStat is one entry from `xray api statsquery`.
+type xrayStat struct {
+	Name  string      `json:"name"`
+	Value json.Number `json:"value"`
+}
+
+// ParseXrayStats converts statsquery JSON into per-user deltas.
+func ParseXrayStats(raw []byte) map[int64][2]int64 {
+	var doc struct {
+		Stat []xrayStat `json:"stat"`
+	}
+	out := map[int64][2]int64{}
+	if json.Unmarshal(raw, &doc) != nil {
+		return out
+	}
+	for _, s := range doc.Stat {
+		// user>>>u12>>>traffic>>>uplink
+		p := strings.Split(s.Name, ">>>")
+		if len(p) != 4 || p[0] != "user" || p[2] != "traffic" {
+			continue
+		}
+		uid, ok := contract.ParseUserEmail(p[1])
+		if !ok {
+			continue
+		}
+		v, _ := s.Value.Int64()
+		cur := out[uid]
+		if p[3] == "uplink" {
+			cur[0] += v
+		} else if p[3] == "downlink" {
+			cur[1] += v
+		}
+		out[uid] = cur
+	}
+	return out
+}
+
+// XrayRuntime manages the xray process (systemd unit vaslid-xray).
+type XrayRuntime struct {
+	Bin     string
+	Dir     string // /etc/vaslid-agent/xray
+	Runner  Runner
+	Service string
+}
+
+// ConfigPath is the rendered config location.
+func (x *XrayRuntime) ConfigPath() string { return filepath.Join(x.Dir, "config.json") }
+
+// Collect queries and resets user traffic counters.
+func (x *XrayRuntime) Collect(ctx context.Context) (map[int64][2]int64, error) {
+	out, err := x.Runner.Run(ctx, x.Bin, "api", "statsquery", fmt.Sprintf("--server=127.0.0.1:%d", XrayAPIPort), "-pattern", "user>>>", "-reset")
+	if err != nil {
+		return nil, err
+	}
+	return ParseXrayStats(out), nil
+}
+
+// OnlineIPs returns, per online user, their source IPs (device approximation).
+func (x *XrayRuntime) OnlineIPs(ctx context.Context) map[int64][]string {
+	res := map[int64][]string{}
+	out, err := x.Runner.Run(ctx, x.Bin, "api", "statsgetallonlineusers", fmt.Sprintf("--server=127.0.0.1:%d", XrayAPIPort))
+	if err != nil {
+		return res
+	}
+	var doc struct {
+		Users []string `json:"users"`
+	}
+	if json.Unmarshal(out, &doc) != nil {
+		return res
+	}
+	for _, name := range doc.Users {
+		p := strings.Split(name, ">>>")
+		if len(p) < 2 {
+			continue
+		}
+		uid, ok := contract.ParseUserEmail(p[1])
+		if !ok {
+			continue
+		}
+		ipsOut, err := x.Runner.Run(ctx, x.Bin, "api", "statsonlineiplist", fmt.Sprintf("--server=127.0.0.1:%d", XrayAPIPort), "-email", p[1])
+		if err != nil {
+			continue
+		}
+		var ips struct {
+			IPs map[string]json.Number `json:"ips"`
+		}
+		json.Unmarshal(ipsOut, &ips)
+		for ip := range ips.IPs {
+			res[uid] = append(res[uid], ip)
+		}
+		sort.Strings(res[uid])
+	}
+	return res
+}

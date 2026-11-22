@@ -55,6 +55,7 @@ type InboundConfig struct {
 	ServiceName string   `json:"service_name,omitempty"`
 	SSMethod    string   `json:"ss_method,omitempty"`
 	TLSMode     string   `json:"tls_mode,omitempty"` // acme|panel|self
+	CertPin     string   `json:"cert_pin,omitempty"` // hex sha256 of a self-signed leaf (pcs)
 	RealityDest string   `json:"reality_dest,omitempty"`
 	RealityPub  string   `json:"reality_public_key,omitempty"`
 	ShortIDs    []string `json:"short_ids,omitempty"`

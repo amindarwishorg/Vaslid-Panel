@@ -1,0 +1,298 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/amindarwishorg/vaslid-panel/internal/contract"
+)
+
+func testAgent(t *testing.T) (*Agent, *FakeRunner) {
+	t.Helper()
+	dir := t.TempDir()
+	r := &FakeRunner{Outputs: map[string][]byte{"systemctl is-active": []byte("active\n"), "ip -o route get": []byte("1.1.1.1 via 10.0.0.1 dev ens3 src 10.0.0.5\n")}}
+	cfg := Config{EtcDir: filepath.Join(dir, "etc"), DataDir: filepath.Join(dir, "data"), BinDir: "/bin", SysRoot: filepath.Join(dir, "root")}
+	a, err := New(cfg, r, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a, r
+}
+
+func sampleState() *contract.NodeState {
+	return &contract.NodeState{Revision: 3, NodeID: 1,
+		Xray: &contract.XraySpec{Inbounds: []contract.XrayInbound{
+			{CoreID: 1, Tag: "vr", Protocol: "vless", Port: 443, Transport: "tcp", Security: "reality", Reality: &contract.Reality{PrivateKey: "k", Dest: "www.x.com:443", ServerNames: []string{"www.x.com"}, ShortIDs: []string{"ab"}},
+				Users: []contract.XrayUser{{UserID: 7, UUID: "uuid-7", Flow: "xtls-rprx-vision"}}},
+			{CoreID: 1, Tag: "ss", Protocol: "shadowsocks", Port: 8388, SSMethod: "2022-blake3-aes-128-gcm", SSServerKey: "srv", Users: []contract.XrayUser{{UserID: 7, Password: "usr"}}},
+		}},
+		WireGuard: []contract.WireGuardSpec{{CoreID: 2, Port: 51820, MTU: 1420, PrivateKey: "priv", Address: "10.66.0.1/16", Peers: []contract.WGPeer{{UserID: 7, PublicKey: "PUBKEY7xxxxxxxxxxxx", AllowedIP: "10.66.0.8/32"}}}},
+		Hysteria2: []contract.Hysteria2Spec{{CoreID: 3, Port: 8443, ObfsPassword: "ob", BandwidthMbps: 50, TLS: contract.TLSSource{Mode: "inline", Domain: "h.example.com", CertPEM: "C", KeyPEM: "K"}, Users: []contract.HyUser{{UserID: 7, Password: "pw"}}}},
+		StrongSwan: &contract.StrongSwanSpec{
+			IKEv2: &contract.IKEv2Spec{CoreID: 4, Mode: "cert", ServerID: "vpn.example.com", PSK: "abcdefgh", CertPEM: "C", KeyPEM: "K", Pool: "10.73.0.0/16", DNS: []string{"1.1.1.1"}, Users: []contract.PassUser{{UserID: 7, Name: "u7", Password: "pw7"}}},
+			XAuth: &contract.XAuthSpec{CoreID: 5, PSK: "xauthpsk", Pool: "10.72.0.0/16", DNS: []string{"1.1.1.1"}, Users: []contract.PassUser{{UserID: 7, Name: "u7", Password: "pw7"}}},
+			L2TP:  &contract.L2TPSpec{CoreID: 6, PSK: "xauthpsk", LocalIP: "10.71.0.1", Range: "10.71.0.10-10.71.3.250", DNS: []string{"1.1.1.1"}, Users: []contract.PassUser{{UserID: 7, Name: "u7", Password: "pw7"}}},
+		},
+		PPTP:        &contract.PPTPSpec{CoreID: 7, LocalIP: "10.74.0.1", Range: "10.74.0.10-10.74.1.20", DNS: []string{"8.8.8.8"}, Users: []contract.PassUser{{UserID: 7, Name: "u7", Password: "pw7"}}},
+		SpeedLimits: map[int64]int{7: 10},
+	}
+}
+
+func TestApplyRendersEveryProtocol(t *testing.T) {
+	a, r := testAgent(t)
+	if err := a.Apply(context.Background(), sampleState()); err != nil {
+		t.Fatal(err)
+	}
+	root := a.Cfg.SysRoot
+	read := func(p string) string {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("missing %s", p)
+		}
+		return string(b)
+	}
+	xc := read(filepath.Join(a.Cfg.EtcDir, "xray", "config.json"))
+	for _, want := range []string{`"email": "u7"`, `"flow": "xtls-rprx-vision"`, `"network": "raw"`, `"realitySettings"`, `"method": "2022-blake3-aes-128-gcm"`, `"shaped-u7"`, `"statsUserOnline": true`} {
+		if !strings.Contains(xc, want) {
+			t.Errorf("xray config missing %s", want)
+		}
+	}
+	if !json.Valid([]byte(xc)) {
+		t.Fatal("xray config not JSON")
+	}
+	wg := read(filepath.Join(root, "etc/wireguard/vsl2.conf"))
+	if !strings.Contains(wg, "ListenPort = 51820") || !strings.Contains(wg, "AllowedIPs = 10.66.0.8/32") {
+		t.Fatal(wg)
+	}
+	hy := read(filepath.Join(a.Cfg.EtcDir, "hysteria", "3.yaml"))
+	if !strings.Contains(hy, "u7: \"pw\"") || !strings.Contains(hy, "salamander") || !strings.Contains(hy, "50 mbps") || !strings.Contains(hy, "trafficStats") {
+		t.Fatal(hy)
+	}
+	sw := read(filepath.Join(root, "etc/swanctl/conf.d/vaslid.conf"))
+	for _, want := range []string{"vaslid-ikev2 {", "auth = eap-mschapv2", "vaslid-ikev2-psk {", "vaslid-xauth {", "auth = xauth", "vaslid-l2tp {", "mode = transport", `id = "u7"`, `secret = "pw7"`, "addrs = 10.73.0.0/16"} {
+		if !strings.Contains(sw, want) {
+			t.Errorf("swanctl missing %q", want)
+		}
+	}
+	if strings.Count(sw, `secret = "xauthpsk"`) != 1 {
+		t.Error("identical IKEv1 PSKs must be emitted once")
+	}
+	chap := read(filepath.Join(root, "etc/ppp/chap-secrets"))
+	if !strings.Contains(chap, "\"u7\"\tvaslid-l2tp\t\"pw7\"") || !strings.Contains(chap, "\"u7\"\tvaslid-pptp\t\"pw7\"") {
+		t.Fatal(chap)
+	}
+	pc := read(filepath.Join(root, "etc/pptpd.conf"))
+	if !strings.Contains(pc, "remoteip 10.74.0.10-254,10.74.1.1-20") {
+		t.Fatal(pc)
+	}
+	if fi, _ := os.Stat(filepath.Join(root, "etc/ppp/ip-up.d/vaslid")); fi == nil || fi.Mode()&0o100 == 0 {
+		t.Fatal("ppp hook not executable")
+	}
+	for _, c := range []string{"/bin/xray run -test -c", "systemctl restart vaslid-xray", "swanctl --load-all", "iptables-restore --noflush", "tc -force -batch"} {
+		if !r.Called(c) {
+			t.Errorf("expected command %q; calls=%v", c, r.Calls)
+		}
+	}
+	st := a.Status()
+	if st.AppliedRevision != 3 || st.ApplyError != "" {
+		t.Fatalf("status %+v", st)
+	}
+	// Idempotent: second apply must not restart xray.
+	r.Calls = nil
+	a.Apply(context.Background(), sampleState())
+	if r.Called("systemctl restart vaslid-xray") {
+		t.Fatal("unchanged config restarted xray")
+	}
+	// Removal: empty state removes services.
+	a.Apply(context.Background(), &contract.NodeState{Revision: 4, NodeID: 1})
+	if _, err := os.Stat(filepath.Join(root, "etc/wireguard/vsl2.conf")); err == nil {
+		t.Fatal("wireguard config not removed")
+	}
+	if _, err := os.Stat(filepath.Join(root, "etc/swanctl/conf.d/vaslid.conf")); err == nil {
+		t.Fatal("swanctl config not removed")
+	}
+}
+
+func TestRenderNetPlan(t *testing.T) {
+	p := NetPlan{MainIface: "ens3", Pools: []string{"10.66.0.0/16"}, XrayShape: map[int64]int{7: 10}, VIPShape: map[string]int{"10.73.0.5": 5},
+		WGShape: map[string]map[string]int{"vsl2": {"10.66.0.8": 20}}, PPPShape: map[string]int{"ppp0": 3}, L2TP: true}
+	ipt := RenderIPTables(p)
+	for _, w := range []string{"-A VASLID-NAT -s 10.66.0.0/16 -o ens3 -j MASQUERADE", "--dport 1701 -m policy --dir in --pol none -j DROP", "--hashlimit-above 625kb/s", "CONNMARK --save-mark", "COMMIT"} {
+		if !strings.Contains(ipt, w) {
+			t.Errorf("iptables missing %q", w)
+		}
+	}
+	tc := RenderTC(p)
+	for _, w := range []string{"htb rate 10mbit", "fw action police rate 10mbit", "u32 match ip dst 10.66.0.8/32", "match ip src 10.66.0.8/32 police rate 20mbit", "qdisc add dev ppp0 root tbf rate 3mbit", "action connmark"} {
+		if !strings.Contains(tc, w) {
+			t.Errorf("tc missing %q", w)
+		}
+	}
+}
+
+func TestParsers(t *testing.T) {
+	stats := []byte(`{"stat":[{"name":"user>>>u7>>>traffic>>>uplink","value":100},{"name":"user>>>u7>>>traffic>>>downlink","value":"250"},{"name":"inbound>>>vr>>>traffic>>>uplink","value":9},{"name":"user>>>evil>>>traffic>>>uplink","value":5}]}`)
+	d := ParseXrayStats(stats)
+	if d[7] != [2]int64{100, 250} || len(d) != 1 {
+		t.Fatalf("%v", d)
+	}
+	dump := []byte("privkey\tpubkey\t51820\toff\nPEER1xxxxxxxxxxxxx\t(none)\t5.6.7.8:1234\t10.66.0.2/32\t" + itoa(time.Now().Unix()-10) + "\t1000\t2000\t25\n")
+	ps := ParseWGDump(dump)
+	if len(ps) != 1 || ps[0].RX != 1000 || ps[0].Endpoint != "5.6.7.8:1234" {
+		t.Fatalf("%+v", ps)
+	}
+	sas := []byte(`vaslid-ikev2: #12, ESTABLISHED, IKEv2, 1234_i 5678_r*
+  local  'vpn.example.com' @ 203.0.113.5[4500]
+  remote '192.168.1.10' @ 198.51.100.7[4500] EAP: 'u7' [10.73.0.1]
+  AES_GCM_16-256/PRF_HMAC_SHA2_384/ECP_384
+  established 120s ago
+  vaslid-ikev2: #3, reqid 1, INSTALLED, TUNNEL-in-UDP, ESP:AES_GCM_16-256
+    installed 120s ago, rekeying in 3200s, expires in 3800s
+    in  c5d1a2b3,  52341 bytes,   400 packets,     1s ago
+    out 0e4f5a6b, 952341 bytes,   800 packets,     1s ago
+    local  0.0.0.0/0
+    remote 10.73.0.1/32
+vaslid-xauth: #13, ESTABLISHED, IKEv1, 1_i 2_r*
+  local  '203.0.113.5' @ 203.0.113.5[4500]
+  remote '10.0.0.3' @ 198.51.100.9[4500] XAuth: 'u8' [10.72.0.4]
+  vaslid-xauth: #4, reqid 2, INSTALLED, TUNNEL-in-UDP, ESP:AES_CBC-256/HMAC_SHA2_256_128
+    in  aa000001,  10 bytes,   1 packets
+    out bb000001,  20 bytes,   1 packets
+`)
+	parsed := ParseListSAs(sas)
+	if len(parsed) != 2 || parsed[0].Identity != "u7" || parsed[0].VirtualIP != "10.73.0.1" || parsed[0].Children[0].In != 52341 || parsed[0].Children[0].Out != 952341 || parsed[1].Identity != "u8" {
+		t.Fatalf("%+v", parsed)
+	}
+	sc := &SwanCollector{Runner: &FakeRunner{Outputs: map[string][]byte{"swanctl --list-sas": sas}}, Base: map[string][2]int64{}}
+	deltas, sessions, _, err := sc.Collect(context.Background(), time.Now())
+	if err != nil || deltas["ikev2"][7] != [2]int64{52341, 952341} || deltas["ipsec"][8] != [2]int64{10, 20} || len(sessions) != 2 {
+		t.Fatalf("%v %v %v", deltas, sessions, err)
+	}
+	deltas, _, _, _ = sc.Collect(context.Background(), time.Now())
+	if deltas["ikev2"][7] != [2]int64{0, 0} {
+		t.Fatal("second read must produce zero delta (no double count)")
+	}
+}
+
+func itoa(v int64) string { b, _ := json.Marshal(v); return string(b) }
+
+func TestWGCollectorDeltas(t *testing.T) {
+	now := time.Now()
+	mk := func(rx, tx int64) []byte {
+		return []byte("p\tq\t51820\toff\nPEERKEY7xxxxxxxxxx\t(none)\t1.2.3.4:5\t10.66.0.8/32\t" + itoa(now.Unix()-5) + "\t" + itoa(rx) + "\t" + itoa(tx) + "\t0\n")
+	}
+	r := &FakeRunner{Outputs: map[string][]byte{"wg show": mk(100, 200)}}
+	w := &WGCollector{Runner: r, Base: map[string][2]int64{}}
+	spec := contract.WireGuardSpec{CoreID: 2, Peers: []contract.WGPeer{{UserID: 7, PublicKey: "PEERKEY7xxxxxxxxxx"}}}
+	d, s, _ := w.Collect(context.Background(), spec, now)
+	if len(d) != 0 || len(s) != 1 {
+		t.Fatalf("first observation sets the baseline: %v", d)
+	}
+	r.Outputs["wg show"] = mk(150, 260)
+	d, _, _ = w.Collect(context.Background(), spec, now)
+	if d[7] != [2]int64{50, 60} {
+		t.Fatalf("%v", d)
+	}
+	r.Outputs["wg show"] = mk(10, 20) // interface recreated: counters reset
+	d, _, _ = w.Collect(context.Background(), spec, now)
+	if d[7] != [2]int64{10, 20} {
+		t.Fatalf("reset handling: %v", d)
+	}
+}
+
+func TestPPPCollector(t *testing.T) {
+	dir := t.TempDir()
+	live, done, sys := filepath.Join(dir, "live"), filepath.Join(dir, "done"), filepath.Join(dir, "sys")
+	os.MkdirAll(live, 0o755)
+	os.MkdirAll(done, 0o755)
+	os.MkdirAll(filepath.Join(sys, "ppp0", "statistics"), 0o755)
+	os.WriteFile(filepath.Join(live, "ppp0.json"), []byte(`{"iface":"ppp0","user":"u9","remote":"10.71.0.10","param":"vaslid-l2tp","start":100,"pid":"42"}`), 0o644)
+	os.WriteFile(filepath.Join(sys, "ppp0", "statistics", "rx_bytes"), []byte("300\n"), 0o644)
+	os.WriteFile(filepath.Join(sys, "ppp0", "statistics", "tx_bytes"), []byte("700\n"), 0o644)
+	r := &FakeRunner{}
+	p := &PPPCollector{Runner: r, LiveDir: live, DoneDir: done, SysNet: sys, Base: map[string][2]int64{}}
+	d, s := p.Collect(time.Now())
+	if d["l2tp"][9] != [2]int64{300, 700} || len(s) != 1 {
+		t.Fatalf("%v %v", d, s)
+	}
+	// session ends: final counters 500/900 -> delta 200/200, live file gone
+	os.Remove(filepath.Join(live, "ppp0.json"))
+	os.WriteFile(filepath.Join(done, "ppp0-1.json"), []byte(`{"session":{"iface":"ppp0","user":"u9","param":"vaslid-l2tp","start":100},"rx":5000,"tx":9000}`), 0o644)
+	d, s = p.Collect(time.Now())
+	if d["l2tp"][9] != [2]int64{200, 200} || len(s) != 0 {
+		t.Fatalf("final delta %v", d)
+	}
+	os.WriteFile(filepath.Join(live, "ppp1.json"), []byte(`{"iface":"ppp1","user":"u9","param":"vaslid-pptp","start":5,"pid":"77"}`), 0o644)
+	p.Kick(context.Background(), 9, "pptp", "")
+	if !r.Called("kill -TERM 77") {
+		t.Fatal("kick did not kill pppd")
+	}
+}
+
+func TestJournalExactlyOnceAndMerge(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "j.json")
+	j, _ := OpenJournal(path)
+	j.Record([]contract.UsageEntry{{UserID: 1, Protocol: "vless", Up: 1, Down: 2}}, nil, time.Now())
+	j.Record([]contract.UsageEntry{{UserID: 1, Protocol: "vless", Up: 3, Down: 4}}, map[string][2]int64{"wg:x": {5, 6}}, time.Now())
+	epoch, b, _ := j.Pending(0)
+	if len(b) != 2 || b[0].Seq != 1 || b[1].Seq != 2 {
+		t.Fatalf("%+v", b)
+	}
+	// restart: reload from disk keeps unacked batches and baselines
+	j2, _ := OpenJournal(path)
+	if j2.Epoch != epoch || j2.Baseline()["wg:x"] != [2]int64{5, 6} {
+		t.Fatal("journal not durable")
+	}
+	_, b, _ = j2.Pending(1)
+	if len(b) != 1 || b[0].Seq != 2 {
+		t.Fatalf("ack not applied: %+v", b)
+	}
+	_, b, _ = j2.Pending(2)
+	if len(b) != 0 {
+		t.Fatal("acked batches must be dropped")
+	}
+	// offline: never-sent batches are merged once the journal is full
+	for i := 0; i < MaxPendingBatches+50; i++ {
+		j2.Record([]contract.UsageEntry{{UserID: 2, Protocol: "wireguard", Up: 1}}, nil, time.Now())
+	}
+	_, b, _ = j2.Pending(2)
+	var total int64
+	for _, x := range b {
+		for _, e := range x.Entries {
+			total += e.Up
+		}
+	}
+	if len(b) != MaxPendingBatches || total != int64(MaxPendingBatches+50) {
+		t.Fatalf("merge lost usage: batches=%d total=%d", len(b), total)
+	}
+	// corrupt journal -> new epoch
+	os.WriteFile(path, []byte("{corrupt"), 0o600)
+	j3, _ := OpenJournal(path)
+	if j3.Epoch == epoch || j3.NextSeq != 1 {
+		t.Fatal("corrupt journal must start a new epoch")
+	}
+}
+
+func TestKickXrayAddsBlockRule(t *testing.T) {
+	a, _ := testAgent(t)
+	a.Apply(context.Background(), sampleState())
+	if err := a.Kick(context.Background(), contract.KickRequest{UserID: 7, Protocol: "vless", DeviceKey: "ip:9.9.9.9"}); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(a.Cfg.EtcDir, "xray", "config.json"))
+	if !strings.Contains(string(b), `"9.9.9.9"`) {
+		t.Fatal("block rule missing")
+	}
+	a.Kick(context.Background(), contract.KickRequest{UserID: 7, Protocol: "wireguard", DeviceKey: "wg:x"})
+	wg, _ := os.ReadFile(filepath.Join(a.Cfg.SysRoot, "etc/wireguard/vsl2.conf"))
+	if strings.Contains(string(wg), "PUBKEY7") {
+		t.Fatal("kicked wireguard peer still configured")
+	}
+}

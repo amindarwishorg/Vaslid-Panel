@@ -1,0 +1,131 @@
+package agent
+
+import (
+	"encoding/json"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/amindarwishorg/vaslid-panel/internal/auth"
+	"github.com/amindarwishorg/vaslid-panel/internal/contract"
+)
+
+// Journal durably stores usage batches until the panel acknowledges them,
+// plus counter baselines so an agent restart neither loses nor repeats usage.
+type Journal struct {
+	path    string
+	mu      sync.Mutex
+	Epoch   string              `json:"epoch"`
+	NextSeq int64               `json:"next_seq"`
+	Batches []JournalBatch      `json:"batches"`
+	Base    map[string][2]int64 `json:"base"`
+}
+
+// JournalBatch is a batch plus whether it was ever handed to the panel.
+// Only never-sent batches may be merged (merging a sent batch could double
+// count or lose data, depending on whether the panel applied it).
+type JournalBatch struct {
+	contract.UsageBatch
+	Sent bool `json:"sent"`
+}
+
+// MaxPendingBatches bounds the journal while the panel is unreachable.
+const MaxPendingBatches = 120
+
+// OpenJournal loads or creates the journal.
+func OpenJournal(path string) (*Journal, error) {
+	j := &Journal{path: path, Base: map[string][2]int64{}}
+	b, err := os.ReadFile(path)
+	if err == nil {
+		if err := json.Unmarshal(b, j); err != nil {
+			// A corrupt journal is replaced; the new epoch tells the panel the
+			// sequence restarted.
+			j = &Journal{path: path, Base: map[string][2]int64{}}
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	if j.Epoch == "" {
+		j.Epoch = auth.RandomAlnum(16)
+		j.NextSeq = 1
+	}
+	if j.Base == nil {
+		j.Base = map[string][2]int64{}
+	}
+	return j, j.saveLocked()
+}
+
+func (j *Journal) saveLocked() error {
+	b, err := json.Marshal(j)
+	if err != nil {
+		return err
+	}
+	_, err = writeFileAtomic(j.path, b, 0o600)
+	return err
+}
+
+// Record appends deltas as a new batch (or merges into the newest unsent one
+// when the journal is full) and persists it before returning.
+func (j *Journal) Record(entries []contract.UsageEntry, base map[string][2]int64, now time.Time) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	cp := make(map[string][2]int64, len(base))
+	for k, v := range base {
+		cp[k] = v
+	}
+	j.Base = cp
+	if len(entries) == 0 {
+		return j.saveLocked() // baselines may have changed
+	}
+	if n := len(j.Batches); n >= MaxPendingBatches && !j.Batches[n-1].Sent {
+		last := &j.Batches[n-1]
+		idx := map[[2]any]int{}
+		for i, e := range last.Entries {
+			idx[[2]any{e.UserID, e.Protocol}] = i
+		}
+		for _, e := range entries {
+			if i, ok := idx[[2]any{e.UserID, e.Protocol}]; ok {
+				last.Entries[i].Up += e.Up
+				last.Entries[i].Down += e.Down
+			} else {
+				last.Entries = append(last.Entries, e)
+			}
+		}
+		last.At = now.Unix()
+		return j.saveLocked()
+	}
+	j.Batches = append(j.Batches, JournalBatch{UsageBatch: contract.UsageBatch{Seq: j.NextSeq, At: now.Unix(), Entries: entries}})
+	j.NextSeq++
+	return j.saveLocked()
+}
+
+// Pending marks all batches as sent and returns them, after dropping those
+// acknowledged (seq <= ack).
+func (j *Journal) Pending(ack int64) (string, []contract.UsageBatch, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	kept := j.Batches[:0]
+	for _, b := range j.Batches {
+		if b.Seq > ack {
+			kept = append(kept, b)
+		}
+	}
+	j.Batches = kept
+	out := make([]contract.UsageBatch, 0, len(j.Batches))
+	for i := range j.Batches {
+		j.Batches[i].Sent = true
+		out = append(out, j.Batches[i].UsageBatch)
+	}
+	return j.Epoch, out, j.saveLocked()
+}
+
+// Baseline returns a copy of the persisted counter baselines.
+func (j *Journal) Baseline() map[string][2]int64 {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	cp := make(map[string][2]int64, len(j.Base))
+	for k, v := range j.Base {
+		cp[k] = v
+	}
+	return cp
+}
