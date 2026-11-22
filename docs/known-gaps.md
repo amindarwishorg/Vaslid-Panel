@@ -6,9 +6,10 @@ Updated after the real-server validation of session 2 (docs/test-evidence.md).
    exercised with one panel and one node. Multi-node behaviour (quota summed
    across nodes, device limit across nodes, SSH install of a second node) is
    covered by automated tests only until a second node server is available.
-2. **Hysteria2 per-user speed limit is not enforced** (the core-level
-   bandwidth cap is). Hysteria's API exposes no client address; the planned
-   fix is Hysteria HTTP auth served by the agent (gives addr ↔ user).
+2. **Hysteria2 depends on the agent for logins** (auth type http on
+   127.0.0.1:10086): while the agent is restarting, new Hysteria2 connections
+   are refused (established ones continue). Per-user limits are per client
+   flow for upload (policing) and per user for download.
 3. **Kicks by IP affect other users behind the same IP**: closing the sockets
    of a kicked/cut-off Xray user (`ss -K`) also resets connections of other
    users sharing that public IP (they reconnect immediately). Before this, a

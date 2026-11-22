@@ -45,11 +45,11 @@ internal/protocols/protocols_test.go, `sub` = internal/subscription/sub_test.go,
 | ARCH-02 | Versioned panel⇄node contract, compatibility check | contract, version.ContractVersion, nodes manager | api (sync) | IMPLEMENTED_UNVERIFIED (mismatch path) |
 | ARCH-03 | Versioned DB migrations | db/migrations, db.Migrate | store (TestMigrationsOnFileDB) | VERIFIED |
 | ARCH-04 | Language/framework choice justified | docs/engineering-decisions.md | — | VERIFIED (document) |
-| INST-01 | One command on Ubuntu 24.04 asking only the domain | scripts/install.sh, `vaslid-panel setup` | syntax + one-liner simulation | VERIFIED_REAL (installer of a local test release, --bundle) / release one-liner: see test-evidence |
+| INST-01 | One command on Ubuntu 24.04 asking only the domain | scripts/install.sh, `vaslid-panel setup` | syntax + one-liner simulation | VERIFIED_REAL (published alpha.1 one-liner, only the domain asked) |
 | INST-02 | Installer checks DNS, ports, SSL, DB, services; clear errors; re-runnable | install.sh, setup.go | — | BLOCKED_EXTERNAL |
 | INST-03 | Automatic SSL during install | tlsx (autocert), setup | — | VERIFIED_REAL (Let's Encrypt for p.vaslid.com and n.vaslid.com) |
 | INST-04 | Node one-command install with one-time token, checksum pinned | install-node.sh, nodes.InstallCommand, enroll | api (token one-time), store | VERIFIED (enrolment) / VERIFIED_REAL (script on real host) |
-| INST-05 | Node install over SSH from the panel with live output | api/settings.go sshInstall, sshx, jobs (SSE) | — | BLOCKED_EXTERNAL |
+| INST-05 | Node install over SSH from the panel with live output | api/settings.go sshInstall, sshx, jobs (SSE) | — | VERIFIED_REAL (alpha.1, live job log, node online) |
 | INST-06 | Panel update command (backup, migrate, health, rollback) | scripts/update-panel.sh | — | VERIFIED_REAL (backup + migrate + health, 10 updates) / rollback path not yet forced |
 | INST-07 | Node update command + "Update" tab in panel | scripts/update-node.sh, sshUpdate | — | VERIFIED_REAL (update-node.sh, 10 updates) / panel Update tab not yet |
 | INST-08 | Release with assets + checksums from GitHub | .github/workflows/release.yml | — | IMPLEMENTED_UNVERIFIED (release workflow not yet run) |
@@ -137,9 +137,9 @@ internal/protocols/protocols_test.go, `sub` = internal/subscription/sub_test.go,
 | NODE-08 | After connect, choose node in cores → protocol works, no manual steps | setCoreNodes → SyncNow → agent Apply | api (state push) | VERIFIED (control plane) / VERIFIED_REAL (all 7 protocol families) |
 | NODE-09 | SSH popup tabs: auto install, update, terminal | Nodes.vue | — | IMPLEMENTED_UNVERIFIED |
 | NODE-10 | SSH fields: user, IP from node, port, password or private key; saved for later (encrypted) | SaveSSH (sealed), host key TOFU | store (sealed secrets) | VERIFIED (storage) |
-| NODE-11 | Start install → live SSH output, node online automatically, green "done" | jobs + SSE + waitOnline | — | BLOCKED_EXTERNAL |
+| NODE-11 | Start install → live SSH output, node online automatically, green "done" | jobs + SSE + waitOnline | — | VERIFIED_REAL |
 | NODE-12 | Edit node with initial fields; re-check after save | updateNode → SyncNow | — | IMPLEMENTED_UNVERIFIED |
-| NODE-13 | Full node bundle published on GitHub | release.yml | — | BLOCKED_EXTERNAL |
+| NODE-13 | Full node bundle published on GitHub | release.yml | — | VERIFIED_REAL (v0.1.0-alpha.1 release assets) |
 
 ## H. Cores
 
@@ -181,7 +181,7 @@ internal/protocols/protocols_test.go, `sub` = internal/subscription/sub_test.go,
 | SET-06 | SSL menu: domain + free certificate + obtain/renew; automatic in install | tlsx, obtainSSL | — | BLOCKED_EXTERNAL |
 | SET-07 | API key with full owner access | api_keys | api | VERIFIED |
 | SET-08 | Backup download of full DB | backup.Create | bk, api | VERIFIED |
-| SET-09 | Migrate to another server via SSH in the panel | migrate | — | BLOCKED_EXTERNAL |
+| SET-09 | Migrate to another server via SSH in the panel | migrate | — | VERIFIED_REAL for backup → restore on a fresh install (CLI); in-panel SSH migration not yet |
 | SET-10 | Danger zone: restart panel | restartPanel | — | IMPLEMENTED_UNVERIFIED |
 | SET-11 | Restore from uploaded backup | restoreBackup, backup.Stage/Install | bk (round trip, malicious archives) | VERIFIED |
 
@@ -207,7 +207,7 @@ internal/protocols/protocols_test.go, `sub` = internal/subscription/sub_test.go,
 | ACC-03 | No double counting on retries / concurrency | usage_batches ledger, epoch acks | store (idempotent, concurrent), agent (journal), api | VERIFIED |
 | ACC-04 | Usage ratio per node | IngestUsage ratio | store | VERIFIED |
 | ACC-05 | Expiry starts at first connection when enabled | recomputeTx activate | store | VERIFIED |
-| ACC-06 | Speed limit in the data plane | agent netfilter (tc/iptables), xray marks, hysteria per-client cap | agent (rendering) | VERIFIED_REAL for Xray, WireGuard, IKEv2, PPTP (measured 4.5-5.0 Mbit/s at 5) / NOT enforced per user for Hysteria2 |
+| ACC-06 | Speed limit in the data plane | agent netfilter (tc/iptables), xray marks, hysteria per-client cap | agent (rendering) | VERIFIED_REAL for Xray, WireGuard, IKEv2, PPTP, Hysteria2 (measured 4.5-5.9 Mbit/s at 5) |
 | ACC-07 | Concurrent device limit in the data plane (identity limits documented) | DevicePlan, agent Kick | — (unit for plan pending) | IMPLEMENTED_UNVERIFIED |
 
 ## L. Security

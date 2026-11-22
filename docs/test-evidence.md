@@ -69,6 +69,25 @@ the tunnels so the management SSH session was never affected.
 | Speed limit 5 Mbit/s | Xray 4.9 · WireGuard 4.6 down / 5.0 up · IKEv2 4.5 · PPTP 4.8 Mbit/s · **Hysteria2 357 Mbit/s (not enforced per user, see known gaps)** |
 | Shared quota across protocols | one user's usage summed over 6 protocols on the node |
 
+### Published release v0.1.0-alpha.1 (GitHub release workflow) on the real servers
+| Check | Result |
+|---|---|
+| Release workflow (tag push) | PASS: tests + real Xray e2e, amd64/arm64 bundles, 4 pinned installers, SHA256SUMS, notes |
+| Published **update-node** one-liner (dev.10 → alpha.1) | PASS |
+| Published **update-panel** one-liner (dev.5 → alpha.1) | PASS (backup + migrate + health) |
+| Published **install** one-liner on a cleaned server, domain typed at the prompt | PASS: only question was the domain; new Let's Encrypt certificate; `Version v0.1.0-alpha.1 installed` |
+| Backup → restore on the fresh install (migration) | PASS: users, usage, cores, hosts restored; node reconnected by itself (PKI restored); old subscription links keep working |
+| Panel **install command** (published install-node.sh + one-time token) on a cleaned node | PASS: packages, bundled pptpd, enrolment, every core re-applied, 6 services running, no manual step |
+| Panel **SSH auto install** on a cleaned node (dedicated key, from= restricted) | PASS: live job log, node online; finding: ECDSA host key pinned instead of the verified ED25519 (fixed, see 18) |
+| Data-plane smoke after migration + reinstall | PASS: 5 Xray inbounds, WireGuard, Hysteria2 egress via the node |
+
+### Hysteria2 through the agent (dev.11)
+| Check | Result |
+|---|---|
+| Hysteria `auth: type: http` → agent | PASS |
+| Speed limit 5 Mbit/s | down 4.65 Mbit/s, up 5.90 Mbit/s; unlimited user 352 Mbit/s |
+| Sessions | real client IP recorded (`hy2ip:65.109.212.75`) |
+
 ### Bugs found on the real servers and fixed (with regression tests)
 1. install.sh / install-node.sh sourced `/etc/os-release`; its `VERSION` overwrote the release version (download URL would have been `…/download/24.04.4 LTS…`).
 2. Release workflow could not build Xray (`go get xray-core` instead of `xray-core/main`) — the release had never run.
@@ -86,6 +105,9 @@ the tunnels so the management SSH session was never affected.
 14. IPsec throughput 18 Mbit/s: TCP MSS clamping added (→ 245 Mbit/s).
 15. REALITY default cover site www.microsoft.com fails from Hetzner; default is now www.apple.com.
 16. Data race (`setService` vs `Status`) found by CI.
+17. Hysteria2 per-user speed limit not enforced (no client address in hysteria's API) → auth through the agent.
+18. SSH: Go negotiated the ECDSA host key while admins verify ED25519; first connection was TOFU only → fingerprint field + ED25519 preference + algorithm pinning.
+19. tc: IPv4 and IPv6 u32 filters cannot share a priority (found by the new real-tc CI test).
 
 ## Not yet executed (see release-readiness.md)
 Real Ubuntu 24.04 panel + 2 nodes, all non-Xray data planes, shaper, installers, ACME, SSH flows, migration, WARP.
