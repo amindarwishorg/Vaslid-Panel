@@ -422,6 +422,19 @@ func TestXrayLiveUpdatesWithoutRestart(t *testing.T) {
 	if restarts() != base+1 {
 		t.Fatalf("structural change must restart once, got %d", restarts()-base)
 	}
+	// 3b) regression (real node): adu exits 0 but reports "Added 0 user(s)"
+	// when the inbound is incomplete; that must fall back to a restart.
+	r.Outputs["/bin/xray api adu"] = []byte("processing inbound: vr\nfailed to build config\nAdded 0 user(s) in total.\n")
+	st4b := sampleState()
+	st4b.Revision = 61
+	st4b.Xray.Inbounds[1].Port = 8389
+	st4b.Xray.Inbounds[0].Users = append(st4b.Xray.Inbounds[0].Users, contract.XrayUser{UserID: 9, UUID: "uuid-9"})
+	a.Apply(ctx, st4b)
+	if restarts() != base+2 {
+		t.Fatalf("adu reporting 0 users must fall back to restart, got %d", restarts()-base)
+	}
+	delete(r.Outputs, "/bin/xray api adu")
+	// the adu document carries the complete inbound (port, stream settings)
 	// 4) a failing API call falls back to a restart
 	r.Fail = map[string]error{"/bin/xray api": errors.New("api down")}
 	st5 := sampleState()
@@ -429,7 +442,7 @@ func TestXrayLiveUpdatesWithoutRestart(t *testing.T) {
 	st5.Xray.Inbounds[1].Port = 8389
 	st5.Xray.Inbounds[1].Users = nil
 	a.Apply(ctx, st5)
-	if restarts() != base+2 {
+	if restarts() != base+3 {
 		t.Fatalf("API failure must fall back to restart, got %d", restarts()-base)
 	}
 }
@@ -441,4 +454,28 @@ func calledContains(f *FakeRunner, sub string) bool {
 		}
 	}
 	return false
+}
+
+// Regression (real node): a running xray whose users differ from the
+// desired state (silently failed live update) is detected and restarted.
+func TestXrayDriftHeals(t *testing.T) {
+	a, r := testAgent(t)
+	ctx := context.Background()
+	a.Apply(ctx, sampleState())
+	r.Outputs["/bin/xray api inboundusercount --server=127.0.0.1:10085 -tag=vr"] = []byte(`{"count": 1}`)
+	r.Outputs["/bin/xray api inboundusercount --server=127.0.0.1:10085 -tag=ss"] = []byte("{\n}\n") // xray omits zero
+	if d := a.XrayDrift(ctx, a.state.Xray); len(d) != 1 || !strings.Contains(d[0], "ss: running 0 users, want 1") {
+		t.Fatalf("drift: %v", d)
+	}
+	n := len(r.Calls)
+	a.healXray(ctx)
+	healed := false
+	for _, c := range r.Calls[n:] {
+		if c == "systemctl restart vaslid-xray" {
+			healed = true
+		}
+	}
+	if !healed {
+		t.Fatal("drift must restart xray")
+	}
 }

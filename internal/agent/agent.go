@@ -806,10 +806,13 @@ func (a *Agent) Loop(ctx context.Context) {
 		}
 	}
 	go a.discoverPublicIP(ctx)
+	a.healXray(ctx) // the running xray may predate this agent (crash, update)
 	collect := time.NewTicker(10 * time.Second)
 	sample := time.NewTicker(5 * time.Second)
+	heal := time.NewTicker(time.Minute)
 	defer collect.Stop()
 	defer sample.Stop()
+	defer heal.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -822,6 +825,8 @@ func (a *Agent) Loop(ctx context.Context) {
 				a.Log.Error("collect", "err", err)
 			}
 			a.expireKicks(ctx)
+		case <-heal.C:
+			a.healXray(ctx)
 		}
 	}
 }

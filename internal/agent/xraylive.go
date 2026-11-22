@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -75,12 +76,14 @@ func (a *Agent) saveXrayApplied(x *xrayApplied) {
 	writeFileAtomic(a.xrayAppliedPath(), b, 0o600)
 }
 
-// xrayClients maps inbound tag -> email -> rendered client object.
-func xrayClients(spec *contract.XraySpec, certFor func(contract.XrayInbound) (string, string)) (map[string]map[string]any, map[string]string, error) {
+// xrayClients maps inbound tag -> email -> rendered client object, and tag ->
+// rendered inbound (adu needs the complete inbound, port included: with only
+// tag+clients xray prints "Listen on AnyIP but no Port(s) set", adds nothing
+// and still exits 0).
+func xrayClients(spec *contract.XraySpec, certFor func(contract.XrayInbound) (string, string)) (map[string]map[string]any, map[string]map[string]any, error) {
 	out := map[string]map[string]any{}
-	protos := map[string]string{}
+	inbounds := map[string]map[string]any{}
 	for _, ib := range spec.Inbounds {
-		protos[ib.Tag] = ib.Protocol
 		m, err := xrayInbound(ib, certFor)
 		if err != nil {
 			return nil, nil, err
@@ -91,14 +94,33 @@ func xrayClients(spec *contract.XraySpec, certFor func(contract.XrayInbound) (st
 			cl[cm["email"].(string)] = cm
 		}
 		out[ib.Tag] = cl
+		inbounds[ib.Tag] = m
 	}
-	return out, protos, nil
+	return out, inbounds, nil
 }
 
-func (a *Agent) xrayAPI(ctx context.Context, rt *XrayRuntime, args ...string) error {
+func (a *Agent) xrayAPI(ctx context.Context, rt *XrayRuntime, args ...string) (string, error) {
 	full := append([]string{"api", args[0], fmt.Sprintf("--server=127.0.0.1:%d", XrayAPIPort)}, args[1:]...)
-	_, err := a.Runner.Run(ctx, rt.Bin, full...)
-	return err
+	out, err := a.Runner.Run(ctx, rt.Bin, full...)
+	return string(out), err
+}
+
+var xrayCountRe = regexp.MustCompile(`(?:Added|Removed) (\d+) user`)
+
+// checkCount verifies the "Added/Removed N user(s)" summary of adu/rmu, which
+// exit 0 even when nothing was changed.
+func checkCount(out string, want int) error {
+	if want == 0 {
+		return nil
+	}
+	m := xrayCountRe.FindStringSubmatch(out)
+	if m == nil {
+		return nil // older xray without a summary: trust the exit code
+	}
+	if n, _ := strconv.Atoi(m[1]); n != want {
+		return fmt.Errorf("xray changed %d of %d users: %s", n, want, lastLines(out, 2))
+	}
+	return nil
 }
 
 // xrayLive moves the running xray from prev to next without a restart.
@@ -110,7 +132,7 @@ func (a *Agent) xrayLive(ctx context.Context, rt *XrayRuntime, prev *xrayApplied
 	if err != nil {
 		return err
 	}
-	after, protos, err := xrayClients(next, certFor)
+	after, inbounds, err := xrayClients(next, certFor)
 	if err != nil {
 		return err
 	}
@@ -143,18 +165,35 @@ func (a *Agent) xrayLive(ctx context.Context, rt *XrayRuntime, prev *xrayApplied
 		}
 		if len(removed) > 0 {
 			sort.Strings(removed)
-			if err := a.xrayAPI(ctx, rt, append([]string{"rmu", "-tag=" + tag}, removed...)...); err != nil {
+			out, err := a.xrayAPI(ctx, rt, append([]string{"rmu", "-tag=" + tag}, removed...)...)
+			if err == nil {
+				err = checkCount(out, len(removed))
+			}
+			if err != nil {
 				return fmt.Errorf("rmu %s: %w", tag, err)
 			}
 		}
 		if len(added) > 0 {
-			doc, _ := json.Marshal(map[string]any{"inbounds": []any{map[string]any{"tag": tag, "protocol": protos[tag], "settings": map[string]any{"clients": added}}}})
+			ib := map[string]any{}
+			for k, v := range inbounds[tag] {
+				ib[k] = v
+			}
+			set := map[string]any{}
+			for k, v := range inbounds[tag]["settings"].(map[string]any) {
+				set[k] = v
+			}
+			set["clients"] = added
+			ib["settings"] = set
+			doc, _ := json.Marshal(map[string]any{"inbounds": []any{ib}})
 			f := filepath.Join(a.Cfg.DataDir, "xray-adu.json")
 			if _, err := writeFileAtomic(f, doc, 0o600); err != nil {
 				return err
 			}
-			err := a.xrayAPI(ctx, rt, "adu", f)
+			out, err := a.xrayAPI(ctx, rt, "adu", f)
 			os.Remove(f)
+			if err == nil {
+				err = checkCount(out, len(added))
+			}
 			if err != nil {
 				return fmt.Errorf("adu %s: %w", tag, err)
 			}
@@ -175,7 +214,7 @@ func (a *Agent) xrayLive(ctx context.Context, rt *XrayRuntime, prev *xrayApplied
 		if _, err := writeFileAtomic(f, doc, 0o600); err != nil {
 			return err
 		}
-		err := a.xrayAPI(ctx, rt, "adrules", f)
+		_, err := a.xrayAPI(ctx, rt, "adrules", f)
 		os.Remove(f)
 		if err != nil {
 			return fmt.Errorf("adrules: %w", err)
@@ -229,4 +268,52 @@ func sameKeys(a, b map[string]json.RawMessage) bool {
 		}
 	}
 	return true
+}
+
+// XrayDrift reports inbounds whose live user count differs from the spec
+// (a live update that silently did not apply). Unknown counts are ignored.
+func (a *Agent) XrayDrift(ctx context.Context, spec *contract.XraySpec) []string {
+	if a.Cfg.DryRun || spec == nil {
+		return nil
+	}
+	rt := &XrayRuntime{Bin: filepath.Join(a.Cfg.BinDir, "xray"), Runner: a.Runner}
+	var drift []string
+	for _, ib := range spec.Inbounds {
+		out, err := a.xrayAPI(ctx, rt, "inboundusercount", "-tag="+ib.Tag)
+		if err != nil {
+			continue
+		}
+		var c struct {
+			Count *int `json:"count"`
+		}
+		if json.Unmarshal([]byte(out), &c) != nil {
+			continue
+		}
+		got := 0
+		if c.Count != nil {
+			got = *c.Count
+		}
+		if got != len(ib.Users) {
+			drift = append(drift, fmt.Sprintf("%s: running %d users, want %d", ib.Tag, got, len(ib.Users)))
+		}
+	}
+	return drift
+}
+
+// healXray restarts xray when its live users drifted from the desired state.
+func (a *Agent) healXray(ctx context.Context) {
+	a.mu.Lock()
+	st := a.state
+	a.mu.Unlock()
+	if st == nil || st.Xray == nil || len(st.Xray.Inbounds) == 0 || !a.active(ctx, "vaslid-xray") {
+		return
+	}
+	if d := a.XrayDrift(ctx, st.Xray); len(d) > 0 {
+		a.Log.Warn("xray users drifted from the desired state; restarting", "drift", strings.Join(d, "; "))
+		os.Remove(a.xrayAppliedPath())
+		a.systemctl(ctx, "restart", "vaslid-xray")
+		a.mu.Lock()
+		a.xrayRestarts++
+		a.mu.Unlock()
+	}
 }
