@@ -73,7 +73,7 @@ func TestApplyRendersEveryProtocol(t *testing.T) {
 		t.Fatal(wg)
 	}
 	hy := read(filepath.Join(a.Cfg.EtcDir, "hysteria", "3.yaml"))
-	if !strings.Contains(hy, "u7: \"pw\"") || !strings.Contains(hy, "salamander") || !strings.Contains(hy, "50 mbps") || !strings.Contains(hy, "trafficStats") {
+	if !strings.Contains(hy, "type: http") || !strings.Contains(hy, `url: "http://127.0.0.1:10086/hysteria/auth/3"`) || strings.Contains(hy, "pw") || !strings.Contains(hy, "salamander") || !strings.Contains(hy, "50 mbps") || !strings.Contains(hy, "trafficStats") {
 		t.Fatal(hy)
 	}
 	sw := read(filepath.Join(root, "etc/swanctl/conf.d/vaslid.conf"))
@@ -538,5 +538,55 @@ func TestReshapeShapesLateSessions(t *testing.T) {
 		if strings.HasPrefix(c, "tc -force -batch") {
 			t.Fatal("reshape must be idempotent")
 		}
+	}
+}
+
+// Hysteria2 auth through the agent: credentials are checked against the
+// desired state, client addresses are learnt (sessions with real IPs,
+// per-user shaping), and kicked devices are refused.
+func TestHysteriaAuthHook(t *testing.T) {
+	a, _ := testAgent(t)
+	ctx := context.Background()
+	a.Apply(ctx, sampleState())
+	if r := a.hyAuthenticate(3, hyAuthReq{Addr: "198.51.100.7:40000", Auth: "u7:pw"}); !r.OK || r.ID != "u7" {
+		t.Fatalf("valid login refused: %+v", r)
+	}
+	for _, bad := range []hyAuthReq{{Addr: "1.1.1.1:1", Auth: "u7:nope"}, {Addr: "1.1.1.1:1", Auth: "u8:pw"}, {Addr: "1.1.1.1:1", Auth: "garbage"}} {
+		if a.hyAuthenticate(3, bad).OK {
+			t.Fatalf("accepted %+v", bad)
+		}
+	}
+	if a.hyAuthenticate(99, hyAuthReq{Addr: "1.1.1.1:1", Auth: "u7:pw"}).OK {
+		t.Fatal("unknown core accepted")
+	}
+	a.hyAuthenticate(3, hyAuthReq{Addr: "[2001:db8::5]:41000", Auth: "u7:pw"})
+	ss := a.hySessions(map[int64]int{7: 2})
+	if len(ss) != 2 || ss[0].DeviceKey != "hy2ip:198.51.100.7" || ss[1].RemoteIP != "2001:db8::5" {
+		t.Fatalf("sessions: %+v", ss)
+	}
+	// per-user shaping of the learnt flows (user 7 has a 10 Mbit/s limit)
+	hs := a.hyShape(map[int64]int{7: 10})
+	tc := RenderTC(NetPlan{MainIface: "eth0", HyShape: hs})
+	for _, want := range []string{
+		"htb rate 10mbit",
+		"protocol ip u32 match ip dst 198.51.100.7/32 match ip dport 40000 0xffff flowid 1:10",
+		"protocol ipv6 u32 match ip6 dst 2001:db8::5/128 match ip6 dport 41000 0xffff flowid 1:10",
+		"match ip src 198.51.100.7/32 match ip sport 40000 0xffff police rate 10mbit",
+	} {
+		if !strings.Contains(tc, want) {
+			t.Errorf("tc missing %q:\n%s", want, tc)
+		}
+	}
+	// device kick refuses that address, the other device can still log in
+	a.Kick(ctx, contract.KickRequest{UserID: 7, Protocol: contract.ProtoHysteria2, DeviceKey: "hy2ip:2001:db8::5"})
+	if a.hyAuthenticate(3, hyAuthReq{Addr: "[2001:db8::5]:41001", Auth: "u7:pw"}).OK {
+		t.Fatal("kicked device re-authenticated")
+	}
+	if !a.hyAuthenticate(3, hyAuthReq{Addr: "198.51.100.7:40001", Auth: "u7:pw"}).OK {
+		t.Fatal("other device refused")
+	}
+	// user offline: addresses forgotten
+	if len(a.hySessions(map[int64]int{})) != 0 || len(a.hyShape(map[int64]int{7: 10})) != 0 {
+		t.Fatal("offline user still tracked")
 	}
 }

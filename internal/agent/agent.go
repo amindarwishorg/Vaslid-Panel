@@ -74,6 +74,8 @@ type Agent struct {
 	services    map[string]*contract.ServiceStatus
 	kickedUsers map[int64]kick  // device-limit kicks: user blocked on protocols that cannot drop one device
 	kickedXray  map[string]kick // "uid|ip" blocked in xray routing
+	kickedHy    map[string]kick // "uid|ip" refused by the hysteria auth hook
+	hyClients   map[int64]map[string]hyClient
 	lastSess    []contract.Session
 	// xray live updates (API) vs full restarts, exposed for tests/diagnostics
 	xrayLiveUpdates int
@@ -104,10 +106,11 @@ func New(cfg Config, r Runner, log *slog.Logger) (*Agent, error) {
 		net:      &Netfilter{Runner: r, TmpDir: cfg.DataDir},
 		certs:    &CertManager{Dir: filepath.Join(cfg.EtcDir, "certs"), CacheDir: filepath.Join(cfg.DataDir, "acme"), Log: log},
 		hy:       &HysteriaClient{HTTP: &http.Client{Timeout: 5 * time.Second}, Secret: secret},
-		services: map[string]*contract.ServiceStatus{}, kickedUsers: map[int64]kick{}, kickedXray: map[string]kick{},
-		wg:   &WGCollector{Runner: r, Base: filterBase(base, "wg:")},
-		swan: &SwanCollector{Runner: r, Base: filterBase(base, "swan:")},
-		ppp:  &PPPCollector{Runner: r, LiveDir: cfg.sys(PPPLiveDir), DoneDir: cfg.sys(PPPDoneDir), SysNet: cfg.sys("/sys/class/net"), Base: filterBase(base, "ppp:")},
+		services: map[string]*contract.ServiceStatus{}, kickedUsers: map[int64]kick{}, kickedXray: map[string]kick{}, kickedHy: map[string]kick{},
+		hyClients: map[int64]map[string]hyClient{},
+		wg:        &WGCollector{Runner: r, Base: filterBase(base, "wg:")},
+		swan:      &SwanCollector{Runner: r, Base: filterBase(base, "swan:")},
+		ppp:       &PPPCollector{Runner: r, LiveDir: cfg.sys(PPPLiveDir), DoneDir: cfg.sys(PPPDoneDir), SysNet: cfg.sys("/sys/class/net"), Base: filterBase(base, "ppp:")},
 	}
 	if b, err := os.ReadFile(filepath.Join(cfg.DataDir, "state.json")); err == nil {
 		var st contract.NodeState
@@ -253,6 +256,7 @@ func (a *Agent) shapeDynamic(st *contract.NodeState, plan *NetPlan) {
 			plan.PPPShape[s.Iface] = st.SpeedLimits[uid]
 		}
 	}
+	plan.HyShape = a.hyShape(st.SpeedLimits)
 	if out, err := a.Runner.Run(context.Background(), "swanctl", "--list-sas"); err == nil {
 		for _, sa := range ParseListSAs(out) {
 			if uid, ok := contract.ParseUserEmail(sa.Identity); ok && sa.VirtualIP != "" && st.SpeedLimits[uid] > 0 {
@@ -449,7 +453,7 @@ func (a *Agent) applyHysteria(ctx context.Context, st *contract.NodeState, block
 			errs = append(errs, err.Error())
 			continue
 		}
-		changed, err := writeFileAtomic(filepath.Join(dir, name+".yaml"), []byte(RenderHysteria(h, cert, key, a.hy.Secret, blocked)), 0o600)
+		changed, err := writeFileAtomic(filepath.Join(dir, name+".yaml"), []byte(RenderHysteria(h, cert, key, a.hy.Secret)), 0o600)
 		if err != nil {
 			errs = append(errs, err.Error())
 			continue
@@ -650,11 +654,17 @@ func (a *Agent) CollectOnce(ctx context.Context) error {
 			sessions = append(sessions, s...)
 		}
 	}
+	hyOnline := map[int64]int{}
 	for _, h := range st.Hysteria2 {
-		if d, s, err := a.hy.Collect(ctx, h.CoreID, now); err == nil {
+		if d, on, err := a.hy.Collect(ctx, h.CoreID, now); err == nil {
 			add(contract.ProtoHysteria2, d)
-			sessions = append(sessions, s...)
+			for uid, n := range on {
+				hyOnline[uid] += n
+			}
 		}
+	}
+	if len(st.Hysteria2) > 0 {
+		sessions = append(sessions, a.hySessions(hyOnline)...)
 	}
 	if ss := st.StrongSwan; ss != nil && (ss.IKEv2 != nil || ss.XAuth != nil) {
 		if d, s, _, err := a.swan.Collect(ctx, now); err == nil {
@@ -755,6 +765,13 @@ func (a *Agent) Kick(ctx context.Context, k contract.KickRequest) error {
 			a.Runner.Run(ctx, "swanctl", "--terminate", "--ike-id", strings.TrimPrefix(k.DeviceKey, "ike:"), "--force")
 		}
 	case k.Protocol == contract.ProtoHysteria2:
+		// Refuse this device's address for a while, then drop the user's
+		// connections; the user's other devices re-authenticate at once.
+		if ip, ok := strings.CutPrefix(k.DeviceKey, "hy2ip:"); ok {
+			a.mu.Lock()
+			a.kickedHy[strconv.FormatInt(k.UserID, 10)+"|"+ip] = kick{until: until}
+			a.mu.Unlock()
+		}
 		for _, h := range st.Hysteria2 {
 			a.hy.Kick(ctx, h.CoreID, []int64{k.UserID})
 		}
@@ -806,6 +823,11 @@ func (a *Agent) Kick(ctx context.Context, k contract.KickRequest) error {
 // Loop runs periodic collection and telemetry until ctx ends.
 func (a *Agent) Loop(ctx context.Context) {
 	a.sampler.Sample()
+	go func() {
+		if err := a.ServeHysteriaAuth(ctx); err != nil {
+			a.Log.Error("hysteria auth listener", "err", err)
+		}
+	}()
 	if a.state != nil {
 		if err := a.Apply(ctx, a.state); err != nil {
 			a.Log.Warn("re-apply on start", "err", err)
@@ -876,6 +898,11 @@ func (a *Agent) expireKicks(ctx context.Context) {
 	for _, k := range a.kickedXray {
 		if !now.Before(k.until) {
 			expired = true
+		}
+	}
+	for key, k := range a.kickedHy {
+		if !now.Before(k.until) {
+			delete(a.kickedHy, key) // the auth hook stops refusing; no re-apply needed
 		}
 	}
 	st := a.state

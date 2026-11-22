@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"sort"
 	"strconv"
@@ -18,6 +19,7 @@ type NetPlan struct {
 	VIPShape  map[string]int            // client virtual IP -> Mbps (IKEv2/XAuth)
 	WGShape   map[string]map[string]int // iface -> client IP -> Mbps
 	PPPShape  map[string]int            // ppp iface -> Mbps
+	HyShape   map[int64]HyShaped        // uid -> hysteria client addresses
 	L2TP      bool
 }
 
@@ -45,7 +47,17 @@ func (p NetPlan) clone() *NetPlan {
 	for k, v := range p.PPPShape {
 		c.PPPShape[k] = v
 	}
+	c.HyShape = map[int64]HyShaped{}
+	for k, v := range p.HyShape {
+		c.HyShape[k] = HyShaped{Mbps: v.Mbps, Addrs: append([]string(nil), v.Addrs...)}
+	}
 	return &c
+}
+
+// HyShaped is a speed-limited hysteria user and its client addresses.
+type HyShaped struct {
+	Mbps  int
+	Addrs []string // "ip:port" / "[ip6]:port"
 }
 
 // DetectMainIface returns the interface of the default route.
@@ -133,6 +145,15 @@ func sortedUIDs(m map[int64]int) []int64 {
 	return out
 }
 
+func sortedHy(m map[int64]HyShaped) []int64 {
+	out := make([]int64, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
 func burst(mbps int) string {
 	kb := mbps * 16 // ~128 ms worth of traffic, min 32k
 	if kb < 32 {
@@ -147,7 +168,7 @@ func RenderTC(p NetPlan) string {
 	var b strings.Builder
 	dev := p.MainIface
 	fmt.Fprintf(&b, "qdisc del dev %s root\nqdisc del dev %s ingress\n", dev, dev)
-	if len(p.XrayShape) > 0 || len(p.VIPShape) > 0 {
+	if len(p.XrayShape) > 0 || len(p.VIPShape) > 0 || len(p.HyShape) > 0 {
 		fmt.Fprintf(&b, "qdisc add dev %s root handle 1: htb default ffff\nclass add dev %s parent 1: classid 1:ffff htb rate 100gbit\n", dev, dev)
 		fmt.Fprintf(&b, "qdisc add dev %s handle ffff: ingress\nfilter add dev %s parent ffff: prio 1 protocol all matchall action connmark continue\n", dev, dev)
 		minor := 0x10
@@ -164,6 +185,27 @@ func RenderTC(p NetPlan) string {
 			mbps := p.VIPShape[ip]
 			fmt.Fprintf(&b, "class add dev %s parent 1: classid 1:%x htb rate %dmbit ceil %dmbit\n", dev, minor, mbps, mbps)
 			fmt.Fprintf(&b, "filter add dev %s parent 1: prio 3 protocol all handle 0x%x fw flowid 1:%x\n", dev, vipMark(i), minor)
+			minor++
+		}
+		// Hysteria2: the QUIC flow to/from each client address of the user.
+		// Download (node -> client) shares one HTB class per user; upload is
+		// policed per client flow on ingress.
+		for _, uid := range sortedHy(p.HyShape) {
+			hs := p.HyShape[uid]
+			fmt.Fprintf(&b, "class add dev %s parent 1: classid 1:%x htb rate %dmbit ceil %dmbit\n", dev, minor, hs.Mbps, hs.Mbps)
+			for _, addr := range hs.Addrs {
+				host, port, err := net.SplitHostPort(addr)
+				if err != nil || net.ParseIP(host) == nil {
+					continue
+				}
+				// one tc priority holds one protocol: IPv4 on prio 4, IPv6 on 5
+				prio, proto, m, plen := 4, "ip", "ip", "32"
+				if strings.Contains(host, ":") {
+					prio, proto, m, plen = 5, "ipv6", "ip6", "128"
+				}
+				fmt.Fprintf(&b, "filter add dev %s parent 1: prio %d protocol %s u32 match %s dst %s/%s match %s dport %s 0xffff flowid 1:%x\n", dev, prio, proto, m, host, plen, m, port, minor)
+				fmt.Fprintf(&b, "filter add dev %s parent ffff: prio %d protocol %s u32 match %s src %s/%s match %s sport %s 0xffff police rate %dmbit burst %s drop flowid :1\n", dev, prio, proto, m, host, plen, m, port, hs.Mbps, burst(hs.Mbps))
+			}
 			minor++
 		}
 	}
