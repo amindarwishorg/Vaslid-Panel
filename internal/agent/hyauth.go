@@ -124,6 +124,13 @@ func hostOf(addr string) string {
 // hyAuthHandler serves POST /hysteria/auth/{core}.
 func (a *Agent) hyAuthHandler() http.Handler {
 	mux := http.NewServeMux()
+	// A new PPP (L2TP/PPTP) session: apply its speed limit before the hook
+	// returns. Found on a real node: sessions ran unshaped until the next
+	// collection. The call only triggers an idempotent reshape.
+	mux.HandleFunc("POST /ppp/up", func(w http.ResponseWriter, r *http.Request) {
+		a.reshape(r.Context())
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("POST /hysteria/auth/{core}", func(w http.ResponseWriter, r *http.Request) {
 		core, err := strconv.ParseInt(r.PathValue("core"), 10, 64)
 		if err != nil {

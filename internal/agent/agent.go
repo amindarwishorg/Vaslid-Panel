@@ -325,7 +325,11 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 		a.setService("xray", nil, false, err, nil)
 		return err
 	}
-	skeleton, err := XraySkeleton(&spec, st.SpeedLimits, certFor)
+	// The skeleton excludes the shaped (speed-limited) outbounds: adding or
+	// removing a user's speed limit is applied live (ado/adrules/rmo) instead
+	// of restarting xray and dropping every user's sessions.
+	skeleton, err := XraySkeleton(&spec, nil, certFor)
+	shaped := shapedIDs(st.SpeedLimits)
 	if err != nil {
 		return err
 	}
@@ -364,7 +368,7 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 	case prev != nil && prev.Skeleton == skeleton && a.active(ctx, "vaslid-xray"):
 		// Only users and/or kick rules changed: apply them through the API so
 		// established sessions of every other user stay up (known gap 4).
-		if err := a.xrayLive(ctx, rt, prev, &spec, kicks, cfg, certFor); err != nil {
+		if err := a.xrayLive(ctx, rt, prev, &spec, kicks, shaped, cfg, certFor); err != nil {
 			a.Log.Warn("xray live update failed, restarting", "err", err)
 			runErr = a.systemctl(ctx, "restart", "vaslid-xray")
 		} else {
@@ -380,7 +384,7 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 		a.mu.Unlock()
 	}
 	if runErr == nil {
-		a.saveXrayApplied(&xrayApplied{Skeleton: skeleton, Spec: spec, Kicks: kicks})
+		a.saveXrayApplied(&xrayApplied{Skeleton: skeleton, Spec: spec, Kicks: kicks, Shaped: shaped})
 	} else {
 		os.Remove(a.xrayAppliedPath())
 	}

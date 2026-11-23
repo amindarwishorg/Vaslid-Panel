@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -692,5 +694,81 @@ func TestSS2022KeepsReservedUser(t *testing.T) {
 		if ib.Tag == "ss" && (len(ib.Settings.Clients) != 1 || ib.Settings.Clients[0]["email"] != SSPlaceholderEmail) {
 			t.Fatalf("SS-2022 inbound without users must keep the reserved user: %+v", ib.Settings.Clients)
 		}
+	}
+}
+
+// Regression (known gap since session 3): adding or removing a user's speed
+// limit restarted xray and dropped every user's connections. The shaped
+// outbound is now added/removed live (ado / adrules / rmo).
+func TestSpeedLimitChangeWithoutXrayRestart(t *testing.T) {
+	a, r := testAgent(t)
+	ctx := context.Background()
+	noLimit := func(rev int64) *contract.NodeState {
+		s := sampleState()
+		s.Revision, s.SpeedLimits = rev, nil
+		return s
+	}
+	if err := a.Apply(ctx, noLimit(3)); err != nil && !strings.Contains(err.Error(), "certificate") {
+		t.Fatal(err)
+	}
+	restarts := func() int {
+		n := 0
+		for _, c := range r.Calls {
+			if c == "systemctl restart vaslid-xray" {
+				n++
+			}
+		}
+		return n
+	}
+	base := restarts()
+	st := noLimit(4)
+	st.SpeedLimits = map[int64]int{7: 5}
+	n := len(r.Calls)
+	a.Apply(ctx, st)
+	calls := strings.Join(r.Calls[n:], "\n")
+	if restarts() != base {
+		t.Fatalf("adding a speed limit restarted xray:\n%s", calls)
+	}
+	if !strings.Contains(calls, " api ado ") || !strings.Contains(calls, " api adrules ") {
+		t.Fatalf("shaped outbound not added live:\n%s", calls)
+	}
+	if strings.Index(calls, " api ado ") > strings.Index(calls, " api adrules ") {
+		t.Fatal("rules must be replaced after the new outbound exists")
+	}
+	n = len(r.Calls)
+	a.Apply(ctx, noLimit(5))
+	calls = strings.Join(r.Calls[n:], "\n")
+	if restarts() != base || !strings.Contains(calls, "rmo --server=127.0.0.1:10085 shaped-u7") {
+		t.Fatalf("removing the limit must be live:\n%s", calls)
+	}
+	if strings.Index(calls, " api adrules ") > strings.Index(calls, " api rmo ") {
+		t.Fatal("outbound removed before the rules stopped using it")
+	}
+}
+
+// Regression (real node): a new L2TP/PPTP session was shaped only at the
+// next collection. The ip-up hook calls the agent, which reshapes at once.
+func TestPPPUpReshapesImmediately(t *testing.T) {
+	if !strings.Contains(pppIPUp, "http://127.0.0.1:10086/ppp/up") {
+		t.Fatal("ip-up hook does not notify the agent")
+	}
+	a, r := testAgent(t)
+	ctx := context.Background()
+	st := sampleState()
+	a.Apply(ctx, st)
+	n := len(r.Calls)
+	rec := httptest.NewRecorder()
+	a.hyAuthHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/ppp/up", nil))
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status %d", rec.Code)
+	}
+	reshaped := false
+	for _, c := range r.Calls[n:] {
+		if strings.HasPrefix(c, "swanctl --list-sas") || strings.HasPrefix(c, "tc ") || strings.HasPrefix(c, "iptables-restore") {
+			reshaped = true
+		}
+	}
+	if !reshaped {
+		t.Fatalf("no reshape after ppp up: %v", r.Calls[n:])
 	}
 }

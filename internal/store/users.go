@@ -641,6 +641,42 @@ func (s *Store) ResetUserCredentials(ctx context.Context, id int64) (*User, erro
 
 // RefreshStatuses recomputes statuses (expiry over time) and returns ids whose
 // data-plane permission changed.
+// ExpireDue marks users whose expiry time has passed as expired and returns
+// their ids. It only reads the few rows that are due, so it runs every poll
+// cycle (≤ 5 s) instead of the full RefreshStatuses scan (found: expiry
+// reached the nodes up to 30 s late).
+func (s *Store) ExpireDue(ctx context.Context) ([]int64, error) {
+	now := s.now()
+	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM users WHERE expire_at IS NOT NULL AND expire_at<=? AND status IN ('active','on_hold') AND forced_status=''`, now)
+	if err != nil {
+		return nil, err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	var changed []int64
+	for _, id := range ids {
+		err := s.Tx(ctx, func(tx *sql.Tx) error {
+			c, err := s.recomputeTx(ctx, tx, id, false)
+			if c {
+				changed = append(changed, id)
+			}
+			return err
+		})
+		if err != nil {
+			return changed, err
+		}
+	}
+	return changed, nil
+}
+
 func (s *Store) RefreshStatuses(ctx context.Context) ([]int64, error) {
 	users, err := s.queryUsers(ctx, `SELECT `+userCols+` FROM users`)
 	if err != nil {

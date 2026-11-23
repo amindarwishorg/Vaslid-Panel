@@ -33,6 +33,29 @@ type xrayApplied struct {
 	Skeleton string                     `json:"skeleton"`
 	Spec     contract.XraySpec          `json:"spec"`
 	Kicks    map[string]json.RawMessage `json:"kicks"`
+	Shaped   []int64                    `json:"shaped,omitempty"` // users with a shaped outbound
+}
+
+// shapedIDs returns the sorted users with a speed limit (one shaped outbound each).
+func shapedIDs(limits map[int64]int) []int64 {
+	out := make([]int64, 0, len(limits))
+	for uid := range limits {
+		out = append(out, uid)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+func sameIDs(a, b []int64) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // XrayKickTag is the routing ruleTag of a device-limit kick.
@@ -124,7 +147,7 @@ func checkCount(out string, want int) error {
 }
 
 // xrayLive moves the running xray from prev to next without a restart.
-func (a *Agent) xrayLive(ctx context.Context, rt *XrayRuntime, prev *xrayApplied, next *contract.XraySpec, kicks map[string]json.RawMessage, rendered []byte, certFor func(contract.XrayInbound) (string, string)) error {
+func (a *Agent) xrayLive(ctx context.Context, rt *XrayRuntime, prev *xrayApplied, next *contract.XraySpec, kicks map[string]json.RawMessage, shaped []int64, rendered []byte, certFor func(contract.XrayInbound) (string, string)) error {
 	if a.Cfg.DryRun {
 		return nil
 	}
@@ -199,16 +222,55 @@ func (a *Agent) xrayLive(ctx context.Context, rt *XrayRuntime, prev *xrayApplied
 			}
 		}
 	}
+	var cfg struct {
+		Routing   json.RawMessage   `json:"routing"`
+		Outbounds []json.RawMessage `json:"outbounds"`
+	}
+	if err := json.Unmarshal(rendered, &cfg); err != nil || len(cfg.Routing) == 0 {
+		return fmt.Errorf("routing section missing")
+	}
+	shapedChanged := !sameIDs(prev.Shaped, shaped)
+	if shapedChanged {
+		// new shaped outbounds first, so the new rules never point to a
+		// missing outbound
+		had := map[int64]bool{}
+		for _, uid := range prev.Shaped {
+			had[uid] = true
+		}
+		want := map[string]bool{}
+		for _, uid := range shaped {
+			if !had[uid] {
+				want["shaped-"+contract.UserEmail(uid)] = true
+			}
+		}
+		var add []json.RawMessage
+		for _, o := range cfg.Outbounds {
+			var t struct {
+				Tag string `json:"tag"`
+			}
+			json.Unmarshal(o, &t)
+			if want[t.Tag] {
+				add = append(add, o)
+			}
+		}
+		if len(add) > 0 {
+			doc, _ := json.Marshal(map[string]any{"outbounds": add})
+			f := filepath.Join(a.Cfg.DataDir, "xray-ado.json")
+			if _, err := writeFileAtomic(f, doc, 0o600); err != nil {
+				return err
+			}
+			_, err := a.xrayAPI(ctx, rt, "ado", f)
+			os.Remove(f)
+			if err != nil {
+				return fmt.Errorf("ado: %w", err)
+			}
+		}
+	}
 	// Kick rules must precede admin and shaped rules, so a change of the kick
-	// set replaces the whole routing rule list (in rendered order) instead of
-	// appending: `adrules` without -append swaps the router's rules.
-	if !sameKeys(prev.Kicks, kicks) {
-		var cfg struct {
-			Routing json.RawMessage `json:"routing"`
-		}
-		if err := json.Unmarshal(rendered, &cfg); err != nil || len(cfg.Routing) == 0 {
-			return fmt.Errorf("routing section missing")
-		}
+	// set (or of the shaped users) replaces the whole routing rule list (in
+	// rendered order) instead of appending: `adrules` without -append swaps
+	// the router's rules.
+	if !sameKeys(prev.Kicks, kicks) || shapedChanged {
 		doc, _ := json.Marshal(map[string]json.RawMessage{"routing": cfg.Routing})
 		f := filepath.Join(a.Cfg.DataDir, "xray-rules.json")
 		if _, err := writeFileAtomic(f, doc, 0o600); err != nil {
@@ -218,6 +280,23 @@ func (a *Agent) xrayLive(ctx context.Context, rt *XrayRuntime, prev *xrayApplied
 		os.Remove(f)
 		if err != nil {
 			return fmt.Errorf("adrules: %w", err)
+		}
+	}
+	if shapedChanged {
+		keep := map[int64]bool{}
+		for _, uid := range shaped {
+			keep[uid] = true
+		}
+		var gone []string
+		for _, uid := range prev.Shaped {
+			if !keep[uid] {
+				gone = append(gone, "shaped-"+contract.UserEmail(uid))
+			}
+		}
+		if len(gone) > 0 {
+			if _, err := a.xrayAPI(ctx, rt, append([]string{"rmo"}, gone...)...); err != nil {
+				return fmt.Errorf("rmo: %w", err)
+			}
 		}
 	}
 	return nil

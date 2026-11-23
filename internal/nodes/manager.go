@@ -210,6 +210,10 @@ func (m *Manager) cycle(ctx context.Context) {
 		}(n)
 	}
 	wg.Wait()
+	if gone, err := m.S.ExpireDue(ctx); err == nil && len(gone) > 0 {
+		m.S.BumpRevisions(ctx, nil)
+		m.cutOff(ctx, gone)
+	}
 	m.pushPolicies(ctx)
 	m.enforceDevices(ctx)
 }

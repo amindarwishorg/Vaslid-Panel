@@ -460,3 +460,30 @@ func TestNodeIDsNeverReused(t *testing.T) {
 		t.Fatal("duplicate name accepted")
 	}
 }
+
+// Regression: expiry reached the nodes only at the 30 s status sweep.
+// ExpireDue (every poll cycle) finds exactly the users whose time is up.
+func TestExpireDue(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	past, future := s.now()-1, s.now()+3600
+	a, _ := s.CreateUser(ctx, UserInput{Username: "gone_now", ExpireAt: &future}, 0)
+	b, _ := s.CreateUser(ctx, UserInput{Username: "still_ok", ExpireAt: &future}, 0)
+	if _, err := s.DB.ExecContext(ctx, `UPDATE users SET expire_at=? WHERE id=?`, past, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ExpireDue(ctx)
+	if err != nil || len(got) != 1 || got[0] != a.ID {
+		t.Fatalf("expired %v err %v", got, err)
+	}
+	u, _ := s.GetUser(ctx, a.ID)
+	if u.Status != StatusExpired {
+		t.Fatalf("status %s", u.Status)
+	}
+	if again, _ := s.ExpireDue(ctx); len(again) != 0 {
+		t.Fatalf("expired twice: %v", again)
+	}
+	if v, _ := s.GetUser(ctx, b.ID); v.Status != StatusActive {
+		t.Fatal("future expiry touched")
+	}
+}

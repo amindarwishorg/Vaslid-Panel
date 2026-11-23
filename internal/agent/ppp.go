@@ -28,6 +28,9 @@ iface=$(printf '%s' "$1" | tr -cd 'A-Za-z0-9')
 mkdir -p /run/vaslid/ppp
 printf '{"iface":"%s","user":"%s","remote":"%s","param":"%s","start":%s,"pid":"%s"}\n' "$iface" "$user" "$(printf '%s' "$5" | tr -cd '0-9.')" "$6" "$(date +%s)" "$(printf '%s' "$PPPD_PID" | tr -cd '0-9')" > "/run/vaslid/ppp/$iface.json.tmp"
 mv "/run/vaslid/ppp/$iface.json.tmp" "/run/vaslid/ppp/$iface.json"
+# shape the session now, not at the next collection (agent loopback, <= 3 s)
+command -v curl >/dev/null 2>&1 && curl -s -m 3 -X POST http://127.0.0.1:10086/ppp/up >/dev/null 2>&1
+exit 0
 `
 
 const pppIPDown = `#!/bin/sh

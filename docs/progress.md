@@ -89,9 +89,9 @@ interruption):
       locally and keeps enforcing when the panel is unreachable).
 - [x] P0 aggregate speed limit: demand-based (code + tests; real 2-node test pending) allocation across nodes.
 - [ ] P0 security review + govulncheck / npm audit in CI.
-- [ ] P1 add/change speed limit without restarting xray.
-- [ ] P1 PPP (L2TP/PPTP) shaping from the first packet.
-- [ ] P1 expiry/disable/delete/limit changes reach nodes within seconds.
+- [x] P1 add/change speed limit without restarting xray (ado/adrules/rmo; real check pending).
+- [x] P1 PPP (L2TP/PPTP) shaping from the first packet (ip-up → agent reshape).
+- [x] P1 expiry every cycle (ExpireDue); disable/delete via Revoke; leases cut at once.
 - [ ] P1 panel SSH identity (stable key, rotation, revocation).
 - [ ] Dev builds on h-n1 + h-n3 + h-n4 (needs h-n4 rebuild as a node),
       real 2-node tests of quota leases and aggregate speed.

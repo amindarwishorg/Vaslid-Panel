@@ -19,6 +19,15 @@ carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
   idle nodes keep a small floor, max-min fair), and the confirmed shares of
   all nodes never exceed the cap. Replaces the even split.
 
+### Fixed
+- Adding or removing a user's speed limit no longer restarts xray (the
+  shaped outbound is added/removed live with ado/adrules/rmo); other users'
+  connections stay up.
+- New L2TP/PPTP sessions are shaped from the start (the ip-up hook asks the
+  agent to reshape before it returns), not at the next collection.
+- Expiry is detected every poll cycle (≤ 5 s, plus the byte lease cut) instead
+  of the 30 s status sweep.
+
 ### Security
 - **Node certificates are pinned** at enrolment: the panel accepts only the
   exact certificate enrolled for a node (not any CA certificate with the
