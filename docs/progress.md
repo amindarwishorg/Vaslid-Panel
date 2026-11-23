@@ -85,16 +85,24 @@ interruption):
 - [x] Preserve real-server test harness scripts in `tests/real/` (no secrets).
 - [x] P0 mTLS: pin node certificate at enrolment (reject reused node IDs and
       deleted/re-enrolled certs), rotation, revocation, expiry renewal.
-- [x] P0 quota: byte leases (code + unit/e2e tests; real 2-node test pending) (panel grants per-node budgets, node enforces
-      locally and keeps enforcing when the panel is unreachable).
-- [x] P0 aggregate speed limit: demand-based (code + tests; real 2-node test pending) allocation across nodes.
+- [x] P0 quota: byte leases — real 2-node test done (dev.7 +674 MB → lease
+      watch + kick-first in dev.9: +0.24 MiB at 5 Mbit/s … +4.7 MiB at 100).
+- [x] P0 aggregate speed limit: demand-based — real test done (dev.10 fixed
+      the reshape bug; 20 + 20 of 40 Mbit/s, 37–40 alone).
 - [x] P0 security review (docs/security-review.md: 3 High + 5 Medium + 2 Low fixed with tests) + govulncheck / npm audit in CI.
-- [x] P1 add/change speed limit without restarting xray (ado/adrules/rmo; real check pending).
+- [x] P1 add/change speed limit without restarting xray (real: PID unchanged, 14.6/38.9 Mbit/s).
 - [x] P1 PPP (L2TP/PPTP) shaping from the first packet (ip-up → agent reshape).
 - [x] P1 expiry every cycle (ExpireDue); disable/delete via Revoke; leases cut at once.
-- [x] P1 panel SSH identity (stable key, from= restriction, adopt, rotation, revocation) + agent update over mTLS + fingerprint required (also for migration).
-- [ ] Dev builds on h-n1 + h-n3 + h-n4 (needs h-n4 rebuild as a node),
-      real 2-node tests of quota leases and aggregate speed.
+- [x] P1 panel SSH identity (stable key, from= restriction, adopt, rotation, revocation) + agent update over mTLS + fingerprint required (also for migration). Real: adopt/rotate/revoke on n2.
+- [x] P1 install-error display (installer report + enrolment refusals on the node page).
+- [x] Dev builds on h-n1 + h-n3 + h-n4 (h-n4 rebuilt via hcloud 17:09 UTC),
+      real 2-node tests of leases, shared speed, live speed, expiry, mTLS
+      rotation/revocation, panel SSH identity. Build: `/root/.vaslid-build/build-dev.sh VERSION` on h-n1.
+- [ ] Next: CI green → tag v0.1.0-rc.1 → rebuild h-n1 (backup first) → panel
+      install from the release command → rebuild h-n3 → node by command →
+      rebuild h-n4 → node by panel SSH (Playwright, panel key) → test matrix
+      (protocols incl. PPP shaping, quota, device, speed, reboot, backup/
+      restore, migration, update/rollback via agent, failures).
 - [ ] RC from the official workflow; rebuild all three; clean installs
       (panel, node by command, node by panel SSH), backup/restore, migration,
       update/rollback, reboot, failure scenarios.
