@@ -17,24 +17,28 @@ import (
 
 // Node is a data-plane server running the Vaslid agent.
 type Node struct {
-	ID              int64           `json:"id"`
-	Name            string          `json:"name"`
-	Address         string          `json:"address"`
-	AgentPort       int             `json:"agent_port"`
-	UsageRatio      float64         `json:"usage_ratio"`
-	Status          string          `json:"status"`
-	LastError       string          `json:"last_error"`
-	LastSyncAt      *int64          `json:"last_sync_at"`
-	LastSeenAt      *int64          `json:"last_seen_at"`
-	AgentVersion    string          `json:"agent_version"`
-	XrayVersion     string          `json:"xray_version"`
-	PublicIP        string          `json:"public_ip"`
-	Country         string          `json:"country"`
-	CountryCode     string          `json:"country_code"`
-	Provider        string          `json:"provider"`
-	CertPEM         string          `json:"-"`
-	NextCertPEM     string          `json:"-"`
-	CertNotAfter    int64           `json:"cert_not_after"` // 0 = not enrolled
+	ID           int64   `json:"id"`
+	Name         string  `json:"name"`
+	Address      string  `json:"address"`
+	AgentPort    int     `json:"agent_port"`
+	UsageRatio   float64 `json:"usage_ratio"`
+	Status       string  `json:"status"`
+	LastError    string  `json:"last_error"`
+	LastSyncAt   *int64  `json:"last_sync_at"`
+	LastSeenAt   *int64  `json:"last_seen_at"`
+	AgentVersion string  `json:"agent_version"`
+	XrayVersion  string  `json:"xray_version"`
+	PublicIP     string  `json:"public_ip"`
+	Country      string  `json:"country"`
+	CountryCode  string  `json:"country_code"`
+	Provider     string  `json:"provider"`
+	CertPEM      string  `json:"-"`
+	NextCertPEM  string  `json:"-"`
+	CertNotAfter int64   `json:"cert_not_after"` // 0 = not enrolled
+	// InstallError is the last installer/enrolment failure (cleared by a
+	// successful enrolment).
+	InstallError    string          `json:"install_error"`
+	InstallErrorAt  int64           `json:"install_error_at"`
 	DesiredRevision int64           `json:"desired_revision"`
 	AppliedRevision int64           `json:"applied_revision"`
 	LastUsageSeq    int64           `json:"-"`
@@ -78,14 +82,14 @@ func (in *NodeInput) validate() error {
 }
 
 const nodeCols = `id,name,address,agent_port,usage_ratio,status,last_error,last_sync_at,last_seen_at,agent_version,xray_version,public_ip,country,country_code,provider,cert_pem,next_cert_pem,desired_revision,applied_revision,last_usage_seq,usage_epoch,health_json,created_at,updated_at,
-	EXISTS(SELECT 1 FROM node_ssh s WHERE s.node_id=nodes.id)`
+	EXISTS(SELECT 1 FROM node_ssh s WHERE s.node_id=nodes.id),install_error,install_error_at`
 
 func scanNode(r scanner) (*Node, error) {
 	var n Node
 	var ls, lse sql.NullInt64
 	var health string
 	if err := r.Scan(&n.ID, &n.Name, &n.Address, &n.AgentPort, &n.UsageRatio, &n.Status, &n.LastError, &ls, &lse, &n.AgentVersion, &n.XrayVersion,
-		&n.PublicIP, &n.Country, &n.CountryCode, &n.Provider, &n.CertPEM, &n.NextCertPEM, &n.DesiredRevision, &n.AppliedRevision, &n.LastUsageSeq, &n.UsageEpoch, &health, &n.CreatedAt, &n.UpdatedAt, &n.HasSSH); err != nil {
+		&n.PublicIP, &n.Country, &n.CountryCode, &n.Provider, &n.CertPEM, &n.NextCertPEM, &n.DesiredRevision, &n.AppliedRevision, &n.LastUsageSeq, &n.UsageEpoch, &health, &n.CreatedAt, &n.UpdatedAt, &n.HasSSH, &n.InstallError, &n.InstallErrorAt); err != nil {
 		return nil, mapErr(err)
 	}
 	n.LastSyncAt, n.LastSeenAt = ptrInt(ls), ptrInt(lse)
@@ -255,10 +259,10 @@ func (s *Store) ConsumeEnrollToken(ctx context.Context, tok string) (int64, erro
 			return errf("توکن ثبت نود نامعتبر است")
 		}
 		if used.Valid {
-			return errf("توکن ثبت نود قبلاً استفاده شده است")
+			return errf("توکن ثبت نود قبلاً استفاده شده است؛ در پنل دستور نصب جدید بسازید")
 		}
 		if s.now() > exp {
-			return errf("توکن ثبت نود منقضی شده است")
+			return errf("توکن ثبت نود منقضی شده است؛ در پنل دستور نصب جدید بسازید")
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE node_enroll_tokens SET used_at=? WHERE id=?`, s.now(), id)
 		return err
@@ -270,7 +274,7 @@ func (s *Store) ConsumeEnrollToken(ctx context.Context, tok string) (int64, erro
 // only certificate the panel accepts from that node (pinned); a previous one
 // (re-enrolment) stops working at once.
 func (s *Store) SetNodeCert(ctx context.Context, id int64, certPEM, publicIP string) error {
-	_, err := s.DB.ExecContext(ctx, `UPDATE nodes SET cert_pem=?,next_cert_pem='',public_ip=CASE WHEN ?<>'' THEN ? ELSE public_ip END,status='offline',last_usage_seq=0,usage_epoch='',applied_revision=0,desired_revision=desired_revision+1,updated_at=? WHERE id=?`,
+	_, err := s.DB.ExecContext(ctx, `UPDATE nodes SET cert_pem=?,next_cert_pem='',install_error='',install_error_at=0,public_ip=CASE WHEN ?<>'' THEN ? ELSE public_ip END,status='offline',last_usage_seq=0,usage_epoch='',applied_revision=0,desired_revision=desired_revision+1,updated_at=? WHERE id=?`,
 		certPEM, publicIP, publicIP, s.now(), id)
 	return err
 }
@@ -411,4 +415,40 @@ func (s *Store) PinSSHHostKey(ctx context.Context, nodeID int64, key string) {
 func (s *Store) DeleteSSH(ctx context.Context, nodeID int64) error {
 	_, err := s.DB.ExecContext(ctx, `DELETE FROM node_ssh WHERE node_id=?`, nodeID)
 	return err
+}
+
+// SetInstallError records an installer/enrolment failure for a node.
+func (s *Store) SetInstallError(ctx context.Context, nodeID int64, msg string) {
+	s.DB.ExecContext(ctx, `UPDATE nodes SET install_error=?,install_error_at=? WHERE id=?`, CleanReport(msg), s.now(), nodeID)
+}
+
+// InstallReportNode returns the node an installer failure report belongs
+// to: the token must exist and be at most an hour past its expiry (a failure
+// after enrolment, with the token already used, is still accepted).
+func (s *Store) InstallReportNode(ctx context.Context, tok string) (int64, error) {
+	var nodeID, exp int64
+	err := s.DB.QueryRowContext(ctx, `SELECT node_id,expires_at FROM node_enroll_tokens WHERE token_hash=?`, auth.HashToken(tok)).Scan(&nodeID, &exp)
+	if err != nil || s.now() > exp+3600 {
+		return 0, ErrNotFound
+	}
+	return nodeID, nil
+}
+
+// CleanReport makes untrusted installer text safe to store and show:
+// printable characters only, at most 400 runes.
+func CleanReport(msg string) string {
+	var b strings.Builder
+	n := 0
+	for _, r := range msg {
+		if n >= 400 {
+			b.WriteString("…")
+			break
+		}
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) {
+			r = ' '
+		}
+		b.WriteRune(r)
+		n++
+	}
+	return strings.TrimSpace(b.String())
 }

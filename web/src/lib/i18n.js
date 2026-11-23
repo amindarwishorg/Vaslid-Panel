@@ -48,7 +48,7 @@ const en = {
   'دامنه از SNI یا آدرس هاست Hysteria2 هر نود خوانده می‌شود و پورت 80 نود باید آزاد باشد. با همه کلاینت‌ها از جمله V2Box سازگار است.': 'The domain comes from the SNI or address of each node\'s Hysteria2 host and port 80 must be free on the node. Works with every client, including V2Box.',
   'کلاینت‌هایی که pinSHA256 یا اتصال ناامن را پشتیبانی نمی‌کنند (مثل V2Box) وصل نمی‌شوند.': 'Clients without pinSHA256 or insecure support (such as V2Box) cannot connect.',
   'دامنه گواهی (SNI)': 'Certificate domain (SNI)', 'خالی = آدرس هاست اگر دامنه باشد': 'Empty = host address if it is a domain',
-  'کلید SSH پنل (پیشنهادی)': 'Panel SSH key (recommended)', 'اثرانگشت کلید میزبان (الزامی)': 'Host key fingerprint (required)', 'ثبت‌شده': 'Pinned',
+  'آخرین خطای نصب': 'Last install error', 'کلید SSH پنل (پیشنهادی)': 'Panel SSH key (recommended)', 'اثرانگشت کلید میزبان (الزامی)': 'Host key fingerprint (required)', 'ثبت‌شده': 'Pinned',
   'این خط را یک بار در /root/.ssh/authorized_keys سرور نود قرار دهید (فقط از IP پنل قابل استفاده است):': 'Put this line once in the node\'s /root/.ssh/authorized_keys (usable only from the panel\'s IP):',
   'بدون اثرانگشت، اولین کلید میزبان را بپذیر (توصیه نمی‌شود)': 'Without a fingerprint, trust the first host key (not recommended)',
   'کلید پنل روی نود اضافه و رمز/کلید فعلی از پنل حذف می‌شود': 'Adds the panel key on the node and forgets the stored password/key', 'جایگزینی با کلید پنل': 'Switch to the panel key', 'حذف کلید پنل از نود': 'Remove the panel key from the node',

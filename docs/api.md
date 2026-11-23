@@ -144,6 +144,7 @@ unless the field name says `_gb` / `_mbps`.
 | Method | Path | Notes |
 |---|---|---|
 | POST | /api/agent/enroll | `{token, csr, ...}` one-time token from the install command → node certificate signed by the panel CA |
+| POST | /api/agent/install-report | `{token, error}` — the node installer reports why it failed (token of that node, up to 1 h after expiry; rate limited; text cleaned); shown on the node page until the node enrols |
 
 ## Subscription (public, per user token)
 | Path | Returns |

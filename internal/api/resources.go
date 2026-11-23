@@ -481,6 +481,9 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 	}
 	nodeID, err := s.S.ConsumeEnrollToken(r.Context(), in.Token)
 	if err != nil {
+		if nodeID > 0 { // known token (used/expired): show why on the node page
+			s.S.SetInstallError(r.Context(), nodeID, "enrolment refused: "+err.Error())
+		}
 		s.S.Audit(r.Context(), "agent", "enroll_failed", clientIP(r), err.Error(), clientIP(r))
 		writeJSON(w, 403, map[string]string{"error": err.Error()})
 		return
@@ -1050,4 +1053,30 @@ func (s *Server) panelCertTool(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = key // copied server side when the core is saved with cert_source=panel
 	writeJSON(w, 200, map[string]string{"cert_pem": cert, "cert_path": "/etc/swanctl/x509/vaslid-ikev2.pem", "key_path": "/etc/swanctl/private/vaslid-ikev2.pem"})
+}
+
+// installReport lets the node installer report why it failed, so the node
+// page shows the reason instead of a silent "pending". Authenticated by the
+// node's one-time install token (also after it was used); rate limited.
+func (s *Server) installReport(w http.ResponseWriter, r *http.Request) {
+	if !s.limiter.allow("install-report:"+clientIP(r), 20, 10*time.Minute) {
+		writeJSON(w, 429, map[string]string{"error": "too many attempts"})
+		return
+	}
+	var in struct {
+		Token string `json:"token"`
+		Error string `json:"error"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	nodeID, err := s.S.InstallReportNode(r.Context(), in.Token)
+	if err != nil || strings.TrimSpace(in.Error) == "" {
+		writeJSON(w, 403, map[string]string{"error": "invalid token"})
+		return
+	}
+	s.S.SetInstallError(r.Context(), nodeID, "installer: "+in.Error)
+	s.S.Audit(r.Context(), "agent", "install_failed", strconv.FormatInt(nodeID, 10), store.CleanReport(in.Error), clientIP(r))
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }

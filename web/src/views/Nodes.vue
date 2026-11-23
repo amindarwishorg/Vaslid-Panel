@@ -144,6 +144,7 @@ async function runJob(kind) {
           <span class="badge" :class="'b-' + n.status"><span class="dot" :class="dotClass(n.status)"></span> {{ statusText(n.status) }}</span>
         </div>
         <div class="alert bad" v-if="n.last_error">{{ t('دلیل خطا') }}: {{ n.last_error }}</div>
+        <div class="alert bad" v-if="n.install_error && n.status !== 'online'">{{ t('آخرین خطای نصب') }} ({{ toFa(formatJalali(n.install_error_at, true)) }}): <span class="ltr">{{ n.install_error }}</span></div>
         <div class="row" style="margin-top:10px">
           <button @click="sync" :disabled="syncMsg?.busy">⟳ {{ t('همگام‌سازی') }}</button>
           <button @click="showInstall">⌨ {{ t('دستور نصب') }}</button>

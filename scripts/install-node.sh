@@ -17,7 +17,18 @@ PANEL="" TOKEN="" PORT="62050" FORCE=0 WANT_VERSION="" BUNDLE=""
 c_red=$'\e[31m' c_grn=$'\e[32m' c_ylw=$'\e[33m' c_rst=$'\e[0m'
 info() { printf '%s\n' "${c_grn}Vaslid:${c_rst} $*"; }
 warn() { printf '%s\n' "${c_ylw}Vaslid:${c_rst} $*" >&2; }
-die() { printf '%s\n' "${c_red}Vaslid error:${c_rst} $*" >&2; exit 1; }
+# report: tell the panel why the install failed (shown on the node page).
+# Only over https, authenticated by the one-time token; never fatal.
+REPORTED=0
+report() {
+  [ "$REPORTED" = 0 ] && [[ "$PANEL" =~ ^https://[A-Za-z0-9.:-]+$ ]] && [[ "$TOKEN" =~ ^[A-Za-z0-9]{20,128}$ ]] || return 0
+  REPORTED=1
+  local msg
+  msg="$(printf '%s' "$*" | tr -d '\000-\037"\\' | cut -c1-400)"
+  curl -fsS --proto '=https' --tlsv1.2 --max-time 10 -o /dev/null -H 'Content-Type: application/json' \
+    --data "{\"token\":\"$TOKEN\",\"error\":\"$msg\"}" "$PANEL/api/agent/install-report" 2>/dev/null || true
+}
+die() { printf '%s\n' "${c_red}Vaslid error:${c_rst} $*" >&2; report "$*"; exit 1; }
 trap 'die "unexpected failure at line $LINENO (the command can be run again safely)"' ERR
 
 while [ $# -gt 0 ]; do

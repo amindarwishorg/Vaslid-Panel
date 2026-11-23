@@ -275,6 +275,7 @@ func (s *Server) Handler() http.Handler {
 	// public
 	root.HandleFunc("POST /api/auth/login", s.login)
 	root.HandleFunc("POST /api/agent/enroll", s.enroll)
+	root.HandleFunc("POST /api/agent/install-report", s.installReport)
 	root.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
 	root.Handle("/api/", authed)
 	root.HandleFunc("/", s.front)

@@ -23,6 +23,13 @@ carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
   panel's release and run it (built-in rollback); progress/log in the panel.
   Routine updates no longer need stored SSH credentials.
 
+### Added (P1)
+- **Install errors on the node page:** the node installer reports why it
+  failed (`POST /api/agent/install-report`, authenticated by the node's
+  one-time token, rate limited, text cleaned) and enrolment refusals (used or
+  expired token) are recorded; the node page shows the last one until the
+  node enrols.
+
 ### Fixed
 - Adding or removing a user's speed limit no longer restarts xray (the
   shaped outbound is added/removed live with ado/adrules/rmo); other users'

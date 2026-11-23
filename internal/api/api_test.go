@@ -516,3 +516,51 @@ func TestSSHCredentialsFingerprintAndDelete(t *testing.T) {
 }
 
 func agentLease(a *agent.Agent) (string, map[int64]int64, map[int64]int64) { return a.LeaseState() }
+
+// P1 install-error display: a failed one-command install (or enrolment with a
+// used/expired token) shows its reason on the node page instead of a silent
+// "pending"; untrusted text is cleaned; only the node's token is accepted.
+func TestInstallErrorIsShownOnTheNode(t *testing.T) {
+	h := newHarness(t)
+	h.login("owner", "owner-password-1", "")
+	ctx := context.Background()
+	code, m := h.do("POST", "/api/nodes", map[string]any{"name": "n1", "address": "n1.example.com", "agent_port": 62050, "usage_ratio": 1}, true)
+	if code != 200 {
+		t.Fatal(m)
+	}
+	nodeID := int64(m["id"].(float64))
+	tok, _ := h.s.CreateEnrollToken(ctx, nodeID, time.Hour)
+	installErr := func() string {
+		n, err := h.s.GetNode(ctx, nodeID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n.InstallError
+	}
+	if code, _ := h.do("POST", "/api/agent/install-report", map[string]string{"token": "wrongwrongwrongwrongwrong", "error": "x"}, false); code != 403 {
+		t.Fatal("report with an unknown token accepted")
+	}
+	if code, _ := h.do("POST", "/api/agent/install-report", map[string]string{"token": tok, "error": "apt failed\x1b[31m <script>"}, false); code != 200 {
+		t.Fatal("installer report refused")
+	}
+	if e := installErr(); e != "installer: apt failed [31m <script>" {
+		t.Fatalf("stored %q", e)
+	}
+	// a used token: enrolment refused, reason stored
+	h.s.ConsumeEnrollToken(ctx, tok)
+	if code, _ := h.do("POST", "/api/agent/enroll", map[string]string{"token": tok, "csr": "x"}, false); code != 403 {
+		t.Fatal("used token accepted")
+	}
+	if e := installErr(); !strings.HasPrefix(e, "enrolment refused: ") {
+		t.Fatalf("enrolment failure not shown: %q", e)
+	}
+	// visible to the admin, cleared by a successful enrolment
+	_, list := h.do("GET", "/api/nodes", nil, false)
+	if !strings.Contains(fmt.Sprint(list), "enrolment refused") {
+		t.Fatal("install error not in the node list")
+	}
+	h.s.SetNodeCert(ctx, nodeID, "", "")
+	if e := installErr(); e != "" {
+		t.Fatalf("not cleared after enrolment: %q", e)
+	}
+}
