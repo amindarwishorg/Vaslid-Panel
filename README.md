@@ -154,7 +154,9 @@ Honest list in [docs/known-gaps.md](docs/known-gaps.md). Highlights:
 - **Cross-node speed limit:** per node by default (a user on two nodes can
   get twice the limit); the optional *shared total* splits the limit evenly
   across the nodes the user is on — not by actual demand.
-- **Quota overshoot:** speed × ~6 s on average (≤ ~11 s) before the cut-off.
+- **Quota overshoot:** byte leases enforced on each node: a few MB at
+  typical speeds (+4.7 MiB at 100 Mbit/s per node on 2 nodes), ~0.3–0.5 s
+  of line rate per node without a speed limit.
 - Adding a speed limit to a user restarts Xray on the node; kicking by IP also
   resets other users behind the same IP; PPTP is insecure by design.
 - Ubuntu 26.04 is not supported yet; real-device coverage is partial.

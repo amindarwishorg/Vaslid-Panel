@@ -306,5 +306,44 @@ after login Hetzner's metadata service must report the expected server id.
 | 17:09:29–17:09:47 | 177263580 | `hcloud server rebuild --image 161547269` (ID/IP/arch/context re-checked first) | done |
 | 17:11 | 177263580 | new key `SHA256:1pDOSVhu7S2LK0wE+O4GMonVF64mSDFVzxp0rpd2tY4` identical from Mac, 65.109.212.75 and 91.107.240.43; metadata instance-id 177263580; Ubuntu 24.04.4 x86_64 | verified |
 
+### Session 7: real 2-node byte-lease (shared quota) test
+
+Setup: panel h-n1 (dev builds of this branch, panel updated alpha.4 → dev.7
+with migrations 0002–0004 by the official updater), node `n2` (h-n3,
+updated alpha.4 → dev builds) and node `n4` (h-n4, rebuilt, installed by the
+official `install-node.sh` with a one-time token). User `tuser2` downloads
+through vmess-ws on **both nodes at once** (4 parallel streams per node,
+`tests/real/panel-host/lease_test.sh`); the allowance is `used + N MiB`.
+Overshoot = charged − allowance (everything the panel charged after the
+start, both directions, both nodes).
+
+Xray live API on the real Xray 26.3.27 (loopback test instance): `ado` adds
+and `rmo` removes an outbound; `adrules` without `-append` **replaces** the
+rules (a block rule disappears after a replace: HTTP 000 → 200).
+
+| Build | Speed / node | Allowance | Charged | Overshoot | Notes |
+|---|---|---|---|---|---|
+| dev.7 | unlimited | 500 MiB | 1199 MB | **+674 MB** | FAIL: a user going from idle to line rate was seen only by the 5 s collection |
+| dev.8 (lease watch 500 ms) | unlimited | 500 MiB | 903 MiB | +403 MiB | hold took 370–895 ms (whole state applied before the kick) |
+| dev.9 (kick first, 250 ms near the ceiling) | unlimited (~2.4 Gbit/s total) | 500 MiB | 545.7 MiB | +45.7 MiB (+9.1 %) | cut 38–53 ms |
+| dev.9, clients reconnect | unlimited | 500 MiB | 648.3 MiB | +148 MiB (+29.7 %) | ≈ 0.5 s of line rate per node |
+| dev.9, clients reconnect | 500 Mbit/s | 1000 MiB | 1038.4 MiB | +38.4 MiB (+3.8 %) | |
+| dev.9, clients reconnect | 100 Mbit/s | 500 MiB | 504.7 MiB | **+4.7 MiB (+0.9 %)** | old panel-only cut-off: ≈ speed × 6 s ≈ 150 MB |
+| dev.9, clients reconnect | 20 Mbit/s | 100 MiB | 103.3 MiB | +3.3 MiB | |
+| dev.9, clients reconnect | 5 Mbit/s | 30 MiB | 30.2 MiB | +0.24 MiB (+0.8 %) | |
+
+Without reconnects (dev.9, 500 and 20 Mbit/s) the user was cut with 2–17 %
+of the allowance left: when one node is exhausted first, part of the other
+node's lease moves to it; a client that does not reconnect there never uses
+it. Real clients reconnect (above: the allowance is then used in full).
+Hold timings logged by the agent: connections closed 22–54 ms after the
+ceiling was seen; full apply 300–760 ms (xray 70–220 ms, netfilter 50–150 ms).
+Bound: overshoot ≈ per node, its rate × (watch interval 0.25–0.5 s + ~0.05 s).
+
+Incident: while adding node n4 a one-time enrolment token (test panel, 1 h)
+was printed in the session output by a parsing error. It was invalidated by
+issuing a new token at once (issuing deletes unused tokens; verified: node 3
+has one token, used) and never used.
+
 ## Not yet executed (see release-readiness.md)
 Real Ubuntu 24.04 panel + 2 nodes, all non-Xray data planes, shaper, installers, ACME, SSH flows, migration, WARP.

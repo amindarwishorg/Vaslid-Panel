@@ -17,13 +17,14 @@ Updated after session 4 (docs/test-evidence.md).
    of a kicked/cut-off Xray user (`ss -K`) also resets connections of other
    users sharing that public IP (they reconnect immediately). Before this, a
    restart dropped every user of the node.
-4. **Quota overshoot** = user's speed × detection delay. The delay is the
-   agent collection interval (≤ 5 s) + the panel poll (≤ 5 s) + pushing the
-   new state and the kick (~1 s): about 6 s on average, at most ~11 s.
-   Measured: 8 MB at 2 MB/s (Xray, 2 nodes), 19 MB at 3 MB/s (VLESS-Vision,
-   alpha.7). Set limits accordingly; a user at 100 Mbit/s can exceed the limit
-   by up to ~130 MB. (Before alpha.7 VLESS Vision connections were charged
-   only when they closed — fixed.)
+4. **Quota overshoot** (byte leases, session 7): each node enforces its own
+   share of the remaining quota locally, so the overshoot is only what passes
+   between the watch read (every 0.25–0.5 s) and the cut (~50 ms), per node:
+   measured on 2 nodes +0.24 MiB at 5 Mbit/s, +3.3 MiB at 20, +4.7 MiB at 100,
+   +38 MiB at 500 Mbit/s per node, +46…148 MiB with no speed limit
+   (~1 Gbit/s+ per node). IKEv2/XAuth/L2TP/PPTP are watched at the 1–5 s
+   collection (their rates are lower). When one node is exhausted first, a
+   client may be cut there and must reconnect to use its new share.
 11. **Per-node TLS domains** come from the host SNI: a TLS (ACME) inbound
    used on several nodes needs a host per node whose SNI is that node's
    domain; otherwise the node requests the inbound SNI (node 1's domain).

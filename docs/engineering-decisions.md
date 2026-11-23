@@ -116,10 +116,21 @@ decreases take effect at once, increases at most one cycle later.
 **Enforcement on the node.** The agent keeps cum per user in its journal
 (same atomic write as the usage batch) and holds a user locally — removed
 from every data plane and its sessions killed — the moment cum ≥ ceiling.
-While any leased user is within ~6 s of its ceiling, the agent collects
-every second instead of every 5 s. Without a panel the ceilings stay: a node
-can never exceed what it was granted. Restarts keep cum/ceilings (journal).
-Bound: overshoot ≤ user speed × (≤ 1 s collection + kill time) per node.
+Between collections the agent's **lease watch** reads the not-yet-collected
+counters of Xray, Hysteria2 and WireGuard without resetting them (no journal
+write) — every 500 ms, every 250 ms while a user is within ~3 s of its
+ceiling at the rate seen between two reads — and holds the user at once
+when cum + uncollected ≥ ceiling. A hold first closes the user's
+connections (measured 22–54 ms), then removes the user from every data
+plane (full apply 300–760 ms) and closes again whatever reconnected.
+IKEv2/XAuth/L2TP/PPTP are checked by the 5 s and rate-based (1 s near the
+ceiling) collections. Without a panel the ceilings stay: a node can never
+exceed what it was granted. Restarts keep cum/ceilings (journal).
+Bound: overshoot ≈ Σ over nodes of rate × (0.25–0.5 s + ~0.05 s) at the
+final cut. Measured on 2 real nodes (session 7): +0.24 MiB at 5 Mbit/s,
++3.3 MiB at 20, +4.7 MiB at 100, +38 MiB at 500 Mbit/s per node, and
++46…148 MiB with no speed limit (~1–1.2 Gbit/s per node). Trade-off: a
+shorter watch interval costs one `xray api` process per read.
 
 **Shared speed.** For a user with a total cap L: a node whose measured rate
 is ≥ 85 % of its share is saturated and asks for L; an unsaturated node asks
