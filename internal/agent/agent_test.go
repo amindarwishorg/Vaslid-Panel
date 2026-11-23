@@ -610,3 +610,36 @@ func TestRenderHysteriaSNIGuard(t *testing.T) {
 		t.Fatalf("acme:\n%s", y)
 	}
 }
+
+// The agent API port is admitted only from the panel (found reachable from
+// the internet on real nodes); unknown panel addresses keep it open.
+func TestAgentPortGuard(t *testing.T) {
+	p := NetPlan{AgentPort: 62050}
+	if strings.Contains(RenderIPTables(p), "62050") || RenderIP6Tables(p) != "" {
+		t.Fatal("guard without known panel addresses must not drop the port")
+	}
+	p.AgentAllow = []string{"65.109.212.75", "2a01:4f9:c010::1"}
+	v4, v6 := RenderIPTables(p), RenderIP6Tables(p)
+	for _, want := range []string{"-A VASLID-IN -p tcp --dport 62050 -s 65.109.212.75/32 -j ACCEPT", "-A VASLID-IN -p tcp --dport 62050 -j DROP", "-s 127.0.0.0/8 -j ACCEPT"} {
+		if !strings.Contains(v4, want) {
+			t.Errorf("v4 missing %q:\n%s", want, v4)
+		}
+	}
+	if strings.Contains(v4, "2a01") || !strings.Contains(v6, "-s 2a01:4f9:c010::1/128 -j ACCEPT") || !strings.Contains(v6, "--dport 62050 -j DROP") {
+		t.Fatalf("v6:\n%s", v6)
+	}
+	// sources: resolved panel host + learnt, persisted panel addresses
+	a, _ := testAgent(t)
+	a.Cfg.PanelURL = "https://p.example.com"
+	a.Resolve = func(context.Context, string) ([]string, error) { return []string{"203.0.113.10"}, nil }
+	a.learnPanelIP("198.51.100.4")
+	a.learnPanelIP("127.0.0.1") // loopback is always allowed, never learnt
+	if got := a.panelSources(context.Background()); strings.Join(got, ",") != "198.51.100.4,203.0.113.10" {
+		t.Fatalf("sources %v", got)
+	}
+	b, _ := New(a.Cfg, a.Runner, a.Log)
+	b.Resolve = func(context.Context, string) ([]string, error) { return nil, errors.New("dns down") }
+	if got := b.panelSources(context.Background()); strings.Join(got, ",") != "198.51.100.4" {
+		t.Fatalf("learnt address not persisted: %v", got)
+	}
+}

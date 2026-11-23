@@ -95,7 +95,7 @@ func (a *Agent) Serve(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("agent is not enrolled (%w); run the node install command from the panel", err)
 	}
-	srv := &http.Server{Addr: fmt.Sprintf(":%d", a.Cfg.ListenPort), Handler: a.Handler(), TLSConfig: tc,
+	srv := &http.Server{Addr: fmt.Sprintf(":%d", a.Cfg.ListenPort), Handler: a.guardHandler(a.Handler()), TLSConfig: tc,
 		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 60 * time.Second, WriteTimeout: 120 * time.Second, IdleTimeout: 120 * time.Second}
 	go func() {
 		<-ctx.Done()

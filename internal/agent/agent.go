@@ -91,6 +91,9 @@ type Agent struct {
 	wg   *WGCollector
 	swan *SwanCollector
 	ppp  *PPPCollector
+	// Resolve looks up the panel host for the agent port guard (tests override).
+	Resolve   func(ctx context.Context, host string) ([]string, error)
+	panelSeen map[string]time.Time
 }
 
 // New creates an agent.
@@ -104,7 +107,7 @@ func New(cfg Config, r Runner, log *slog.Logger) (*Agent, error) {
 	}
 	secret := loadOrCreateSecret(filepath.Join(cfg.DataDir, "hysteria-stats.secret"))
 	base := j.Baseline()
-	a := &Agent{Cfg: cfg, Runner: r, Log: log, journal: j, sampler: telemetry.New(),
+	a := &Agent{Cfg: cfg, Runner: r, Log: log, journal: j, sampler: telemetry.New(), Resolve: defaultResolve,
 		net:      &Netfilter{Runner: r, TmpDir: cfg.DataDir},
 		certs:    &CertManager{Dir: filepath.Join(cfg.EtcDir, "certs"), CacheDir: filepath.Join(cfg.DataDir, "acme"), Log: log},
 		hy:       &HysteriaClient{HTTP: &http.Client{Timeout: 5 * time.Second}, Secret: secret},
@@ -198,7 +201,8 @@ func (a *Agent) Apply(ctx context.Context, st *contract.NodeState) error {
 	sort.Strings(xrayBlocks)
 
 	var errs []string
-	plan := NetPlan{MainIface: DetectMainIface(ctx, a.Runner), XrayShape: map[int64]int{}, VIPShape: map[string]int{}, WGShape: map[string]map[string]int{}, PPPShape: map[string]int{}}
+	plan := NetPlan{MainIface: DetectMainIface(ctx, a.Runner), XrayShape: map[int64]int{}, VIPShape: map[string]int{}, WGShape: map[string]map[string]int{}, PPPShape: map[string]int{},
+		AgentPort: a.Cfg.ListenPort, AgentAllow: a.panelSources(ctx)}
 	note := func(svc string, err error) {
 		if err != nil {
 			errs = append(errs, svc+": "+err.Error())
@@ -878,6 +882,7 @@ func (a *Agent) Loop(ctx context.Context) {
 			a.reshape(ctx)
 		case <-heal.C:
 			a.healXray(ctx)
+			a.refreshGuard(ctx)
 		}
 	}
 }

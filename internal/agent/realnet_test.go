@@ -22,12 +22,19 @@ func TestRealNetfilterAcceptsRenderedRules(t *testing.T) {
 		t.Skip("iptables-restore not installed")
 	}
 	p := NetPlan{MainIface: "lo", Pools: []string{"10.66.0.0/16", "10.73.0.0/16", "10.71.0.0/22"}, L2TP: true,
-		XrayShape: map[int64]int{7: 5, 8: 100}, VIPShape: map[string]int{"10.73.0.2": 5, "10.73.0.3": 1}}
+		XrayShape: map[int64]int{7: 5, 8: 100}, VIPShape: map[string]int{"10.73.0.2": 5, "10.73.0.3": 1},
+		AgentPort: 62050, AgentAllow: []string{"65.109.212.75", "2a01:4f9:c010::1"}}
 	f := filepath.Join(t.TempDir(), "rules")
 	os.WriteFile(f, []byte(RenderIPTables(p)), 0o600)
 	out, err := exec.Command(bin, "--test", "--noflush", f).CombinedOutput()
 	if err != nil {
 		t.Fatalf("iptables-restore rejected the rendered rules: %v\n%s\n%s", err, out, RenderIPTables(p))
+	}
+	if bin6, err := exec.LookPath("ip6tables-restore"); err == nil {
+		os.WriteFile(f, []byte(RenderIP6Tables(p)), 0o600)
+		if out, err := exec.Command(bin6, "--test", "--noflush", f).CombinedOutput(); err != nil {
+			t.Fatalf("ip6tables-restore rejected the guard: %v\n%s\n%s", err, out, RenderIP6Tables(p))
+		}
 	}
 }
 

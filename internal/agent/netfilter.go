@@ -21,12 +21,19 @@ type NetPlan struct {
 	PPPShape  map[string]int            // ppp iface -> Mbps
 	HyShape   map[int64]HyShaped        // uid -> hysteria client addresses
 	L2TP      bool
+	// AgentPort is the agent API port; when AgentAllow lists the panel's
+	// addresses, every other source is dropped (IPv4 and IPv6). Empty
+	// AgentAllow leaves the port open (mTLS still protects it): a guess that
+	// locked the panel out would orphan the node.
+	AgentPort  int
+	AgentAllow []string
 }
 
 func (p NetPlan) clone() *NetPlan {
 	c := p
 	c.Pools = append([]string(nil), p.Pools...)
 	c.Ports = append([]string(nil), p.Ports...)
+	c.AgentAllow = append([]string(nil), p.AgentAllow...)
 	c.XrayShape = map[int64]int{}
 	for k, v := range p.XrayShape {
 		c.XrayShape[k] = v
@@ -87,6 +94,16 @@ func RenderIPTables(p NetPlan) string {
 	b.WriteString("-A VASLID-FWD -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\n")
 	for _, pool := range p.Pools {
 		fmt.Fprintf(&b, "-A VASLID-FWD -s %s -j ACCEPT\n-A VASLID-FWD -d %s -j ACCEPT\n", pool, pool)
+	}
+	if p.AgentPort > 0 && len(p.AgentAllow) > 0 {
+		port := strconv.Itoa(p.AgentPort)
+		fmt.Fprintf(&b, "-A VASLID-IN -p tcp --dport %s -s 127.0.0.0/8 -j ACCEPT\n", port)
+		for _, ip := range p.AgentAllow {
+			if a := net.ParseIP(ip); a != nil && a.To4() != nil {
+				fmt.Fprintf(&b, "-A VASLID-IN -p tcp --dport %s -s %s/32 -j ACCEPT\n", port, a.String())
+			}
+		}
+		fmt.Fprintf(&b, "-A VASLID-IN -p tcp --dport %s -j DROP\n", port)
 	}
 	if p.L2TP {
 		// L2TP must only be reachable through IPsec, never in clear text.
@@ -240,6 +257,7 @@ type Netfilter struct {
 	TmpDir  string
 	lastTC  string
 	lastIPT string
+	lastIP6 string
 }
 
 func (n *Netfilter) hook(ctx context.Context, table, chain, target string, pos string) {
@@ -250,6 +268,25 @@ func (n *Netfilter) hook(ctx context.Context, table, chain, target string, pos s
 			n.Runner.Run(ctx, "iptables", "-t", table, "-A", chain, "-j", target)
 		}
 	}
+}
+
+// RenderIP6Tables renders the IPv6 side of the agent port guard (empty when
+// the guard is off). It owns the VASLID-IN6 chain only.
+func RenderIP6Tables(p NetPlan) string {
+	if p.AgentPort <= 0 || len(p.AgentAllow) == 0 {
+		return ""
+	}
+	port := strconv.Itoa(p.AgentPort)
+	var b strings.Builder
+	b.WriteString("*filter\n:VASLID-IN6 - [0:0]\n-F VASLID-IN6\n")
+	fmt.Fprintf(&b, "-A VASLID-IN6 -p tcp --dport %s -s ::1/128 -j ACCEPT\n", port)
+	for _, ip := range p.AgentAllow {
+		if a := net.ParseIP(ip); a != nil && a.To4() == nil {
+			fmt.Fprintf(&b, "-A VASLID-IN6 -p tcp --dport %s -s %s/128 -j ACCEPT\n", port, a.String())
+		}
+	}
+	fmt.Fprintf(&b, "-A VASLID-IN6 -p tcp --dport %s -j DROP\nCOMMIT\n", port)
+	return b.String()
 }
 
 // Apply enforces the plan; unchanged plans are skipped.
@@ -276,6 +313,27 @@ func (n *Netfilter) Apply(ctx context.Context, p NetPlan) error {
 		n.hook(ctx, "mangle", "FORWARD", "VASLID-MARK", "A")
 		n.hook(ctx, "mangle", "FORWARD", "VASLID-MSS", "A")
 		n.hook(ctx, "mangle", "OUTPUT", "VASLID-MARK", "A")
+	}
+	if ip6 := RenderIP6Tables(p); ip6 != n.lastIP6 {
+		doc := ip6
+		if doc == "" {
+			doc = "*filter\n:VASLID-IN6 - [0:0]\n-F VASLID-IN6\nCOMMIT\n" // guard off: empty chain
+		}
+		f, err := os.CreateTemp(n.TmpDir, "ip6t-*")
+		if err != nil {
+			return err
+		}
+		f.WriteString(doc)
+		f.Close()
+		defer os.Remove(f.Name())
+		if _, err := n.Runner.Run(ctx, "ip6tables-restore", "--noflush", f.Name()); err != nil {
+			errs = append(errs, err.Error())
+		} else {
+			n.lastIP6 = ip6
+			if _, err := n.Runner.Run(ctx, "ip6tables", "-C", "INPUT", "-j", "VASLID-IN6"); err != nil {
+				n.Runner.Run(ctx, "ip6tables", "-I", "INPUT", "1", "-j", "VASLID-IN6")
+			}
+		}
 	}
 	tc := RenderTC(p)
 	if tc != n.lastTC {
