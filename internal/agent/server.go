@@ -45,7 +45,12 @@ func (a *Agent) Handler() http.Handler {
 			write(w, 409, map[string]string{"error": "state is for another node"})
 			return
 		}
-		err := a.Apply(r.Context(), &st)
+		// Detached from the request: a panel that stops waiting must not
+		// abort an apply halfway (config written, service not restarted —
+		// the next apply would then see nothing to do). Real 2-node test.
+		ctx, cancel := detached(r)
+		defer cancel()
+		err := a.Apply(ctx, &st)
 		resp := map[string]any{"applied_revision": st.Revision}
 		if err != nil {
 			resp["error"] = err.Error()
@@ -71,7 +76,9 @@ func (a *Agent) Handler() http.Handler {
 			write(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
-		if err := a.Kick(r.Context(), req); err != nil {
+		ctx, cancel := detached(r)
+		defer cancel()
+		if err := a.Kick(ctx, req); err != nil {
 			write(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
@@ -83,7 +90,9 @@ func (a *Agent) Handler() http.Handler {
 			write(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
-		if err := a.SetPolicy(r.Context(), p); err != nil {
+		ctx, cancel := detached(r)
+		defer cancel()
+		if err := a.SetPolicy(ctx, p); err != nil {
 			write(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
@@ -261,4 +270,9 @@ func (q quietProbes) Write(p []byte) (int, error) {
 		return len(p), nil
 	}
 	return q.w.Write(p)
+}
+
+// detached returns a context that outlives the panel's request (bounded).
+func detached(r *http.Request) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Minute)
 }

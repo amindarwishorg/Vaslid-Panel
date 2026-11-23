@@ -593,7 +593,9 @@ func (a *Agent) applyPPP(ctx context.Context, st *contract.NodeState, blocked ma
 		plan.L2TP = true
 		var err error
 		if !a.Cfg.DryRun {
-			if _, merr := a.Runner.Run(ctx, "modprobe", "l2tp_ppp"); merr != nil {
+			if _, merr := a.Runner.Run(ctx, "modprobe", "l2tp_ppp"); merr != nil && ctx.Err() != nil {
+				err = ctx.Err() // not a missing module
+			} else if merr != nil {
 				err = errors.New("kernel module l2tp_ppp is missing: run `apt-get install linux-modules-extra-$(uname -r)` on the node (or re-run the node installer)")
 			}
 		}

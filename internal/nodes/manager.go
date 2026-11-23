@@ -50,13 +50,17 @@ type Manager struct {
 	agentVers map[int64]string
 	clients   map[int64]*http.Client
 	busy      map[int64]bool
-	kick      chan struct{}
-	geoDone   map[int64]string
+	// syncMu serializes syncs of one node (poll cycle, SyncNow after admin
+	// changes): parallel state pushes queued behind a long apply and were
+	// abandoned by the panel while the agent still ran them.
+	syncMu  map[int64]*sync.Mutex
+	kick    chan struct{}
+	geoDone map[int64]string
 }
 
 // NewManager creates a manager.
 func NewManager(s *store.Store, ca *certs.CA, env func() protocols.Env, log *slog.Logger) *Manager {
-	return &Manager{S: s, CA: ca, Env: env, Log: log, clients: map[int64]*http.Client{}, busy: map[int64]bool{}, noPolicy: map[int64]bool{}, agentVers: map[int64]string{}, kick: make(chan struct{}, 1), geoDone: map[int64]string{},
+	return &Manager{S: s, CA: ca, Env: env, Log: log, clients: map[int64]*http.Client{}, busy: map[int64]bool{}, syncMu: map[int64]*sync.Mutex{}, noPolicy: map[int64]bool{}, agentVers: map[int64]string{}, kick: make(chan struct{}, 1), geoDone: map[int64]string{},
 		GeoURL: "https://ipwho.is/"}
 }
 
@@ -242,6 +246,18 @@ func (m *Manager) SyncNow(ctx context.Context, id int64) (*SyncResult, error) {
 
 // SyncNode polls one node: status, state push, usage, sessions.
 func (m *Manager) SyncNode(ctx context.Context, n *store.Node) *SyncResult {
+	m.mu.Lock()
+	l := m.syncMu[n.ID]
+	if l == nil {
+		l = &sync.Mutex{}
+		m.syncMu[n.ID] = l
+	}
+	m.mu.Unlock()
+	l.Lock()
+	defer l.Unlock()
+	if fresh, err := m.S.GetNode(ctx, n.ID); err == nil {
+		n = fresh // may have changed while waiting
+	}
 	res := &SyncResult{}
 	if !n.Enrolled {
 		m.S.UpdateNodeHealth(ctx, n.ID, store.NodeHealthUpdate{Status: "pending", Error: "نود هنوز ثبت نشده است؛ دستور نصب را روی سرور نود اجرا کنید یا از نصب خودکار SSH استفاده کنید"})

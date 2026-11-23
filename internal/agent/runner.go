@@ -56,10 +56,14 @@ type FakeRunner struct {
 }
 
 // Run records the call.
-func (f *FakeRunner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
+func (f *FakeRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	c := strings.TrimSpace(name + " " + strings.Join(args, " "))
+	if ctx != nil && ctx.Err() != nil { // like exec.CommandContext
+		f.Calls = append(f.Calls, "CANCELLED "+c)
+		return nil, ctx.Err()
+	}
 	f.Calls = append(f.Calls, c)
 	for p, err := range f.Fail {
 		if strings.HasPrefix(c, p) {

@@ -31,6 +31,12 @@ carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
   node enrols.
 
 ### Fixed
+- **A node apply could be aborted halfway** (found on rc.1): parallel state
+  pushes after activating several cores queued behind a long apply; when the
+  panel stopped waiting, the queued apply ran with a cancelled context — config
+  files written, services not restarted, and a misleading "kernel module
+  l2tp_ppp is missing". The agent now applies detached from the request (5 min
+  bound) and the panel serializes syncs per node.
 - Adding or removing a user's speed limit no longer restarts xray (the
   shaped outbound is added/removed live with ado/adrules/rmo); other users'
   connections stay up.

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -770,5 +771,34 @@ func TestPPPUpReshapesImmediately(t *testing.T) {
 	}
 	if !reshaped {
 		t.Fatalf("no reshape after ppp up: %v", r.Calls[n:])
+	}
+}
+
+// Regression (rc.1 on real nodes): parallel state pushes queued behind a long
+// apply; the panel stopped waiting and the queued apply ran with a cancelled
+// request context — every command failed ("kernel module l2tp_ppp is
+// missing", "systemctl restart pptpd: context canceled") after the config
+// files were already written, so the next apply saw nothing to restart.
+func TestApplyOutlivesTheRequest(t *testing.T) {
+	a, r := testAgent(t)
+	a.Cfg.NodeID = 0
+	st := sampleState()
+	body, _ := json.Marshal(st)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // the panel already gave up
+	req := httptest.NewRequest(http.MethodPut, "/v1/state", bytes.NewReader(body)).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	a.Handler().ServeHTTP(rec, req)
+	if strings.Contains(rec.Body.String(), "context canceled") || strings.Contains(rec.Body.String(), "l2tp_ppp is missing") {
+		t.Fatalf("apply aborted by the request context: %s", rec.Body.String())
+	}
+	restarted := false
+	for _, c := range r.Calls {
+		if strings.HasPrefix(c, "systemctl restart xl2tpd") {
+			restarted = true
+		}
+	}
+	if !restarted {
+		t.Fatalf("xl2tpd not (re)started: %v", r.Calls)
 	}
 }
