@@ -74,3 +74,29 @@ after a rebuild, from the p2 panel UI over SSH (Playwright). Bugs 37–41 fixed
 SSH job output, owner removal CLI); v0.1.0-alpha.7 and alpha.8 published;
 docs, readiness and known gaps updated; PR prepared for merge (owner approval
 required).
+
+## Session 7 (started 2026-11-23): close P0/P1 before merge — working plan
+Servers (owner decision): h-n1 65.109.212.75 panel (+build server), h-n3
+91.107.240.43 node 1, h-n4 91.107.174.89 node 2 (was test panel p2). The
+servers 91.107.245.100 and 91.107.254.118 were deleted. No new servers.
+
+Order (check items off here as they land, so work can resume after an
+interruption):
+- [ ] Preserve real-server test harness scripts in `tests/real/` (no secrets).
+- [ ] P0 mTLS: pin node certificate at enrolment (reject reused node IDs and
+      deleted/re-enrolled certs), rotation, revocation, expiry renewal.
+- [ ] P0 quota: byte leases (panel grants per-node budgets, node enforces
+      locally and keeps enforcing when the panel is unreachable).
+- [ ] P0 aggregate speed limit: demand-based allocation across nodes.
+- [ ] P0 security review + govulncheck / npm audit in CI.
+- [ ] P1 add/change speed limit without restarting xray.
+- [ ] P1 PPP (L2TP/PPTP) shaping from the first packet.
+- [ ] P1 expiry/disable/delete/limit changes reach nodes within seconds.
+- [ ] P1 panel SSH identity (stable key, rotation, revocation).
+- [ ] Dev builds on h-n1 + h-n3 + h-n4 (needs h-n4 rebuild as a node),
+      real 2-node tests of quota leases and aggregate speed.
+- [ ] RC from the official workflow; rebuild all three; clean installs
+      (panel, node by command, node by panel SSH), backup/restore, migration,
+      update/rollback, reboot, failure scenarios.
+- [ ] Docs, CHANGELOG, evidence, main-server... (all servers are test now),
+      PR ready → owner approval → merge → base release from main.
