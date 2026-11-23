@@ -5,9 +5,12 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/amindarwishorg/vaslid-panel/internal/db"
 	"github.com/amindarwishorg/vaslid-panel/internal/secretbox"
@@ -93,5 +96,90 @@ func TestStageRejectsMaliciousArchives(t *testing.T) {
 	}
 	if _, err := Stage(bytes.NewReader([]byte("not gzip")), 1<<20); err == nil {
 		t.Error("accepted garbage")
+	}
+}
+
+// Regression (real server): restores kept the previous files next to the
+// originals (pki/ca.key.pre-restore-...); every later backup and restore
+// carried and multiplied them. Previous state now goes to
+// <data>/pre-restore-<time>/ (3 kept), backups skip old copies, and archives
+// that contain them still restore.
+func TestRepeatedRestoresKeepPKIClean(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	p := Paths{DBPath: filepath.Join(dir, "data", "vaslid.db"), MasterKey: filepath.Join(dir, "etc", "master.key"), PKIDir: filepath.Join(dir, "etc", "pki"), ACMEDir: filepath.Join(dir, "data", "acme")}
+	os.MkdirAll(p.PKIDir, 0o700)
+	os.WriteFile(filepath.Join(p.PKIDir, "ca.key"), []byte("KEY"), 0o600)
+	// leftover of an alpha.4 restore
+	os.WriteFile(filepath.Join(p.PKIDir, "ca.key.pre-restore-20261123-040706"), []byte("OLD"), 0o600)
+	os.MkdirAll(filepath.Dir(p.DBPath), 0o700)
+	secretbox.LoadOrCreateKey(p.MasterKey)
+	d, err := db.Open(p.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := Create(ctx, d, p, &buf); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	names := func(b []byte) []string {
+		gz, _ := gzip.NewReader(bytes.NewReader(b))
+		tr := tar.NewReader(gz)
+		var out []string
+		for {
+			h, err := tr.Next()
+			if err != nil {
+				return out
+			}
+			out = append(out, h.Name)
+		}
+	}
+	for _, n := range names(buf.Bytes()) {
+		if strings.Contains(n, "pre-restore") {
+			t.Fatalf("backup carries %s", n)
+		}
+	}
+	// an archive from an older version that contains such copies restores fine
+	var old bytes.Buffer
+	gz := gzip.NewWriter(&old)
+	tw := tar.NewWriter(gz)
+	src, _ := gzip.NewReader(bytes.NewReader(buf.Bytes()))
+	tr := tar.NewReader(src)
+	for {
+		h, err := tr.Next()
+		if err != nil {
+			break
+		}
+		b, _ := io.ReadAll(tr)
+		tw.WriteHeader(h)
+		tw.Write(b)
+	}
+	tw.WriteHeader(&tar.Header{Name: "pki/ca.key.pre-restore-1", Mode: 0o600, Size: 3, Typeflag: tar.TypeReg})
+	tw.Write([]byte("OLD"))
+	tw.Close()
+	gz.Close()
+	for i := 0; i < 5; i++ {
+		archive := buf.Bytes()
+		if i == 0 {
+			archive = old.Bytes()
+		}
+		st, err := Stage(bytes.NewReader(archive), 1<<30)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Install(p); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if left, _ := filepath.Glob(filepath.Join(p.PKIDir, "*pre-restore*")); len(left) != 0 {
+		t.Fatalf("pki still holds %v", left)
+	}
+	if b, _ := os.ReadFile(filepath.Join(p.PKIDir, "ca.key")); string(b) != "KEY" {
+		t.Fatal("ca.key not restored")
+	}
+	if dirs, _ := filepath.Glob(filepath.Join(dir, "data", "pre-restore-*")); len(dirs) != 3 {
+		t.Fatalf("pre-restore dirs: %v (want the 3 newest)", dirs)
 	}
 }

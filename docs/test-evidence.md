@@ -215,6 +215,7 @@ on the Mac.
 | 7b | Forced failures: broken migration, panel that does not start | both rolled back automatically (binary + database), data identical, panel healthy |
 | 7c | Modified bundle | "checksum mismatch - aborting", nothing changed |
 | 8 | Installer re-run on the existing installation | "Existing admin accounts were kept", data identical, same certificate (serial unchanged) |
+| 9 | alpha.5 backup | contains the ACME cache — and showed `pki/*.pre-restore-*` copies (old CA keys) left by the earlier restores/rollbacks, nested → fixed in alpha.6 |
 
 ## Not yet executed (see release-readiness.md)
 Real Ubuntu 24.04 panel + 2 nodes, all non-Xray data planes, shaper, installers, ACME, SSH flows, migration, WARP.

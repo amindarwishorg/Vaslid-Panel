@@ -5,6 +5,16 @@ All notable changes of Vaslid Panel. Versions follow [semver](https://semver.org
 [docs/release-readiness.md](docs/release-readiness.md)). Every release on GitHub
 carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
 
+## [0.1.0-alpha.6] — 2026-11-23
+
+### Fixed
+- Restores kept the previous files next to the originals
+  (`pki/ca.key.pre-restore-…`); every later backup and restore carried and
+  multiplied them (old CA keys inside backups, nested names). The previous
+  state now goes to `/var/lib/vaslid/pre-restore-<time>/` (3 newest kept),
+  backups skip such copies, leftovers are moved out of `pki/`, and archives
+  that contain them still restore.
+
 ## [0.1.0-alpha.5] — 2026-11-23
 
 Findings of the first install of a published release on a brand-new
@@ -96,6 +106,7 @@ L2TP kernel module, Xray live user updates without restart, IPv6 socket kills,
 PPTP accounting, nft hashlimit burst, late-session shaping, IPsec MSS clamping,
 REALITY default SNI, data race in the agent.
 
+[0.1.0-alpha.6]: https://github.com/amindarwishorg/Vaslid-Panel/releases/tag/v0.1.0-alpha.6
 [0.1.0-alpha.5]: https://github.com/amindarwishorg/Vaslid-Panel/releases/tag/v0.1.0-alpha.5
 [0.1.0-alpha.4]: https://github.com/amindarwishorg/Vaslid-Panel/releases/tag/v0.1.0-alpha.4
 [0.1.0-alpha.3]: https://github.com/amindarwishorg/Vaslid-Panel/releases/tag/v0.1.0-alpha.3

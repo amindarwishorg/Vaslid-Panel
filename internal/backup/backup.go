@@ -15,6 +15,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -80,7 +81,8 @@ func Create(ctx context.Context, d *sql.DB, p Paths, w io.Writer) error {
 	}
 	entries, _ := os.ReadDir(p.PKIDir)
 	for _, e := range entries {
-		if !e.IsDir() {
+		// copies left by restores of older versions are not panel state
+		if !e.IsDir() && !strings.Contains(e.Name(), ".pre-restore-") {
 			if err := add("pki/"+e.Name(), filepath.Join(p.PKIDir, e.Name()), 0o600); err != nil {
 				return err
 			}
@@ -144,6 +146,9 @@ func Stage(r io.Reader, maxBytes int64) (*Staged, error) {
 			return nil, errors.New("فایل بکاپ خراب است")
 		}
 		name := filepath.Clean(h.Name)
+		if h.Typeflag == tar.TypeReg && strings.HasPrefix(name, "pki/") && strings.Contains(name, ".pre-restore-") && !strings.Contains(name[4:], "/") && !strings.Contains(name, "..") {
+			continue // archives of alpha.4 and older carried these copies; skip them
+		}
 		// Only regular files with known names; reject traversal and links.
 		if h.Typeflag != tar.TypeReg || strings.Contains(name, "..") || filepath.IsAbs(name) ||
 			!(name == "manifest.json" || name == "vaslid.db" || name == "master.key" || (strings.HasPrefix(name, "pki/") && !strings.Contains(name[4:], "/")) ||
@@ -195,14 +200,37 @@ func Stage(r io.Reader, maxBytes int64) (*Staged, error) {
 
 // Install replaces the live state with a staged backup. The caller must stop
 // using the database first (the panel restarts right after). The previous
-// state is kept next to the database as *.pre-restore for manual rollback.
+// state is kept in <data dir>/pre-restore-<time>/ (the 3 newest are kept) for
+// manual rollback. Found on a real server: keeping the copies next to the
+// originals (pki/ca.key.pre-restore-...) put them into every later backup and
+// restore, nesting and multiplying old CA keys.
 func (s *Staged) Install(p Paths) error {
-	ts := time.Now().Format("20060102-150405")
-	move := func(src, dst string) error {
-		if _, err := os.Stat(dst); err == nil {
-			if err := os.Rename(dst, dst+".pre-restore-"+ts); err != nil {
-				return err
-			}
+	ts := time.Now().Format("20060102-150405.000")
+	preDir := filepath.Join(filepath.Dir(p.DBPath), "pre-restore-"+ts)
+	keep := func(path, rel string) error {
+		if _, err := os.Stat(path); err != nil {
+			return nil
+		}
+		dst := filepath.Join(preDir, rel)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+			return err
+		}
+		if os.Rename(path, dst) == nil {
+			return nil
+		}
+		// /etc and /var/lib may be different filesystems
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(dst, b, 0o600); err != nil {
+			return err
+		}
+		return os.Remove(path)
+	}
+	move := func(src, dst, rel string) error {
+		if err := keep(dst, rel); err != nil {
+			return err
 		}
 		os.MkdirAll(filepath.Dir(dst), 0o700)
 		b, err := os.ReadFile(src)
@@ -211,18 +239,27 @@ func (s *Staged) Install(p Paths) error {
 		}
 		return os.WriteFile(dst, b, 0o600)
 	}
+	if err := os.MkdirAll(preDir, 0o700); err != nil {
+		return err
+	}
+	// leftovers of older versions' restores leave the PKI directory
+	if old, _ := filepath.Glob(filepath.Join(p.PKIDir, "*.pre-restore-*")); len(old) > 0 {
+		for _, f := range old {
+			keep(f, filepath.Join("pki-old", filepath.Base(f)))
+		}
+	}
 	for _, sfx := range []string{"-wal", "-shm"} {
 		os.Remove(p.DBPath + sfx)
 	}
-	if err := move(filepath.Join(s.Dir, "vaslid.db"), p.DBPath); err != nil {
+	if err := move(filepath.Join(s.Dir, "vaslid.db"), p.DBPath, "vaslid.db"); err != nil {
 		return err
 	}
-	if err := move(filepath.Join(s.Dir, "master.key"), p.MasterKey); err != nil {
+	if err := move(filepath.Join(s.Dir, "master.key"), p.MasterKey, "master.key"); err != nil {
 		return err
 	}
 	entries, _ := os.ReadDir(filepath.Join(s.Dir, "pki"))
 	for _, e := range entries {
-		if err := move(filepath.Join(s.Dir, "pki", e.Name()), filepath.Join(p.PKIDir, e.Name())); err != nil {
+		if err := move(filepath.Join(s.Dir, "pki", e.Name()), filepath.Join(p.PKIDir, e.Name()), filepath.Join("pki", e.Name())); err != nil {
 			return err
 		}
 	}
@@ -239,6 +276,12 @@ func (s *Staged) Install(p Paths) error {
 			if err := os.WriteFile(filepath.Join(p.ACMEDir, e.Name()), b, 0o600); err != nil {
 				return err
 			}
+		}
+	}
+	if dirs, _ := filepath.Glob(filepath.Join(filepath.Dir(p.DBPath), "pre-restore-*")); len(dirs) > 3 {
+		sort.Strings(dirs) // timestamps sort chronologically
+		for _, d := range dirs[:len(dirs)-3] {
+			os.RemoveAll(d)
 		}
 	}
 	return os.RemoveAll(s.Dir)
