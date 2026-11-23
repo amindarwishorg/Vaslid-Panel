@@ -4,7 +4,7 @@
 # Tunnels never carry the management SSH: socks (xray/hy2), a netns (wg) or
 # a /32 route to the test target (IPsec/PPP).
 T=/root/vaslid-tests; X=$T/bin/xray; H=$T/bin/hysteria; U=1; MB=${MB:-10}; V=/root/.vt/vapi.py
-case $1 in n2) NID=1; SRV=n2.vaslid.com; SIP=91.107.240.43;; n4) NID=2; SRV=p2.vaslid.com; SIP=91.107.174.89;; *) echo "usage: $0 n2|n4"; exit 1;; esac
+case $1 in n2) NID=1; SRV=n2.vaslid.com; SIP=91.107.240.43; SIP6=2a01:4f8:1c1b:759::1;; n4) NID=2; SRV=p2.vaslid.com; SIP=91.107.174.89; SIP6=2a01:4f8:c010:32b6::1;; *) echo "usage: $0 n2|n4"; exit 1;; esac
 N=$1; shift; ONLY="$*"
 TIP=78.46.170.2; TH=fsn1-speed.hetzner.com; SUB=$(cat $T/.sub$U); C=$T/.creds$U.json
 umask 077; mkdir -p $T/m; cd $T/m
@@ -13,14 +13,15 @@ hid() { python3 -c "import json;print(json.load(open('$C'))['tuser$U $1 $N']['ho
 snap() { python3 -c "
 import sqlite3,json; c=sqlite3.connect('file:/var/lib/vaslid/vaslid.db?mode=ro',uri=True)
 print(json.dumps({p:u+d for p,u,d in c.execute('select protocol,sum(up),sum(down) from usage_daily where user_id=$U and node_id=$NID group by 1')}))"; }
-get() { curl -4 -s -r 0-$((MB*1000000-1)) --resolve $TH:443:$TIP --max-time 60 -o /dev/null -w "%{size_download}" "$@" https://$TH/1GB.bin; }
+get() { curl -4 -s -r 0-$((MB*1000000-1)) --resolve $TH:443:$TIP --max-time 60 -o /dev/null -w "%{size_download} %{time_total}" "$@" https://$TH/1GB.bin > $T/m/get.out; cut -d" " -f1 $T/m/get.out; }
 want() { [ -z "$ONLY" ] || [[ " $ONLY " == *" $1 "* ]]; }
 row() { # NAME PROTO EGRESS BYTES BEFORE
   sleep 15; local a="$5" b; b=$(snap)
   python3 -c "
 import json; a=json.loads('$a'); b=json.loads('$b'); d=b.get('$2',0)-a.get('$2',0); got=int('${4:-0}' or 0)
-ok='PASS' if got>=$MB*1000000*0.99 and '$3'=='$SIP' and d>=got else 'FAIL'
-print('%-26s egress %-15s got %6.2f MB  charged %6.2f MB  %s' % ('$1', '$3', got/1e6, d/1e6, ok))"; }
+ok='PASS' if got>=$MB*1000000*0.99 and '$3' in ('$SIP','$SIP6') and d>=got else 'FAIL'
+t=float(open('$T/m/get.out').read().split()[1])
+print('%-26s egress %-15s got %6.2f MB in %5.1f s (%6.1f Mbit/s)  charged %6.2f MB  %s' % ('$1', '$3', got/1e6, t, got*8/1e6/max(t,0.01), d/1e6, ok))"; }
 # ---- xray ----
 curl -fsS -A v2rayNG/1.9 "$SUB/json" -o all.json
 for tag in vless-reality vless-ws-tls vmess-ws trojan-grpc-tls ss2022; do want $tag || continue

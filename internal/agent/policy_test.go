@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -206,5 +207,45 @@ func TestSpeedShareReshapesXrayUsers(t *testing.T) {
 		if want := "htb rate " + strconv.Itoa(share) + "mbit"; !strings.Contains(a.net.lastTC, want) || strings.Contains(a.net.lastTC, "htb rate 40mbit") {
 			t.Fatalf("share %d not applied to the xray user:\n%s", share, a.net.lastTC)
 		}
+	}
+}
+
+// Regression (real node, disk full): a failed usage-journal write returned
+// from the collection before the leases were evaluated, so a user reaching
+// its ceiling was not held while the disk was full, and the panel showed the
+// node as healthy. Holds now come from the in-memory counters and the
+// failure is reported in the node status.
+func TestLeaseEnforcedWhenTheJournalCannotBeWritten(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	a, r := testAgent(t)
+	ctx := context.Background()
+	if err := a.Apply(ctx, sampleState()); err != nil {
+		t.Fatal(err)
+	}
+	epoch, _, _ := a.journal.CumSnapshot()
+	a.SetPolicy(ctx, contract.Policy{Full: true, Epoch: epoch, ByteLimits: map[int64]int64{7: 1000}})
+	collect := filepath.Join(a.Cfg.BinDir, "xray") + " api statsquery --server=127.0.0.1:" + strconv.Itoa(XrayAPIPort) + " -pattern user>>> -reset"
+	r.Outputs[collect] = []byte(`{"stat":[{"name":"user>>>u7.vless>>>traffic>>>downlink","value":1500}]}`)
+	os.Chmod(a.Cfg.DataDir, 0o500) // "disk full"
+	defer os.Chmod(a.Cfg.DataDir, 0o700)
+	if err := a.CollectOnce(ctx); err == nil {
+		t.Fatal("journal write should have failed")
+	}
+	if !a.isHeld(7) {
+		t.Fatal("ceiling passed while the journal could not be written, but the user was not held")
+	}
+	if st := a.Status(); !strings.Contains(st.ApplyError, "usage journal not saved") {
+		t.Fatalf("failure not reported to the panel: %q", st.ApplyError)
+	}
+	os.Chmod(a.Cfg.DataDir, 0o700)
+	r.Outputs[collect] = []byte(`{"stat":[]}`)
+	a.CollectOnce(ctx)
+	if st := a.Status(); strings.Contains(st.ApplyError, "usage journal") {
+		t.Fatal("error not cleared after the disk recovered")
+	}
+	if _, cum, _ := a.journal.CumSnapshot(); cum[7] != 1500 {
+		t.Fatalf("usage lost: cum %d", cum[7])
 	}
 }

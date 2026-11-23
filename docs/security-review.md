@@ -23,6 +23,7 @@ Severity: **Critical** (remote compromise without credentials), **High**
 | 5 | Medium | TOTP code replayable within its ~90 s window. | Last accepted step stored per admin (single use). | `TestTwoFactorLogin` |
 | 6 | Medium | Restore limited only the uploaded (compressed) size: a gzip bomb could fill the disk. | Extracted size bounded too. | `TestStageRejectsMaliciousArchives` |
 | 7 | Medium | Shared quota could be exceeded by speed × (poll interval + cut-off) on every node at once. | Byte leases enforced locally by each agent. | `internal/nodes/policy_test.go`, `internal/agent/policy_test.go` |
+| 7b | Medium | **Quota bypass on a node with a full disk** (found on real nodes): the collection returned on the journal write error before evaluating leases; the panel showed the node healthy. | Holds from in-memory counters; error reported in the node status. | `TestLeaseEnforcedWhenTheJournalCannotBeWritten` |
 | 8 | Low | CSRF token compared with `!=`. | Constant-time compare. | existing CSRF tests |
 | 9 | Low | Web dependencies with advisories (vue SSR XSS — SSR unused; vite dev server). | vue 3.5.46, vite 6.4.6; CI fails on high advisories. | CI scan steps |
 

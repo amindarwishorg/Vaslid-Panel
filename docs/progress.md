@@ -89,7 +89,7 @@ interruption):
       watch + kick-first in dev.9: +0.24 MiB at 5 Mbit/s … +4.7 MiB at 100).
 - [x] P0 aggregate speed limit: demand-based — real test done (dev.10 fixed
       the reshape bug; 20 + 20 of 40 Mbit/s, 37–40 alone).
-- [x] P0 security review (docs/security-review.md: 3 High + 5 Medium + 2 Low fixed with tests) + govulncheck / npm audit in CI.
+- [x] P0 security review (docs/security-review.md: 3 High + 6 Medium + 2 Low fixed with tests) + govulncheck / npm audit in CI.
 - [x] P1 add/change speed limit without restarting xray (real: PID unchanged, 14.6/38.9 Mbit/s).
 - [x] P1 PPP (L2TP/PPTP) shaping from the first packet (ip-up → agent reshape).
 - [x] P1 expiry every cycle (ExpireDue); disable/delete via Revoke; leases cut at once.

@@ -77,6 +77,7 @@ type Agent struct {
 	applied     int64
 	applyErr    string
 	applyMs     map[string]int64 // duration of each step of the last Apply (ms)
+	collectErr  string           // last usage-journal failure (reported in status)
 	watch       leaseWatcher
 	services    map[string]*contract.ServiceStatus
 	kickedUsers map[int64]kick  // device-limit kicks: user blocked on protocols that cannot drop one device
@@ -790,11 +791,19 @@ func (a *Agent) CollectOnce(ctx context.Context) error {
 	}
 	a.lastColl = now
 	a.mu.Unlock()
-	if err := a.journal.Record(entries, base, now); err != nil {
-		return err
+	// Record updates the counters in memory before writing; when the write
+	// fails (disk full, measured on a real node) the bytes are kept and sent
+	// once stored, and the leases must still be enforced from memory.
+	err := a.journal.Record(entries, base, now)
+	a.mu.Lock()
+	if err != nil {
+		a.collectErr = "usage journal not saved (usage is kept and sent later; free disk space): " + err.Error()
+	} else {
+		a.collectErr = ""
 	}
+	a.mu.Unlock()
 	a.evalHolds(ctx)
-	return nil
+	return err
 }
 
 // fileDigest is the hex sha256 of a file ("" when unreadable).
@@ -832,7 +841,7 @@ func (a *Agent) Usage(ack int64, ackEpoch string) (*contract.UsageResponse, erro
 func (a *Agent) Status() *contract.Status {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	st := &contract.Status{AgentVersion: version.Version, ContractVersion: version.ContractVersion, AppliedRevision: a.applied, ApplyError: a.applyErr,
+	st := &contract.Status{AgentVersion: version.Version, ContractVersion: version.ContractVersion, AppliedRevision: a.applied, ApplyError: joinErr(a.applyErr, a.collectErr),
 		XrayVersion: a.xrayVersion, PublicIP: a.publicIP, System: a.sampler.Last(), Services: []contract.ServiceStatus{}, Warnings: a.warnings}
 	names := make([]string, 0, len(a.services))
 	for n := range a.services {
@@ -1101,4 +1110,14 @@ func (a *Agent) ssPlaceholderKey(method string) string {
 		n = 16
 	}
 	return base64.StdEncoding.EncodeToString(raw[:n])
+}
+
+func joinErr(a, b string) string {
+	switch {
+	case a == "":
+		return b
+	case b == "":
+		return a
+	}
+	return a + "\n" + b
 }

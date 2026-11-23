@@ -31,6 +31,11 @@ carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
   node enrols.
 
 ### Fixed
+- **Quota not enforced on a node with a full disk** (rc.3, real test): a
+  failed usage-journal write returned before the leases were evaluated, so a
+  user passing its ceiling was not held, and the panel showed the node as
+  healthy. Holds now use the in-memory counters (usage is kept and sent once
+  stored, as before) and the failure is shown on the node.
 - **A stopped WireGuard client blocked a device slot for up to 3 minutes**
   (rc.3, real test): WireGuard sessions were "online" while the last
   handshake was under 180 s old, so a user with a device limit of 1 who
