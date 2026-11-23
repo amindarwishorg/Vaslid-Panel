@@ -97,6 +97,20 @@ func TestStageRejectsMaliciousArchives(t *testing.T) {
 	if _, err := Stage(bytes.NewReader([]byte("not gzip")), 1<<20); err == nil {
 		t.Error("accepted garbage")
 	}
+	// gzip bomb: a few KB compressed, 8 MiB extracted, limit 1 MiB
+	var b bytes.Buffer
+	gz := gzip.NewWriter(&b)
+	tw := tar.NewWriter(gz)
+	tw.WriteHeader(&tar.Header{Name: "vaslid.db", Mode: 0o600, Size: 8 << 20, Typeflag: tar.TypeReg})
+	tw.Write(make([]byte, 8<<20))
+	tw.Close()
+	gz.Close()
+	if b.Len() > 1<<20 {
+		t.Fatal("bomb not small")
+	}
+	if _, err := Stage(bytes.NewReader(b.Bytes()), 1<<20); err == nil {
+		t.Error("decompressed size not bounded")
+	}
 }
 
 // Regression (real server): restores kept the previous files next to the

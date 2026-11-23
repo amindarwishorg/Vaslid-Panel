@@ -33,6 +33,9 @@ carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
   of the 30 s status sweep.
 
 ### Security
+- Restore bounds the extracted size, not only the uploaded size (Medium:
+  a small gzip bomb could fill the disk). CSRF token compared in constant
+  time (Low).
 - TOTP codes are single-use (Medium): a captured code could be replayed
   within its ~90 s window. The last accepted step is stored per admin
   (migration 0004).

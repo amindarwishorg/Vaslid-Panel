@@ -136,6 +136,7 @@ func Stage(r io.Reader, maxBytes int64) (*Staged, error) {
 	}
 	tr := tar.NewReader(gz)
 	seen := map[string]bool{}
+	var total int64
 	for {
 		h, err := tr.Next()
 		if err == io.EOF {
@@ -162,8 +163,14 @@ func Stage(r io.Reader, maxBytes int64) (*Staged, error) {
 			os.RemoveAll(dir)
 			return nil, err
 		}
-		_, err = io.Copy(f, tr)
+		// maxBytes bounds the extracted size too (a small gzip bomb must not
+		// fill the disk; security review)
+		n, err := io.Copy(f, io.LimitReader(tr, maxBytes-total+1))
 		f.Close()
+		total += n
+		if err == nil && total > maxBytes {
+			err = errors.New("حجم بازشده بکاپ بیش از حد مجاز است")
+		}
 		if err != nil {
 			os.RemoveAll(dir)
 			return nil, err
