@@ -452,5 +452,20 @@ so no 10-minute kick block from an earlier run distorts the result):
 | curl `--limit-rate 500K`, no server limit | B's curl kept receiving ~26 s | **test artifact**: the node had already delivered ~20 MB at line rate before the kick (charged 20.2 MB); the client's buffers fed curl afterwards. Node side: panel reject 4.7 s after B connected, agent kick 287 ms, B's upstream connection gone 0.3 s later, no further bytes through the node |
 | user speed 4 Mbit/s (server side), no curl limit | **3.9 s** (1.16 MB) | panel reject → agent kick 279 ms; A undisturbed at its 4 Mbit/s; new B connection refused |
 
+### Session 7 (rc.2): quota without the panel, reboot recovery
+
+Panel stopped while tuser2 (allowance +200 MiB, 100 Mbit/s per node) downloads
+through both nodes for 60 s with reconnecting clients
+(`lease_offline.sh`): leases 100.0 + 100.0 MiB; the client got 101.4 MiB via
+n2 and 100.7 MiB via n4 (332 attempts — every reconnect refused after the
+hold, cut 41 ms); after the panel came back: **202 MiB charged of 200 MiB
+(+2.43 MiB)**, status `limited`. A node never exceeds its lease without the
+panel.
+
+Reboots: node n4 rebooted while tuser2 was held — SSH back after 36 s, all
+7 services active, node online on rc.2, and the agent reported `held=1` again
+(ceiling kept in the journal). Panel h-n1 rebooted — SSH after 36 s, `/api/health`
+ok, Let's Encrypt certificate served, both nodes online.
+
 ## Not yet executed (see release-readiness.md)
 Real Ubuntu 24.04 panel + 2 nodes, all non-Xray data planes, shaper, installers, ACME, SSH flows, migration, WARP.
