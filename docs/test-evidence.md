@@ -534,5 +534,19 @@ were charged in full (5.02 MB, no loss, no double count). Found: leases were
 not evaluated and the node looked healthy while full → fixed after rc.3
 (`TestLeaseEnforcedWhenTheJournalCannotBeWritten`).
 
+Agent crash during traffic (rc.3, n2, 30 MB at 40 Mbit/s): `kill -9` of the
+agent ~3 s into the download; systemd restarted it (NRestarts 1), xray kept
+serving (separate service), 30 MB at 38.1 Mbit/s, **30.05 MB charged** — no
+loss, no double count.
+
+Panel installer re-run on the installed panel (published rc.3 command, domain
+typed at the prompt): finished in 8 s, "Existing admin accounts were kept",
+service restarted; afterwards the secret path, the admin password, all users,
+both nodes and the Let's Encrypt certificate unchanged. (The test harness
+first printed the log of the original install because of a race on its
+result file; the checks were repeated after the re-run finished.)
+Updaters (`update-panel.sh`, `update-node.sh`) unchanged since alpha.8, so the
+forced-rollback results of sessions 4–6 still apply.
+
 ## Not yet executed (see release-readiness.md)
 Real Ubuntu 24.04 panel + 2 nodes, all non-Xray data planes, shaper, installers, ACME, SSH flows, migration, WARP.
