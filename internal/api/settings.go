@@ -459,7 +459,8 @@ func (s *Server) jobStream(w http.ResponseWriter, r *http.Request) {
 		lines, status, ch := j.Snapshot(pos)
 		pos += len(lines)
 		for _, l := range lines {
-			fmt.Fprintf(w, "data: %s\n\n", strings.ReplaceAll(strings.TrimRight(l, "\n"), "\n", " "))
+			// SSE lines end at \r or \n: neither may appear inside the data
+			fmt.Fprintf(w, "data: %s\n\n", strings.NewReplacer("\r", " ", "\n", " ").Replace(l))
 		}
 		if status != jobs.Running {
 			fmt.Fprintf(w, "event: done\ndata: {\"status\":%q,\"error\":%q}\n\n", status, j.Error)

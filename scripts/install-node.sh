@@ -77,6 +77,8 @@ systemctl disable --now xl2tpd >/dev/null 2>&1 || true   # started by the agent 
 info "checking access to the panel ..."
 curl -fsS --max-time 15 -o /dev/null "$PANEL/api/health" || die "cannot reach $PANEL from this server (DNS/firewall?)"
 
+# progress meter only on a terminal (panel SSH jobs and logs get errors only)
+if [ -t 2 ]; then CURL_PROGRESS=--progress-bar; else CURL_PROGRESS=-sS; fi
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 url="https://github.com/$REPO/releases/download/$VERSION/vaslid-node-linux-$ARCH.tar.gz"
 if [ -n "$BUNDLE" ]; then
@@ -85,7 +87,7 @@ if [ -n "$BUNDLE" ]; then
   cp "$BUNDLE" "$tmp/node.tgz"
 else
   info "downloading $url"
-  curl -fL --proto '=https' --tlsv1.2 --retry 3 -o "$tmp/node.tgz" "$url" || die "download failed"
+  curl -fL $CURL_PROGRESS --proto '=https' --tlsv1.2 --retry 3 -o "$tmp/node.tgz" "$url" || die "download failed"
 fi
 echo "$SHA  $tmp/node.tgz" | sha256sum -c - >/dev/null 2>&1 || die "checksum mismatch for the node bundle - aborting"
 tar -xzf "$tmp/node.tgz" -C "$tmp"

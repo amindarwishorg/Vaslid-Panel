@@ -30,36 +30,51 @@ type Job struct {
 	Finished time.Time `json:"finished,omitempty"`
 	OwnerID  int64     `json:"-"`
 
-	mu     sync.Mutex
-	lines  []string
-	notify chan struct{}
-	cancel context.CancelFunc
+	mu      sync.Mutex
+	lines   []string // complete lines, without the trailing newline
+	partial string   // current unfinished line
+	notify  chan struct{}
+	cancel  context.CancelFunc
 }
 
-// Write implements io.Writer: output is split into lines.
+// Write implements io.Writer. Output is split into lines with terminal
+// semantics: a carriage return rewrites the current line (progress meters),
+// and only complete lines are published; the unfinished line is published
+// when the job ends. Found on a real SSH install: curl's progress meter left
+// an unfinished line that was streamed early and never updated, so the
+// output after it never reached the browser, and raw \r inside a
+// Server-Sent Event cut the event short.
 func (j *Job) Write(p []byte) (int, error) {
 	j.mu.Lock()
+	defer j.mu.Unlock()
 	s := strings.ReplaceAll(string(p), "\r\n", "\n")
-	parts := strings.Split(s, "\n")
-	if len(j.lines) > 0 && !strings.HasSuffix(j.lines[len(j.lines)-1], "\n") {
-		j.lines[len(j.lines)-1] += parts[0]
-		parts = parts[1:]
-	}
-	for i, l := range parts {
-		if i < len(parts)-1 {
-			l += "\n"
+	for {
+		i := strings.IndexByte(s, '\n')
+		if i < 0 {
+			break
 		}
-		if l != "" {
-			j.lines = append(j.lines, l)
-		}
+		j.partial = lastSegment(j.partial + s[:i])
+		j.lines = append(j.lines, j.partial)
+		j.partial = ""
+		s = s[i+1:]
 	}
+	j.partial = lastSegment(j.partial + s)
 	if len(j.lines) > 5000 {
 		j.lines = j.lines[len(j.lines)-5000:]
 	}
 	close(j.notify)
 	j.notify = make(chan struct{})
-	j.mu.Unlock()
 	return len(p), nil
+}
+
+// lastSegment keeps what a terminal would show after carriage returns: the
+// text after the last non-trailing \r.
+func lastSegment(s string) string {
+	t := strings.TrimRight(s, "\r")
+	if i := strings.LastIndexByte(t, '\r'); i >= 0 {
+		return t[i+1:]
+	}
+	return t
 }
 
 // Logf appends a line.
@@ -108,6 +123,10 @@ func (r *Registry) Start(kind, target string, owner int64, fn func(ctx context.C
 		defer cancel()
 		err := fn(ctx, j)
 		j.mu.Lock()
+		if j.partial != "" {
+			j.lines = append(j.lines, j.partial)
+			j.partial = ""
+		}
 		j.Finished = time.Now()
 		if err != nil {
 			j.Status, j.Error = Failed, err.Error()

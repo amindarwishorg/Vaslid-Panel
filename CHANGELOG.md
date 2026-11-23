@@ -5,7 +5,26 @@ All notable changes of Vaslid Panel. Versions follow [semver](https://semver.org
 [docs/release-readiness.md](docs/release-readiness.md)). Every release on GitHub
 carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
 
-## [Unreleased]
+## [0.1.0-alpha.8] — 2026-11-23
+
+Findings of installing a node from the panel UI over SSH (real browser) on a
+clean server (n3) and running it from the fresh panel (p2).
+
+### Fixed
+- **Shadowsocks-2022 access without a user:** with no users on an inbound,
+  xray builds a single-user inbound whose password is the server key — which
+  every user's link contains — so once all users of that inbound on a node
+  were cut off, a former user could connect with the server key alone (no
+  quota). Live user additions then also failed ("proxy is not a
+  UserManager") and restarted xray. The agent keeps a node-local reserved
+  user (random key, never in any link) so the inbound always stays
+  multi-user.
+- **SSH job output stopped at the download step** in the panel: an
+  unfinished line (curl's progress meter) was streamed early and never
+  completed, and raw carriage returns cut Server-Sent Events short. Job output
+  now follows terminal semantics, only complete lines are streamed, and the
+  installers print a progress meter only on a terminal.
+
 ### Added
 - `vaslid-panel admin delete USER` removes an admin (also an extra owner)
   from the server's command line; the last owner can never be removed.
@@ -127,6 +146,7 @@ L2TP kernel module, Xray live user updates without restart, IPv6 socket kills,
 PPTP accounting, nft hashlimit burst, late-session shaping, IPsec MSS clamping,
 REALITY default SNI, data race in the agent.
 
+[0.1.0-alpha.8]: https://github.com/amindarwishorg/Vaslid-Panel/releases/tag/v0.1.0-alpha.8
 [0.1.0-alpha.7]: https://github.com/amindarwishorg/Vaslid-Panel/releases/tag/v0.1.0-alpha.7
 [0.1.0-alpha.6]: https://github.com/amindarwishorg/Vaslid-Panel/releases/tag/v0.1.0-alpha.6
 [0.1.0-alpha.5]: https://github.com/amindarwishorg/Vaslid-Panel/releases/tag/v0.1.0-alpha.5

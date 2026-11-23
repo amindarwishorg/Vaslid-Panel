@@ -13,9 +13,13 @@ Updated after session 4 (docs/test-evidence.md).
    of a kicked/cut-off Xray user (`ss -K`) also resets connections of other
    users sharing that public IP (they reconnect immediately). Before this, a
    restart dropped every user of the node.
-4. **Quota overshoot** ≈ speed × (5 s agent collection + 5 s panel poll):
-   measured 8 MB at 2 MB/s (Xray) and 30 MB at 3 MB/s (IKEv2, before the
-   collection interval was halved).
+4. **Quota overshoot** = user's speed × detection delay. The delay is the
+   agent collection interval (≤ 5 s) + the panel poll (≤ 5 s) + pushing the
+   new state and the kick (~1 s): about 6 s on average, at most ~11 s.
+   Measured: 8 MB at 2 MB/s (Xray, 2 nodes), 19 MB at 3 MB/s (VLESS-Vision,
+   alpha.7). Set limits accordingly; a user at 100 Mbit/s can exceed the limit
+   by up to ~130 MB. (Before alpha.7 VLESS Vision connections were charged
+   only when they closed — fixed.)
 11. **Per-node TLS domains** come from the host SNI: a TLS (ACME) inbound
    used on several nodes needs a host per node whose SNI is that node's
    domain; otherwise the node requests the inbound SNI (node 1's domain).

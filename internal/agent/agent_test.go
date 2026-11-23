@@ -464,7 +464,7 @@ func TestXrayDriftHeals(t *testing.T) {
 	a.Apply(ctx, sampleState())
 	r.Outputs["/bin/xray api inboundusercount --server=127.0.0.1:10085 -tag=vr"] = []byte(`{"count": 1}`)
 	r.Outputs["/bin/xray api inboundusercount --server=127.0.0.1:10085 -tag=ss"] = []byte("{\n}\n") // xray omits zero
-	if d := a.XrayDrift(ctx, a.state.Xray); len(d) != 1 || !strings.Contains(d[0], "ss: running 0 users, want 1") {
+	if d := a.XrayDrift(ctx, a.state.Xray); len(d) != 1 || !strings.Contains(d[0], "ss: running 0 users, want 2") { // 1 user + the reserved SS-2022 user
 		t.Fatalf("drift: %v", d)
 	}
 	n := len(r.Calls)
@@ -651,5 +651,46 @@ func TestQuietProbes(t *testing.T) {
 	q.Write([]byte("2026/11/23 02:21:16 http: TLS handshake error from 1.2.3.4:5: remote error: tls: bad certificate\n"))
 	if strings.Contains(b.String(), ": EOF") || !strings.Contains(b.String(), "bad certificate") {
 		t.Fatalf("%q", b.String())
+	}
+}
+
+// Regression (real node): an SS-2022 inbound without users became a
+// single-user inbound keyed by the server key (which every user's link
+// contains): cut-off users could still connect, and live adds failed.
+func TestSS2022KeepsReservedUser(t *testing.T) {
+	a, _ := testAgent(t)
+	st := sampleState()
+	st.Xray.Inbounds[1].Users = nil // every SS user cut off
+	spec := a.withSSPlaceholder(st.Xray)
+	ss := spec.Inbounds[1]
+	if ss.SSPlaceholder == "" || ss.SSPlaceholder == ss.SSServerKey || spec.Inbounds[0].SSPlaceholder != "" {
+		t.Fatalf("placeholder: %+v", ss)
+	}
+	if again := a.withSSPlaceholder(st.Xray); again.Inbounds[1].SSPlaceholder != ss.SSPlaceholder {
+		t.Fatal("placeholder must be stable (config would change on every apply)")
+	}
+	if st.Xray.Inbounds[1].SSPlaceholder != "" {
+		t.Fatal("desired state must not be modified")
+	}
+	if fi, err := os.Stat(filepath.Join(a.Cfg.DataDir, "ss-reserved.key")); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("key file: %v %v", fi, err)
+	}
+	b, err := RenderXray(&spec, nil, func(contract.XrayInbound) (string, string) { return "", "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Inbounds []struct {
+			Tag      string `json:"tag"`
+			Settings struct {
+				Clients []map[string]any `json:"clients"`
+			} `json:"settings"`
+		} `json:"inbounds"`
+	}
+	json.Unmarshal(b, &cfg)
+	for _, ib := range cfg.Inbounds {
+		if ib.Tag == "ss" && (len(ib.Settings.Clients) != 1 || ib.Settings.Clients[0]["email"] != SSPlaceholderEmail) {
+			t.Fatalf("SS-2022 inbound without users must keep the reserved user: %+v", ib.Settings.Clients)
+		}
 	}
 }

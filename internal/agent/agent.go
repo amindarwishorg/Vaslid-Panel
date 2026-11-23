@@ -2,7 +2,9 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -280,7 +282,7 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 		a.systemctl(ctx, "disable", "--now", "vaslid-xray")
 		return nil
 	}
-	spec := *st.Xray
+	spec := a.withSSPlaceholder(st.Xray)
 	// Device-limit kicks: block that user+source IP at the top of routing.
 	// They are written to the config (survive restarts) and applied live.
 	kicks := map[string]json.RawMessage{}
@@ -972,4 +974,41 @@ func (a *Agent) reshape(ctx context.Context) {
 	if err := a.net.Apply(ctx, *plan); err != nil {
 		a.Log.Warn("reshape", "err", err)
 	}
+}
+
+// withSSPlaceholder returns a copy of spec whose Shadowsocks-2022 inbounds
+// carry the node's reserved user. Found on a real node: with no users xray
+// builds a single-user SS-2022 inbound whose password is the server key - a
+// key every user's link contains - so once all users of an inbound were cut
+// off, a former user could connect with the server key alone (no quota), and
+// live user additions failed ("proxy is not a UserManager").
+func (a *Agent) withSSPlaceholder(x *contract.XraySpec) contract.XraySpec {
+	spec := *x
+	spec.Inbounds = make([]contract.XrayInbound, len(x.Inbounds))
+	for i, ib := range x.Inbounds {
+		if ib.Protocol == "shadowsocks" && ib.SSServerKey != "" {
+			ib.SSPlaceholder = a.ssPlaceholderKey(ib.SSMethod)
+		}
+		spec.Inbounds[i] = ib
+	}
+	return spec
+}
+
+// ssPlaceholderKey is a random node-local key (never in any link), sized for
+// the SS-2022 method and persisted so the rendered config stays stable.
+func (a *Agent) ssPlaceholderKey(method string) string {
+	p := filepath.Join(a.Cfg.DataDir, "ss-reserved.key")
+	raw, err := os.ReadFile(p)
+	if err != nil || len(raw) != 32 {
+		raw = make([]byte, 32)
+		if _, err := rand.Read(raw); err != nil {
+			return ""
+		}
+		writeFileAtomic(p, raw, 0o600)
+	}
+	n := 32
+	if strings.Contains(method, "128") {
+		n = 16
+	}
+	return base64.StdEncoding.EncodeToString(raw[:n])
 }

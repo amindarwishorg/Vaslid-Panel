@@ -99,7 +99,11 @@ type XrayInbound struct {
 	TLS         *TLSSource `json:"tls,omitempty"`
 	SSMethod    string     `json:"ss_method,omitempty"`
 	SSServerKey string     `json:"ss_server_key,omitempty"` // 2022 methods only
-	Users       []XrayUser `json:"users"`
+	// SSPlaceholder is set by the agent, never by the panel: a node-local
+	// secret user key that keeps a Shadowsocks-2022 inbound multi-user when
+	// it has no users (see agent.ssPlaceholderKey).
+	SSPlaceholder string     `json:"ss_placeholder,omitempty"`
+	Users         []XrayUser `json:"users"`
 }
 
 // Reality server parameters.

@@ -298,8 +298,12 @@ func (a *Agent) XrayDrift(ctx context.Context, spec *contract.XraySpec) []string
 		if c.Count != nil {
 			got = *c.Count
 		}
-		if got != len(ib.Users) {
-			drift = append(drift, fmt.Sprintf("%s: running %d users, want %d", ib.Tag, got, len(ib.Users)))
+		want := len(ib.Users)
+		if ib.Protocol == "shadowsocks" && ib.SSServerKey != "" {
+			want++ // the node's reserved placeholder user (withSSPlaceholder)
+		}
+		if got != want {
+			drift = append(drift, fmt.Sprintf("%s: running %d users, want %d", ib.Tag, got, want))
 		}
 	}
 	return drift

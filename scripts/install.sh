@@ -106,6 +106,8 @@ for p in 80 "$PORT"; do
 done
 
 # --- download and verify ----------------------------------------------------
+# progress meter only on a terminal (panel SSH jobs and logs get errors only)
+if [ -t 2 ]; then CURL_PROGRESS=--progress-bar; else CURL_PROGRESS=-sS; fi
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 url="https://github.com/$REPO/releases/download/$VERSION/vaslid-panel-linux-$ARCH.tar.gz"
 if [ -n "$BUNDLE" ]; then
@@ -114,7 +116,7 @@ if [ -n "$BUNDLE" ]; then
   cp "$BUNDLE" "$tmp/panel.tgz"
 else
   info "downloading $url"
-  curl -fL --proto '=https' --tlsv1.2 --retry 3 -o "$tmp/panel.tgz" "$url" || die "download failed (check internet access to github.com)"
+  curl -fL $CURL_PROGRESS --proto '=https' --tlsv1.2 --retry 3 -o "$tmp/panel.tgz" "$url" || die "download failed (check internet access to github.com)"
 fi
 echo "$SHA  $tmp/panel.tgz" | sha256sum -c - >/dev/null 2>&1 || die "checksum mismatch for the panel bundle - aborting"
 tar -xzf "$tmp/panel.tgz" -C "$tmp"

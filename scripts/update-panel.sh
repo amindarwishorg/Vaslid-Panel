@@ -22,11 +22,13 @@ case "$(uname -m)" in x86_64|amd64) ARCH=amd64; SHA="$SHA_AMD64" ;; aarch64|arm6
 CUR="$($BIN version | awk '{print $2}')"
 info "current version $CUR, target $VERSION"
 
+# progress meter only on a terminal (panel SSH jobs and logs get errors only)
+if [ -t 2 ]; then CURL_PROGRESS=--progress-bar; else CURL_PROGRESS=-sS; fi
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 if [ -n "$BUNDLE" ]; then
   cp "$BUNDLE" "$tmp/panel.tgz" || die "bundle not found: $BUNDLE"
 else
-  curl -fL --proto '=https' --tlsv1.2 --retry 3 -o "$tmp/panel.tgz" "https://github.com/$REPO/releases/download/$VERSION/vaslid-panel-linux-$ARCH.tar.gz" || die "download failed"
+  curl -fL $CURL_PROGRESS --proto '=https' --tlsv1.2 --retry 3 -o "$tmp/panel.tgz" "https://github.com/$REPO/releases/download/$VERSION/vaslid-panel-linux-$ARCH.tar.gz" || die "download failed"
 fi
 echo "$SHA  $tmp/panel.tgz" | sha256sum -c - >/dev/null 2>&1 || die "checksum mismatch - aborting"
 tar -xzf "$tmp/panel.tgz" -C "$tmp"

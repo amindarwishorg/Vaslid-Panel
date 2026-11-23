@@ -21,11 +21,13 @@ BIN=/usr/local/lib/vaslid/bin
 [ -f /etc/vaslid-agent/agent.json ] || die "node is not enrolled; use the install command from the panel"
 case "$(uname -m)" in x86_64|amd64) ARCH=amd64; SHA="$SHA_AMD64" ;; aarch64|arm64) ARCH=arm64; SHA="$SHA_ARM64" ;; *) die "unsupported arch" ;; esac
 
+# progress meter only on a terminal (panel SSH jobs and logs get errors only)
+if [ -t 2 ]; then CURL_PROGRESS=--progress-bar; else CURL_PROGRESS=-sS; fi
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 if [ -n "$BUNDLE" ]; then
   cp "$BUNDLE" "$tmp/node.tgz" || die "bundle not found: $BUNDLE"
 else
-  curl -fL --proto '=https' --tlsv1.2 --retry 3 -o "$tmp/node.tgz" "https://github.com/$REPO/releases/download/$VERSION/vaslid-node-linux-$ARCH.tar.gz" || die "download failed"
+  curl -fL $CURL_PROGRESS --proto '=https' --tlsv1.2 --retry 3 -o "$tmp/node.tgz" "https://github.com/$REPO/releases/download/$VERSION/vaslid-node-linux-$ARCH.tar.gz" || die "download failed"
 fi
 echo "$SHA  $tmp/node.tgz" | sha256sum -c - >/dev/null 2>&1 || die "checksum mismatch - aborting"
 tar -xzf "$tmp/node.tgz" -C "$tmp"

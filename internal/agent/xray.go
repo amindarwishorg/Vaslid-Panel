@@ -97,6 +97,9 @@ func RenderXray(spec *contract.XraySpec, limits map[int64]int, certFor func(ib c
 	return json.MarshalIndent(base, "", "  ")
 }
 
+// SSPlaceholderEmail is the email of the reserved Shadowsocks-2022 user.
+const SSPlaceholderEmail = "vaslid-reserved"
+
 func xrayInbound(ib contract.XrayInbound, certFor func(contract.XrayInbound) (string, string)) (map[string]any, error) {
 	clients := []any{}
 	settings := map[string]any{}
@@ -122,6 +125,9 @@ func xrayInbound(ib contract.XrayInbound, certFor func(contract.XrayInbound) (st
 		default:
 			return nil, fmt.Errorf("unsupported protocol %q", ib.Protocol)
 		}
+	}
+	if ib.Protocol == "shadowsocks" && ib.SSServerKey != "" && ib.SSPlaceholder != "" {
+		clients = append(clients, map[string]any{"password": ib.SSPlaceholder, "email": SSPlaceholderEmail, "level": 0})
 	}
 	settings["clients"] = clients
 	switch ib.Protocol {
