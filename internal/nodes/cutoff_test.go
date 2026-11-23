@@ -140,9 +140,9 @@ func TestRevokeOutlivesRequestAndOrdersStateBeforeKick(t *testing.T) {
 	t.Fatal("revoke never reached the node")
 }
 
-// Shared speed limit (speed_limit_scope=total): the user's limit is split
-// across the nodes they are connected to, and a change of that set
-// re-renders the node states (new desired revisions + push).
+// Shared speed limit (speed_limit_scope=total): node defaults (before the
+// demand-based policy arrives) and re-rendering when the user's set of nodes
+// changes.
 func TestSharedSpeedLimitSplit(t *testing.T) {
 	ctx := context.Background()
 	d, _ := db.OpenMemory()
@@ -175,16 +175,16 @@ func TestSharedSpeedLimitSplit(t *testing.T) {
 		return []contract.Session{{UserID: u.ID, Protocol: "wireguard", DeviceKey: "wg:k", RemoteIP: "1.2.3.4"}}
 	}
 	s.SyncSessions(ctx, n1.ID, sess(n1.ID))
-	if a, b := limits(); a != 10 || b != 5 {
-		t.Fatalf("on node 1 only: full there, a new node counts as one more: %d %d", a, b)
+	if a, b := limits(); a != 10 || b != 1 {
+		t.Fatalf("on node 1 only: full there, floor elsewhere until a share arrives: %d %d", a, b)
 	}
 	before, _ := s.GetNode(ctx, n1.ID)
 	m.checkSpeedShare(ctx) // first observation
 	s.SyncSessions(ctx, n2.ID, sess(n2.ID))
 	m.checkSpeedShare(ctx)
 	after, _ := s.GetNode(ctx, n1.ID)
-	if a, b := limits(); a != 5 || b != 5 {
-		t.Fatalf("on both nodes: %d %d", a, b)
+	if a, b := limits(); a != 1 || b != 1 {
+		t.Fatalf("on both nodes the defaults are the floor (live shares come from the policy): %d %d", a, b)
 	}
 	if after.DesiredRevision <= before.DesiredRevision {
 		t.Fatal("split change did not re-render the nodes")

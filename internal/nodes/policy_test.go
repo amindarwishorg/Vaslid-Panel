@@ -1,0 +1,142 @@
+package nodes
+
+import (
+	"testing"
+
+	"github.com/amindarwishorg/vaslid-panel/internal/store"
+)
+
+const mb = int64(1 << 20)
+
+func twoNodes() []polNode {
+	return []polNode{{ID: 1, Ratio: 1, Epoch: "e1", Online: true}, {ID: 2, Ratio: 1, Epoch: "e2", Online: true}}
+}
+
+func rowsOf(rs ...store.PolicyRow) map[polKey]*store.PolicyRow {
+	m := map[polKey]*store.PolicyRow{}
+	for i := range rs {
+		r := rs[i]
+		m[polKey{r.NodeID, r.UserID}] = &r
+	}
+	return m
+}
+
+func outstanding(plan policyPlan, rows map[polKey]*store.PolicyRow, uid int64, nodes []polNode) int64 {
+	var sum int64
+	for _, n := range nodes {
+		r := rows[polKey{n.ID, uid}]
+		cum, lim := int64(0), int64(-1)
+		if r != nil {
+			cum, lim = r.Cum, r.ByteLimit
+		}
+		if p := plan[n.ID]; p != nil {
+			if v, ok := p.ByteLimits[uid]; ok {
+				lim = v
+			}
+		}
+		if lim >= 0 {
+			sum += lim - cum
+		}
+	}
+	return sum
+}
+
+// The leases handed to all nodes together never exceed the user's
+// remaining quota, and the busy node gets most of it.
+func TestLeasesNeverExceedRemaining(t *testing.T) {
+	nodes := twoNodes()
+	u := store.QuotaUser{ID: 7, DataLimit: 1000 * mb, UsedBytes: 900 * mb, Allowed: true}
+	rows := rowsOf(store.PolicyRow{NodeID: 1, UserID: 7, Cum: 500 * mb, Rate: 10 * mb, ByteLimit: -1}, store.PolicyRow{NodeID: 2, UserID: 7, Cum: 400 * mb, ByteLimit: -1})
+	plan := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, false, true)
+	a, b := plan[1].ByteLimits[7]-500*mb, plan[2].ByteLimits[7]-400*mb
+	if a+b > 100*mb || a < 90*mb || b <= 0 {
+		t.Fatalf("leases busy=%d idle=%d of 100 MiB", a/mb, b/mb)
+	}
+	if got := outstanding(plan, rows, 7, nodes); got > 100*mb {
+		t.Fatalf("outstanding %d > remaining", got)
+	}
+}
+
+// A node's new lease is capped by what the other nodes still hold
+// (confirmed), so a failed push to one node cannot double the quota.
+func TestLeaseCappedByOthersConfirmed(t *testing.T) {
+	nodes := twoNodes()
+	u := store.QuotaUser{ID: 7, DataLimit: 100 * mb, UsedBytes: 0, Allowed: true}
+	// node 2 still holds 80 MiB from an earlier cycle; node 1 is the busy one now
+	rows := rowsOf(store.PolicyRow{NodeID: 1, UserID: 7, Cum: 0, Rate: 50 * mb, ByteLimit: 5 * mb, Held: true}, store.PolicyRow{NodeID: 2, UserID: 7, Cum: 0, ByteLimit: 80 * mb})
+	lower := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, false, false)
+	if v, ok := lower[2].ByteLimits[7]; !ok || v >= 80*mb {
+		t.Fatalf("idle node's lease must shrink in the lowering pass: %v", lower[2])
+	}
+	raise := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, false, true) // node 2's decrease not confirmed yet
+	if v := raise[1].ByteLimits[7]; v > 20*mb {
+		t.Fatalf("raise ignored node 2's confirmed lease: %d MiB", v/mb)
+	}
+	rows[polKey{2, 7}].ByteLimit = lower[2].ByteLimits[7] // decrease confirmed
+	raise = computePolicy(nodes, []store.QuotaUser{u}, rows, nil, false, true)
+	if v := raise[1].ByteLimits[7]; v < 80*mb {
+		t.Fatalf("after the decrease the held busy node must get the quota: %d MiB", v/mb)
+	}
+}
+
+// Disabled/limited users and users over quota get no more bytes; a user
+// whose data limit was removed loses the lease; ratio 0 nodes have none.
+func TestLeaseEdgeCases(t *testing.T) {
+	nodes := []polNode{{ID: 1, Ratio: 1, Epoch: "e", Online: true}, {ID: 2, Ratio: 0, Epoch: "e", Online: true}}
+	rows := rowsOf(store.PolicyRow{NodeID: 1, UserID: 7, Cum: 30, ByteLimit: 100}, store.PolicyRow{NodeID: 2, UserID: 7, ByteLimit: 50}, store.PolicyRow{NodeID: 1, UserID: 8, ByteLimit: 70})
+	users := []store.QuotaUser{{ID: 7, DataLimit: 100, UsedBytes: 20, Allowed: false}}
+	plan := computePolicy(nodes, users, rows, nil, false, false)
+	if plan[1].ByteLimits[7] != 30 {
+		t.Fatalf("not allowed: ceiling must drop to the counter: %v", plan[1].ByteLimits)
+	}
+	if len(plan[2].Remove) != 1 || plan[2].Remove[0] != 7 {
+		t.Fatalf("ratio 0 node keeps a lease: %+v", plan[2])
+	}
+	found := false
+	for _, u := range plan[1].Remove {
+		found = found || u == 8
+	}
+	if !found {
+		t.Fatalf("user 8 has no data limit any more: lease must be removed: %+v", plan[1])
+	}
+}
+
+// Shared speed by demand: alone on a node the user gets the whole cap; on
+// two saturated nodes the cap is split; an idle node keeps only the floor;
+// raises never push the confirmed total over the cap.
+func TestSharedSpeedByDemand(t *testing.T) {
+	nodes := twoNodes()
+	u := store.QuotaUser{ID: 7, SpeedLimit: 20, Allowed: true}
+	mbit := func(m float64) int64 { return int64(m * 1e6 / 8) }
+	// node 1 saturated at its floor-less start, node 2 idle
+	rows := rowsOf(store.PolicyRow{NodeID: 1, UserID: 7, Rate: mbit(19), Speed: 20}, store.PolicyRow{NodeID: 2, UserID: 7, Speed: 1})
+	plan := computePolicy(nodes, []store.QuotaUser{u}, rows, map[int64]map[int64]bool{7: {1: true}}, true, true)
+	if plan[1] != nil && plan[1].SpeedMbps[7] != 0 {
+		t.Fatalf("alone on node 1 the user keeps the cap: %v", plan[1].SpeedMbps)
+	}
+	// now both nodes saturated
+	rows = rowsOf(store.PolicyRow{NodeID: 1, UserID: 7, Rate: mbit(19), Speed: 19}, store.PolicyRow{NodeID: 2, UserID: 7, Rate: mbit(1), Speed: 1})
+	lower := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, true, false)
+	if speedIn(lower, 1, 7) != 10 {
+		t.Fatalf("node 1 must come down to half: %v", lower[1])
+	}
+	raise := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, true, true)
+	if v := speedIn(raise, 2, 7); v > 1 {
+		t.Fatalf("raise before the decrease is confirmed would exceed the cap: %d", v)
+	}
+	rows[polKey{1, 7}].Speed = 10
+	raise = computePolicy(nodes, []store.QuotaUser{u}, rows, nil, true, true)
+	if v := speedIn(raise, 2, 7); v != 10 {
+		t.Fatalf("node 2 must get the other half: %d", v)
+	}
+	if w := waterfill(20, map[int64]int{1: 20, 2: 1}, []int64{1, 2}); w[1]+w[2] > 20 || w[2] != 1 || w[1] != 19 {
+		t.Fatalf("waterfill %v", w)
+	}
+}
+
+func speedIn(p policyPlan, node, uid int64) int {
+	if p[node] == nil {
+		return 0
+	}
+	return p[node].SpeedMbps[uid]
+}

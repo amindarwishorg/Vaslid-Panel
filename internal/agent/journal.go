@@ -19,6 +19,13 @@ type Journal struct {
 	NextSeq int64               `json:"next_seq"`
 	Batches []JournalBatch      `json:"batches"`
 	Base    map[string][2]int64 `json:"base"`
+	// Cum is each user's cumulative raw bytes recorded in this epoch; it is
+	// written in the same atomic save as the batches, so it never drifts
+	// from what the panel is charged.
+	Cum map[int64]int64 `json:"cum,omitempty"`
+	// ByteLimits / SpeedAlloc are the panel's last policy (see Policy).
+	ByteLimits map[int64]int64 `json:"byte_limits,omitempty"`
+	SpeedAlloc map[int64]int   `json:"speed_alloc,omitempty"`
 }
 
 // JournalBatch is a batch plus whether it was ever handed to the panel.
@@ -52,6 +59,15 @@ func OpenJournal(path string) (*Journal, error) {
 	if j.Base == nil {
 		j.Base = map[string][2]int64{}
 	}
+	if j.Cum == nil {
+		j.Cum = map[int64]int64{}
+	}
+	if j.ByteLimits == nil {
+		j.ByteLimits = map[int64]int64{}
+	}
+	if j.SpeedAlloc == nil {
+		j.SpeedAlloc = map[int64]int{}
+	}
 	return j, j.saveLocked()
 }
 
@@ -74,6 +90,14 @@ func (j *Journal) Record(entries []contract.UsageEntry, base map[string][2]int64
 		cp[k] = v
 	}
 	j.Base = cp
+	for _, e := range entries {
+		if e.Up > 0 {
+			j.Cum[e.UserID] += e.Up
+		}
+		if e.Down > 0 {
+			j.Cum[e.UserID] += e.Down
+		}
+	}
 	if len(entries) == 0 {
 		return j.saveLocked() // baselines may have changed
 	}
@@ -131,4 +155,78 @@ func (j *Journal) Baseline() map[string][2]int64 {
 		cp[k] = v
 	}
 	return cp
+}
+
+// CumSnapshot returns the cumulative counters and the byte ceilings.
+func (j *Journal) CumSnapshot() (string, map[int64]int64, map[int64]int64) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	cum := make(map[int64]int64, len(j.Cum))
+	for k, v := range j.Cum {
+		cum[k] = v
+	}
+	lim := make(map[int64]int64, len(j.ByteLimits))
+	for k, v := range j.ByteLimits {
+		lim[k] = v
+	}
+	return j.Epoch, cum, lim
+}
+
+// SpeedAllocations returns the panel's shared speed shares.
+func (j *Journal) SpeedAllocations() map[int64]int {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	out := make(map[int64]int, len(j.SpeedAlloc))
+	for k, v := range j.SpeedAlloc {
+		out[k] = v
+	}
+	return out
+}
+
+// ApplyPolicy stores a policy update. Byte ceilings for another journal
+// epoch are ignored (they refer to counters this journal no longer has).
+// It reports whether byte ceilings or speed shares changed.
+func (j *Journal) ApplyPolicy(p contract.Policy) (bytesChanged, speedChanged bool, err error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if p.Epoch == j.Epoch {
+		if p.Full {
+			bytesChanged = len(j.ByteLimits) != len(p.ByteLimits)
+			for k, v := range p.ByteLimits {
+				if j.ByteLimits[k] != v {
+					bytesChanged = true
+				}
+			}
+			j.ByteLimits = map[int64]int64{}
+		}
+		for k, v := range p.ByteLimits {
+			if old, ok := j.ByteLimits[k]; !ok || old != v {
+				bytesChanged = true
+			}
+			j.ByteLimits[k] = v
+		}
+		for _, k := range p.Remove {
+			if _, ok := j.ByteLimits[k]; ok {
+				delete(j.ByteLimits, k)
+				bytesChanged = true
+			}
+		}
+	}
+	if p.Full {
+		speedChanged = len(j.SpeedAlloc) != len(p.SpeedMbps)
+		j.SpeedAlloc = map[int64]int{}
+	}
+	for k, v := range p.SpeedMbps {
+		if j.SpeedAlloc[k] != v {
+			speedChanged = true
+		}
+		j.SpeedAlloc[k] = v
+	}
+	for _, k := range p.SpeedRemove {
+		if _, ok := j.SpeedAlloc[k]; ok {
+			delete(j.SpeedAlloc, k)
+			speedChanged = true
+		}
+	}
+	return bytesChanged, speedChanged, j.saveLocked()
 }

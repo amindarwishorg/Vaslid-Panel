@@ -314,6 +314,7 @@ func (a *Agent) healXray(ctx context.Context) {
 	a.mu.Lock()
 	st := a.state
 	a.mu.Unlock()
+	st = a.effectiveState(st) // held users are not running in xray
 	if st == nil || st.Xray == nil || len(st.Xray.Inbounds) == 0 || !a.active(ctx, "vaslid-xray") {
 		return
 	}

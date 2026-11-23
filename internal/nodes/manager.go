@@ -45,15 +45,18 @@ type Manager struct {
 	mu sync.Mutex
 	// speedKey is the last shared speed-limit split (checkSpeedShare).
 	speedKey string
-	clients  map[int64]*http.Client
-	busy     map[int64]bool
-	kick     chan struct{}
-	geoDone  map[int64]string
+	// noPolicy: nodes whose agent predates /v1/policy (until it updates).
+	noPolicy  map[int64]bool
+	agentVers map[int64]string
+	clients   map[int64]*http.Client
+	busy      map[int64]bool
+	kick      chan struct{}
+	geoDone   map[int64]string
 }
 
 // NewManager creates a manager.
 func NewManager(s *store.Store, ca *certs.CA, env func() protocols.Env, log *slog.Logger) *Manager {
-	return &Manager{S: s, CA: ca, Env: env, Log: log, clients: map[int64]*http.Client{}, busy: map[int64]bool{}, kick: make(chan struct{}, 1), geoDone: map[int64]string{},
+	return &Manager{S: s, CA: ca, Env: env, Log: log, clients: map[int64]*http.Client{}, busy: map[int64]bool{}, noPolicy: map[int64]bool{}, agentVers: map[int64]string{}, kick: make(chan struct{}, 1), geoDone: map[int64]string{},
 		GeoURL: "https://ipwho.is/"}
 }
 
@@ -207,6 +210,7 @@ func (m *Manager) cycle(ctx context.Context) {
 		}(n)
 	}
 	wg.Wait()
+	m.pushPolicies(ctx)
 	m.enforceDevices(ctx)
 }
 
@@ -225,7 +229,11 @@ func (m *Manager) SyncNow(ctx context.Context, id int64) (*SyncResult, error) {
 		return nil, err
 	}
 	m.Forget(id)
-	return m.SyncNode(ctx, n), nil
+	res := m.SyncNode(ctx, n)
+	if res.Online {
+		m.pushPolicies(ctx)
+	}
+	return res, nil
 }
 
 // SyncNode polls one node: status, state push, usage, sessions.
@@ -246,6 +254,12 @@ func (m *Manager) SyncNode(ctx context.Context, n *store.Node) *SyncResult {
 	}
 	res.Latency = time.Since(start).Milliseconds()
 	res.Online = true
+	m.mu.Lock()
+	if m.agentVers[n.ID] != st.AgentVersion { // updated agent: try the policy channel again
+		m.agentVers[n.ID] = st.AgentVersion
+		delete(m.noPolicy, n.ID)
+	}
+	m.mu.Unlock()
 	if st.ContractVersion != version.ContractVersion {
 		msg := fmt.Sprintf("نسخه ایجنت (%s، قرارداد v%d) با پنل (قرارداد v%d) سازگار نیست؛ نود را آپدیت کنید", st.AgentVersion, st.ContractVersion, version.ContractVersion)
 		m.S.UpdateNodeHealth(ctx, n.ID, store.NodeHealthUpdate{Status: "error", Error: msg, Seen: true, AgentVersion: st.AgentVersion, Health: st})
@@ -357,6 +371,11 @@ func (m *Manager) collectUsage(ctx context.Context, n *store.Node) {
 	}
 	if _, err := m.S.SyncSessions(ctx, n.ID, u.Sessions); err != nil {
 		m.Log.Error("sessions", "node", n.Name, "err", err)
+	}
+	if u.Counters != nil {
+		if err := m.S.SaveCounters(ctx, n.ID, u.Epoch, u.Counters); err != nil {
+			m.Log.Error("counters", "node", n.Name, "err", err)
+		}
 	}
 	m.checkSpeedShare(ctx)
 }

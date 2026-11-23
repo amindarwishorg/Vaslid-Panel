@@ -85,9 +85,9 @@ interruption):
 - [x] Preserve real-server test harness scripts in `tests/real/` (no secrets).
 - [x] P0 mTLS: pin node certificate at enrolment (reject reused node IDs and
       deleted/re-enrolled certs), rotation, revocation, expiry renewal.
-- [ ] P0 quota: byte leases (panel grants per-node budgets, node enforces
+- [x] P0 quota: byte leases (code + unit/e2e tests; real 2-node test pending) (panel grants per-node budgets, node enforces
       locally and keeps enforcing when the panel is unreachable).
-- [ ] P0 aggregate speed limit: demand-based allocation across nodes.
+- [x] P0 aggregate speed limit: demand-based (code + tests; real 2-node test pending) allocation across nodes.
 - [ ] P0 security review + govulncheck / npm audit in CI.
 - [ ] P1 add/change speed limit without restarting xray.
 - [ ] P1 PPP (L2TP/PPTP) shaping from the first packet.

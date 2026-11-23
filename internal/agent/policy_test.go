@@ -1,0 +1,124 @@
+package agent
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/amindarwishorg/vaslid-panel/internal/contract"
+)
+
+func usersOf(st *contract.NodeState) (xray, wg, hy, ike int) {
+	for _, ib := range st.Xray.Inbounds {
+		xray += len(ib.Users)
+	}
+	for _, w := range st.WireGuard {
+		wg += len(w.Peers)
+	}
+	for _, h := range st.Hysteria2 {
+		hy += len(h.Users)
+	}
+	return xray, wg, hy, len(st.StrongSwan.IKEv2.Users)
+}
+
+// Byte leases: the node holds a user locally the moment its cumulative
+// counter reaches the panel's ceiling (no round trip to the panel), keeps
+// holding it across a restart, and releases it when the panel raises the
+// ceiling.
+func TestByteLeaseHoldsLocally(t *testing.T) {
+	a, r := testAgent(t)
+	ctx := context.Background()
+	if err := a.Apply(ctx, sampleState()); err != nil {
+		t.Fatal(err)
+	}
+	epoch, _, _ := a.journal.CumSnapshot()
+	if err := a.SetPolicy(ctx, contract.Policy{Full: true, Epoch: epoch, ByteLimits: map[int64]int64{7: 1000}}); err != nil {
+		t.Fatal(err)
+	}
+	if a.isHeld(7) {
+		t.Fatal("held before using the lease")
+	}
+	a.journal.Record([]contract.UsageEntry{{UserID: 7, Protocol: "vless", Up: 100, Down: 950}}, nil, time.Now())
+	n := len(r.Calls)
+	a.evalHolds(ctx)
+	if !a.isHeld(7) {
+		t.Fatal("lease exhausted but user not held")
+	}
+	if x, w, h, k := usersOf(a.effectiveState(a.state)); x+w+h+k != 0 {
+		t.Fatalf("held user still configured: xray %d wg %d hy %d ikev2 %d", x, w, h, k)
+	}
+	if x, _, _, _ := usersOf(a.state); x == 0 {
+		t.Fatal("the panel's state must stay unchanged")
+	}
+	killed := false
+	for _, c := range r.Calls[n:] {
+		if strings.HasPrefix(c, "ss -K") || strings.Contains(c, "/kick") || strings.HasPrefix(c, "swanctl --list-sas") {
+			killed = true
+		}
+	}
+	if !killed {
+		t.Fatalf("sessions of the held user were not killed: %v", r.Calls[n:])
+	}
+	if a.hyAuthenticate(3, hyAuthReq{Addr: "1.2.3.4:5", Auth: "u7:pw"}).OK {
+		t.Fatal("held user can still log in to hysteria2")
+	}
+	// restart: the hold is restored from the journal before anything runs
+	b, err := New(a.Cfg, r, a.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !b.isHeld(7) {
+		t.Fatal("restart released a held user")
+	}
+	// the panel grants more: released at once
+	if err := a.SetPolicy(ctx, contract.Policy{Epoch: epoch, ByteLimits: map[int64]int64{7: 5000}}); err != nil {
+		t.Fatal(err)
+	}
+	if a.isHeld(7) {
+		t.Fatal("not released after a new lease")
+	}
+	// a ceiling for another journal epoch is ignored (stale)
+	a.SetPolicy(ctx, contract.Policy{Epoch: "other", ByteLimits: map[int64]int64{7: 1}})
+	if a.isHeld(7) {
+		t.Fatal("stale-epoch ceiling applied")
+	}
+	c := a.counters()[7]
+	if c.Cum != 1050 || c.Held {
+		t.Fatalf("counter report %+v", c)
+	}
+}
+
+// Shared speed: the panel's share replaces the value of a limited user
+// without changing which users are shaped (no xray restart).
+func TestSpeedShareOverridesValueOnly(t *testing.T) {
+	a, _ := testAgent(t)
+	ctx := context.Background()
+	st := sampleState()
+	st.SpeedLimits = map[int64]int{7: 20}
+	a.Apply(ctx, st)
+	a.SetPolicy(ctx, contract.Policy{SpeedMbps: map[int64]int{7: 6, 9: 4}})
+	eff := a.effectiveState(a.state)
+	if eff.SpeedLimits[7] != 6 || len(eff.SpeedLimits) != 1 {
+		t.Fatalf("effective limits %v", eff.SpeedLimits)
+	}
+	a.SetPolicy(ctx, contract.Policy{SpeedRemove: []int64{7}})
+	if a.effectiveState(a.state).SpeedLimits[7] != 20 {
+		t.Fatal("removing the share must restore the node default")
+	}
+}
+
+func TestNearLimitSpeedsUpCollection(t *testing.T) {
+	a, _ := testAgent(t)
+	epoch, _, _ := a.journal.CumSnapshot()
+	a.journal.ApplyPolicy(contract.Policy{Epoch: epoch, ByteLimits: map[int64]int64{7: 100 << 20}})
+	if a.nearLimit() {
+		t.Fatal("far from the ceiling")
+	}
+	a.mu.Lock()
+	a.rates[7] = 20 << 20 // 20 MB/s -> 100 MB in 5 s
+	a.mu.Unlock()
+	if !a.nearLimit() {
+		t.Fatal("within 6 s of the ceiling must collect every second")
+	}
+}

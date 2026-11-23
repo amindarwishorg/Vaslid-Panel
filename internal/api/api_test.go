@@ -379,6 +379,24 @@ func TestEnrollAndSyncWithRealAgent(t *testing.T) {
 	if _, err := plain.Get(fmt.Sprintf("https://127.0.0.1:%d/v1/status", port)); err == nil {
 		t.Fatal("agent accepted a client without the panel certificate")
 	}
+	// Byte lease: the panel grants the node a ceiling for a limited user; the
+	// node holds the user by itself once its counter reaches it (no panel
+	// round trip), and the panel's grant never exceeds the remaining quota.
+	upd, _ := h.s.GetUser(ctx, u.ID)
+	lim := float64(upd.UsedBytes+50000) / float64(1<<30)
+	if code, m = h.do("PUT", fmt.Sprintf("/api/users/%d", u.ID), map[string]any{"username": upd.Username, "data_limit_gb": lim, "group_ids": []int64{}}, true); code != 200 {
+		t.Fatalf("set limit: %v", m)
+	}
+	h.do("POST", fmt.Sprintf("/api/nodes/%d/sync", nodeID), nil, true)
+	epoch, cum, ceil := agentLease(ag)
+	if c, ok := ceil[u.ID]; !ok || c <= cum[u.ID] || c-cum[u.ID] > 50000 {
+		t.Fatalf("lease (epoch %s): ceiling %d cum %d", epoch, ceil[u.ID], cum[u.ID])
+	}
+	runner.Outputs["wg show "+iface] = dump(5000, 9000+60000) // 60 kB more than the lease
+	ag.CollectOnce(ctx)
+	if !ag.IsHeld(u.ID) {
+		t.Fatal("node did not hold the user at its lease")
+	}
 	// mTLS certificate rotation through the API: new key on the agent, served
 	// without restart; afterwards only the new certificate is accepted.
 	before, _ := h.s.NodeCertPins(ctx, int64(nodeID))
@@ -469,3 +487,5 @@ func TestSSHCredentialsFingerprintAndDelete(t *testing.T) {
 		t.Fatalf("credentials still stored: %v", m)
 	}
 }
+
+func agentLease(a *agent.Agent) (string, map[int64]int64, map[int64]int64) { return a.LeaseState() }

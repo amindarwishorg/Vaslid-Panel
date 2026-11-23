@@ -1,0 +1,229 @@
+package agent
+
+import (
+	"context"
+	"sort"
+	"time"
+
+	"github.com/amindarwishorg/vaslid-panel/internal/contract"
+)
+
+// Byte leases and shared speed shares (see docs/engineering-decisions.md).
+//
+// The panel sends, per user, an absolute ceiling for the user's cumulative
+// raw byte counter on this node (journal.Cum). The agent holds the user —
+// removes it from every data plane and kills its sessions — as soon as the
+// counter reaches the ceiling, without waiting for the panel; with no panel
+// the ceilings stay, so a node never lets a user go beyond its lease.
+
+// nearLimitWindow: while a leased user could reach its ceiling within this
+// time at its current rate, usage is collected every second.
+const nearLimitWindow = 6 * time.Second
+
+// SetPolicy applies a policy update from the panel.
+func (a *Agent) SetPolicy(ctx context.Context, p contract.Policy) error {
+	bytesChanged, speedChanged, err := a.journal.ApplyPolicy(p)
+	if err != nil {
+		return err
+	}
+	if bytesChanged {
+		a.evalHolds(ctx)
+	}
+	if speedChanged {
+		a.reshape(ctx)
+	}
+	return nil
+}
+
+// evalHolds compares counters with ceilings and (un)holds users.
+func (a *Agent) evalHolds(ctx context.Context) {
+	_, cum, lim := a.journal.CumSnapshot()
+	next := map[int64]bool{}
+	for uid, ceiling := range lim {
+		if cum[uid] >= ceiling {
+			next[uid] = true
+		}
+	}
+	a.mu.Lock()
+	var added []int64
+	changed := len(next) != len(a.held)
+	for uid := range next {
+		if !a.held[uid] {
+			added = append(added, uid)
+			changed = true
+		}
+	}
+	a.held = next
+	st := a.state
+	a.mu.Unlock()
+	if !changed || st == nil {
+		return
+	}
+	sort.Slice(added, func(i, j int) bool { return added[i] < added[j] })
+	if len(added) > 0 {
+		a.Log.Info("byte lease exhausted: user held on this node", "users", added)
+	}
+	if err := a.Apply(ctx, st); err != nil {
+		a.Log.Warn("apply after lease change", "err", err)
+	}
+	for _, uid := range added {
+		a.Kick(ctx, contract.KickRequest{UserID: uid})
+	}
+}
+
+// isHeld reports whether a user is blocked by its byte lease.
+func (a *Agent) isHeld(uid int64) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.held[uid]
+}
+
+// nearLimit reports whether a leased user may reach its ceiling soon.
+func (a *Agent) nearLimit() bool {
+	_, cum, lim := a.journal.CumSnapshot()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for uid, ceiling := range lim {
+		if a.held[uid] {
+			continue
+		}
+		left := ceiling - cum[uid]
+		margin := a.rates[uid] * int64(nearLimitWindow/time.Second)
+		if margin < 2<<20 {
+			margin = 2 << 20
+		}
+		if left < margin {
+			return true
+		}
+	}
+	return false
+}
+
+// counters reports cum/rate/held for every user the node has counted or
+// leased.
+func (a *Agent) counters() map[int64]contract.UserCounter {
+	_, cum, lim := a.journal.CumSnapshot()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make(map[int64]contract.UserCounter, len(cum))
+	for uid, c := range cum {
+		out[uid] = contract.UserCounter{Cum: c, Rate: a.rates[uid], Held: a.held[uid]}
+	}
+	for uid := range lim {
+		if _, ok := out[uid]; !ok {
+			out[uid] = contract.UserCounter{Held: a.held[uid]}
+		}
+	}
+	return out
+}
+
+// effectiveState is the state the data planes run: users held by their
+// byte lease removed, shared speed shares applied. The panel's state is
+// kept unchanged (a.state).
+func (a *Agent) effectiveState(st *contract.NodeState) *contract.NodeState {
+	if st == nil {
+		return nil
+	}
+	a.mu.Lock()
+	held := make(map[int64]bool, len(a.held))
+	for k, v := range a.held {
+		held[k] = v
+	}
+	a.mu.Unlock()
+	alloc := a.journal.SpeedAllocations()
+	if len(held) == 0 && len(alloc) == 0 {
+		return st
+	}
+	c := *st
+	if len(alloc) > 0 && len(st.SpeedLimits) > 0 {
+		c.SpeedLimits = make(map[int64]int, len(st.SpeedLimits))
+		for uid, m := range st.SpeedLimits {
+			if s, ok := alloc[uid]; ok && m > 0 && s > 0 {
+				m = s // only users that have a limit; xray's shaped set is unchanged
+			}
+			c.SpeedLimits[uid] = m
+		}
+	}
+	if len(held) == 0 {
+		return &c
+	}
+	if st.Xray != nil {
+		x := *st.Xray
+		x.Inbounds = make([]contract.XrayInbound, len(st.Xray.Inbounds))
+		for i, ib := range st.Xray.Inbounds {
+			us := make([]contract.XrayUser, 0, len(ib.Users))
+			for _, u := range ib.Users {
+				if !held[u.UserID] {
+					us = append(us, u)
+				}
+			}
+			ib.Users = us
+			x.Inbounds[i] = ib
+		}
+		c.Xray = &x
+	}
+	c.WireGuard = make([]contract.WireGuardSpec, len(st.WireGuard))
+	for i, w := range st.WireGuard {
+		ps := make([]contract.WGPeer, 0, len(w.Peers))
+		for _, p := range w.Peers {
+			if !held[p.UserID] {
+				ps = append(ps, p)
+			}
+		}
+		w.Peers = ps
+		c.WireGuard[i] = w
+	}
+	c.Hysteria2 = make([]contract.Hysteria2Spec, len(st.Hysteria2))
+	for i, h := range st.Hysteria2 {
+		us := make([]contract.HyUser, 0, len(h.Users))
+		for _, u := range h.Users {
+			if !held[u.UserID] {
+				us = append(us, u)
+			}
+		}
+		h.Users = us
+		c.Hysteria2[i] = h
+	}
+	pass := func(in []contract.PassUser) []contract.PassUser {
+		out := make([]contract.PassUser, 0, len(in))
+		for _, u := range in {
+			if !held[u.UserID] {
+				out = append(out, u)
+			}
+		}
+		return out
+	}
+	if st.StrongSwan != nil {
+		ss := *st.StrongSwan
+		if ss.IKEv2 != nil {
+			k := *ss.IKEv2
+			k.Users = pass(k.Users)
+			ss.IKEv2 = &k
+		}
+		if ss.XAuth != nil {
+			x := *ss.XAuth
+			x.Users = pass(x.Users)
+			ss.XAuth = &x
+		}
+		if ss.L2TP != nil {
+			l := *ss.L2TP
+			l.Users = pass(l.Users)
+			ss.L2TP = &l
+		}
+		c.StrongSwan = &ss
+	}
+	if st.PPTP != nil {
+		p := *st.PPTP
+		p.Users = pass(p.Users)
+		c.PPTP = &p
+	}
+	return &c
+}
+
+// LeaseState exposes the journal epoch, counters and ceilings (tests, status).
+func (a *Agent) LeaseState() (string, map[int64]int64, map[int64]int64) {
+	return a.journal.CumSnapshot()
+}
+
+// IsHeld reports whether a user is held by its byte lease on this node.
+func (a *Agent) IsHeld(uid int64) bool { return a.isHeld(uid) }

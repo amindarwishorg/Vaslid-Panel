@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net"
 	"sort"
 	"strings"
@@ -393,22 +394,19 @@ func PortConflicts(cores []*store.Core) error {
 }
 
 // nodeSpeed is a user's speed limit on one node. With per-node scope it is
-// the full limit. With a shared limit it is split evenly across the nodes the
-// user is connected to; a node the user is not on yet is counted as one more
-// node, so a new connection never adds a full extra limit.
+// the full limit. With a shared limit the live share comes from the panel's
+// demand-based policy (nodes.pushPolicies); this is only the node's default
+// until a share arrives: the full limit where the user is active only here
+// (or nowhere yet), else the floor (max(1, 5 % of the limit)).
 func (sn *Snapshot) nodeSpeed(u *store.User, nodeID int64) int {
 	if !sn.SpeedShared {
 		return u.SpeedLimitMbps
 	}
 	act := sn.ActiveNodes[u.ID]
-	n := len(act)
-	if !act[nodeID] {
-		n++
-	}
-	if n <= 1 {
+	if len(act) == 0 || (len(act) == 1 && act[nodeID]) {
 		return u.SpeedLimitMbps
 	}
-	return max(1, u.SpeedLimitMbps/n)
+	return max(1, int(math.Ceil(float64(u.SpeedLimitMbps)*0.05)))
 }
 
 // SpeedActiveNodes returns, for every user with a speed limit, the nodes the

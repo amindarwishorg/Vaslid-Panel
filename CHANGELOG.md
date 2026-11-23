@@ -7,6 +7,18 @@ carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
 
 ## [Unreleased]
 
+### Added
+- **Byte leases (precise shared quota):** the panel grants every node a
+  bounded budget per limited user (absolute ceiling of the node's own byte
+  counter, idempotent); the node holds the user the moment the budget is
+  used — locally, without a panel round trip, and also while the panel is
+  unreachable — and collects every second while a user is near its ceiling.
+  The leases of all nodes together never exceed the remaining quota.
+- **Demand-based shared speed limit:** with *shared total* the cap is
+  distributed by measured demand (a saturated node asks for the whole cap,
+  idle nodes keep a small floor, max-min fair), and the confirmed shares of
+  all nodes never exceed the cap. Replaces the even split.
+
 ### Security
 - **Node certificates are pinned** at enrolment: the panel accepts only the
   exact certificate enrolled for a node (not any CA certificate with the
