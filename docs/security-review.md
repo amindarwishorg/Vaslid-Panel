@@ -1,0 +1,63 @@
+# Security review (base version, session 7)
+
+Scope: the panel (auth, RBAC, sessions, CSRF, XSS, SSRF, injection, path
+traversal, backup/restore, secrets, SSH, migration), the panel⇄agent link
+(mTLS, replay, races), the agent and the installers/updaters. Method:
+reading the code paths below and adding a regression test for every fix.
+Dependencies are scanned on every commit by govulncheck and `npm audit`.
+
+Severity: **Critical** (remote compromise without credentials), **High**
+(compromise of the panel/nodes/secrets with a realistic precondition),
+**Medium** (needs an admin session, a captured secret or local access),
+**Low** (hardening).
+
+## Fixed
+
+| # | Severity | Finding | Fix | Regression test |
+|---|---|---|---|---|
+| 1 | High | **Node identity not pinned:** any certificate signed by the panel CA was accepted as any node, so a leaked node key could impersonate every node; deleted node IDs could be reused by a new node. | Exact certificate pinning per node (current + next during rotation), rotation, automatic renewal, revocation, monotonic node IDs. | `TestNodeCertificatePinning`, API enrolment test (rotation, revocation) |
+| 2 | High | **Migration sent the full backup (master key included) to whatever host answered** — no host-key check. | Host-key fingerprint required (or explicit first-use trust). | `TestSSHCredentialsFingerprintAndDelete` (migration refused) |
+| 3 | Medium | Node SSH trusted the first host key by default when no fingerprint was given. | Fingerprint required; first-use trust only when chosen explicitly. Old records without a pin are refused. | same test |
+| 4 | Medium | SSH to nodes needed a stored root password or the admin's private key per node. | Panel-owned ED25519 identity (sealed, never returned), `from="<panel IP>"` restricted, adopt/rotate/revoke; routine updates go through the agent over mTLS (no SSH). | `TestPanelSSHIdentity`, API test |
+| 5 | Medium | TOTP code replayable within its ~90 s window. | Last accepted step stored per admin (single use). | `TestTwoFactorLogin` |
+| 6 | Medium | Restore limited only the uploaded (compressed) size: a gzip bomb could fill the disk. | Extracted size bounded too. | `TestStageRejectsMaliciousArchives` |
+| 7 | Medium | Shared quota could be exceeded by speed × (poll interval + cut-off) on every node at once. | Byte leases enforced locally by each agent. | `internal/nodes/policy_test.go`, `internal/agent/policy_test.go` |
+| 8 | Low | CSRF token compared with `!=`. | Constant-time compare. | existing CSRF tests |
+| 9 | Low | Web dependencies with advisories (vue SSR XSS — SSR unused; vite dev server). | vue 3.5.46, vite 6.4.6; CI fails on high advisories. | CI scan steps |
+
+## Reviewed, no change needed
+
+- **Passwords/sessions:** argon2id; session tokens stored hashed; HttpOnly,
+  Secure, SameSite=Strict; 12 h lifetime; all sessions dropped on password
+  change; login rate limit per IP and per user.
+- **CSRF:** token + Origin check on every unsafe method with cookie auth; API
+  keys (hashed in the DB) are not cookie-based.
+- **RBAC:** every mutating route is wrapped in `need(perm)` or `ownerOnly`;
+  unwrapped routes are authenticated reads used by every page; job output is
+  visible only to its starter or an owner.
+- **XSS:** the SPA has no `v-html`; the subscription page uses `html/template`
+  (only the generated QR SVG is marked safe) and a nonce CSP.
+- **SSRF:** the panel fetches only fixed URLs (GeoIP, WARP, GitHub release
+  assets); share-link import does not fetch.
+- **Injection:** node install/update commands quote every value; daemon
+  configs are rendered from validated values and run through `agent.Runner`
+  (no shell). The SSH terminal runs admin commands by design (nodes
+  permission) and is audited verbatim.
+- **Path traversal / links in backups:** only known regular-file names are
+  extracted; absolute paths, `..`, links and nested names are refused.
+- **Secrets:** PSKs, private keys, SSH credentials, TOTP seeds, the panel SSH
+  key sealed with AES-256-GCM; REALITY/TLS/node private keys never returned.
+- **Agent self-update:** only `https://github.com/<owner>/<repo>/releases/download/v…/update-node.sh`
+  with the release's sha256, run as a transient systemd unit. The panel can
+  already reconfigure the node over mTLS, so this adds no privilege.
+- **Agent loopback endpoints** (`127.0.0.1:10086`, Hysteria auth and PPP
+  hook) are reachable only on the node itself and change nothing beyond an
+  immediate reshape / an auth answer.
+- **Races:** the whole test suite runs with `-race` in CI.
+
+## Accepted / open (documented in known gaps)
+
+- PPTP is insecure by design (test only, warned in the UI).
+- The SSH terminal is root on the node for anyone with the nodes permission.
+- An API key is an owner-level credential (no per-key scopes yet).
+- No external penetration test yet.
