@@ -500,5 +500,39 @@ from three paths, instance-id checked) reinstalled from the panel UI over SSH
 on its existing node record (panel key, wrong fingerprint refused first,
 install, update, terminal): online on rc.3, all 7 services active.
 
+### Session 7 (rc.3): matrix, shaping from the first packet, security, load, disk full
+
+Protocol matrix on rc.3 (both nodes): all 5 Xray variants, Hysteria2,
+WireGuard, L2TP and PPTP PASS (10 MB, charged 10.02–10.98 MB); Hysteria2 on n2
+left over the node's IPv6 (`2a01:4f8:1c1b:759::1`, the check now accepts the
+node's IPv6). IKEv2 and IPsec XAuth first got only 1–2 MB: the test user still
+had device limit 1 and 4 Mbit/s from the device test, and the WireGuard session
+of the previous step still counted as a device (handshake window 3 min) — the
+panel rejected the IKEv2/XAuth sessions as second devices. With the user reset:
+IKEv2 10.44 / 10.44 MB, XAuth 10.45 / 10.44 MB, PASS on both nodes. Fixed after
+rc.3: a WireGuard peer is online only while it sent traffic within 40 s.
+
+Speed limit 8 Mbit/s from the first packet (5 MB each, average incl. TCP
+start): IKEv2 7.1, L2TP 7.7, PPTP 7.7 Mbit/s.
+
+External checks (from another test server): node — open TCP only SSH and the
+VPN ports (443, 2083, 2087, 8080, 8388, 1723), agent port 62050 filtered;
+panel — 22, 80 (ACME), 443 only; UI without the secret path 404; TLS 1.1
+refused; HSTS, nosniff, X-Frame-Options DENY, no-referrer; login: 429 after
+10 failed attempts.
+
+Load: 1000 users created in 0.32 s (bulk), both nodes in sync after ~9 s
+(1002 users per xray inbound, live, no restart); panel RSS 154 → 182 MB, agent
+~15 MB, xray ~42 MB; steady with 1001 leased users per node: panel 7.7 %,
+agent 3.5 %, xray 0.5 % of one core; bulk delete → nodes in sync after 6.7 s,
+xray PID unchanged.
+
+Disk full on node n4 (all free blocks, ENOSPC for root): VPN kept working
+(5 MB at 91 Mbit/s), agent logged `collect … no space left on device` every
+5 s, nothing charged during the full period, after freeing the disk the 5 MB
+were charged in full (5.02 MB, no loss, no double count). Found: leases were
+not evaluated and the node looked healthy while full → fixed after rc.3
+(`TestLeaseEnforcedWhenTheJournalCannotBeWritten`).
+
 ## Not yet executed (see release-readiness.md)
 Real Ubuntu 24.04 panel + 2 nodes, all non-Xray data planes, shaper, installers, ACME, SSH flows, migration, WARP.
