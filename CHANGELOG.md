@@ -33,6 +33,9 @@ carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
   of the 30 s status sweep.
 
 ### Security
+- Web dependencies: vue 3.5.13 → 3.5.46 (SSR XSS advisory; SSR is not used)
+  and vite 6.0.7 → 6.4.6 (dev-server advisories). CI now runs govulncheck
+  and `npm audit --audit-level=high` on every commit.
 - **Panel migration verified the target's host key nowhere** (High): the
   whole backup, master key included, went to whatever server answered. A
   host-key fingerprint is now required (or explicit first-use trust).

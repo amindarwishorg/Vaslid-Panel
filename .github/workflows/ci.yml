@@ -35,5 +35,11 @@ jobs:
           shellcheck -S warning scripts/*.sh scripts/release/*.sh
       - name: Installer regression checks
         run: bash tests/installers/check.sh
+      - name: Dependency vulnerability scan (Go)
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+          "$(go env GOPATH)/bin/govulncheck" ./...
+      - name: Dependency vulnerability scan (npm, high and above)
+        run: cd web && npm audit --audit-level=high
       - name: Build binaries
         run: make build
