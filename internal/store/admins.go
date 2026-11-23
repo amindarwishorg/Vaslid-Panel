@@ -350,3 +350,14 @@ func (s *Store) DeleteAPIKey(ctx context.Context, id int64) error {
 	}
 	return nil
 }
+
+// UseTOTPStep records a TOTP step as used; it fails if that step (or a later
+// one) was already accepted for this admin, so a code works only once.
+func (s *Store) UseTOTPStep(ctx context.Context, adminID, step int64) bool {
+	res, err := s.DB.ExecContext(ctx, `UPDATE admins SET totp_last_step=? WHERE id=? AND totp_last_step<?`, step, adminID, step)
+	if err != nil {
+		return false
+	}
+	n, _ := res.RowsAffected()
+	return n == 1
+}

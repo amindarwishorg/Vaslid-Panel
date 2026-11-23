@@ -57,18 +57,27 @@ func TOTPCode(secret string, t time.Time) (string, error) {
 
 // VerifyTOTP accepts the code for the current step and ±1 step of clock skew.
 func VerifyTOTP(secret, code string, now time.Time) bool {
+	_, ok := MatchTOTP(secret, code, now)
+	return ok
+}
+
+// MatchTOTP is VerifyTOTP that also returns the matched 30 s step, so the
+// caller can refuse a second use of the same code (replay).
+func MatchTOTP(secret, code string, now time.Time) (int64, bool) {
 	code = strings.TrimSpace(code)
 	if len(code) != 6 {
-		return false
+		return -1, false
 	}
 	key, err := b32.DecodeString(strings.ToUpper(strings.TrimSpace(secret)))
 	if err != nil {
-		return false
+		return -1, false
 	}
 	step := now.Unix() / 30
-	ok := 0
+	matched := int64(-1)
 	for d := int64(-1); d <= 1; d++ {
-		ok |= subtle.ConstantTimeCompare([]byte(hotp(key, uint64(step+d))), []byte(code))
+		if subtle.ConstantTimeCompare([]byte(hotp(key, uint64(step+d))), []byte(code)) == 1 {
+			matched = step + d
+		}
 	}
-	return ok == 1
+	return matched, matched >= 0
 }

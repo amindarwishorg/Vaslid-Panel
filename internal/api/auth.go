@@ -144,7 +144,8 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 401, map[string]any{"error": "کد ورود دو مرحله‌ای را وارد کنید", "totp_required": true})
 			return
 		}
-		if !auth.VerifyTOTP(a.TOTPSecret(), in.TOTP, time.Now()) {
+		// a code is single-use: a captured code cannot be replayed (review)
+		if step, ok := auth.MatchTOTP(a.TOTPSecret(), in.TOTP, time.Now()); !ok || !s.S.UseTOTPStep(r.Context(), a.ID, step) {
 			s.S.Audit(r.Context(), in.Username, "login_failed", "2fa", "", ip)
 			writeJSON(w, 401, map[string]any{"error": "کد دو مرحله‌ای اشتباه است", "totp_required": true})
 			return
@@ -277,7 +278,8 @@ func (s *Server) totpDisable(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if !s.S.VerifyAdminPassword(a, in.Password) || !auth.VerifyTOTP(a.TOTPSecret(), in.Code, time.Now()) {
+	step, ok := auth.MatchTOTP(a.TOTPSecret(), in.Code, time.Now())
+	if !s.S.VerifyAdminPassword(a, in.Password) || !ok || !s.S.UseTOTPStep(r.Context(), a.ID, step) {
 		badRequest(w, "رمز عبور یا کد دو مرحله‌ای اشتباه است")
 		return
 	}

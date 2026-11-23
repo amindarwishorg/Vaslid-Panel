@@ -33,6 +33,9 @@ carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
   of the 30 s status sweep.
 
 ### Security
+- TOTP codes are single-use (Medium): a captured code could be replayed
+  within its ~90 s window. The last accepted step is stored per admin
+  (migration 0004).
 - Web dependencies: vue 3.5.13 → 3.5.46 (SSR XSS advisory; SSR is not used)
   and vite 6.0.7 → 6.4.6 (dev-server advisories). CI now runs govulncheck
   and `npm audit --audit-level=high` on every commit.

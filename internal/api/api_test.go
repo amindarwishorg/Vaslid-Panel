@@ -200,6 +200,11 @@ func TestTwoFactorLogin(t *testing.T) {
 	if h.login("owner", "owner-password-1", cur) != 200 {
 		t.Fatal("2fa login failed")
 	}
+	// Security review: a TOTP code is single-use (no replay of a captured code)
+	h.do("POST", "/api/auth/logout", nil, true)
+	if code := h.login("owner", "owner-password-1", cur); code == 200 {
+		t.Fatal("the same TOTP code was accepted twice")
+	}
 }
 
 func TestLoginRateLimit(t *testing.T) {
