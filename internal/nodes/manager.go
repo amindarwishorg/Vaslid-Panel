@@ -42,11 +42,13 @@ type Manager struct {
 	// GeoLookup resolves IP -> country/provider ("" disables).
 	GeoURL string
 
-	mu      sync.Mutex
-	clients map[int64]*http.Client
-	busy    map[int64]bool
-	kick    chan struct{}
-	geoDone map[int64]string
+	mu sync.Mutex
+	// speedKey is the last shared speed-limit split (checkSpeedShare).
+	speedKey string
+	clients  map[int64]*http.Client
+	busy     map[int64]bool
+	kick     chan struct{}
+	geoDone  map[int64]string
 }
 
 // NewManager creates a manager.
@@ -341,6 +343,37 @@ func (m *Manager) collectUsage(ctx context.Context, n *store.Node) {
 	}
 	if _, err := m.S.SyncSessions(ctx, n.ID, u.Sessions); err != nil {
 		m.Log.Error("sessions", "node", n.Name, "err", err)
+	}
+	m.checkSpeedShare(ctx)
+}
+
+// checkSpeedShare re-renders node states when a shared speed limit must be
+// split differently: a limited user connected to or left a node. Only the
+// shaper rates change on the nodes (xray's routing depends on which users
+// are limited, not on their rates), so this never restarts a data plane.
+func (m *Manager) checkSpeedShare(ctx context.Context) {
+	if m.S.Setting(ctx, store.SetSpeedScope) != "total" {
+		m.mu.Lock()
+		m.speedKey = ""
+		m.mu.Unlock()
+		return
+	}
+	limits, err := m.S.SpeedLimits(ctx)
+	if err != nil || len(limits) == 0 {
+		return
+	}
+	active, err := protocols.SpeedActiveNodes(ctx, m.S)
+	if err != nil {
+		return
+	}
+	key := protocols.SpeedShareKey(limits, active)
+	m.mu.Lock()
+	changed := key != m.speedKey
+	m.speedKey = key
+	m.mu.Unlock()
+	if changed {
+		m.S.BumpRevisions(ctx, nil)
+		m.Trigger()
 	}
 }
 

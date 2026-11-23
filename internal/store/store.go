@@ -92,6 +92,10 @@ const (
 	SetPanelPublicIP = "panel_public_ip"
 	SetServerName    = "server_name" // {server_name} remark variable
 	SetDNS           = "vpn_dns"     // comma separated DNS for IKEv2/L2TP/PPTP/WG clients
+	// SetSpeedScope: "node" = a user's speed limit applies on every node
+	// independently (2 nodes = up to 2x); "total" = the limit is shared: it is
+	// split across the nodes where the user currently has sessions.
+	SetSpeedScope = "speed_limit_scope"
 )
 
 // DefaultSettings are written on first start.
@@ -103,6 +107,7 @@ var DefaultSettings = map[string]string{
 	SetGeoIP:      "1",
 	SetServerName: "Vaslid",
 	SetDNS:        "1.1.1.1,8.8.8.8",
+	SetSpeedScope: "node",
 }
 
 // EnsureDefaults inserts missing default settings.

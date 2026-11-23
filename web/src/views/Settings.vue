@@ -46,7 +46,7 @@ async function delAdmin(a) { if (await confirmBox(t('ادمین') + ' ' + a.user
 function togglePerm(list, p) { const i = list.indexOf(p); i >= 0 ? list.splice(i, 1) : list.push(p) }
 async function saveAddress() {
   const s = st.value.settings
-  await act(() => put('/settings', { panel_domain: s.panel_domain || '', panel_path: s.panel_path || '/', sub_domain: s.sub_domain || '', sub_path: s.sub_path || '/sub', server_name: s.server_name || '', vpn_dns: s.vpn_dns || '', geoip_enabled: s.geoip_enabled || '1', acme_email: s.acme_email || '' }), t('تنظیمات ذخیره شد'))
+  await act(() => put('/settings', { panel_domain: s.panel_domain || '', panel_path: s.panel_path || '/', sub_domain: s.sub_domain || '', sub_path: s.sub_path || '/sub', server_name: s.server_name || '', vpn_dns: s.vpn_dns || '', geoip_enabled: s.geoip_enabled || '1', acme_email: s.acme_email || '', speed_limit_scope: s.speed_limit_scope || 'node' }), t('تنظیمات ذخیره شد'))
   loadSettings()
 }
 async function obtainSSL() {
@@ -163,6 +163,12 @@ const certInfo = computed(() => Object.values(st.value?.tls || {}))
             <label class="f">{{ t('مسیر لینک اشتراک') }}<input v-model.trim="st.settings.sub_path" class="ltr" placeholder="/sub"></label>
             <label class="f">{{ t('نام سرور (متغیر نام نمایشی)') }}<input v-model="st.settings.server_name"></label>
             <label class="f">{{ t('DNS کاربران VPN') }}<input v-model.trim="st.settings.vpn_dns" class="ltr" placeholder="1.1.1.1,8.8.8.8"></label>
+            <label class="f">{{ t('محدودیت سرعت کاربر در چند نود') }}
+              <select v-model="st.settings.speed_limit_scope">
+                <option value="node">{{ t('مستقل در هر نود') }}</option>
+                <option value="total">{{ t('مجموع مشترک بین نودها') }}</option>
+              </select>
+              <span class="hint">{{ t('«مجموع مشترک»: سقف سرعت بین نودهایی که کاربر هم‌زمان به آن‌ها وصل است تقسیم می‌شود.') }}</span></label>
             <label class="f">{{ t('ایمیل Let\'s Encrypt (اختیاری)') }}<input v-model.trim="st.settings.acme_email" class="ltr"></label>
             <label class="f">{{ t('شناسایی کشور و ارائه‌دهنده IP نودها') }}<select v-model="st.settings.geoip_enabled"><option value="1">{{ t('فعال') }} (ipwho.is)</option><option value="0">{{ t('غیرفعال') }}</option></select></label>
             <div class="full row" style="justify-content:flex-end"><button class="primary" @click="saveAddress">{{ t('ذخیره') }}</button></div>

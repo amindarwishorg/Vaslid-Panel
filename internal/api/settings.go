@@ -26,6 +26,7 @@ import (
 var editableSettings = map[string]bool{
 	store.SetPanelDomain: true, store.SetPanelPath: true, store.SetSubDomain: true, store.SetSubPath: true,
 	store.SetACMEEmail: true, store.SetGeoIP: true, store.SetServerName: true, store.SetDNS: true,
+	store.SetSpeedScope: true,
 }
 
 var pathRe = regexp.MustCompile(`^/[A-Za-z0-9_-]{0,64}/?$`)
@@ -108,6 +109,11 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
+		case store.SetSpeedScope:
+			if v != "node" && v != "total" {
+				badRequest(w, "حوزه محدودیت سرعت باید node یا total باشد")
+				return
+			}
 		case store.SetACMEEmail:
 			if v != "" && !strings.Contains(v, "@") {
 				badRequest(w, "ایمیل نامعتبر است")
@@ -131,6 +137,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if d := in[store.SetSubDomain]; d != "" && s.TLS != nil {
 		go s.TLS.Obtain(context.Background(), d)
+	}
+	if _, ok := in[store.SetSpeedScope]; ok {
+		s.changed(r) // speed limits are rendered per node: push new states
 	}
 	s.audit(r, "settings_updated", "", fmt.Sprint(keys(in)))
 	s.changed(r) // DNS / server name affect node state and remarks

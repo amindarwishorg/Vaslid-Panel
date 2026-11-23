@@ -861,7 +861,8 @@ func (a *Agent) Loop(ctx context.Context) {
 		})
 	}
 	a.healXray(ctx) // the running xray may predate this agent (crash, update)
-	collect := time.NewTicker(10 * time.Second)
+	// 5 s like the panel poll: the quota overrun is speed x (collect + poll delay)
+	collect := time.NewTicker(5 * time.Second)
 	sample := time.NewTicker(5 * time.Second)
 	heal := time.NewTicker(time.Minute)
 	defer collect.Stop()

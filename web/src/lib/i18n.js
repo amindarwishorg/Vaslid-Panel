@@ -48,6 +48,8 @@ const en = {
   'دامنه از SNI یا آدرس هاست Hysteria2 هر نود خوانده می‌شود و پورت 80 نود باید آزاد باشد. با همه کلاینت‌ها از جمله V2Box سازگار است.': 'The domain comes from the SNI or address of each node\'s Hysteria2 host and port 80 must be free on the node. Works with every client, including V2Box.',
   'کلاینت‌هایی که pinSHA256 یا اتصال ناامن را پشتیبانی نمی‌کنند (مثل V2Box) وصل نمی‌شوند.': 'Clients without pinSHA256 or insecure support (such as V2Box) cannot connect.',
   'دامنه گواهی (SNI)': 'Certificate domain (SNI)', 'خالی = آدرس هاست اگر دامنه باشد': 'Empty = host address if it is a domain',
+  'محدودیت سرعت کاربر در چند نود': 'User speed limit across nodes', 'مستقل در هر نود': 'Independent on each node', 'مجموع مشترک بین نودها': 'Shared total across nodes',
+  '«مجموع مشترک»: سقف سرعت بین نودهایی که کاربر هم‌زمان به آن‌ها وصل است تقسیم می‌شود.': '"Shared total": the limit is split across the nodes the user is connected to at the same time.',
   'در حالت گواهی معتبر (ACME)، نود برای این دامنه گواهی Let’s Encrypt می‌گیرد؛ DNS آن باید به همین نود اشاره کند.': 'In valid-certificate (ACME) mode the node obtains a Let’s Encrypt certificate for this domain; its DNS must point to this node.'
 }
 

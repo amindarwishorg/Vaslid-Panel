@@ -139,3 +139,59 @@ func TestRevokeOutlivesRequestAndOrdersStateBeforeKick(t *testing.T) {
 	}
 	t.Fatal("revoke never reached the node")
 }
+
+// Shared speed limit (speed_limit_scope=total): the user's limit is split
+// across the nodes they are connected to, and a change of that set
+// re-renders the node states (new desired revisions + push).
+func TestSharedSpeedLimitSplit(t *testing.T) {
+	ctx := context.Background()
+	d, _ := db.OpenMemory()
+	defer d.Close()
+	box, _ := secretbox.New(make([]byte, 32))
+	s := store.New(d, box)
+	s.EnsureDefaults(ctx)
+	ca, _ := certs.LoadOrCreateCA(t.TempDir())
+	m := NewManager(s, ca, func() protocols.Env { return protocols.Env{} }, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	wa, _ := protocols.Adapter(contract.ProtoWireGuard)
+	cfg, sec, _ := wa.Normalize(protocols.CoreInput{Config: json.RawMessage(`{"port":51820}`)}, nil, protocols.Env{})
+	wc, _ := s.SaveCore(ctx, &store.Core{Name: "wg", Protocol: "wireguard", Config: cfg, Secrets: sec})
+	n1, _ := s.CreateNode(ctx, store.NodeInput{Name: "n1", Address: "n1.example.com", AgentPort: 62050, UsageRatio: 1})
+	n2, _ := s.CreateNode(ctx, store.NodeInput{Name: "n2", Address: "n2.example.com", AgentPort: 62050, UsageRatio: 1})
+	s.SetCoreNodes(ctx, wc.ID, []int64{n1.ID, n2.ID})
+	s.SaveHost(ctx, &store.Host{Remark: "wg", Address: "1.1.1.1", Protocol: "wireguard", CoreID: wc.ID})
+	u, _ := s.CreateUser(ctx, store.UserInput{Username: "speedy", SpeedLimitMbps: 10}, 0)
+	limits := func() (int, int) {
+		sn, err := protocols.LoadSnapshot(ctx, s, protocols.Env{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sn.BuildNodeState(n1.ID, 1).SpeedLimits[u.ID], sn.BuildNodeState(n2.ID, 1).SpeedLimits[u.ID]
+	}
+	if a, b := limits(); a != 10 || b != 10 {
+		t.Fatalf("per-node scope: %d %d", a, b)
+	}
+	s.SetSetting(ctx, store.SetSpeedScope, "total")
+	sess := func(node int64) []contract.Session {
+		return []contract.Session{{UserID: u.ID, Protocol: "wireguard", DeviceKey: "wg:k", RemoteIP: "1.2.3.4"}}
+	}
+	s.SyncSessions(ctx, n1.ID, sess(n1.ID))
+	if a, b := limits(); a != 10 || b != 5 {
+		t.Fatalf("on node 1 only: full there, a new node counts as one more: %d %d", a, b)
+	}
+	before, _ := s.GetNode(ctx, n1.ID)
+	m.checkSpeedShare(ctx) // first observation
+	s.SyncSessions(ctx, n2.ID, sess(n2.ID))
+	m.checkSpeedShare(ctx)
+	after, _ := s.GetNode(ctx, n1.ID)
+	if a, b := limits(); a != 5 || b != 5 {
+		t.Fatalf("on both nodes: %d %d", a, b)
+	}
+	if after.DesiredRevision <= before.DesiredRevision {
+		t.Fatal("split change did not re-render the nodes")
+	}
+	again, _ := s.GetNode(ctx, n1.ID)
+	m.checkSpeedShare(ctx)
+	if n, _ := s.GetNode(ctx, n1.ID); n.DesiredRevision != again.DesiredRevision {
+		t.Fatal("unchanged split must not bump revisions")
+	}
+}

@@ -3,6 +3,7 @@ package protocols
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"sort"
 	"strings"
@@ -102,11 +103,16 @@ func (sn *Snapshot) acmeDomain(ib *store.Inbound, nodeID int64) string {
 
 // Snapshot is the data a renderer needs; loaded once per render cycle.
 type Snapshot struct {
-	Users []*store.User
-	Hosts []*store.Host
-	Cores []*store.Core
-	DNS   []string
-	Env   Env
+	// SpeedShared: speed limits are shared across nodes (setting
+	// speed_limit_scope=total); ActiveNodes is then, per speed-limited user,
+	// the set of nodes the user currently has sessions on.
+	SpeedShared bool
+	ActiveNodes map[int64]map[int64]bool
+	Users       []*store.User
+	Hosts       []*store.Host
+	Cores       []*store.Core
+	DNS         []string
+	Env         Env
 }
 
 // LoadSnapshot reads everything required to render node states.
@@ -129,7 +135,15 @@ func LoadSnapshot(ctx context.Context, s *store.Store, env Env) (*Snapshot, erro
 			dns = append(dns, d)
 		}
 	}
-	return &Snapshot{Users: users, Hosts: hosts, Cores: cores, DNS: dns, Env: env}, nil
+	sn := &Snapshot{Users: users, Hosts: hosts, Cores: cores, DNS: dns, Env: env}
+	if s.Setting(ctx, store.SetSpeedScope) == "total" {
+		sn.SpeedShared = true
+		sn.ActiveNodes, err = SpeedActiveNodes(ctx, s)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return sn, nil
 }
 
 type authKey struct{ core, inbound int64 }
@@ -344,7 +358,7 @@ func (sn *Snapshot) BuildNodeState(nodeID, revision int64) *contract.NodeState {
 	access := sn.accessible(nodeID)
 	for _, u := range sn.Users {
 		if (onNode[u.ID] || access[u.ID]) && u.SpeedLimitMbps > 0 {
-			st.SpeedLimits[u.ID] = u.SpeedLimitMbps
+			st.SpeedLimits[u.ID] = sn.nodeSpeed(u, nodeID)
 		}
 	}
 	return st
@@ -376,4 +390,62 @@ func PortConflicts(cores []*store.Core) error {
 		}
 	}
 	return nil
+}
+
+// nodeSpeed is a user's speed limit on one node. With per-node scope it is
+// the full limit. With a shared limit it is split evenly across the nodes the
+// user is connected to; a node the user is not on yet is counted as one more
+// node, so a new connection never adds a full extra limit.
+func (sn *Snapshot) nodeSpeed(u *store.User, nodeID int64) int {
+	if !sn.SpeedShared {
+		return u.SpeedLimitMbps
+	}
+	act := sn.ActiveNodes[u.ID]
+	n := len(act)
+	if !act[nodeID] {
+		n++
+	}
+	if n <= 1 {
+		return u.SpeedLimitMbps
+	}
+	return max(1, u.SpeedLimitMbps/n)
+}
+
+// SpeedActiveNodes returns, for every user with a speed limit, the nodes the
+// user currently has live sessions on.
+func SpeedActiveNodes(ctx context.Context, s *store.Store) (map[int64]map[int64]bool, error) {
+	ss, err := s.ActiveSessions(ctx, 0)
+	if err != nil {
+		return nil, err
+	}
+	out := map[int64]map[int64]bool{}
+	for _, a := range ss {
+		if out[a.UserID] == nil {
+			out[a.UserID] = map[int64]bool{}
+		}
+		out[a.UserID][a.NodeID] = true
+	}
+	return out, nil
+}
+
+// SpeedShareKey summarises the shared-limit inputs (users with a limit and
+// the nodes they are on); a change means node states must be re-rendered.
+func SpeedShareKey(limits map[int64]int, active map[int64]map[int64]bool) string {
+	uids := make([]int64, 0, len(limits))
+	for uid, l := range limits {
+		if l > 0 && len(active[uid]) > 0 {
+			uids = append(uids, uid)
+		}
+	}
+	sort.Slice(uids, func(i, j int) bool { return uids[i] < uids[j] })
+	var parts []string
+	for _, uid := range uids {
+		ns := make([]int64, 0, len(active[uid]))
+		for n := range active[uid] {
+			ns = append(ns, n)
+		}
+		sort.Slice(ns, func(i, j int) bool { return ns[i] < ns[j] })
+		parts = append(parts, fmt.Sprint(uid, limits[uid], ns))
+	}
+	return strings.Join(parts, ";")
 }

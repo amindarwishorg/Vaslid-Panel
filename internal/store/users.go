@@ -661,3 +661,22 @@ func (s *Store) RefreshStatuses(ctx context.Context) ([]int64, error) {
 	}
 	return changed, nil
 }
+
+// SpeedLimits returns user id -> speed limit (Mbps) of every limited user.
+func (s *Store) SpeedLimits(ctx context.Context) (map[int64]int, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, speed_limit_mbps FROM users WHERE speed_limit_mbps > 0`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]int{}
+	for rows.Next() {
+		var id int64
+		var l int
+		if err := rows.Scan(&id, &l); err != nil {
+			return nil, err
+		}
+		out[id] = l
+	}
+	return out, rows.Err()
+}
