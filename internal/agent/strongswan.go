@@ -342,6 +342,12 @@ type SwanCollector struct {
 	Base   map[string][2]int64
 	// Dial overrides the VICI connection (tests).
 	Dial func() (net.Conn, error)
+	// OnUp is called (without locks held) when an event shows an established
+	// SA with a virtual IP: speed limits are applied to that address at once
+	// instead of at the next collection. Found on a real node: a new IKEv2
+	// session downloaded 40 MB in 0.5 s at a 5 Mbit/s limit before it was
+	// shaped.
+	OnUp func()
 
 	mu     sync.Mutex
 	finals map[string]swanFinal
@@ -350,6 +356,15 @@ type SwanCollector struct {
 
 // Observe records the counters of SAs seen by the event monitor.
 func (s *SwanCollector) Observe(sas []IKESA) {
+	up := false
+	for _, sa := range sas {
+		if sa.State == "ESTABLISHED" && sa.VirtualIP != "" && swanProto(sa.Conn) != "" {
+			up = true
+		}
+	}
+	if up && s.OnUp != nil {
+		s.OnUp()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.finals == nil {

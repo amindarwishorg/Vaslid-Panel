@@ -853,6 +853,13 @@ func (a *Agent) Loop(ctx context.Context) {
 		}
 	}
 	go a.discoverPublicIP(ctx)
+	reshapeNow := make(chan struct{}, 1)
+	a.swan.OnUp = func() {
+		select {
+		case reshapeNow <- struct{}{}:
+		default:
+		}
+	}
 	if !a.Cfg.DryRun {
 		go a.swan.Monitor(ctx, func() bool {
 			a.mu.Lock()
@@ -875,6 +882,8 @@ func (a *Agent) Loop(ctx context.Context) {
 			return
 		case <-sample.C:
 			a.sampler.Sample()
+		case <-reshapeNow:
+			a.reshape(ctx) // a new IKEv2/XAuth session: shape it now
 		case <-collect.C:
 			if err := a.CollectOnce(ctx); err != nil {
 				a.Log.Error("collect", "err", err)

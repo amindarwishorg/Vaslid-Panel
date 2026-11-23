@@ -13,6 +13,8 @@ done
 for f in scripts/install.sh scripts/install-node.sh scripts/update-node.sh scripts/update-panel.sh; do
   grep -q 'sha256sum -c' "$f" || bad "$f: bundle checksum not verified"
 done
+# xray must not splice: spliced connections are charged only when they close (session 6)
+grep -q '^Environment=XRAY_BUF_SPLICE=disable' scripts/node/systemd/vaslid-xray.service || bad "vaslid-xray.service: splice not disabled (quota bypass)"
 # the release notes offer a ready restore command (session 5)
 grep -q -- '--restore /root/vaslid-backup.tar.gz' scripts/release/build.sh || bad "release notes lack the restore command"
 [ "$fail" = 0 ] && echo "installer checks passed"

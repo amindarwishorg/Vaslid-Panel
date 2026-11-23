@@ -217,3 +217,21 @@ func TestVICIDecodeIdentity(t *testing.T) {
 		t.Fatal("truncated message accepted")
 	}
 }
+
+// Regression (real node): a new IKEv2 session was shaped only at the next
+// collection, so it downloaded 40 MB in 0.5 s at a 5 Mbit/s limit. SA "up"
+// events now trigger an immediate reshape.
+func TestSwanUpEventTriggersReshape(t *testing.T) {
+	n := 0
+	sc := &SwanCollector{Base: map[string][2]int64{}, OnUp: func() { n++ }}
+	sc.Observe(viciSAs(viciIKE("ESTABLISHED", "3", viciMsg{"c": viciChild("1", "c0000001", 0, 0)})))
+	if n != 1 {
+		t.Fatalf("established SA with a virtual IP: OnUp called %d times", n)
+	}
+	sc.Observe(viciSAs(viciIKE("DELETING", "3", viciMsg{"c": viciChild("1", "c0000001", 10, 10)})))
+	noVIP := viciMsg{"vaslid-ikev2": viciMsg{"uniqueid": "4", "state": "ESTABLISHED", "remote-id": "u2", "child-sas": viciMsg{}}}
+	sc.Observe(viciSAs(noVIP))
+	if n != 1 {
+		t.Fatalf("deleting SA / SA without virtual IP must not reshape: %d", n)
+	}
+}

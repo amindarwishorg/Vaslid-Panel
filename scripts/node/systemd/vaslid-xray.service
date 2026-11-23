@@ -6,6 +6,12 @@ Wants=network-online.target
 [Service]
 Type=simple
 Environment=XRAY_LOCATION_ASSET=/usr/local/lib/vaslid/bin
+# No kernel splice for direct (freedom) traffic: with splice (VLESS Vision on
+# Linux) xray adds the bytes of a connection to the user's counters only when
+# the connection closes, so a long download was not charged - and not cut off
+# at the quota - until it ended (found on a real node: 80 MB through a 30 MiB
+# limit). Without splice usage is charged while it flows.
+Environment=XRAY_BUF_SPLICE=disable
 ExecStart=/usr/local/lib/vaslid/bin/xray run -c /etc/vaslid-agent/xray/config.json
 Restart=on-failure
 RestartSec=2

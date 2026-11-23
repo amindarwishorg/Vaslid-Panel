@@ -5,6 +5,22 @@ All notable changes of Vaslid Panel. Versions follow [semver](https://semver.org
 [docs/release-readiness.md](docs/release-readiness.md)). Every release on GitHub
 carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
 
+## [0.1.0-alpha.7] — 2026-11-23
+
+Findings of the first install of a node from the published command on a
+brand-new Ubuntu 24.04 server (n3), connected to the fresh test panel (p2).
+
+### Fixed
+- **Quota bypass over VLESS Vision (REALITY/TLS):** with kernel splice, xray
+  adds a connection's bytes to the user's counters only when the connection
+  closes, so a long download was neither charged nor cut off until it ended
+  (80 MB through a 30 MiB limit on a real node). The node's xray unit sets
+  `XRAY_BUF_SPLICE=disable`; usage is now charged while it flows (measured:
+  no throughput loss that matters, 2.9 Gbit/s single stream inside Hetzner).
+- **New IKEv2/XAuth sessions were not shaped for their first seconds**
+  (40 MB in 0.5 s at a 5 Mbit/s limit): strongSwan "SA up" events now trigger
+  an immediate reshape.
+
 ## [0.1.0-alpha.6] — 2026-11-23
 
 ### Fixed
@@ -106,6 +122,7 @@ L2TP kernel module, Xray live user updates without restart, IPv6 socket kills,
 PPTP accounting, nft hashlimit burst, late-session shaping, IPsec MSS clamping,
 REALITY default SNI, data race in the agent.
 
+[0.1.0-alpha.7]: https://github.com/amindarwishorg/Vaslid-Panel/releases/tag/v0.1.0-alpha.7
 [0.1.0-alpha.6]: https://github.com/amindarwishorg/Vaslid-Panel/releases/tag/v0.1.0-alpha.6
 [0.1.0-alpha.5]: https://github.com/amindarwishorg/Vaslid-Panel/releases/tag/v0.1.0-alpha.5
 [0.1.0-alpha.4]: https://github.com/amindarwishorg/Vaslid-Panel/releases/tag/v0.1.0-alpha.4
