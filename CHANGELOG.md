@@ -33,6 +33,10 @@ carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
   of the 30 s status sweep.
 
 ### Security
+- **Release binaries were built with Go 1.26.0** (High): 38 known standard
+  library vulnerabilities reachable from our code (crypto/x509, net/url,
+  net/http…). Builds now use the `toolchain go1.27.4` directive; govulncheck
+  in CI catches the next one.
 - Restore bounds the extracted size, not only the uploaded size (Medium:
   a small gzip bomb could fill the disk). CSRF token compared in constant
   time (Low).

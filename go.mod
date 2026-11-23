@@ -2,6 +2,8 @@ module github.com/amindarwishorg/vaslid-panel
 
 go 1.26.0
 
+toolchain go1.27.4
+
 require (
 	golang.org/x/crypto v0.59.0
 	modernc.org/sqlite v1.38.2

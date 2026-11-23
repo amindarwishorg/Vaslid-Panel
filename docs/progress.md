@@ -88,7 +88,7 @@ interruption):
 - [x] P0 quota: byte leases (code + unit/e2e tests; real 2-node test pending) (panel grants per-node budgets, node enforces
       locally and keeps enforcing when the panel is unreachable).
 - [x] P0 aggregate speed limit: demand-based (code + tests; real 2-node test pending) allocation across nodes.
-- [x] P0 security review (docs/security-review.md: 2 High + 5 Medium + 2 Low fixed with tests) + govulncheck / npm audit in CI.
+- [x] P0 security review (docs/security-review.md: 3 High + 5 Medium + 2 Low fixed with tests) + govulncheck / npm audit in CI.
 - [x] P1 add/change speed limit without restarting xray (ado/adrules/rmo; real check pending).
 - [x] P1 PPP (L2TP/PPTP) shaping from the first packet (ip-up → agent reshape).
 - [x] P1 expiry every cycle (ExpireDue); disable/delete via Revoke; leases cut at once.

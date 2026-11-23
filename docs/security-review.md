@@ -15,6 +15,7 @@ Severity: **Critical** (remote compromise without credentials), **High**
 
 | # | Severity | Finding | Fix | Regression test |
 |---|---|---|---|---|
+| 0 | High | **Binaries built with Go 1.26.0:** 38 standard-library vulnerabilities reachable from our code (x509 verification, URL parsing, HTTP server). Found by the new govulncheck CI step. | `toolchain go1.27.4` in go.mod (CI and release use it). | govulncheck step in CI |
 | 1 | High | **Node identity not pinned:** any certificate signed by the panel CA was accepted as any node, so a leaked node key could impersonate every node; deleted node IDs could be reused by a new node. | Exact certificate pinning per node (current + next during rotation), rotation, automatic renewal, revocation, monotonic node IDs. | `TestNodeCertificatePinning`, API enrolment test (rotation, revocation) |
 | 2 | High | **Migration sent the full backup (master key included) to whatever host answered** — no host-key check. | Host-key fingerprint required (or explicit first-use trust). | `TestSSHCredentialsFingerprintAndDelete` (migration refused) |
 | 3 | Medium | Node SSH trusted the first host key by default when no fingerprint was given. | Fingerprint required; first-use trust only when chosen explicitly. Old records without a pin are refused. | same test |
