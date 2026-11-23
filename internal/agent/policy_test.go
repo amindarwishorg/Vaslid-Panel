@@ -183,3 +183,28 @@ func TestLeaseWatchSeesUncollectedBytes(t *testing.T) {
 		t.Fatalf("idle watch should peek every 500 ms, got %d peeks in two ticks", peeks)
 	}
 }
+
+// Regression (real 2-node test): a shared-speed share pushed by the panel
+// changed the stored allocation but not the xray users' tc rate (it came
+// from the plan of the last full apply).
+func TestSpeedShareReshapesXrayUsers(t *testing.T) {
+	a, _ := testAgent(t)
+	ctx := context.Background()
+	st := sampleState()
+	st.SpeedLimits = map[int64]int{7: 40}
+	if err := a.Apply(ctx, st); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(a.net.lastTC, "htb rate 40mbit") {
+		t.Fatalf("limit not shaped:\n%s", a.net.lastTC)
+	}
+	epoch, _, _ := a.journal.CumSnapshot()
+	for _, share := range []int{38, 3} {
+		if err := a.SetPolicy(ctx, contract.Policy{Epoch: epoch, SpeedMbps: map[int64]int{7: share}}); err != nil {
+			t.Fatal(err)
+		}
+		if want := "htb rate " + strconv.Itoa(share) + "mbit"; !strings.Contains(a.net.lastTC, want) || strings.Contains(a.net.lastTC, "htb rate 40mbit") {
+			t.Fatalf("share %d not applied to the xray user:\n%s", share, a.net.lastTC)
+		}
+	}
+}

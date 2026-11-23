@@ -241,11 +241,6 @@ func (a *Agent) Apply(ctx context.Context, orig *contract.NodeState) error {
 	note("hysteria2", a.applyHysteria(ctx, st, blockedUsers, &plan))
 	note("strongswan", a.applyStrongSwan(ctx, st, blockedUsers, &plan))
 	note("ppp", a.applyPPP(ctx, st, blockedUsers, &plan))
-	for uid, mbps := range st.SpeedLimits {
-		if st.Xray != nil {
-			plan.XrayShape[uid] = mbps
-		}
-	}
 	a.mu.Lock()
 	a.basePlan = plan.clone()
 	a.mu.Unlock()
@@ -272,6 +267,17 @@ func (a *Agent) Apply(ctx context.Context, orig *contract.NodeState) error {
 func (a *Agent) shapeDynamic(st *contract.NodeState, plan *NetPlan) {
 	if len(st.SpeedLimits) == 0 {
 		return
+	}
+	// Xray users are shaped here too, not only in Apply: a shared-speed share
+	// from the panel (SetPolicy → reshape) must change their rate at once.
+	// Regression (real 2 nodes): the share went 2 → 38 Mbit/s on the panel
+	// while the node kept shaping at 2–3, so demand never showed and the
+	// panel lowered the share again.
+	if st.Xray != nil {
+		plan.XrayShape = make(map[int64]int, len(st.SpeedLimits))
+		for uid, mbps := range st.SpeedLimits {
+			plan.XrayShape[uid] = mbps
+		}
 	}
 	for _, w := range st.WireGuard {
 		ips := map[string]int{}
