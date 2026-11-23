@@ -48,8 +48,8 @@ done
 # --- geo data (checksummed) ----------------------------------------------
 for f in geoip.dat geosite.dat; do
   if [ ! -f "$OUT/$f" ] || ! (cd "$OUT" && sha256sum -c "$f.sha256sum" >/dev/null 2>&1); then
-    curl -fsSL -o "$OUT/$f" "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/$f"
-    curl -fsSL -o "$OUT/$f.sha256sum" "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/$f.sha256sum"
+    curl -fsSL --retry 5 --retry-delay 15 --retry-all-errors -o "$OUT/$f" "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/$f"
+    curl -fsSL --retry 5 --retry-delay 15 --retry-all-errors -o "$OUT/$f.sha256sum" "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/$f.sha256sum"
     (cd "$OUT" && sha256sum -c "$f.sha256sum")
   fi
 done
@@ -67,7 +67,7 @@ for a in $ARCHES; do
   mkdir -p "$OUT/node-$a/debs"
   for p in pptpd bcrelay; do
     f="${p}_${PPTPD_DEB_VERSION}_$a.deb"
-    [ -f "$OUT/$f" ] || curl -fsSL -o "$OUT/$f" "https://deb.debian.org/debian/pool/main/p/pptpd/$f"
+    [ -f "$OUT/$f" ] || curl -fsSL --retry 5 --retry-delay 15 --retry-all-errors -o "$OUT/$f" "https://deb.debian.org/debian/pool/main/p/pptpd/$f"
     echo "${DEB_PIN[${p}_$a]}  $OUT/$f" | sha256sum -c - >/dev/null || { echo "checksum mismatch for $f" >&2; rm -f "$OUT/$f"; exit 1; }
     cp "$OUT/$f" "$OUT/node-$a/debs/"
   done
