@@ -133,6 +133,24 @@ func (sn *Snapshot) authorized(nodeID int64) map[authKey][]*store.User {
 	return out
 }
 
+// accessible reports users that have a host on the node, whatever their status.
+func (sn *Snapshot) accessible(nodeID int64) map[int64]bool {
+	out := map[int64]bool{}
+	for _, u := range sn.Users {
+		ug := map[int64]bool{}
+		for _, g := range u.GroupIDs {
+			ug[g] = true
+		}
+		for _, h := range sn.Hosts {
+			if hostOnNode(h, nodeID) && hostAccess(h, ug) {
+				out[u.ID] = true
+				break
+			}
+		}
+	}
+	return out
+}
+
 func coreActiveOn(c *store.Core, nodeID int64) bool {
 	for _, n := range c.Nodes {
 		if n.NodeID == nodeID {
@@ -281,8 +299,13 @@ func (sn *Snapshot) BuildNodeState(nodeID, revision int64) *contract.NodeState {
 		sort.Slice(xs.Inbounds, func(i, j int) bool { return xs.Inbounds[i].Tag < xs.Inbounds[j].Tag })
 		st.Xray = xs
 	}
+	// Speed limits cover every user with access to this node, enabled or
+	// not: cutting off a speed-limited user then only removes its clients
+	// (live xray update) instead of changing the shaped outbounds/rules,
+	// which restarted xray for everyone on a real node.
+	access := sn.accessible(nodeID)
 	for _, u := range sn.Users {
-		if onNode[u.ID] && u.SpeedLimitMbps > 0 {
+		if (onNode[u.ID] || access[u.ID]) && u.SpeedLimitMbps > 0 {
 			st.SpeedLimits[u.ID] = u.SpeedLimitMbps
 		}
 	}

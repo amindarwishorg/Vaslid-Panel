@@ -247,6 +247,16 @@ func TestBuildNodeStateAccess(t *testing.T) {
 	if stDE.SpeedLimits[vip.ID] != 10 {
 		t.Fatal("speed limit missing")
 	}
+	// Regression (real node): when a speed-limited user is cut off its
+	// limit stays rendered (only the clients change), so xray is updated
+	// live instead of restarted for every user.
+	s.SetForcedStatus(ctx, []int64{vip.ID}, store.StatusDisabled)
+	sn2, _ := LoadSnapshot(ctx, s, Env{})
+	st2 := sn2.BuildNodeState(de.ID, 6)
+	if st2.SpeedLimits[vip.ID] != 10 || len(st2.Xray.Inbounds[0].Users) != 0 {
+		t.Fatalf("cut-off user: limits %v users %v", st2.SpeedLimits, st2.Xray.Inbounds[0].Users)
+	}
+	s.SetForcedStatus(ctx, []int64{vip.ID}, store.StatusActive)
 	stUS := sn.BuildNodeState(us.ID, 5)
 	if stUS.Xray != nil {
 		t.Fatal("xray core not active on usa")

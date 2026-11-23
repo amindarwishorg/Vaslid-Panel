@@ -346,19 +346,68 @@ func (m *Manager) collectUsage(ctx context.Context, n *store.Node) {
 
 // cutOff terminates live sessions of users who lost access (quota/expiry/disable)
 // on every node, in addition to removing them from the rendered state.
+// cutOff disconnects users who just lost access (quota, expiry) on every
+// node. The new state (without them) is pushed to all nodes first and only
+// then are their sessions killed: found on a real 2-node setup, kicking
+// first let clients reconnect before the state removed them, and xray's
+// user removal does not close those reconnected sessions.
 func (m *Manager) cutOff(ctx context.Context, users []int64) {
-	ns, _ := m.S.ListNodes(ctx)
+	var gone []int64
 	for _, uid := range users {
-		u, err := m.S.GetUser(ctx, uid)
-		if err != nil || store.Allowed(u.Status) {
-			continue
-		}
-		for _, n := range ns {
-			if n.Enrolled && n.Status != "offline" {
-				m.call(ctx, n, http.MethodPost, "/v1/kick", contract.KickRequest{UserID: uid}, nil, 10*time.Second)
-			}
+		if u, err := m.S.GetUser(ctx, uid); err == nil && !store.Allowed(u.Status) {
+			gone = append(gone, uid)
 		}
 	}
+	if len(gone) == 0 {
+		return
+	}
+	ns, _ := m.S.ListNodes(ctx)
+	var live []*store.Node
+	var wg sync.WaitGroup
+	for _, n := range ns {
+		if n.Enrolled && n.Status != "offline" {
+			live = append(live, n)
+			wg.Add(1)
+			go func(n *store.Node) {
+				defer wg.Done()
+				if err := m.pushState(ctx, n.ID); err != nil {
+					m.Log.Warn("cut-off: state push", "node", n.Name, "err", err)
+				}
+			}(n)
+		}
+	}
+	wg.Wait()
+	for _, uid := range gone {
+		for _, n := range live {
+			m.call(ctx, n, http.MethodPost, "/v1/kick", contract.KickRequest{UserID: uid}, nil, 10*time.Second)
+		}
+	}
+}
+
+// pushState renders the node's desired state and applies it (no status
+// polling or usage collection; the regular cycle does that).
+func (m *Manager) pushState(ctx context.Context, nodeID int64) error {
+	n, err := m.S.GetNode(ctx, nodeID)
+	if err != nil {
+		return err
+	}
+	env := protocols.Env{}
+	if m.Env != nil {
+		env = m.Env()
+	}
+	sn, err := protocols.LoadSnapshot(ctx, m.S, env)
+	if err != nil {
+		return err
+	}
+	rev := n.DesiredRevision
+	if rev == 0 {
+		rev = 1
+	}
+	var out struct {
+		Applied int64  `json:"applied_revision"`
+		Error   string `json:"error"`
+	}
+	return m.call(ctx, n, http.MethodPut, "/v1/state", sn.BuildNodeState(n.ID, rev), &out, 90*time.Second)
 }
 
 // KickUser terminates all sessions of a user (used after disable/delete/reset).
