@@ -414,5 +414,43 @@ installer checks, govulncheck, npm audit), marked pre-release, 9 assets.
 | 21:23 | 177263580 | key `SHA256:ztzybYj+Ru361bhSXiu6mh3sR+8ph+xKEZvzbbJ27Gc` identical from 3 paths; instance-id 177263580 | verified |
 | 21:25 | 177263580 | **node 2 from the panel UI over SSH** (Playwright, `ssh_install_panelkey.js`): panel-key line put once in `authorized_keys` (`from="65.109.212.75"`), auth method *panel key*, no password/private key entered | wrong fingerprint refused before login; install 87 s with live output, node online; *Update* and *Terminal* from the UI OK |
 
+### Session 7: protocol matrix on rc.1/rc.2, updates, device limit across nodes
+
+Protocol matrix (`tests/real/panel-host/rc_matrix.sh`, client = panel host,
+user tuser1, 10 MB each; PASS = traffic left through the node and the panel
+charged at least what was downloaded):
+
+| Protocol | n2 (installed by command) | n4 (installed from the panel UI) |
+|---|---|---|
+| VLESS REALITY / VLESS WS TLS / VMess WS / Trojan gRPC TLS / SS-2022 | PASS (10.02 MB each) | PASS (10.02 MB each) |
+| Hysteria2 (Let's Encrypt per node) | PASS 10.03 MB (first egress probe too early; re-run) | PASS 10.03 MB |
+| WireGuard | PASS 10.74 MB | PASS 10.90 MB |
+| IKEv2 (EAP-MSCHAPv2, certificate) | PASS 10.43 MB | PASS 10.44 MB |
+| IPsec XAuth (PSK) | PASS 10.46 MB | PASS 10.44 MB |
+| L2TP/IPsec | **FAIL on rc.1** → PASS 10.87 MB on rc.2 | PASS 10.81 MB |
+| PPTP (test only, insecure by design) | PASS 10.57 MB | PASS 10.57 MB |
+
+rc.1 failures found and fixed in rc.2: (1) activating 7 cores at once queued
+parallel state pushes; abandoned requests aborted the agent's apply halfway
+("context canceled", misleading "kernel module l2tp_ppp is missing");
+(2) consequence on n2: xl2tpd kept its install-time config and refused every
+L2TP user. After the rc.2 update the agent logged `config newer than the
+running service: restarting unit=xl2tpd` and L2TP passed.
+
+Updates to rc.2: panel by the published *update panel* command (3 s,
+automatic backup, healthy, schema v5); node n2 **through its agent over mTLS**
+(no SSH; 22:11:40 → 22:11:55, node online on rc.2); node n4 by the published
+*update node* command (13 s, all services active). The agent-update log in
+the panel showed only systemd noise ("Failed to open /run/systemd/transient/
+…") → fixed after rc.2 (updater writes its own log; verified in rc.3).
+
+Device limit 1 across nodes (`device_x.sh`; device A = panel host IPv4 on n2,
+device B = same host IPv6 on n4; pre-check that B connects without a limit,
+so no 10-minute kick block from an earlier run distorts the result):
+| Run | B cut after | Notes |
+|---|---|---|
+| curl `--limit-rate 500K`, no server limit | B's curl kept receiving ~26 s | **test artifact**: the node had already delivered ~20 MB at line rate before the kick (charged 20.2 MB); the client's buffers fed curl afterwards. Node side: panel reject 4.7 s after B connected, agent kick 287 ms, B's upstream connection gone 0.3 s later, no further bytes through the node |
+| user speed 4 Mbit/s (server side), no curl limit | **3.9 s** (1.16 MB) | panel reject → agent kick 279 ms; A undisturbed at its 4 Mbit/s; new B connection refused |
+
 ## Not yet executed (see release-readiness.md)
 Real Ubuntu 24.04 panel + 2 nodes, all non-Xray data planes, shaper, installers, ACME, SSH flows, migration, WARP.
