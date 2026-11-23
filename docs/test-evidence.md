@@ -375,5 +375,23 @@ certificate. The installer refuses a panel of a different version
 Panel updates alpha.4 → dev.7 → dev.10 with the official updater: healthy,
 schema v4.
 
+### Session 7: expiry, panel SSH identity on a real node
+
+Expiry while downloading (20 Mbit/s via n2, expire_at = now + 25 s): the
+download broke **4.3 s after expire_at** (one poll cycle), status
+`expired`, a new connection was refused (`expiry_test.sh`).
+
+Panel SSH identity against node n2 (h-n3); the "existing credential" was a
+throwaway ED25519 key generated on the panel host (never the Mac key):
+| Step | Result |
+|---|---|
+| well-formed but wrong host-key fingerprint | refused before login: "fingerprint … does not match … (possible MITM)" |
+| terminal with the throwaway key + correct fingerprint | `ubuntu-4gb-nbg1-26`, agent dev.10 |
+| *Switch to the panel key* (adopt) | panel line added with `from="65.109.212.75"`, login verified, stored method `panel_key`, stored secret **empty** |
+| terminal with the panel key | OK |
+| rotate (owner) | new key `SHA256:Myd8…` on the node, old line removed, terminal OK with the new key |
+| revoke | panel line removed from the node (0 left), credentials deleted in the panel |
+| cleanup | throwaway key removed; `authorized_keys` byte-identical to the pre-test backup |
+
 ## Not yet executed (see release-readiness.md)
 Real Ubuntu 24.04 panel + 2 nodes, all non-Xray data planes, shaper, installers, ACME, SSH flows, migration, WARP.
