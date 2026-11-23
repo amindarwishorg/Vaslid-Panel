@@ -834,6 +834,13 @@ func (a *Agent) Loop(ctx context.Context) {
 		}
 	}
 	go a.discoverPublicIP(ctx)
+	if !a.Cfg.DryRun {
+		go a.swan.Monitor(ctx, func() bool {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			return a.state != nil && a.state.StrongSwan != nil && (a.state.StrongSwan.IKEv2 != nil || a.state.StrongSwan.XAuth != nil)
+		})
+	}
 	a.healXray(ctx) // the running xray may predate this agent (crash, update)
 	collect := time.NewTicker(10 * time.Second)
 	sample := time.NewTicker(5 * time.Second)

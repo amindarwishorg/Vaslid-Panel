@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/amindarwishorg/vaslid-panel/internal/contract"
@@ -194,7 +195,8 @@ func sortedUsers(us []contract.PassUser) []contract.PassUser {
 
 var (
 	saHeadRe   = regexp.MustCompile(`^(\S+): #(\d+), (\w+), IKEv(\d)`)
-	saRemoteRe = regexp.MustCompile(`^\s+remote\s+'[^']*'\s+@\s+([^\[\s]+)\[\d+\](?:\s+(EAP|XAuth):\s+'([^']+)')?(?:\s+\[([0-9a-fA-F.:]+)\])?`)
+	saRemoteRe = regexp.MustCompile(`^\s+remote\s+'([^']*)'\s+@\s+([^\[\s]+)\[\d+\](?:\s+(EAP|XAuth):\s+'([^']+)')?(?:\s+\[([0-9a-fA-F.:]+)\])?`)
+	saEstRe    = regexp.MustCompile(`^\s+established (\d+)s ago`)
 	childHead  = regexp.MustCompile(`^\s+(\S+): #(\d+), reqid \d+, (\w+)`)
 	childBytes = regexp.MustCompile(`^\s+(in|out)\s+([0-9a-f]+)[^,]*,\s+(\d+) bytes`)
 	childInst  = regexp.MustCompile(`installed (\d+)s ago`)
@@ -206,7 +208,7 @@ type IKESA struct {
 	ID        int
 	State     string
 	RemoteIP  string
-	Identity  string // EAP / XAuth identity
+	Identity  string // authenticated user identity (EAP / XAuth, else the IKE ID)
 	VirtualIP string
 	Children  []ChildSA
 	Age       int64
@@ -215,13 +217,24 @@ type IKESA struct {
 // ChildSA carries byte counters of one child SA.
 type ChildSA struct {
 	ID     int
+	State  string
 	SPIIn  string
 	In     int64
 	Out    int64
 	AgeSec int64
 }
 
-// ParseListSAs parses `swanctl --list-sas` output.
+// ParseListSAs parses `swanctl --list-sas` output (also the SA blocks that
+// `swanctl --monitor-sa` prints for every event).
+//
+// The user identity: swanctl prints "EAP: 'u7'" (or "XAuth: 'u7'") only when
+// the EAP/XAuth identity differs from the IKE identity. Phones configured by
+// the panel profiles (iOS LocalIdentifier, strongSwan app, Windows) use the
+// username as IKE identity too, so the line is just "remote 'u7' @ ...".
+// Found on a real node: such sessions were invisible, so their traffic was
+// never charged, device limits ignored them and kicks missed them. When the
+// EAP/XAuth field is absent the EAP/XAuth identity equals the IKE identity,
+// which is therefore the authenticated user.
 func ParseListSAs(out []byte) []IKESA {
 	var res []IKESA
 	var cur *IKESA
@@ -244,16 +257,26 @@ func ParseListSAs(out []byte) []IKESA {
 		if cur == nil {
 			continue
 		}
-		if m := saRemoteRe.FindStringSubmatch(l); m != nil && child == nil {
-			cur.RemoteIP, cur.Identity, cur.VirtualIP = m[1], m[3], m[4]
-			continue
+		if child == nil {
+			if m := saRemoteRe.FindStringSubmatch(l); m != nil {
+				cur.RemoteIP, cur.VirtualIP = m[2], m[5]
+				cur.Identity = m[4]
+				if cur.Identity == "" {
+					cur.Identity = m[1]
+				}
+				continue
+			}
+			if m := saEstRe.FindStringSubmatch(l); m != nil {
+				cur.Age, _ = strconv.ParseInt(m[1], 10, 64)
+				continue
+			}
 		}
 		if m := childHead.FindStringSubmatch(l); m != nil {
 			if child != nil {
 				cur.Children = append(cur.Children, *child)
 			}
 			id, _ := strconv.Atoi(m[2])
-			child = &ChildSA{ID: id}
+			child = &ChildSA{ID: id, State: m[3]}
 			continue
 		}
 		if child != nil {
@@ -278,58 +301,201 @@ func ParseListSAs(out []byte) []IKESA {
 	return res
 }
 
+// swanProto maps a vaslid connection name to the accounted protocol (L2TP is
+// accounted on the PPP interface instead, to avoid double counting).
+func swanProto(conn string) string {
+	switch {
+	case strings.HasPrefix(conn, "vaslid-ikev2"):
+		return contract.ProtoIKEv2
+	case conn == "vaslid-xauth":
+		return contract.ProtoIPsec
+	}
+	return ""
+}
+
+// swanChildKey identifies a child SA across polls. The child's unique id and
+// inbound SPI survive an IKE_SA rekey (children are moved to the new IKE_SA,
+// whose id changes): keying by the IKE_SA id counted the whole child again
+// after every IKE rekey.
+func swanChildKey(c ChildSA) string { return fmt.Sprintf("c%d/%s", c.ID, c.SPIIn) }
+
+type swanFinal struct {
+	Proto   string
+	UserID  int64
+	In, Out int64
+}
+
+// swanBaseTTL is how long the baseline of a vanished child SA is kept, so a
+// late event or a briefly missing SA (state transition) is never re-counted.
+const swanBaseTTL = 5 * time.Minute
+
 // SwanCollector computes usage deltas from SA counters.
+//
+// Polling alone loses what a child SA transferred between the last poll and
+// its deletion (disconnect, rekey, kick): up to a full poll interval of a
+// fast download. Monitor streams `swanctl --monitor-sa`, which prints every
+// SA with its final counters when it goes down or is rekeyed; Collect charges
+// those finals on the next poll.
 type SwanCollector struct {
 	Runner Runner
 	Base   map[string][2]int64
+
+	mu     sync.Mutex
+	finals map[string]swanFinal
+	seenAt map[string]time.Time
 }
 
-// Collect returns per-user deltas and sessions for IKEv2 and XAuth (L2TP is
-// accounted on the PPP interface instead, to avoid double counting).
+// Observe records the counters of SAs seen by the event monitor.
+func (s *SwanCollector) Observe(sas []IKESA) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.finals == nil {
+		s.finals = map[string]swanFinal{}
+	}
+	for _, sa := range sas {
+		proto := swanProto(sa.Conn)
+		uid, ok := contract.ParseUserEmail(sa.Identity)
+		if proto == "" || !ok {
+			continue
+		}
+		for _, c := range sa.Children {
+			if c.SPIIn == "" {
+				continue
+			}
+			k := swanChildKey(c)
+			f := s.finals[k]
+			s.finals[k] = swanFinal{Proto: proto, UserID: uid, In: max(f.In, c.In), Out: max(f.Out, c.Out)}
+		}
+	}
+}
+
+// Monitor feeds SA events to Observe until ctx ends, restarting swanctl when
+// charon goes away. It needs a Runner that can stream (ExecRunner).
+func (s *SwanCollector) Monitor(ctx context.Context, enabled func() bool) {
+	st, ok := s.Runner.(Streamer)
+	if !ok {
+		return
+	}
+	for ctx.Err() == nil {
+		if enabled() {
+			lines := make(chan string, 256)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				var block []string
+				flush := func() {
+					if len(block) > 0 {
+						s.Observe(ParseListSAs([]byte(strings.Join(block, "\n"))))
+						block = block[:0]
+					}
+				}
+				idle := time.NewTimer(time.Hour)
+				defer idle.Stop()
+				for {
+					select {
+					case l, ok := <-lines:
+						if !ok {
+							flush()
+							return
+						}
+						if l != "" && l[0] != ' ' && saHeadRe.MatchString(l) {
+							flush()
+						}
+						block = append(block, l)
+						idle.Reset(200 * time.Millisecond)
+					case <-idle.C:
+						flush()
+					}
+				}
+			}()
+			st.Stream(ctx, func(l string) { lines <- l }, "swanctl", "--monitor-sa")
+			close(lines)
+			<-done
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(5 * time.Second):
+		}
+	}
+}
+
+// Collect returns per-user deltas and sessions for IKEv2 and XAuth.
 func (s *SwanCollector) Collect(ctx context.Context, now time.Time) (map[string]map[int64][2]int64, []contract.Session, []IKESA, error) {
 	out, err := s.Runner.Run(ctx, "swanctl", "--list-sas")
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	sas := ParseListSAs(out)
+	s.mu.Lock()
+	finals := s.finals
+	s.finals = map[string]swanFinal{}
+	if s.seenAt == nil {
+		s.seenAt = map[string]time.Time{}
+	}
+	s.mu.Unlock()
 	deltas := map[string]map[int64][2]int64{contract.ProtoIKEv2: {}, contract.ProtoIPsec: {}}
-	var sessions []contract.Session
-	seen := map[string]bool{}
-	for _, sa := range sas {
-		proto := ""
-		switch {
-		case strings.HasPrefix(sa.Conn, "vaslid-ikev2"):
-			proto = contract.ProtoIKEv2
-		case sa.Conn == "vaslid-xauth":
-			proto = contract.ProtoIPsec
-		default:
-			continue
+	account := func(proto string, uid int64, key, legacy string, in, out int64) {
+		prev, had := s.Base[key]
+		if !had && legacy != "" {
+			// baseline written by agents before the child-id key
+			prev, had = s.Base[legacy]
+			delete(s.Base, legacy)
 		}
-		uid, ok := contract.ParseUserEmail(sa.Identity)
-		if !ok || sa.State != "ESTABLISHED" {
-			continue
+		s.seenAt[key] = now
+		if in < prev[0] || out < prev[1] {
+			s.Base[key] = [2]int64{in, out} // cannot happen for one SPI; never charge negative
+			return
 		}
-		sessions = append(sessions, contract.Session{UserID: uid, Protocol: proto, DeviceKey: fmt.Sprintf("ike:%d", sa.ID), RemoteIP: sa.RemoteIP, StartedAt: now.Unix() - sa.Age})
-		for _, c := range sa.Children {
-			k := fmt.Sprintf("%d/%d/%s", sa.ID, c.ID, c.SPIIn)
-			seen[k] = true
-			prev, had := s.Base[k]
-			s.Base[k] = [2]int64{c.In, c.Out}
-			if !had {
-				// New child SA: everything it counted so far is new usage.
-				prev = [2]int64{0, 0}
-			}
-			up, down := c.In-prev[0], c.Out-prev[1]
-			if up < 0 || down < 0 {
-				continue
-			}
+		s.Base[key] = [2]int64{in, out}
+		if up, down := in-prev[0], out-prev[1]; up > 0 || down > 0 {
 			d := deltas[proto][uid]
 			deltas[proto][uid] = [2]int64{d[0] + up, d[1] + down}
 		}
 	}
+	var sessions []contract.Session
+	for _, sa := range sas {
+		proto := swanProto(sa.Conn)
+		uid, ok := contract.ParseUserEmail(sa.Identity)
+		if proto == "" || !ok {
+			continue
+		}
+		if sa.State == "ESTABLISHED" {
+			sessions = append(sessions, contract.Session{UserID: uid, Protocol: proto, DeviceKey: fmt.Sprintf("ike:%d", sa.ID), RemoteIP: sa.RemoteIP, StartedAt: now.Unix() - sa.Age})
+		}
+		// Counters are charged in every state (REKEYING, DELETING...): a child
+		// skipped for one poll lost its baseline and was counted twice.
+		for _, c := range sa.Children {
+			if c.SPIIn == "" {
+				continue
+			}
+			k := swanChildKey(c)
+			in, out := c.In, c.Out
+			if f, ok := finals[k]; ok {
+				in, out = max(in, f.In), max(out, f.Out)
+				delete(finals, k)
+			}
+			account(proto, uid, k, fmt.Sprintf("%d/%d/%s", sa.ID, c.ID, c.SPIIn), in, out)
+		}
+	}
+	// Children that went down since the last poll: charge their final counters.
+	keys := make([]string, 0, len(finals))
+	for k := range finals {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		f := finals[k]
+		account(f.Proto, f.UserID, k, "", f.In, f.Out)
+	}
 	for k := range s.Base {
-		if !seen[k] {
+		at, ok := s.seenAt[k]
+		if !ok {
+			s.seenAt[k] = now // restored from the journal: start its TTL now
+			continue
+		}
+		if now.Sub(at) > swanBaseTTL {
 			delete(s.Base, k)
+			delete(s.seenAt, k)
 		}
 	}
 	return deltas, sessions, sas, nil
