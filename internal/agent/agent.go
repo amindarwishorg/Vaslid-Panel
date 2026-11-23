@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -453,7 +455,10 @@ func (a *Agent) applyHysteria(ctx context.Context, st *contract.NodeState, block
 			errs = append(errs, err.Error())
 			continue
 		}
-		changed, err := writeFileAtomic(filepath.Join(dir, name+".yaml"), []byte(RenderHysteria(h, cert, key, a.hy.Secret)), 0o600)
+		// The certificate digest is part of the file, so a renewed (ACME)
+		// certificate restarts hysteria, which loads certificates only at start.
+		conf := RenderHysteria(h, cert, key, a.hy.Secret) + "# certificate sha256: " + fileDigest(cert) + "\n"
+		changed, err := writeFileAtomic(filepath.Join(dir, name+".yaml"), []byte(conf), 0o600)
 		if err != nil {
 			errs = append(errs, err.Error())
 			continue
@@ -707,6 +712,16 @@ func (a *Agent) CollectOnce(ctx context.Context) error {
 	a.lastSess = sessions
 	a.mu.Unlock()
 	return a.journal.Record(entries, base, now)
+}
+
+// fileDigest is the hex sha256 of a file ("" when unreadable).
+func fileDigest(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 func firstNonEmpty(v ...string) string {

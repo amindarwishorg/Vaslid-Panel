@@ -14,7 +14,7 @@ const f = ref({
   name: c?.name || '', note: c?.note || '',
   auth_mode: cfg.auth_mode || 'cert', server_address: cfg.server_address || '', cert_source: cfg.cert_source || '',
   psk: props.secrets?.psk || '', port: cfg.port || (props.protocol === 'wireguard' ? 51820 : 8443), mtu: cfg.mtu || 1420,
-  obfs: props.secrets?.obfs_password || '', bw: cfg.bandwidth_mbps || '', sni: cfg.sni || '',
+  obfs: props.secrets?.obfs_password || '', bw: cfg.bandwidth_mbps || '', sni: cfg.sni || '', tls_mode: cfg.tls_mode || (c ? 'self' : 'acme'),
 })
 const certInfo = ref(c && cfg.cert_path ? { cert_path: cfg.cert_path, key_path: cfg.key_path, not_after: cfg.cert_not_after } : null)
 const err = ref(''), busy = ref(false)
@@ -36,7 +36,7 @@ const body = computed(() => {
     b.secrets = { psk: v.psk }
     if (v.regen) b.secrets.regenerate = '1'
   } else if (p === 'l2tp' || p === 'ipsec') b.secrets = { psk: v.psk }
-  else if (p === 'hysteria2') { b.config = { port: Number(v.port), bandwidth_mbps: Number(v.bw) || 0, sni: v.sni }; b.secrets = { obfs_password: v.obfs } }
+  else if (p === 'hysteria2') { b.config = { port: Number(v.port), bandwidth_mbps: Number(v.bw) || 0, sni: v.sni, tls_mode: v.tls_mode }; b.secrets = { obfs_password: v.obfs } }
   else if (p === 'wireguard') b.config = { port: Number(v.port), mtu: Number(v.mtu) || 1420 }
   return b
 })
@@ -81,7 +81,16 @@ async function save() {
       <label class="f">{{ t('پورت UDP') }}<input v-model="f.port" type="number" min="1" max="65535" class="ltr" required></label>
       <label class="f">{{ t('رمز استتار (obfs)') }}<div class="row" style="flex-wrap:nowrap"><input v-model="f.obfs" class="ltr"><button type="button" class="sm" @click="f.obfs = rnd()">🎲</button></div></label>
       <label class="f">{{ t('سقف نرخ (Mbps)') }}<input v-model="f.bw" type="number" min="0" class="ltr" :placeholder="t('بدون سقف')"><span class="hint">{{ t('خالی = بدون سقف؛ این سقف برای هر کلاینت اعمال می‌شود') }}</span></label>
-      <label class="f">SNI<input v-model.trim="f.sni" class="ltr" placeholder="www.bing.com"></label>
+      <div class="full">
+        <div class="small" style="margin-bottom:6px">{{ t('گواهی TLS') }}</div>
+        <div class="row">
+          <span class="chip" :class="{ on: f.tls_mode === 'acme' }" @click="f.tls_mode = 'acme'">{{ t('گواهی معتبر Let’s Encrypt برای دامنه هر نود') }}</span>
+          <span class="chip" :class="{ on: f.tls_mode === 'self' }" @click="f.tls_mode = 'self'">{{ t('خودامضا + pinSHA256') }}</span>
+        </div>
+        <span class="hint" v-if="f.tls_mode === 'acme'">{{ t('دامنه از SNI یا آدرس هاست Hysteria2 هر نود خوانده می‌شود و پورت 80 نود باید آزاد باشد. با همه کلاینت‌ها از جمله V2Box سازگار است.') }}</span>
+        <span class="hint" v-else>{{ t('کلاینت‌هایی که pinSHA256 یا اتصال ناامن را پشتیبانی نمی‌کنند (مثل V2Box) وصل نمی‌شوند.') }}</span>
+      </div>
+      <label class="f" v-if="f.tls_mode === 'self'">SNI<input v-model.trim="f.sni" class="ltr" placeholder="www.bing.com"></label>
     </template>
     <template v-if="p === 'wireguard'">
       <label class="f">{{ t('پورت UDP') }}<input v-model="f.port" type="number" min="1" max="65535" class="ltr" required></label>

@@ -556,6 +556,13 @@ func TestHysteriaAuthHook(t *testing.T) {
 			t.Fatalf("accepted %+v", bad)
 		}
 	}
+	// Regression (V2Box): links carry the secret alone; clients send it as is.
+	if r := a.hyAuthenticate(3, hyAuthReq{Addr: "198.51.100.7:40000", Auth: "pw"}); !r.OK || r.ID != "u7" {
+		t.Fatalf("secret-only login refused: %+v", r)
+	}
+	if a.hyAuthenticate(3, hyAuthReq{Addr: "1.1.1.1:1", Auth: ""}).OK || a.hyAuthenticate(3, hyAuthReq{Addr: "1.1.1.1:1", Auth: "x7:pw"}).OK {
+		t.Fatal("empty / malformed auth accepted")
+	}
 	if a.hyAuthenticate(99, hyAuthReq{Addr: "1.1.1.1:1", Auth: "u7:pw"}).OK {
 		t.Fatal("unknown core accepted")
 	}

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"os/exec"
 	"regexp"
 	"sort"
 	"strconv"
@@ -339,6 +340,8 @@ const swanBaseTTL = 5 * time.Minute
 type SwanCollector struct {
 	Runner Runner
 	Base   map[string][2]int64
+	// MonitorCmd overrides the event monitor command (tests).
+	MonitorCmd []string
 
 	mu     sync.Mutex
 	finals map[string]swanFinal
@@ -376,6 +379,17 @@ func (s *SwanCollector) Monitor(ctx context.Context, enabled func() bool) {
 	if !ok {
 		return
 	}
+	cmd := s.MonitorCmd
+	if len(cmd) == 0 {
+		// swanctl writes through stdio, which is block-buffered on a pipe:
+		// events arrived only every 4 KiB (found on a real node: the final
+		// counters of a short session never reached the agent). stdbuf
+		// (coreutils) makes it line-buffered.
+		cmd = []string{"swanctl", "--monitor-sa"}
+		if _, err := exec.LookPath("stdbuf"); err == nil {
+			cmd = append([]string{"stdbuf", "-oL"}, cmd...)
+		}
+	}
 	for ctx.Err() == nil {
 		if enabled() {
 			lines := make(chan string, 256)
@@ -408,7 +422,7 @@ func (s *SwanCollector) Monitor(ctx context.Context, enabled func() bool) {
 					}
 				}
 			}()
-			st.Stream(ctx, func(l string) { lines <- l }, "swanctl", "--monitor-sa")
+			st.Stream(ctx, func(l string) { lines <- l }, cmd[0], cmd[1:]...)
 			close(lines)
 			<-done
 		}

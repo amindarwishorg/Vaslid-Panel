@@ -120,6 +120,8 @@ const pingClass = (ms) => (ms == null ? 'b-offline' : ms < 150 ? 'b-online' : ms
           <span class="hint" v-if="!protoCores.length">{{ t('ابتدا در «هسته‌ها» یک هسته از این پروتکل بسازید') }}</span></label>
         <label class="f full">{{ t('نود') }}
           <select v-model="form.node_id"><option :value="null">{{ t('همه نودهایی که هسته روی آن‌ها فعال است') }}</option><option v-for="n in coreNodes" :key="n.id" :value="n.id">{{ n.name }} ({{ n.address }})</option></select></label>
+        <label class="f full" v-if="form.protocol === 'hysteria2'">{{ t('دامنه گواهی (SNI)') }}<input v-model.trim="form.sni" class="ltr" :placeholder="t('خالی = آدرس هاست اگر دامنه باشد')">
+          <span class="hint">{{ t('در حالت گواهی معتبر (ACME)، نود برای این دامنه گواهی Let’s Encrypt می‌گیرد؛ DNS آن باید به همین نود اشاره کند.') }}</span></label>
         <template v-if="isXray && selectedInbound">
           <div class="full sep"></div>
           <div class="full muted small">{{ t('مقادیر خالی از اینباند خوانده می‌شوند') }}: port {{ selectedInbound.port }}, sni {{ selectedInbound.config.sni || '—' }}, {{ selectedInbound.transport }}/{{ selectedInbound.security }}</div>

@@ -43,7 +43,12 @@ const en = {
   'اثرانگشت کلید میزبان (اختیاری، توصیه‌شده)': 'Host key fingerprint (optional, recommended)',
   'اطلاعات ورود رمزنگاری‌شده ذخیره می‌شود. اگر اثرانگشت را از کنسول ارائه‌دهنده (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub) وارد کنید، اتصال اول فقط با همان سرور برقرار می‌شود؛ در غیر این صورت کلید میزبان در اولین اتصال ثبت و در اتصال‌های بعدی بررسی می‌شود.': 'Credentials are stored encrypted. If you enter the fingerprint from the provider console (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub), the first connection only succeeds with that exact server; otherwise the host key is recorded on first connection and checked afterwards.',
   'اطلاعات ورود SSH این نود از پنل حذف شود؟ (کلید را از authorized_keys سرور نود هم حذف کنید)': 'Delete this node\'s SSH credentials from the panel? (Also remove the key from authorized_keys on the node.)',
-  'اطلاعات SSH حذف شد': 'SSH credentials deleted', 'حذف اطلاعات SSH': 'Delete SSH credentials'
+  'اطلاعات SSH حذف شد': 'SSH credentials deleted', 'حذف اطلاعات SSH': 'Delete SSH credentials',
+  'گواهی TLS': 'TLS certificate', 'گواهی معتبر Let’s Encrypt برای دامنه هر نود': 'Valid Let’s Encrypt certificate per node domain', 'خودامضا + pinSHA256': 'Self-signed + pinSHA256',
+  'دامنه از SNI یا آدرس هاست Hysteria2 هر نود خوانده می‌شود و پورت 80 نود باید آزاد باشد. با همه کلاینت‌ها از جمله V2Box سازگار است.': 'The domain comes from the SNI or address of each node\'s Hysteria2 host and port 80 must be free on the node. Works with every client, including V2Box.',
+  'کلاینت‌هایی که pinSHA256 یا اتصال ناامن را پشتیبانی نمی‌کنند (مثل V2Box) وصل نمی‌شوند.': 'Clients without pinSHA256 or insecure support (such as V2Box) cannot connect.',
+  'دامنه گواهی (SNI)': 'Certificate domain (SNI)', 'خالی = آدرس هاست اگر دامنه باشد': 'Empty = host address if it is a domain',
+  'در حالت گواهی معتبر (ACME)، نود برای این دامنه گواهی Let’s Encrypt می‌گیرد؛ DNS آن باید به همین نود اشاره کند.': 'In valid-certificate (ACME) mode the node obtains a Let’s Encrypt certificate for this domain; its DNS must point to this node.'
 }
 
 /** Translate: Persian text is the key; English falls back to the key. */

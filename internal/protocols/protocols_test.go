@@ -302,3 +302,47 @@ func TestACMEDomainPerNode(t *testing.T) {
 		}
 	}
 }
+
+// Hysteria2 with tls_mode acme: each node requests the certificate of its
+// own hysteria host (SNI, else a domain address); IP-only hosts fall back to
+// the core's self-signed certificate.
+func TestHysteriaACMEDomainPerNode(t *testing.T) {
+	ctx := context.Background()
+	d, _ := db.OpenMemory()
+	defer d.Close()
+	box, _ := secretbox.New(make([]byte, 32))
+	s := store.New(d, box)
+	s.EnsureDefaults(ctx)
+	n1, _ := s.CreateNode(ctx, store.NodeInput{Name: "n1", Address: "n.example.com"})
+	n2, _ := s.CreateNode(ctx, store.NodeInput{Name: "n2", Address: "n2.example.com"})
+	n3, _ := s.CreateNode(ctx, store.NodeInput{Name: "n3", Address: "203.0.113.9"})
+	a, _ := Adapter("hysteria2")
+	if _, _, err := a.Normalize(CoreInput{Config: json.RawMessage(`{"port":8443,"tls_mode":"bogus"}`)}, nil, Env{}); err == nil {
+		t.Fatal("invalid tls_mode accepted")
+	}
+	cfg, sec, err := a.Normalize(CoreInput{Config: json.RawMessage(`{"port":8443}`)}, nil, Env{})
+	if err != nil || !strings.Contains(string(cfg), `"tls_mode":"self"`) {
+		t.Fatalf("default mode must stay self-signed: %s %v", cfg, err)
+	}
+	cfg, sec, _ = a.Normalize(CoreInput{Config: json.RawMessage(`{"port":8443,"tls_mode":"acme"}`)}, nil, Env{})
+	hc, _ := s.SaveCore(ctx, &store.Core{Name: "hy", Protocol: "hysteria2", Config: cfg, Secrets: sec})
+	s.SetCoreNodes(ctx, hc.ID, []int64{n1.ID, n2.ID, n3.ID})
+	s.SaveHost(ctx, &store.Host{Remark: "h1", Address: "n.example.com", Protocol: "hysteria2", CoreID: hc.ID, NodeID: &n1.ID})
+	if _, err := s.SaveHost(ctx, &store.Host{Remark: "h2", Address: "198.51.100.2", SNI: "n2.example.com", Protocol: "hysteria2", CoreID: hc.ID, NodeID: &n2.ID}); err != nil {
+		t.Fatal(err)
+	}
+	s.SaveHost(ctx, &store.Host{Remark: "h3", Address: "203.0.113.9", Protocol: "hysteria2", CoreID: hc.ID, NodeID: &n3.ID})
+	sn, err := LoadSnapshot(ctx, s, Env{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for node, want := range map[int64]string{n1.ID: "acme n.example.com", n2.ID: "acme n2.example.com", n3.ID: "inline www.bing.com"} {
+		st := sn.BuildNodeState(node, 1)
+		if len(st.Hysteria2) != 1 {
+			t.Fatalf("node %d: %+v", node, st.Hysteria2)
+		}
+		if got := st.Hysteria2[0].TLS.Mode + " " + st.Hysteria2[0].TLS.Domain; got != want {
+			t.Errorf("node %d: tls %q, want %q", node, got, want)
+		}
+	}
+}

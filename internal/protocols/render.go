@@ -3,6 +3,7 @@ package protocols
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"sort"
 	"strings"
 
@@ -44,6 +45,38 @@ func HostTLSDomain(h *store.Host, ib *store.Inbound) string {
 		return h.SNI
 	}
 	return ib.Config.SNI
+}
+
+// HysteriaTLSDomain is the certificate domain of a hysteria2 host: its SNI
+// override, else its address when that is a domain name. Unlike TCP inbounds
+// a hysteria (QUIC/UDP) host cannot sit behind a CDN, so the address is the
+// node itself. Empty for an IP address.
+func HysteriaTLSDomain(h *store.Host) string {
+	if h.SNI != "" {
+		return h.SNI
+	}
+	if net.ParseIP(strings.Trim(h.Address, "[]")) != nil || !strings.Contains(h.Address, ".") {
+		return ""
+	}
+	return h.Address
+}
+
+// hysteriaDomain is the ACME domain of a hysteria core on one node: the
+// domain of the core's first host on that node.
+func (sn *Snapshot) hysteriaDomain(coreID, nodeID int64) string {
+	var best *store.Host
+	for _, h := range sn.Hosts {
+		if h.CoreID != coreID || h.Protocol != contract.ProtoHysteria2 || !hostOnNode(h, nodeID) || HysteriaTLSDomain(h) == "" {
+			continue
+		}
+		if best == nil || h.ID < best.ID {
+			best = h
+		}
+	}
+	if best == nil {
+		return ""
+	}
+	return HysteriaTLSDomain(best)
 }
 
 // acmeDomain picks the certificate domain of an ACME inbound on one node:
@@ -254,6 +287,11 @@ func (sn *Snapshot) BuildNodeState(nodeID, revision int64) *contract.NodeState {
 			json.Unmarshal(c.Config, &hc)
 			spec := contract.Hysteria2Spec{CoreID: c.ID, Port: hc.Port, ObfsPassword: c.Secrets["obfs_password"], BandwidthMbps: hc.BandwidthMbps,
 				TLS: contract.TLSSource{Mode: "inline", Domain: hc.SNI, CertPEM: c.Secrets["cert_pem"], KeyPEM: c.Secrets["key_pem"]}, Users: []contract.HyUser{}}
+			if hc.TLSMode == "acme" {
+				if d := sn.hysteriaDomain(c.ID, nodeID); d != "" {
+					spec.TLS = contract.TLSSource{Mode: "acme", Domain: d}
+				}
+			}
 			for _, u := range auth[authKey{c.ID, 0}] {
 				spec.Users = append(spec.Users, contract.HyUser{UserID: u.ID, Password: u.Secret})
 				onNode[u.ID] = true

@@ -316,7 +316,12 @@ func (s *Store) validateHost(ctx context.Context, h *Host) error {
 			return errf("پروتکل هسته با پروتکل هاست یکسان نیست")
 		}
 		h.InboundID, h.Port = nil, nil
-		h.SNI, h.ALPN, h.Fingerprint, h.Path, h.HostHeader, h.Security = "", "", "", "", "", ""
+		if h.Protocol != "hysteria2" {
+			// Hysteria2 hosts keep their SNI: it is the certificate domain of
+			// that node (tls_mode acme) and the sni of the link.
+			h.SNI = ""
+		}
+		h.ALPN, h.Fingerprint, h.Path, h.HostHeader, h.Security = "", "", "", "", ""
 		h.AllowInsecure, h.FragmentEnabled = false, false
 	}
 	if h.NodeID != nil {

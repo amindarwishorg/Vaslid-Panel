@@ -233,6 +233,12 @@ type HysteriaConfig struct {
 	BandwidthMbps int    `json:"bandwidth_mbps"` // 0 = unlimited
 	CertPin       string `json:"cert_pin"`       // sha256 of the self-signed cert (pinSHA256)
 	SNI           string `json:"sni"`
+	// TLSMode "acme": every node obtains a Let's Encrypt certificate for the
+	// domain of its own hysteria host (host SNI, else host address), and links
+	// verify it normally. "self" (default of cores created before 0.1.0-alpha.4):
+	// one self-signed certificate, links carry insecure=1 + pinSHA256. Clients
+	// without pinSHA256 support (V2Box removed "allow insecure") need "acme".
+	TLSMode string `json:"tls_mode,omitempty"`
 }
 
 type hysteriaCore struct{}
@@ -255,6 +261,13 @@ func (hysteriaCore) Normalize(in CoreInput, prev *store.Core, _ Env) (json.RawMe
 	}
 	if c.SNI == "" {
 		c.SNI = "www.bing.com"
+	}
+	switch c.TLSMode {
+	case "":
+		c.TLSMode = "self"
+	case "self", "acme":
+	default:
+		return nil, nil, verr("حالت گواهی Hysteria2 نامعتبر است")
 	}
 	if sec["cert_pem"] == "" {
 		cert, key, err := SelfSigned(c.SNI, 10*365*24*time.Hour)

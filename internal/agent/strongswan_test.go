@@ -102,7 +102,7 @@ func TestSwanFinalCountersFromMonitor(t *testing.T) {
 		Outputs: map[string][]byte{"swanctl --list-sas": []byte(live)},
 		Streams: map[string][]string{"swanctl --monitor-sa": strings.Split(live+down+short+"disconnecting...", "\n")},
 	}
-	sc := &SwanCollector{Runner: r, Base: map[string][2]int64{}}
+	sc := &SwanCollector{Runner: r, Base: map[string][2]int64{}, MonitorCmd: []string{"swanctl", "--monitor-sa"}}
 	if d, _, _, _ := sc.Collect(context.Background(), time.Now()); d["ikev2"][2] != [2]int64{100, 1000} {
 		t.Fatal(d)
 	}

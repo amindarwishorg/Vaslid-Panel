@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
@@ -51,7 +52,8 @@ type hyClient struct {
 	At   time.Time
 }
 
-// splitHyAuth parses the client auth string "u7:password" (URL userinfo form).
+// splitHyAuth parses the client auth string: "u7:password" (URL userinfo
+// form) or a bare secret (name = secret, password empty).
 func splitHyAuth(s string) (string, string) {
 	if u, err := url.PathUnescape(s); err == nil {
 		s = u
@@ -61,10 +63,20 @@ func splitHyAuth(s string) (string, string) {
 }
 
 // hyAuthenticate decides a hysteria login and records the client address.
+// The auth string is either the user's secret alone (links since
+// 0.1.0-alpha.4) or "u7:secret" (older links). Secrets are random per user,
+// so the secret identifies the user within the core.
 func (a *Agent) hyAuthenticate(coreID int64, req hyAuthReq) hyAuthResp {
 	name, pw := splitHyAuth(req.Auth)
-	uid, ok := contract.ParseUserEmail(name)
-	if !ok || pw == "" {
+	want := int64(0)
+	if pw == "" {
+		pw = name // secret only
+	} else if uid, ok := contract.ParseUserEmail(name); ok {
+		want = uid
+	} else {
+		return hyAuthResp{}
+	}
+	if pw == "" {
 		return hyAuthResp{}
 	}
 	ip := hostOf(req.Addr)
@@ -73,24 +85,26 @@ func (a *Agent) hyAuthenticate(coreID int64, req hyAuthReq) hyAuthResp {
 	if a.state == nil {
 		return hyAuthResp{}
 	}
-	if k, ok := a.kickedUsers[uid]; ok && time.Now().Before(k.until) {
-		return hyAuthResp{}
-	}
-	if k, ok := a.kickedHy[strconv.FormatInt(uid, 10)+"|"+ip]; ok && time.Now().Before(k.until) {
-		return hyAuthResp{}
-	}
 	for _, h := range a.state.Hysteria2 {
 		if h.CoreID != coreID {
 			continue
 		}
 		for _, u := range h.Users {
-			if u.UserID == uid && u.Password == pw {
-				if a.hyClients[uid] == nil {
-					a.hyClients[uid] = map[string]hyClient{}
-				}
-				a.hyClients[uid][req.Addr] = hyClient{Addr: req.Addr, At: time.Now()}
-				return hyAuthResp{OK: true, ID: name}
+			if subtle.ConstantTimeCompare([]byte(u.Password), []byte(pw)) != 1 || (want != 0 && u.UserID != want) {
+				continue
 			}
+			uid := u.UserID
+			if k, ok := a.kickedUsers[uid]; ok && time.Now().Before(k.until) {
+				return hyAuthResp{}
+			}
+			if k, ok := a.kickedHy[strconv.FormatInt(uid, 10)+"|"+ip]; ok && time.Now().Before(k.until) {
+				return hyAuthResp{}
+			}
+			if a.hyClients[uid] == nil {
+				a.hyClients[uid] = map[string]hyClient{}
+			}
+			a.hyClients[uid][req.Addr] = hyClient{Addr: req.Addr, At: time.Now()}
+			return hyAuthResp{OK: true, ID: contract.UserEmail(uid)}
 		}
 	}
 	return hyAuthResp{}

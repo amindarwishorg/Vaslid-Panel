@@ -319,15 +319,25 @@ func (c *Context) Build() []Item {
 			json.Unmarshal(core.Config, &hc)
 			it.Port = hc.Port
 			q := url.Values{}
-			q.Set("sni", hc.SNI)
-			q.Set("insecure", "1")
-			q.Set("pinSHA256", hc.CertPin)
 			if o := core.Secrets["obfs_password"]; o != "" {
 				q.Set("obfs", "salamander")
 				q.Set("obfs-password", o)
 			}
-			it.Link = "hysteria2://" + url.PathEscape(contract.UserEmail(u.ID)+":"+u.Secret) + "@" + joinHostPort(h.Address, hc.Port) + "/?" + q.Encode() + "#" + url.PathEscape(it.Remark)
-			it.Notes = []string{"گواهی سرور خودامضا است و با pinSHA256 در لینک تأیید می‌شود."}
+			if d := protocols.HysteriaTLSDomain(h); hc.TLSMode == "acme" && d != "" {
+				// The node serves a Let's Encrypt certificate for d: clients
+				// verify it normally (no insecure, no pin).
+				q.Set("sni", d)
+			} else {
+				q.Set("sni", hc.SNI)
+				q.Set("insecure", "1")
+				q.Set("pinSHA256", hc.CertPin)
+				it.Notes = []string{"گواهی سرور خودامضا است و با pinSHA256 در لینک تأیید می‌شود؛ کلاینت‌هایی مثل V2Box که «اتصال ناامن» را حذف کرده‌اند به حالت گواهی معتبر (ACME) نیاز دارند."}
+			}
+			// The auth string is the user's secret alone: clients disagree on
+			// how to read "user:pass" userinfo (whole string, password only),
+			// while a single token is sent verbatim by every client. The agent
+			// still accepts the older "u7:secret" form.
+			it.Link = "hysteria2://" + url.PathEscape(u.Secret) + "@" + joinHostPort(h.Address, hc.Port) + "/?" + q.Encode() + "#" + url.PathEscape(it.Remark)
 		case contract.ProtoWireGuard:
 			var wc protocols.WireGuardConfig
 			json.Unmarshal(core.Config, &wc)

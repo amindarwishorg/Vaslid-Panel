@@ -140,8 +140,12 @@ func TestBuildAllProtocols(t *testing.T) {
 		t.Fatalf("wireguard conf %s", wg.Text)
 	}
 	hy, _ := url.Parse(got["hysteria2"].Link)
-	if hy.Scheme != "hysteria2" || hy.Query().Get("obfs") != "salamander" || len(hy.Query().Get("pinSHA256")) != 64 {
+	if hy.Scheme != "hysteria2" || hy.Query().Get("obfs") != "salamander" || len(hy.Query().Get("pinSHA256")) != 64 || hy.Query().Get("insecure") != "1" {
 		t.Fatalf("hy2 %s", got["hysteria2"].Link)
+	}
+	// Regression (V2Box): the auth is the secret alone, no "u7:" prefix.
+	if _, hasPw := hy.User.Password(); hy.User.Username() != f.user.Secret || hasPw {
+		t.Fatalf("hy2 auth must be the bare secret: %s", got["hysteria2"].Link)
 	}
 	if !strings.Contains(got["l2tp"].Text, "l2tppsk123") || !strings.Contains(got["pptp"].Text, f.user.Secret) {
 		t.Fatal("text credentials")
@@ -200,4 +204,42 @@ func TestRemarkVariables(t *testing.T) {
 	if r != want {
 		t.Fatalf("got %s want %s", r, want)
 	}
+}
+
+// Regression (V2Box): with tls_mode acme a hysteria2 link verifies the
+// node's real certificate: sni is the host domain, no insecure, no pin.
+func TestHysteriaACMELink(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	cores, _ := f.s.ListCores(ctx, "hysteria2")
+	for _, c := range cores {
+		if c.Protocol != "hysteria2" {
+			continue
+		}
+		a, _ := protocols.Adapter("hysteria2")
+		cfg, sec, err := a.Normalize(protocols.CoreInput{Config: json.RawMessage(`{"port":8444,"tls_mode":"acme"}`), Secrets: map[string]string{"obfs_password": "obfspass"}}, c, protocols.Env{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Config, c.Secrets = cfg, sec
+		if _, err := f.s.SaveCore(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := Load(ctx, f.s, f.user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range c.Build() {
+		if it.Protocol != "hysteria2" {
+			continue
+		}
+		u, _ := url.Parse(it.Link)
+		q := u.Query()
+		if q.Get("sni") != "de.example.com" || q.Has("insecure") || q.Has("pinSHA256") || q.Get("obfs-password") != "obfspass" {
+			t.Fatalf("acme hy2 link: %s", it.Link)
+		}
+		return
+	}
+	t.Fatal("no hysteria2 item")
 }

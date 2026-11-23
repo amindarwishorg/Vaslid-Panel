@@ -327,11 +327,20 @@ func TestEnrollAndSyncWithRealAgent(t *testing.T) {
 	u, _ := h.s.CreateUser(ctx, store.UserInput{Username: "wguser", DataLimitGB: 1}, 0)
 	h.s.BumpRevisions(ctx, nil)
 
-	code, m = h.do("POST", fmt.Sprintf("/api/nodes/%d/sync", nodeID), nil, true)
-	if code != 200 || m["online"] != true {
-		t.Fatalf("sync: %v", m)
+	// Saving cores/hosts also bumps revisions from background triggers; under
+	// load one can land after the sync, so sync until the node caught up.
+	var n *store.Node
+	for i := 0; i < 10; i++ {
+		code, m = h.do("POST", fmt.Sprintf("/api/nodes/%d/sync", nodeID), nil, true)
+		if code != 200 || m["online"] != true {
+			t.Fatalf("sync: %v", m)
+		}
+		n, _ = h.s.GetNode(ctx, nodeID)
+		if n.AppliedRevision == n.DesiredRevision {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
-	n, _ := h.s.GetNode(ctx, nodeID)
 	if n.Status != "online" || n.AppliedRevision != n.DesiredRevision || n.AgentVersion == "" {
 		t.Fatalf("node not online/applied: %+v", n)
 	}
