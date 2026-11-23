@@ -88,3 +88,43 @@ verified against the upstream sha256 files at build time.
   UDP-only protocols the node's agent port is used as the reference.
 - Usernames inside the data plane are `u<ID>` (stable across renames and link
   resets) so accounting never splits.
+
+## Byte leases (shared quota) and demand-based shared speed limit (session 7)
+
+**Problem.** Usage was enforced only by the panel after ingest: a node's 5 s
+collection + the panel's 5 s poll + push/kick gave ~6 s average (≤ 11 s) of
+traffic beyond the quota, and a node cut off from the panel enforced nothing.
+The shared speed limit split the cap evenly, wasting the share of idle nodes.
+
+**Policy channel.** After every poll cycle (all nodes polled in parallel,
+every 5 s, or at once after an admin change) the panel computes a per-node
+policy and sends it with `POST /v1/policy`:
+- `byte_limits[uid]` — an **absolute ceiling in the node's own cumulative
+  per-user byte counter** (raw bytes, journal epoch given). Idempotent: a
+  retried or duplicated message cannot grant twice.
+- `speed_mbps[uid]` — the user's current share of a shared (total) speed cap.
+The node reports per-user `{cum, rate, held}` with its usage.
+
+**Leases.** For a limited user with remaining quota R (charged bytes), each
+node m holds an outstanding lease out_m = (ceiling_m − cum_m) × ratio_m.
+Target share: R × w_n / Σw with w = recent rate × ratio + small idle weight,
+boosted when the node reports the user as held (blocked by its lease). A
+node's new lease is capped by R − Σ_{m≠n} out_m using the *confirmed*
+(successfully pushed) leases of the other nodes, so Σ out ≤ R always holds;
+decreases take effect at once, increases at most one cycle later.
+
+**Enforcement on the node.** The agent keeps cum per user in its journal
+(same atomic write as the usage batch) and holds a user locally — removed
+from every data plane and its sessions killed — the moment cum ≥ ceiling.
+While any leased user is within ~6 s of its ceiling, the agent collects
+every second instead of every 5 s. Without a panel the ceilings stay: a node
+can never exceed what it was granted. Restarts keep cum/ceilings (journal).
+Bound: overshoot ≤ user speed × (≤ 1 s collection + kill time) per node.
+
+**Shared speed.** For a user with a total cap L: a node whose measured rate
+is ≥ 85 % of its share is saturated and asks for L; an unsaturated node asks
+for 1.25 × its rate (min floor = max(0.5 Mbit/s, 5 % of L)). Max-min fair
+water-filling gives the shares; increases are capped by L − Σ confirmed
+shares of the other nodes, so the confirmed total never exceeds L. A node
+without a share (new session) uses the floor until the next cycle (≤ 5 s);
+a node that loses the panel keeps its last share.

@@ -98,6 +98,9 @@ type Agent struct {
 	Resolve   func(ctx context.Context, host string) ([]string, error)
 	panelSeen map[string]time.Time
 	certSrc   certs.CertSource // served mTLS certificate (hot-swapped on rotation)
+	held      map[int64]bool   // users blocked on this node by their byte lease
+	rates     map[int64]int64  // bytes/s per user over the last collection
+	lastColl  time.Time
 }
 
 // New creates an agent.
@@ -116,10 +119,19 @@ func New(cfg Config, r Runner, log *slog.Logger) (*Agent, error) {
 		certs:    &CertManager{Dir: filepath.Join(cfg.EtcDir, "certs"), CacheDir: filepath.Join(cfg.DataDir, "acme"), Log: log},
 		hy:       &HysteriaClient{HTTP: &http.Client{Timeout: 5 * time.Second}, Secret: secret},
 		services: map[string]*contract.ServiceStatus{}, kickedUsers: map[int64]kick{}, kickedXray: map[string]kick{}, kickedHy: map[string]kick{},
-		hyClients: map[int64]map[string]hyClient{},
-		wg:        &WGCollector{Runner: r, Base: filterBase(base, "wg:")},
-		swan:      &SwanCollector{Runner: r, Base: filterBase(base, "swan:")},
-		ppp:       &PPPCollector{Runner: r, LiveDir: cfg.sys(PPPLiveDir), DoneDir: cfg.sys(PPPDoneDir), SysNet: cfg.sys("/sys/class/net"), Base: filterBase(base, "ppp:")},
+		hyClients: map[int64]map[string]hyClient{}, held: map[int64]bool{}, rates: map[int64]int64{},
+		wg:   &WGCollector{Runner: r, Base: filterBase(base, "wg:")},
+		swan: &SwanCollector{Runner: r, Base: filterBase(base, "swan:")},
+		ppp:  &PPPCollector{Runner: r, LiveDir: cfg.sys(PPPLiveDir), DoneDir: cfg.sys(PPPDoneDir), SysNet: cfg.sys("/sys/class/net"), Base: filterBase(base, "ppp:")},
+	}
+	// Holds survive restarts: they follow from the persisted counters and
+	// ceilings, so a restart can never release a user that used its lease.
+	if _, cum, lim := j.CumSnapshot(); len(lim) > 0 {
+		for uid, ceiling := range lim {
+			if cum[uid] >= ceiling {
+				a.held[uid] = true
+			}
+		}
 	}
 	if b, err := os.ReadFile(filepath.Join(cfg.DataDir, "state.json")); err == nil {
 		var st contract.NodeState
@@ -181,9 +193,10 @@ func (a *Agent) active(ctx context.Context, unit string) bool {
 
 // Apply renders and activates a desired state. Every protocol is applied
 // independently so one failing daemon does not block the others.
-func (a *Agent) Apply(ctx context.Context, st *contract.NodeState) error {
+func (a *Agent) Apply(ctx context.Context, orig *contract.NodeState) error {
 	a.applyMu.Lock()
 	defer a.applyMu.Unlock()
+	st := a.effectiveState(orig) // byte-lease holds and shared speed shares
 	a.mu.Lock()
 	blockedUsers := map[int64]bool{}
 	for uid, k := range a.kickedUsers {
@@ -234,10 +247,10 @@ func (a *Agent) Apply(ctx context.Context, st *contract.NodeState) error {
 	if !a.Cfg.DryRun {
 		note("netfilter", a.net.Apply(ctx, plan))
 	}
-	b, _ := json.Marshal(st)
+	b, _ := json.Marshal(orig)
 	writeFileAtomic(filepath.Join(a.Cfg.DataDir, "state.json"), b, 0o600)
 	a.mu.Lock()
-	a.state = st
+	a.state = orig
 	a.applied = st.Revision
 	a.applyErr = strings.Join(errs, "\n")
 	a.mu.Unlock()
@@ -718,8 +731,20 @@ func (a *Agent) CollectOnce(ctx context.Context) error {
 	}
 	a.mu.Lock()
 	a.lastSess = sessions
+	if el := now.Sub(a.lastColl).Seconds(); !a.lastColl.IsZero() && el > 0.2 {
+		rates := map[int64]int64{}
+		for _, e := range entries {
+			rates[e.UserID] += int64(float64(max(e.Up, 0)+max(e.Down, 0)) / el)
+		}
+		a.rates = rates
+	}
+	a.lastColl = now
 	a.mu.Unlock()
-	return a.journal.Record(entries, base, now)
+	if err := a.journal.Record(entries, base, now); err != nil {
+		return err
+	}
+	a.evalHolds(ctx)
+	return nil
 }
 
 // fileDigest is the hex sha256 of a file ("" when unreadable).
@@ -750,7 +775,7 @@ func (a *Agent) Usage(ack int64, ackEpoch string) (*contract.UsageResponse, erro
 	a.mu.Lock()
 	sess := append([]contract.Session(nil), a.lastSess...)
 	a.mu.Unlock()
-	return &contract.UsageResponse{Epoch: epoch, Batches: batches, Sessions: sess}, nil
+	return &contract.UsageResponse{Epoch: epoch, Batches: batches, Sessions: sess, Counters: a.counters()}, nil
 }
 
 // Status reports health.
@@ -874,6 +899,8 @@ func (a *Agent) Loop(ctx context.Context) {
 	a.healXray(ctx) // the running xray may predate this agent (crash, update)
 	// 5 s like the panel poll: the quota overrun is speed x (collect + poll delay)
 	collect := time.NewTicker(5 * time.Second)
+	fast := time.NewTicker(time.Second) // collection near a byte-lease ceiling
+	defer fast.Stop()
 	sample := time.NewTicker(5 * time.Second)
 	heal := time.NewTicker(time.Minute)
 	defer collect.Stop()
@@ -888,6 +915,12 @@ func (a *Agent) Loop(ctx context.Context) {
 			a.sampler.Sample()
 		case <-reshapeNow:
 			a.reshape(ctx) // a new IKEv2/XAuth session: shape it now
+		case <-fast.C:
+			if a.nearLimit() {
+				if err := a.CollectOnce(ctx); err != nil {
+					a.Log.Error("collect", "err", err)
+				}
+			}
 		case <-collect.C:
 			if err := a.CollectOnce(ctx); err != nil {
 				a.Log.Error("collect", "err", err)
@@ -968,6 +1001,7 @@ func (a *Agent) reshape(ctx context.Context) {
 	a.mu.Lock()
 	st, base := a.state, a.basePlan
 	a.mu.Unlock()
+	st = a.effectiveState(st)
 	if st == nil || base == nil || len(st.SpeedLimits) == 0 {
 		return
 	}

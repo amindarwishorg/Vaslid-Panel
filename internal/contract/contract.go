@@ -280,6 +280,33 @@ type UsageResponse struct {
 	Epoch    string       `json:"epoch"`
 	Batches  []UsageBatch `json:"batches"`
 	Sessions []Session    `json:"sessions"`
+	// Counters are the node's cumulative per-user byte counters (raw, in
+	// this journal epoch), recent rates and lease holds (see Policy).
+	Counters map[int64]UserCounter `json:"counters,omitempty"`
+}
+
+// UserCounter is a user's traffic state on one node.
+type UserCounter struct {
+	Cum  int64 `json:"cum"`            // raw bytes recorded on this node (journal epoch)
+	Rate int64 `json:"rate"`           // bytes per second over the last collection
+	Held bool  `json:"held,omitempty"` // blocked on this node by its byte lease
+}
+
+// Policy is the fast per-user enforcement data the panel pushes to a node
+// after every poll cycle (POST /v1/policy). Maps are complete when Full is
+// set; otherwise they only carry changes (and Remove lists users without a
+// byte lease any more).
+type Policy struct {
+	Full  bool   `json:"full,omitempty"`
+	Epoch string `json:"epoch"` // journal epoch ByteLimits refer to
+	// ByteLimits: absolute ceiling of the user's cumulative raw byte counter
+	// on this node. A user at or above it is held (blocked) by the node.
+	ByteLimits map[int64]int64 `json:"byte_limits,omitempty"`
+	Remove     []int64         `json:"remove,omitempty"`
+	// SpeedMbps: the user's current share of a shared (total) speed cap.
+	// Absent users use the node state's SpeedLimits.
+	SpeedMbps   map[int64]int `json:"speed_mbps,omitempty"`
+	SpeedRemove []int64       `json:"speed_remove,omitempty"`
 }
 
 // UsageBatch is an immutable, sequence-numbered traffic delta. The panel

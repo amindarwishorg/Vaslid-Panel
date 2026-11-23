@@ -94,6 +94,9 @@ func (a *Agent) hyAuthenticate(coreID int64, req hyAuthReq) hyAuthResp {
 				continue
 			}
 			uid := u.UserID
+			if a.held[uid] { // byte lease exhausted on this node
+				return hyAuthResp{}
+			}
 			if k, ok := a.kickedUsers[uid]; ok && time.Now().Before(k.until) {
 				return hyAuthResp{}
 			}

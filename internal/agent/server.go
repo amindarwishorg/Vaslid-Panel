@@ -77,6 +77,19 @@ func (a *Agent) Handler() http.Handler {
 		}
 		write(w, 200, map[string]bool{"ok": true})
 	})
+	mux.HandleFunc("POST /v1/policy", func(w http.ResponseWriter, r *http.Request) {
+		var p contract.Policy
+		if err := read(r, &p); err != nil {
+			write(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := a.SetPolicy(r.Context(), p); err != nil {
+			write(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		epoch, _, _ := a.journal.CumSnapshot()
+		write(w, 200, map[string]any{"ok": true, "epoch": epoch})
+	})
 	mux.HandleFunc("POST /v1/cert/csr", func(w http.ResponseWriter, r *http.Request) {
 		csr, err := a.rotationCSR()
 		if err != nil {
