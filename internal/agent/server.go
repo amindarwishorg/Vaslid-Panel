@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -96,7 +97,8 @@ func (a *Agent) Serve(ctx context.Context) error {
 		return fmt.Errorf("agent is not enrolled (%w); run the node install command from the panel", err)
 	}
 	srv := &http.Server{Addr: fmt.Sprintf(":%d", a.Cfg.ListenPort), Handler: a.guardHandler(a.Handler()), TLSConfig: tc,
-		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 60 * time.Second, WriteTimeout: 120 * time.Second, IdleTimeout: 120 * time.Second}
+		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 60 * time.Second, WriteTimeout: 120 * time.Second, IdleTimeout: 120 * time.Second,
+		ErrorLog: log.New(quietProbes{os.Stderr}, "", log.LstdFlags)}
 	go func() {
 		<-ctx.Done()
 		sctx, c := context.WithTimeout(context.Background(), 5*time.Second)
@@ -191,4 +193,16 @@ func Enroll(ctx context.Context, cfg Config, o EnrollOptions) error {
 		os.WriteFile(filepath.Join(cfg.EtcDir, "panel-ip"), []byte(er.PanelIP+"\n"), 0o644)
 	}
 	return nil
+}
+
+// quietProbes drops "TLS handshake error ...: EOF" lines: the panel measures
+// host latency of UDP-only protocols by opening and closing a TCP connection
+// to the agent port, which logged one such line per probe (5/min per node).
+type quietProbes struct{ w io.Writer }
+
+func (q quietProbes) Write(p []byte) (int, error) {
+	if l := strings.TrimSpace(string(p)); strings.Contains(l, "TLS handshake error") && strings.HasSuffix(l, ": EOF") {
+		return len(p), nil
+	}
+	return q.w.Write(p)
 }

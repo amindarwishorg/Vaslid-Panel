@@ -643,3 +643,13 @@ func TestAgentPortGuard(t *testing.T) {
 		t.Fatalf("learnt address not persisted: %v", got)
 	}
 }
+
+func TestQuietProbes(t *testing.T) {
+	var b strings.Builder
+	q := quietProbes{&b}
+	q.Write([]byte("2026/11/23 02:21:16 http: TLS handshake error from 65.109.212.75:50696: EOF\n"))
+	q.Write([]byte("2026/11/23 02:21:16 http: TLS handshake error from 1.2.3.4:5: remote error: tls: bad certificate\n"))
+	if strings.Contains(b.String(), ": EOF") || !strings.Contains(b.String(), "bad certificate") {
+		t.Fatalf("%q", b.String())
+	}
+}
