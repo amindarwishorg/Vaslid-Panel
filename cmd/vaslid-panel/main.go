@@ -248,7 +248,7 @@ func detectPublicIP() string {
 
 func adminCmd(args []string) error {
 	if len(args) < 1 {
-		return errors.New("usage: vaslid-panel admin reset-password [username] | create USER")
+		return errors.New("usage: vaslid-panel admin reset-password [username] | create-owner USER")
 	}
 	s, err := openStore(defaultDirs())
 	if err != nil {

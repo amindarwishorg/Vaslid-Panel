@@ -4,7 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
-	"os/exec"
+	"net"
 	"regexp"
 	"sort"
 	"strconv"
@@ -334,14 +334,14 @@ const swanBaseTTL = 5 * time.Minute
 //
 // Polling alone loses what a child SA transferred between the last poll and
 // its deletion (disconnect, rekey, kick): up to a full poll interval of a
-// fast download. Monitor streams `swanctl --monitor-sa`, which prints every
-// SA with its final counters when it goes down or is rekeyed; Collect charges
-// those finals on the next poll.
+// fast download. Monitor subscribes to charon's SA events (VICI), which carry
+// every SA with its final counters when it goes down or is rekeyed; Collect
+// charges those finals on the next poll.
 type SwanCollector struct {
 	Runner Runner
 	Base   map[string][2]int64
-	// MonitorCmd overrides the event monitor command (tests).
-	MonitorCmd []string
+	// Dial overrides the VICI connection (tests).
+	Dial func() (net.Conn, error)
 
 	mu     sync.Mutex
 	finals map[string]swanFinal
@@ -372,59 +372,21 @@ func (s *SwanCollector) Observe(sas []IKESA) {
 	}
 }
 
-// Monitor feeds SA events to Observe until ctx ends, restarting swanctl when
-// charon goes away. It needs a Runner that can stream (ExecRunner).
+// Monitor feeds SA events from charon's VICI socket to Observe until ctx
+// ends, reconnecting when charon restarts.
 func (s *SwanCollector) Monitor(ctx context.Context, enabled func() bool) {
-	st, ok := s.Runner.(Streamer)
-	if !ok {
-		return
-	}
-	cmd := s.MonitorCmd
-	if len(cmd) == 0 {
-		// swanctl writes through stdio, which is block-buffered on a pipe:
-		// events arrived only every 4 KiB (found on a real node: the final
-		// counters of a short session never reached the agent). stdbuf
-		// (coreutils) makes it line-buffered.
-		cmd = []string{"swanctl", "--monitor-sa"}
-		if _, err := exec.LookPath("stdbuf"); err == nil {
-			cmd = append([]string{"stdbuf", "-oL"}, cmd...)
-		}
+	dial := s.Dial
+	if dial == nil {
+		dial = func() (net.Conn, error) { return net.DialTimeout("unix", ViciSocket, 5*time.Second) }
 	}
 	for ctx.Err() == nil {
 		if enabled() {
-			lines := make(chan string, 256)
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				var block []string
-				flush := func() {
-					if len(block) > 0 {
-						s.Observe(ParseListSAs([]byte(strings.Join(block, "\n"))))
-						block = block[:0]
-					}
-				}
-				idle := time.NewTimer(time.Hour)
-				defer idle.Stop()
-				for {
-					select {
-					case l, ok := <-lines:
-						if !ok {
-							flush()
-							return
-						}
-						if l != "" && l[0] != ' ' && saHeadRe.MatchString(l) {
-							flush()
-						}
-						block = append(block, l)
-						idle.Reset(200 * time.Millisecond)
-					case <-idle.C:
-						flush()
-					}
-				}
-			}()
-			st.Stream(ctx, func(l string) { lines <- l }, cmd[0], cmd[1:]...)
-			close(lines)
-			<-done
+			if conn, err := dial(); err == nil {
+				stop := context.AfterFunc(ctx, func() { conn.Close() })
+				viciWatch(conn, s.Observe)
+				stop()
+				conn.Close()
+			}
 		}
 		select {
 		case <-ctx.Done():

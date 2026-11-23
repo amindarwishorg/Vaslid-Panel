@@ -5,7 +5,6 @@
 package agent
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"fmt"
@@ -21,12 +20,6 @@ import (
 // values from the desired state cannot inject shell syntax.
 type Runner interface {
 	Run(ctx context.Context, name string, args ...string) ([]byte, error)
-}
-
-// Streamer is implemented by runners that can run a long-lived program and
-// hand each line of its output to fn (event monitors).
-type Streamer interface {
-	Stream(ctx context.Context, fn func(line string), name string, args ...string) error
 }
 
 // ExecRunner runs real commands.
@@ -46,24 +39,6 @@ func (ExecRunner) Run(ctx context.Context, name string, args ...string) ([]byte,
 	return out.Bytes(), nil
 }
 
-// Stream runs name until it exits or ctx ends, passing stdout line by line.
-func (ExecRunner) Stream(ctx context.Context, fn func(line string), name string, args ...string) error {
-	cmd := exec.CommandContext(ctx, name, args...)
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	sc := bufio.NewScanner(out)
-	sc.Buffer(make([]byte, 64<<10), 1<<20)
-	for sc.Scan() {
-		fn(sc.Text())
-	}
-	return cmd.Wait()
-}
-
 func lastLines(s string, n int) string {
 	ls := strings.Split(strings.TrimSpace(s), "\n")
 	if len(ls) > n {
@@ -76,27 +51,8 @@ func lastLines(s string, n int) string {
 type FakeRunner struct {
 	mu      sync.Mutex
 	Calls   []string
-	Outputs map[string][]byte   // prefix -> output
-	Fail    map[string]error    // prefix -> error
-	Streams map[string][]string // prefix -> lines a streamed command prints
-}
-
-// Stream replays canned lines of a long-lived command.
-func (f *FakeRunner) Stream(_ context.Context, fn func(string), name string, args ...string) error {
-	c := strings.TrimSpace(name + " " + strings.Join(args, " "))
-	f.mu.Lock()
-	f.Calls = append(f.Calls, c)
-	var lines []string
-	for p, ls := range f.Streams {
-		if strings.HasPrefix(c, p) {
-			lines = ls
-		}
-	}
-	f.mu.Unlock()
-	for _, l := range lines {
-		fn(l)
-	}
-	return nil
+	Outputs map[string][]byte // prefix -> output
+	Fail    map[string]error  // prefix -> error
 }
 
 // Run records the call.

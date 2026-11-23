@@ -269,7 +269,11 @@ func (hysteriaCore) Normalize(in CoreInput, prev *store.Core, _ Env) (json.RawMe
 	default:
 		return nil, nil, verr("حالت گواهی Hysteria2 نامعتبر است")
 	}
-	if sec["cert_pem"] == "" {
+	// The self-signed certificate must name the SNI: hysteria's sniGuard
+	// refuses a handshake whose SNI is not in the certificate. Found on a real
+	// node: changing the SNI kept the old certificate and every hysteria2
+	// client failed with "tls: internal error".
+	if sec["cert_pem"] == "" || !certNames(sec["cert_pem"], c.SNI) {
 		cert, key, err := SelfSigned(c.SNI, 10*365*24*time.Hour)
 		if err != nil {
 			return nil, nil, err
@@ -478,6 +482,16 @@ func checkCertPair(certPEM, keyPEM string) (int64, error) {
 }
 
 // CertPin returns the hex sha256 fingerprint of the leaf certificate (hysteria2 pinSHA256).
+// certNames reports whether a PEM certificate is valid for name.
+func certNames(certPEM, name string) bool {
+	b, _ := pem.Decode([]byte(certPEM))
+	if b == nil {
+		return false
+	}
+	crt, err := x509.ParseCertificate(b.Bytes)
+	return err == nil && crt.VerifyHostname(name) == nil
+}
+
 func CertPin(certPEM string) (string, error) {
 	b, _ := pem.Decode([]byte(certPEM))
 	if b == nil {

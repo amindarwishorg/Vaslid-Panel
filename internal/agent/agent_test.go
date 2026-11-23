@@ -597,3 +597,16 @@ func TestHysteriaAuthHook(t *testing.T) {
 		t.Fatal("offline user still tracked")
 	}
 }
+
+// Pinned (self-signed) hysteria certificates must not be refused by
+// hysteria's sniGuard; ACME certificates keep the default guard.
+func TestRenderHysteriaSNIGuard(t *testing.T) {
+	spec := contract.Hysteria2Spec{CoreID: 3, Port: 8443, TLS: contract.TLSSource{Mode: "inline", Domain: "www.bing.com"}}
+	if y := RenderHysteria(spec, "/c", "/k", "s"); !strings.Contains(y, "  sniGuard: disable\n") || !strings.Contains(y, "auth:\n  type: http") {
+		t.Fatalf("inline:\n%s", y)
+	}
+	spec.TLS = contract.TLSSource{Mode: "acme", Domain: "n.example.com"}
+	if y := RenderHysteria(spec, "/c", "/k", "s"); strings.Contains(y, "sniGuard") {
+		t.Fatalf("acme:\n%s", y)
+	}
+}

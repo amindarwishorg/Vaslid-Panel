@@ -26,7 +26,14 @@ func yamlQuote(s string) string {
 // (hyauth.go), so user changes never restart hysteria.
 func RenderHysteria(s contract.Hysteria2Spec, certFile, keyFile, statsSecret string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Managed by vaslid-agent. Do not edit.\nlisten: :%d\n\ntls:\n  cert: %s\n  key: %s\n\n", s.Port, yamlQuote(certFile), yamlQuote(keyFile))
+	fmt.Fprintf(&b, "# Managed by vaslid-agent. Do not edit.\nlisten: :%d\n\ntls:\n  cert: %s\n  key: %s\n", s.Port, yamlQuote(certFile), yamlQuote(keyFile))
+	if s.TLS.Mode != "acme" {
+		// Self-signed (pinned) certificate: the link SNI is camouflage and the
+		// pin is what clients verify, so hysteria must not refuse an SNI that
+		// differs from the certificate (sniGuard, default dns-san since 2.6).
+		b.WriteString("  sniGuard: disable\n")
+	}
+	b.WriteString("\n")
 	if s.ObfsPassword != "" {
 		fmt.Fprintf(&b, "obfs:\n  type: salamander\n  salamander:\n    password: %s\n\n", yamlQuote(s.ObfsPassword))
 	}

@@ -1,9 +1,12 @@
 package agent
 
 import (
+	"bufio"
 	"context"
 	"fmt"
-	"strings"
+	"net"
+	"sort"
+	"strconv"
 	"testing"
 	"time"
 
@@ -90,22 +93,87 @@ func TestSwanNoDoubleCountOnIKERekeyOrTransientState(t *testing.T) {
 	}
 }
 
+// viciEnc encodes a message (test side of the wire format).
+func viciEnc(m viciMsg) []byte {
+	var b []byte
+	nm := func(n string) { b = append(b, byte(len(n))); b = append(b, n...) }
+	val := func(v string) { b = append(b, byte(len(v)>>8), byte(len(v))); b = append(b, v...) }
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		switch v := m[k].(type) {
+		case string:
+			b = append(b, viciKeyValue)
+			nm(k)
+			val(v)
+		case []string:
+			b = append(b, viciListStart)
+			nm(k)
+			for _, it := range v {
+				b = append(b, viciListItem)
+				val(it)
+			}
+			b = append(b, viciListEnd)
+		case viciMsg:
+			b = append(b, viciSectionStart)
+			nm(k)
+			b = append(b, viciEnc(v)...)
+			b = append(b, viciSectionEnd)
+		}
+	}
+	return b
+}
+
+func viciPacket(typ byte, name string, body []byte) []byte {
+	p := []byte{typ}
+	if name != "" {
+		p = append(p, byte(len(name)))
+		p = append(p, name...)
+	}
+	p = append(p, body...)
+	return append([]byte{byte(len(p) >> 24), byte(len(p) >> 16), byte(len(p) >> 8), byte(len(p))}, p...)
+}
+
+func viciIKE(state, ikeID string, children viciMsg) viciMsg {
+	return viciMsg{"vaslid-ikev2": viciMsg{"uniqueid": ikeID, "state": state, "remote-id": "u2", "remote-host": "198.51.100.7", "remote-vips": []string{"10.73.0.1"}, "child-sas": children}}
+}
+
+func viciChild(id, spi string, in, out int64) viciMsg {
+	return viciMsg{"uniqueid": id, "state": "INSTALLED", "spi-in": spi, "bytes-in": strconv.FormatInt(in, 10), "bytes-out": strconv.FormatInt(out, 10)}
+}
+
 // Regression: bytes a child SA moved after the last poll were lost when it
-// was deleted (disconnect, kick) before the next poll.
-func TestSwanFinalCountersFromMonitor(t *testing.T) {
+// was deleted (disconnect, rekey, kick) before the next poll. The agent now
+// receives charon's SA events (VICI) with the final counters.
+func TestSwanFinalCountersFromVICIEvents(t *testing.T) {
 	rem := "'u2' @ 198.51.100.7[4500] [10.73.0.1]"
 	live := swanSA("vaslid-ikev2", 9, "ESTABLISHED", rem, 7, "c5d1a2b3", 100, 1000)
-	down := swanSA("vaslid-ikev2", 9, "DELETING", rem, 7, "c5d1a2b3", 40170, 5208015)
-	// a session that lived only between two polls
-	short := swanSA("vaslid-ikev2", 12, "DELETING", rem, 8, "d0000001", 300, 3000)
-	r := &FakeRunner{
-		Outputs: map[string][]byte{"swanctl --list-sas": []byte(live)},
-		Streams: map[string][]string{"swanctl --monitor-sa": strings.Split(live+down+short+"disconnecting...", "\n")},
-	}
-	sc := &SwanCollector{Runner: r, Base: map[string][2]int64{}, MonitorCmd: []string{"swanctl", "--monitor-sa"}}
+	r := &FakeRunner{Outputs: map[string][]byte{"swanctl --list-sas": []byte(live)}}
+	server, client := net.Pipe()
+	sc := &SwanCollector{Runner: r, Base: map[string][2]int64{}, Dial: func() (net.Conn, error) { return client, nil }}
 	if d, _, _, _ := sc.Collect(context.Background(), time.Now()); d["ikev2"][2] != [2]int64{100, 1000} {
 		t.Fatal(d)
 	}
+	go func() { // fake charon
+		br := bufio.NewReader(server)
+		for range viciSAEvents {
+			typ, name, _, err := viciRead(br)
+			if err != nil || typ != viciEventRegister {
+				return
+			}
+			_ = name
+			server.Write(viciPacket(viciEventConfirm, "", nil))
+		}
+		// session 9 goes down with its final counters; a child rekey of an
+		// unrelated short session reports old and new children.
+		down := viciIKE("DELETING", "9", viciMsg{"vaslid-ikev2-7": viciChild("7", "c5d1a2b3", 40170, 5208015)})
+		server.Write(viciPacket(viciEvent, "ike-updown", viciEnc(down)))
+		rekey := viciIKE("ESTABLISHED", "12", viciMsg{"vaslid-ikev2": viciMsg{"old": viciChild("8", "d0000001", 300, 3000), "new": viciChild("10", "d0000002", 0, 0)}})
+		server.Write(viciPacket(viciEvent, "child-rekey", viciEnc(rekey)))
+	}()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { sc.Monitor(ctx, func() bool { return true }); close(done) }()
@@ -114,7 +182,7 @@ func TestSwanFinalCountersFromMonitor(t *testing.T) {
 		sc.mu.Lock()
 		n := len(sc.finals)
 		sc.mu.Unlock()
-		if n == 2 || time.Now().After(deadline) {
+		if n == 3 || time.Now().After(deadline) {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -130,8 +198,22 @@ func TestSwanFinalCountersFromMonitor(t *testing.T) {
 		t.Fatalf("finals charged twice: %v", d)
 	}
 	// a late duplicate event of a deleted child is not charged again
-	sc.Observe(ParseListSAs([]byte(down)))
+	sc.Observe(viciSAs(viciIKE("DELETING", "9", viciMsg{"c": viciChild("7", "c5d1a2b3", 40170, 5208015)})))
 	if d, _, _, _ := sc.Collect(context.Background(), time.Now()); d["ikev2"][2] != [2]int64{0, 0} {
 		t.Fatalf("late event re-counted: %v", d)
+	}
+}
+
+func TestVICIDecodeIdentity(t *testing.T) {
+	m, err := viciDecode(viciEnc(viciMsg{"up": "yes", "vaslid-xauth": viciMsg{"uniqueid": "4", "state": "ESTABLISHED", "remote-id": "10.0.0.3", "remote-xauth-id": "u8", "child-sas": viciMsg{}}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sas := viciSAs(m)
+	if len(sas) != 1 || sas[0].Identity != "u8" || sas[0].ID != 4 || sas[0].Conn != "vaslid-xauth" {
+		t.Fatalf("%+v", sas)
+	}
+	if _, err := viciDecode([]byte{viciKeyValue, 5, 'a'}); err == nil {
+		t.Fatal("truncated message accepted")
 	}
 }

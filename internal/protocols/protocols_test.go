@@ -346,3 +346,32 @@ func TestHysteriaACMEDomainPerNode(t *testing.T) {
 		}
 	}
 }
+
+// Regression (real node): changing a hysteria2 core's SNI kept the old
+// self-signed certificate; hysteria's sniGuard then refused every client.
+func TestHysteriaSNIChangeRegeneratesCert(t *testing.T) {
+	a, _ := Adapter("hysteria2")
+	cfg, sec, err := a.Normalize(CoreInput{Config: json.RawMessage(`{"port":8443,"sni":"www.bing.com"}`)}, nil, Env{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := &store.Core{Protocol: "hysteria2", Config: cfg, Secrets: sec}
+	cfg2, sec2, err := a.Normalize(CoreInput{Config: json.RawMessage(`{"port":8443,"sni":"www.apple.com"}`)}, prev, Env{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sec2["cert_pem"] == sec["cert_pem"] || !certNames(sec2["cert_pem"], "www.apple.com") {
+		t.Fatal("certificate not regenerated for the new SNI")
+	}
+	var h1, h2 HysteriaConfig
+	json.Unmarshal(cfg, &h1)
+	json.Unmarshal(cfg2, &h2)
+	if h1.CertPin == h2.CertPin {
+		t.Fatal("pin not updated")
+	}
+	// unchanged SNI keeps the certificate (links stay valid)
+	_, sec3, _ := a.Normalize(CoreInput{Config: json.RawMessage(`{"port":8443,"sni":"www.apple.com"}`)}, &store.Core{Protocol: "hysteria2", Config: cfg2, Secrets: sec2}, Env{})
+	if sec3["cert_pem"] != sec2["cert_pem"] {
+		t.Fatal("certificate regenerated without a change")
+	}
+}
