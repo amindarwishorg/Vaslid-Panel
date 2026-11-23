@@ -834,3 +834,37 @@ func TestStaleServiceConfigIsRestarted(t *testing.T) {
 		t.Fatal("xl2tpd restarted although it already runs the current config")
 	}
 }
+
+// Regression (rc.3, real nodes): a stopped WireGuard client still counted as
+// an online device for up to 3 minutes (handshake window), so a user with a
+// device limit of 1 who switched to IKEv2 was rejected. With traffic history
+// a peer is online only while it sent something within 40 s (keepalive 25 s).
+func TestWGSessionEndsWhenTrafficStops(t *testing.T) {
+	t0 := time.Now()
+	hs := t0.Unix() - 5 // recent handshake throughout
+	mk := func(rx int64) []byte {
+		return []byte("p\tq\t51820\toff\nPEERKEY7xxxxxxxxxx\t(none)\t1.2.3.4:5\t10.66.0.8/32\t" + itoa(hs) + "\t" + itoa(rx) + "\t100\t25\n")
+	}
+	r := &FakeRunner{Outputs: map[string][]byte{"wg show": mk(1000)}}
+	w := &WGCollector{Runner: r, Base: map[string][2]int64{}}
+	spec := contract.WireGuardSpec{CoreID: 2, Peers: []contract.WGPeer{{UserID: 7, PublicKey: "PEERKEY7xxxxxxxxxx"}}}
+	ctx := context.Background()
+	if _, s, _ := w.Collect(ctx, spec, t0); len(s) != 1 {
+		t.Fatal("no traffic history yet: the handshake decides (online)")
+	}
+	r.Outputs["wg show"] = mk(1032) // keepalive
+	if _, s, _ := w.Collect(ctx, spec, t0.Add(20*time.Second)); len(s) != 1 {
+		t.Fatal("keepalive traffic: online")
+	}
+	// the client stopped: no new bytes, handshake still recent
+	if _, s, _ := w.Collect(ctx, spec, t0.Add(55*time.Second)); len(s) != 1 {
+		t.Fatal("35 s since the last packet: still online")
+	}
+	if _, s, _ := w.Collect(ctx, spec, t0.Add(65*time.Second)); len(s) != 0 {
+		t.Fatal("45 s without a packet: the device must be free again")
+	}
+	r.Outputs["wg show"] = mk(1100) // back
+	if _, s, _ := w.Collect(ctx, spec, t0.Add(70*time.Second)); len(s) != 1 {
+		t.Fatal("traffic again: online")
+	}
+}

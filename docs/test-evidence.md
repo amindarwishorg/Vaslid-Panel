@@ -467,5 +467,38 @@ Reboots: node n4 rebooted while tuser2 was held — SSH back after 36 s, all
 (ceiling kept in the journal). Panel h-n1 rebooted — SSH after 36 s, `/api/health`
 ok, Let's Encrypt certificate served, both nodes online.
 
+### Session 7: backup/restore, migration over SSH, rc.3
+
+In-place backup/restore (rc.2, API = same as *Settings → Backup/Restore*):
+backup 29 KB (DB, master key, CA + panel client key, ACME account and
+certificate) → user `marker1` created → restore → `marker1` gone, the three
+test users intact, panel restarted healthy, both nodes online without
+re-enrolment, subscription links valid, previous state kept in
+`pre-restore-*`.
+
+Migration over SSH from the panel (target: 177263580 rebuilt, host key
+verified from three paths; throwaway ED25519 key generated on the panel host,
+deleted afterwards):
+| Build | Result |
+|---|---|
+| rc.2 | **FAIL**: setup on the target refused — "p.vaslid.com resolves to [65.109.212.75], not to this server". The documented order is migrate first, then switch DNS. Target left with an inactive partial install (no unit, nothing listening). Fixed: `--skip-dns-check` for the migration target (`TestMigrationSkipsTheDNSCheck`) |
+| rc.3 | **PASS in 4 s**: binary checksum verified on the target, backup restored, service healthy. Checked with `--resolve` (DNS unchanged): same Let's Encrypt certificate (from the backup), admin login with the same password, same users. The migrated panel could not reach node n2 — the node's agent port accepts only the old panel IP (`-s 65.109.212.75/32 … --dport 62050 -j ACCEPT`, then DROP) — so two panels never managed a node at once. The target panel was then stopped and disabled, and the server rebuilt back to node 2. |
+
+Incident: the migration job's final line (panel URL with the secret UI path)
+was printed in the session output. The panel path was changed at once (new
+random path generated on the server, never shown; old path → 404).
+
+rc.3 (`468e72f`, official workflow, pre-release; includes the download retry
+fix made after the rc.2 tag): panel rc.2 → rc.3 by the published *update panel*
+command; node n2 rc.2 → rc.3 **through its agent** (log empty for that step:
+started by the rc.2 agent, which wrote no log file yet) and again rc.3 → rc.3
+to check the new log: state `running` → `done` in 15 s, the panel showed the
+real output ("current: … / node updated to vaslid-agent v0.1.0-rc.3") without
+colour codes or systemd noise; log file root-only. Node 2 (177263580,
+rebuilt 23:09:42–23:10:10 UTC, key `SHA256:H/58cB0s/iOLmuytbSe0g8PiOvUZYwG0TsAUl9mYmQU`
+from three paths, instance-id checked) reinstalled from the panel UI over SSH
+on its existing node record (panel key, wrong fingerprint refused first,
+install, update, terminal): online on rc.3, all 7 services active.
+
 ## Not yet executed (see release-readiness.md)
 Real Ubuntu 24.04 panel + 2 nodes, all non-Xray data planes, shaper, installers, ACME, SSH flows, migration, WARP.

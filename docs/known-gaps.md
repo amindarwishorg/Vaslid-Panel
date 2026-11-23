@@ -7,6 +7,11 @@ Updated after session 4 (docs/test-evidence.md).
    Measured with 40 Mbit/s on 2 nodes: ~20 + ~20 when both download, 37–40
    on one node alone. A re-split takes ~2 poll cycles (10–20 s); during it the
    total stays at or below the limit. Default scope is still *per node*.
+1b. **Device limit reacts within one poll cycle**, not instantly: measured on
+   2 nodes (rc.2) the extra device was cut 3.9 s after it connected (panel
+   decision ~4–5 s after the first packet, agent kick ~0.3 s). At line rate an
+   extra device can therefore move data for those seconds (measured: 20 MB at
+   ~1 Gbit/s before the cut); with a 4 Mbit/s limit, 1.16 MB.
 2. **Hysteria2 depends on the agent for logins** (auth type http on
    127.0.0.1:10086): while the agent is restarting, new Hysteria2 connections
    are refused (established ones continue). Per-user limits are per client

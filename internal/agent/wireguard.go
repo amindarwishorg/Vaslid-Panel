@@ -59,14 +59,25 @@ func ParseWGDump(out []byte) []WGPeerStat {
 	return res
 }
 
-// WGActiveWindow: a peer with a handshake newer than this is online.
+// WGActiveWindow: a peer with a handshake newer than this is online when
+// its traffic history is not known yet (right after an agent start).
 const WGActiveWindow = 180 * time.Second
+
+// WGTrafficWindow: a peer is online while it sent anything within this
+// window. Client configs carry PersistentKeepalive = 25, so a connected client
+// — idle or not — sends at least every 25 s. Real test (rc.3): with only the
+// handshake rule a stopped WireGuard client still counted as a device for up
+// to 3 minutes, so a user with a device limit of 1 who switched to IKEv2 was
+// rejected as a second device.
+const WGTrafficWindow = 40 * time.Second
 
 // WGCollector turns cumulative peer counters into deltas.
 type WGCollector struct {
 	Runner Runner
 	// base holds last seen counters per iface/pubkey, persisted in the journal.
 	Base map[string][2]int64
+	// lastRx: when each peer's received bytes last grew (in memory).
+	lastRx map[string]time.Time
 }
 
 // Collect returns deltas per user and current sessions for one interface.
@@ -110,11 +121,21 @@ func (w *WGCollector) Collect(ctx context.Context, s contract.WireGuardSpec, now
 		}
 		// rx on the server = upload by the client
 		up, down := p.RX-prev[0], p.TX-prev[1]
+		if w.lastRx == nil {
+			w.lastRx = map[string]time.Time{}
+		}
+		if up > 0 {
+			w.lastRx[k] = now
+		}
 		if up > 0 || down > 0 {
 			d := deltas[uid]
 			deltas[uid] = [2]int64{d[0] + up, d[1] + down}
 		}
-		if p.Handshake > 0 && now.Unix()-p.Handshake < int64(WGActiveWindow.Seconds()) {
+		active := p.Handshake > 0 && now.Unix()-p.Handshake < int64(WGActiveWindow.Seconds())
+		if t, ok := w.lastRx[k]; ok && active {
+			active = now.Sub(t) < WGTrafficWindow
+		}
+		if active {
 			ip, _, _ := strings.Cut(p.Endpoint, ":")
 			if strings.HasPrefix(p.Endpoint, "[") {
 				ip = strings.Trim(strings.SplitN(p.Endpoint, "]", 2)[0], "[")
@@ -127,6 +148,7 @@ func (w *WGCollector) Collect(ctx context.Context, s contract.WireGuardSpec, now
 	for k := range w.Base {
 		if strings.HasPrefix(k, iface+"/") && !present[k] {
 			delete(w.Base, k)
+			delete(w.lastRx, k)
 		}
 	}
 	w.Base[marker] = [2]int64{0, 0}

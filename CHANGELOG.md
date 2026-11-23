@@ -31,6 +31,12 @@ carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
   node enrols.
 
 ### Fixed
+- **A stopped WireGuard client blocked a device slot for up to 3 minutes**
+  (rc.3, real test): WireGuard sessions were "online" while the last
+  handshake was under 180 s old, so a user with a device limit of 1 who
+  switched to IKEv2 was rejected. A peer is now online while it sent traffic
+  within 40 s (client configs keep alive every 25 s); the handshake rule is
+  only used before any traffic was observed.
 - **Panel migration refused on the target** (rc.2, real servers): the
   target's setup required the panel domain to point to it already, but the
   documented order is migrate first, then switch DNS (the old panel keeps

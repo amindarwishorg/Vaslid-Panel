@@ -20,12 +20,17 @@ async function waitDone(p, ms) {
   await p.goto(BASE + "#/login"); await p.fill("input[autocomplete=username]", cred.username); await p.fill("input[type=password]", cred.password);
   await p.press("input[type=password]", "Enter"); await p.waitForTimeout(2000);
   await p.goto(BASE + "#/nodes"); await p.waitForTimeout(2000);
-  await p.getByRole("button", { name: /افزودن نود جدید/ }).click();
   const m = p.locator(".modal");
-  await m.locator("label:has-text('نام نود') input").fill(NAME);
-  await m.locator("label:has-text('آدرس سرور') input").fill(ADDR);
-  await m.getByRole("button", { name: "ذخیره" }).click(); await p.waitForTimeout(2500);
-  log("node added:", (await p.locator("h1").first().innerText()).trim());
+  if (process.env.EXISTING) { // reinstall an existing node record (keeps its hosts)
+    await p.getByText(NAME, { exact: true }).first().click(); await p.waitForTimeout(1500);
+    log("node selected:", (await p.locator("h1").first().innerText()).trim());
+  } else {
+    await p.getByRole("button", { name: /افزودن نود جدید/ }).click();
+    await m.locator("label:has-text('نام نود') input").fill(NAME);
+    await m.locator("label:has-text('آدرس سرور') input").fill(ADDR);
+    await m.getByRole("button", { name: "ذخیره" }).click(); await p.waitForTimeout(2500);
+    log("node added:", (await p.locator("h1").first().innerText()).trim());
+  }
   const openSSH = async () => { await p.getByRole("button", { name: /SSH/ }).first().click(); await p.waitForTimeout(1200); };
   const fillCreds = async (fp) => {
     await m.locator("label:has-text('روش ورود') select").selectOption("panel_key");
@@ -39,7 +44,9 @@ async function waitDone(p, ms) {
   let r = await waitDone(p, 120000); log("wrong fingerprint ->", r.ok ? "ACCEPTED (BAD)" : "refused: " + scrub(r.txt).slice(0, 200));
   await shot(p, "ssh-wrong-fp"); await p.keyboard.press("Escape"); await p.waitForTimeout(800);
   // 2) correct fingerprint: install
-  await p.goto(BASE + "#/nodes"); await p.waitForTimeout(1500); await openSSH(); await fillCreds(FP);
+  await p.goto(BASE + "#/nodes"); await p.waitForTimeout(1500);
+  if (process.env.EXISTING) { await p.getByText(NAME, { exact: true }).first().click(); await p.waitForTimeout(1200); }
+  await openSSH(); await fillCreds(FP);
   await m.getByRole("button", { name: /شروع نصب/ }).click();
   log("install started");
   r = await waitDone(p, 15 * 60000); log("install ->", r.ok ? "SUCCESS" : "FAILED: " + scrub(r.txt));
