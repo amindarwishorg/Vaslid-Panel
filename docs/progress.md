@@ -66,3 +66,11 @@ New test server `p2.vaslid.com` (h-n4). The published one-command install,
 LE, login, backup/restore, disaster restore, update, forced rollbacks and
 re-run passed; 4 bugs fixed (33–36); v0.1.0-alpha.5 and alpha.6 published
 (p2 runs alpha.6; the three main servers were not touched and run alpha.4).
+
+## Session 6 (2026-11-23): nodes on clean servers, base-version wrap-up
+n3 (clean Ubuntu 24.04) installed with the published one-command install and,
+after a rebuild, from the p2 panel UI over SSH (Playwright). Bugs 37–41 fixed
+(VLESS-Vision quota bypass, IKEv2 initial shaping, SS-2022 server-key access,
+SSH job output, owner removal CLI); v0.1.0-alpha.7 and alpha.8 published;
+docs, readiness and known gaps updated; PR prepared for merge (owner approval
+required).

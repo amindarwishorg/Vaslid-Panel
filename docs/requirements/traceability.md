@@ -133,11 +133,11 @@ internal/protocols/protocols_test.go, `sub` = internal/subscription/sub_test.go,
 | NODE-04 | Buttons: sync, install command, SSH, edit, delete | Nodes.vue | ui | VERIFIED (smoke) |
 | NODE-05 | Boxes: today GB, 14 days, 30 days, last sync, Xray version, daily table, services from cores, health & errors | getNode | api | VERIFIED |
 | NODE-06 | Sync checks connection and shows success/failure; auto every 5 s | nodes.Manager (5 s), SyncNow | api | VERIFIED |
-| NODE-07 | Install command: full command, connects with that command only | InstallCommand + install-node.sh | api (enrol) | VERIFIED_REAL |
+| NODE-07 | Install command: full command, connects with that command only | InstallCommand + install-node.sh | api (enrol) | VERIFIED_REAL (clean server n3 with the panel-generated published command, session 6) |
 | NODE-08 | After connect, choose node in cores → protocol works, no manual steps | setCoreNodes → SyncNow → agent Apply | api (state push) | VERIFIED (control plane) / VERIFIED_REAL (all 7 protocol families) |
-| NODE-09 | SSH popup tabs: auto install, update, terminal | Nodes.vue | — | VERIFIED_REAL (install + update over SSH, session 2) |
+| NODE-09 | SSH popup tabs: auto install, update, terminal | Nodes.vue | — | VERIFIED_REAL (panel UI in a real browser: install, update, terminal over SSH on clean n3, session 6) |
 | NODE-10 | SSH fields: user, IP from node, port, password or private key; saved for later (encrypted) | SaveSSH (sealed), host key TOFU | store (sealed secrets) | VERIFIED (storage) |
-| NODE-11 | Start install → live SSH output, node online automatically, green "done" | jobs + SSE + waitOnline | — | VERIFIED_REAL |
+| NODE-11 | Start install → live SSH output, node online automatically, green "done" | jobs + SSE + waitOnline | — | VERIFIED_REAL (live output complete after the alpha.8 fix; online automatically) |
 | NODE-12 | Edit node with initial fields; re-check after save | updateNode → SyncNow | — | IMPLEMENTED_UNVERIFIED |
 | NODE-13 | Full node bundle published on GitHub | release.yml | — | VERIFIED_REAL (v0.1.0-alpha.1 release assets) |
 
@@ -223,10 +223,13 @@ internal/protocols/protocols_test.go, `sub` = internal/subscription/sub_test.go,
 | SEC-07 | Audit logging | audit_log | api | VERIFIED |
 | SEC-08 | Backup archive safety (no traversal/links) | backup.Stage | bk | VERIFIED |
 | SEC-09 | No secrets committed to the public repository | .gitignore, review | manual check | VERIFIED |
-| SEC-10 | SSH host key pinning, private keys never sent to the browser | sshx TOFU, resources.go | — | VERIFIED + VERIFIED_REAL (SHA256 fingerprint checked before the first connection, wrong fingerprint refused, sshx_test) |
+| SEC-10 | SSH host key pinning, private keys never sent to the browser | sshx TOFU, resources.go | — | VERIFIED + VERIFIED_REAL (wrong fingerprint refused in the panel UI before any command, session 6) |
 | UI-02 | Bilingual (Persian default), RTL/LTR | i18n.js | ui | VERIFIED |
 | UI-03 | Jalali calendar everywhere | jalali.js/go | jal | VERIFIED |
 | UI-04 | Mobile responsive admin UI | style.css | ui (iPhone 13, no overflow) | VERIFIED |
 | SEC-11 | Agent API reachable only from the panel | agent guard (VASLID-IN / VASLID-IN6) | agent (TestAgentPortGuard), real netfilter CI | VERIFIED_REAL (port dropped from the internet, panel keeps nodes online) |
 | OPS-01 | Node update rolls back a broken agent or xray | update-node.sh healthy/rollback | — | VERIFIED_REAL (crash-looping agent, broken xray bundle) |
 | DOC-01 | API reference lists every route | docs/api.md | api (TestAPIDocsListEveryRoute) | VERIFIED |
+| SEC-12 | SS-2022 inbound never accepts the server key alone | agent withSSPlaceholder | agent (TestSS2022KeepsReservedUser) | VERIFIED_REAL (n3: only user disabled → link and server key refused, session 6) |
+| ACC-08 | Long VLESS-Vision connections charged while they flow (quota enforced) | vaslid-xray.service XRAY_BUF_SPLICE=disable | installer check | VERIFIED_REAL (n3: cut at 50.4 MB with a 30 MiB limit) |
+| INST-01 | Fresh install and backup/restore are separate paths | install.sh / setup --restore | — | VERIFIED_REAL (session 5: fresh p2 with own CA/admin; restore only with --restore) |

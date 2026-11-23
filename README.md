@@ -11,11 +11,13 @@ limits, per-user speed limits (per node or shared), a Persian-first (RTL)
 responsive admin UI with Jalali dates, subscription pages and checksum-pinned
 one-command installers.
 
-> **Status: alpha (pre-release) — not production-ready yet.** All protocols
-> carry real traffic on a real 2-node setup and the accounting/limits were
-> validated with real clients, but some gates are still open (real-device
-> matrix, fresh-server install of this version, see
-> [release-readiness](docs/release-readiness.md) and
+> **Status: pre-release — base version under review, not production-ready.**
+> Validated on real Ubuntu 24.04 servers: one-command panel install on a
+> brand-new server, node install by command and from the panel over SSH,
+> all 7 protocol families with real traffic, shared quota/device/speed limits
+> across nodes, backup/restore, updates and forced rollbacks. Still open:
+> real-device matrix, a demand-based cross-node speed limit, Ubuntu 26.04
+> (see [release readiness](docs/release-readiness.md) and
 > [known gaps](docs/known-gaps.md)).
 
 <p align="center">
@@ -87,6 +89,27 @@ Prerequisites: a domain (A record) for the panel and one per node, CDN proxy
 off for those records, port 80 free for certificates. Update the panel first,
 then the nodes.
 
+### Fresh install vs. restore (two separate paths)
+- **Fresh install** (*Install the panel*) on an empty server always creates a
+  new, independent panel: empty database, new master key and CA, new `admin`
+  password and secret path. Nothing is copied from any other panel.
+- **Restore / migration** only happens when you choose it explicitly: the
+  release notes' *Restore a backup on a new server* command (installer
+  `--restore FILE`), *Settings → Backup → Restore*, or *Migrate to another
+  server*. Users, nodes, settings, admins (same passwords), the secret path
+  and the certificate move with the backup; enrolled nodes keep trusting it.
+
+### Adding a node
+- **Command:** Panel → Nodes → *Add node* → *Install command* → run it as root
+  on the node (Ubuntu 24.04). The one-time token (1 h) enrols the node with a
+  certificate from the panel's CA; the node appears online within seconds.
+- **From the panel over SSH:** Panel → Nodes → *Add node* → *SSH*: user, port,
+  password or private key, and the server's **host-key fingerprint**
+  (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` or the provider's
+  console). A different server is refused before anything runs. *Start
+  install* shows live output; *Update* and *Terminal* work the same way. The
+  credentials are stored encrypted; delete them when no longer needed.
+
 ### SSL and domains
 - Panel: Let's Encrypt for the panel domain (and the subscription domain, if
   different), renewed automatically.
@@ -101,7 +124,9 @@ then the nodes.
 Settings → Backup (DB + keys), restore on the same panel or on a new server
 with `install.sh --restore backup.tar.gz`, or *Migrate to another server* over
 SSH. The updater keeps a backup of every update in `/var/lib/vaslid/backups/`.
-Lost password: `vaslid-panel admin reset-password admin` on the panel server.
+Lost password: `vaslid-panel admin reset-password admin` on the panel server
+(prints a new password once). Remove an extra admin/owner:
+`vaslid-panel admin delete USER` (the last owner is protected).
 
 ## Versions
 Semantic versions; `-alpha.N` are pre-releases. See [CHANGELOG.md](CHANGELOG.md).
@@ -125,10 +150,14 @@ Logs: `journalctl -u vaslid-panel` (panel), `journalctl -u vaslid-agent`
 Report vulnerabilities privately: [SECURITY.md](SECURITY.md).
 
 ## Known limitations
-Honest list in [docs/known-gaps.md](docs/known-gaps.md). Highlights: adding a
-speed limit to a user restarts Xray on the node; quota cut-off overshoots by
-speed × ~5–10 s; kicking by IP also resets other users behind the same IP;
-PPTP is insecure by design.
+Honest list in [docs/known-gaps.md](docs/known-gaps.md). Highlights:
+- **Cross-node speed limit:** per node by default (a user on two nodes can
+  get twice the limit); the optional *shared total* splits the limit evenly
+  across the nodes the user is on — not by actual demand.
+- **Quota overshoot:** speed × ~6 s on average (≤ ~11 s) before the cut-off.
+- Adding a speed limit to a user restarts Xray on the node; kicking by IP also
+  resets other users behind the same IP; PPTP is insecure by design.
+- Ubuntu 26.04 is not supported yet; real-device coverage is partial.
 
 ## Development
 ```bash

@@ -118,7 +118,23 @@ persisted in the agent journal, and the panel ingests batches exactly once.
 Requirement status lives in `docs/requirements/traceability.md`:
 `VERIFIED` needs a test, `VERIFIED_REAL` needs a real-server run.
 
-## 9. Releases
+## 9. Branches
+- `main` always holds the healthy, installable base: every commit on `main`
+  passed CI, and releases are tagged from `main`.
+- New features and the UI redesign live on their own branches
+  (`feature/<name>`, `ui/<name>`), merged into `main` by pull request only
+  after CI is green and, for agent/installer changes, a real-server check is
+  recorded in `docs/test-evidence.md`.
+- Hotfixes: `fix/<name>` from `main`, same rules.
+
+## 10. Background jobs (SSH install/update/terminal, migration)
+`internal/jobs` streams job output to the browser (Server-Sent Events).
+`Job.Write` applies terminal semantics: `\r` rewrites the current line and
+only complete lines are published (the unfinished one when the job ends), so
+progress meters never hide later output. Installers print a progress meter
+only when stderr is a terminal (`CURL_PROGRESS`).
+
+## 11. Releases
 1. Update `CHANGELOG.md` (the section of the version becomes part of the
    release notes).
 2. Tag `vX.Y.Z[-alpha.N]` on the release commit and push the tag with the

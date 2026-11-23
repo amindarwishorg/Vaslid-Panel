@@ -262,5 +262,30 @@ Bugs of session 6 (fixed, with regression tests / CI checks):
 38. New IKEv2/XAuth sessions ran unshaped until the next collection.
 39. No way to remove an extra owner account (API/UI refuse owners, no CLI) → `vaslid-panel admin delete` (see below).
 
+### Session 6, part 2: node install from the panel UI over SSH (n3 rebuilt by the owner)
+
+New host key verified against the console; only that IP's `known_hosts` entry
+replaced. The panel got a dedicated temporary SSH key (removed afterwards
+from the panel, n3 and every disk). The whole flow ran in a real browser
+(Playwright on p2) against the p2 UI; the SSH connections were made by the
+panel's backend.
+
+| Check | Result |
+|---|---|
+| Add node in the UI (name + domain) | PASS |
+| SSH with a wrong host-key fingerprint | refused before any command ran: "fingerprint does not match … connection closed (possible man-in-the-middle)" |
+| SSH install with the verified fingerprint | PASS in 2 min 15 s (published alpha.7 bundle); fingerprint stored; node **online** in the UI |
+| Live output | **FAIL**: output stopped at curl's progress meter (enrolment and "connected" lines missing) → fixed in alpha.8; update from the UI then showed every line up to "node updated to … alpha.8" and "node online and synced" |
+| Update from the UI (alpha.7 → alpha.8) | PASS, enrolment kept, node online |
+| Terminal from the UI | PASS (service status, agent version; output after a progress meter shown) |
+| Node function after the panel install | Let's Encrypt `n3.vaslid.com`; all services active; 5 Xray + Hysteria2 + WireGuard egress from n3; IKEv2 10 MB → 10.4 MB charged |
+| Agent log during core activation | `adu ss2022: proxy is not a UserManager` → SS-2022 inbound without users is single-user with the server key → fixed in alpha.8 |
+| SS-2022 after the fix (only user disabled) | inbound keeps 1 reserved user; the user's link **and the server key alone** are refused; re-enabled user connects live (no xray restart, no live-update error) |
+| Test client note | p2 (client) lost strongSwan's table-220 policy rule after a networkd reconfigure → IKEv2 traffic bypassed the tunnel on the client; client-side only, fixed by restarting the client's strongSwan |
+
+Bugs of session 6 part 2 (fixed, with regression tests):
+40. SS-2022 inbound with no users accepted the server key alone (quota/disable bypass) and refused live user additions.
+41. SSH job output stopped after a progress meter; raw CR broke SSE events.
+
 ## Not yet executed (see release-readiness.md)
 Real Ubuntu 24.04 panel + 2 nodes, all non-Xray data planes, shaper, installers, ACME, SSH flows, migration, WARP.

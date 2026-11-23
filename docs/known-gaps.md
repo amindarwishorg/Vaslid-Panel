@@ -2,9 +2,13 @@
 
 Updated after session 4 (docs/test-evidence.md).
 
-1. **Shared speed limit is an even split** (setting *total*): the limit is
-   divided by the number of nodes the user is connected to, not by actual
-   demand, and a re-split takes one poll (~5 s). Default scope is per node.
+1. **Cross-node (aggregate) speed limit is only approximate.** Default:
+   the limit applies on **each node independently** (a user on 2 nodes can
+   get 2×). The *shared total* setting splits the limit **evenly** across the
+   nodes the user currently has sessions on (8 Mbit/s → 7.0 alone, ~3.5 + ~4
+   on two nodes, measured); it does not follow actual demand (a user idle on
+   one node still reserves half there) and a re-split takes about one poll
+   (~5 s). A demand-based global limiter is not implemented.
 2. **Hysteria2 depends on the agent for logins** (auth type http on
    127.0.0.1:10086): while the agent is restarting, new Hysteria2 connections
    are refused (established ones continue). Per-user limits are per client
@@ -47,3 +51,13 @@ Updated after session 4 (docs/test-evidence.md).
    24.04 is validated); some providers now offer 26.04 as the default image.
    Panel support is likely simple (static binary); node support needs
    pptpd/strongSwan/kernel-module validation.
+16. **New PPP (L2TP/PPTP) sessions** are shaped at the next collection
+   (≤ 5 s); IKEv2/XAuth are shaped at once (VICI events), Xray/WireGuard/
+   Hysteria2 by configuration.
+17. **Real devices**: confirmed by the owner on an iPhone in the earlier
+   environment (IKEv2 accounting, Hysteria2 in V2Box); Android, Windows and
+   IKEv2 PSK mode are untested; the n3/p2 results come from Linux clients.
+18. **The three main servers still run alpha.4** (not updated during these
+   tests on purpose); they lack the alpha.5–alpha.8 fixes (VLESS-Vision quota,
+   SS-2022 server-key access, IKEv2 shaping, backup/restore fixes) until the
+   owner approves updating them.

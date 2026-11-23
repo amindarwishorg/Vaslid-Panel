@@ -6,7 +6,8 @@ first: it explains module boundaries, where a change belongs and how to test it.
 ## Workflow
 1. Open an issue describing the bug (with versions and logs, no secrets) or
    the feature and the problem it solves.
-2. Branch from `main`, keep the change focused, and add tests:
+2. Branch from `main` (`feature/…`, `ui/…`, `fix/…`; `main` must stay
+   installable), keep the change focused, and add tests:
    - a regression test for every bug fix (name the real symptom in a comment);
    - new firewall/shaper rules get a case in `internal/agent/realnet_test.go`;
    - new API routes are documented in `docs/api.md` (a test enforces it).
