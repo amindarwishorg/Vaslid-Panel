@@ -92,8 +92,7 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request, prefix str
 			return
 		}
 		s.S.Audit(ctx, u.Username, "user_self_reset", u.Username, "", clientIP(r))
-		s.Nodes.Changed(ctx)
-		go s.Nodes.KickUser(ctx, u.ID)
+		s.Nodes.Revoke(u.ID)
 		http.Redirect(w, r, s.subURL(r, nu), http.StatusSeeOther)
 		return
 	}

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/amindarwishorg/vaslid-panel/internal/certs"
 	"github.com/amindarwishorg/vaslid-panel/internal/contract"
@@ -98,4 +99,43 @@ func TestCutOffPushesStateBeforeKick(t *testing.T) {
 			t.Fatalf("node %d: pushed state still contains the cut-off user", id)
 		}
 	}
+}
+
+// Regression (real 2-node setup): an admin disabling a user must reach
+// every node even though the HTTP request (and its context) has ended; the
+// kick used the request context and never arrived, so sessions survived.
+func TestRevokeOutlivesRequestAndOrdersStateBeforeKick(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	d, _ := db.OpenMemory()
+	defer d.Close()
+	box, _ := secretbox.New(make([]byte, 32))
+	s := store.New(d, box)
+	s.EnsureDefaults(ctx)
+	ca, _ := certs.LoadOrCreateCA(t.TempDir())
+	fa := &fakeAgent{}
+	srv := httptest.NewServer(fa)
+	defer srv.Close()
+	m := NewManager(s, ca, func() protocols.Env { return protocols.Env{} }, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	m.Dial = func(*store.Node) string { return srv.URL }
+	n, _ := s.CreateNode(ctx, store.NodeInput{Name: "n1", Address: "n1.example.com"})
+	s.SetNodeCert(ctx, n.ID, "CERT", "")
+	s.UpdateNodeHealth(ctx, n.ID, store.NodeHealthUpdate{Status: "online", Seen: true})
+	u, _ := s.CreateUser(ctx, store.UserInput{Username: "admin_disabled"}, 0)
+	s.SetForcedStatus(ctx, []int64{u.ID}, store.StatusDisabled)
+	m.Revoke(u.ID)
+	cancel() // the request is over
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		fa.mu.Lock()
+		calls := append([]string(nil), fa.calls...)
+		fa.mu.Unlock()
+		if len(calls) >= 2 {
+			if calls[0] != "PUT /v1/state" || calls[1] != "POST /v1/kick" {
+				t.Fatalf("order: %v", calls)
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("revoke never reached the node")
 }

@@ -358,6 +358,30 @@ func (m *Manager) cutOff(ctx context.Context, users []int64) {
 			gone = append(gone, uid)
 		}
 	}
+	m.revoke(ctx, gone)
+}
+
+// Revoke applies an admin change that removes or replaces users' access
+// (disable, delete, link reset, bulk status) on every node, in the
+// background: new state first, then the kick. It must not use the HTTP
+// request context: that is cancelled when the response is written, and the
+// kick then never reached the nodes (sessions of a disabled user kept
+// running on both nodes of a real setup).
+func (m *Manager) Revoke(uids ...int64) {
+	if len(uids) == 0 {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		m.S.BumpRevisions(ctx, nil)
+		m.revoke(ctx, uids)
+		m.Trigger()
+	}()
+}
+
+// revoke pushes the current state to every live node, then kicks the users.
+func (m *Manager) revoke(ctx context.Context, gone []int64) {
 	if len(gone) == 0 {
 		return
 	}
@@ -410,7 +434,8 @@ func (m *Manager) pushState(ctx context.Context, nodeID int64) error {
 	return m.call(ctx, n, http.MethodPut, "/v1/state", sn.BuildNodeState(n.ID, rev), &out, 90*time.Second)
 }
 
-// KickUser terminates all sessions of a user (used after disable/delete/reset).
+// KickUser terminates all sessions of a user right away, without pushing
+// the state first. Admin changes must use Revoke instead.
 func (m *Manager) KickUser(ctx context.Context, uid int64) {
 	ns, _ := m.S.ListNodes(ctx)
 	for _, n := range ns {

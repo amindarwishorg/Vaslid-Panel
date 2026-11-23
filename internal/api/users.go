@@ -128,9 +128,6 @@ func (s *Server) bulkAction(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch {
 	case in.Action == "delete":
-		for _, id := range ids {
-			go s.Nodes.KickUser(r.Context(), id)
-		}
 		n, err = s.S.DeleteUsers(r.Context(), ids)
 	case strings.HasPrefix(in.Action, "status:"):
 		n, err = s.S.SetForcedStatus(r.Context(), ids, strings.TrimPrefix(in.Action, "status:"))
@@ -143,7 +140,11 @@ func (s *Server) bulkAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "users_bulk_"+in.Action, strconv.Itoa(n)+" users", "")
-	s.changed(r)
+	if in.Action == "delete" || in.Action == "status:"+store.StatusDisabled || in.Action == "status:"+store.StatusLimited || in.Action == "status:"+store.StatusExpired {
+		s.Nodes.Revoke(ids...) // bumps revisions, pushes state, then kicks
+	} else {
+		s.changed(r)
+	}
 	writeJSON(w, 200, map[string]int{"affected": n})
 }
 
@@ -223,9 +224,10 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "user_updated", nu.Username, "")
-	s.changed(r)
 	if !store.Allowed(nu.Status) {
-		go s.Nodes.KickUser(r.Context(), nu.ID)
+		s.Nodes.Revoke(nu.ID)
+	} else {
+		s.changed(r)
 	}
 	writeJSON(w, 200, s.detail(r, nu))
 }
@@ -235,13 +237,12 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.Nodes.KickUser(r.Context(), u.ID)
 	if _, err := s.S.DeleteUsers(r.Context(), []int64{u.ID}); err != nil {
 		writeErr(w, err)
 		return
 	}
 	s.audit(r, "user_deleted", u.Username, "")
-	s.changed(r)
+	s.Nodes.Revoke(u.ID)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -256,8 +257,7 @@ func (s *Server) resetLinks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "user_links_reset", u.Username, "")
-	s.changed(r)
-	go s.Nodes.KickUser(r.Context(), u.ID) // old credentials stop immediately
+	s.Nodes.Revoke(u.ID) // new credentials on every node, then old sessions stop
 	writeJSON(w, 200, s.detail(r, nu))
 }
 
@@ -293,10 +293,11 @@ func (s *Server) setUserStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "user_status", u.Username, in.Status)
-	s.changed(r)
 	nu, _ := s.S.GetUser(r.Context(), u.ID)
 	if !store.Allowed(nu.Status) {
-		go s.Nodes.KickUser(r.Context(), u.ID)
+		s.Nodes.Revoke(u.ID)
+	} else {
+		s.changed(r)
 	}
 	writeJSON(w, 200, s.detail(r, nu))
 }
