@@ -83,7 +83,7 @@ internal/protocols/protocols_test.go, `sub` = internal/subscription/sub_test.go,
 | USR-03 | Status tabs with counts; click filters | Users.vue tabs, ListUsers(status) | api (status filter), ui | VERIFIED |
 | USR-04 | Bulk create popup: prefix, count, start-from, GB (empty = unlimited), Jalali expiry (empty = none), groups, AJAX result + error reason, close X | BulkForm.vue, store.BulkCreateUsers (atomic) | store, api, ui | VERIFIED |
 | USR-05 | Single create popup: username [A-Za-z0-9_], GB, Jalali picker or manual date, device limit across all protocols, speed limit Mbps, note, "start on first connection" switch, groups, create/cancel/X, AJAX errors | UserForm.vue, store.CreateUser | store, api, ui | VERIFIED |
-| USR-06 | Device limit is total across all protocols (3rd device rejected) | nodes.DevicePlan + enforceDevices; subscription device registry | store (registry), api (sub 403) | VERIFIED (registry) / IMPLEMENTED_UNVERIFIED (data-plane kick on real nodes) |
+| USR-06 | Device limit is total across all protocols (3rd device rejected) | nodes.DevicePlan + enforceDevices; subscription device registry | store (registry), api (sub 403) | VERIFIED (registry) / VERIFIED_REAL across 2 nodes / IMPLEMENTED_UNVERIFIED (data-plane kick on real nodes) |
 | USR-07 | Search with group or all groups | ListUsers(search, group) | store (search, escaping), ui | VERIFIED |
 | USR-08 | Select all / several → bulk status change or delete | users/actions | ui | VERIFIED (smoke) |
 | USR-09 | List: name + last online/online now, status, used/remaining, days left | Users.vue | ui | VERIFIED |
@@ -202,13 +202,13 @@ internal/protocols/protocols_test.go, `sub` = internal/subscription/sub_test.go,
 
 | ID | Requirement | Implementation | Tests | Status |
 |---|---|---|---|---|
-| ACC-01 | Usage of every protocol is deducted from one quota (1+3+3 = 7 GB) | IngestUsage | store (TestSharedQuota…) | VERIFIED |
-| ACC-02 | Limit reached → account limited and cut off on every node | recompute + cutOff + re-render | store, e2e | VERIFIED (control plane + xray) |
+| ACC-01 | Usage of every protocol is deducted from one quota (1+3+3 = 7 GB) | IngestUsage | store (TestSharedQuota…) | VERIFIED + VERIFIED_REAL (2 nodes, 3 protocols: 20 MB n1 + 20 MB n2 + 10 MB WireGuard n2 summed into one quota) |
+| ACC-02 | Limit reached → account limited and cut off on every node | recompute + cutOff + re-render | store, e2e | VERIFIED + VERIFIED_REAL (2 nodes: 20 MB on node 1 then node 2 cut at the limit; new connections refused on both; no xray restart) |
 | ACC-03 | No double counting on retries / concurrency | usage_batches ledger, epoch acks | store (idempotent, concurrent), agent (journal), api | VERIFIED |
-| ACC-04 | Usage ratio per node | IngestUsage ratio | store | VERIFIED |
+| ACC-04 | Usage ratio per node | IngestUsage ratio | store | VERIFIED + VERIFIED_REAL (ratio 2 on node 2: 20 MB counted as 40,000,412 B) |
 | ACC-05 | Expiry starts at first connection when enabled | recomputeTx activate | store | VERIFIED |
-| ACC-06 | Speed limit in the data plane | agent netfilter (tc/iptables), xray marks, hysteria per-client cap | agent (rendering) | VERIFIED_REAL for Xray, WireGuard, IKEv2, PPTP, Hysteria2 (measured 4.5-5.9 Mbit/s at 5) |
-| ACC-07 | Concurrent device limit in the data plane (identity limits documented) | DevicePlan, agent Kick | — (unit for plan pending) | IMPLEMENTED_UNVERIFIED |
+| ACC-06 | Speed limit in the data plane | agent netfilter (tc/iptables), xray marks, hysteria per-client cap | agent (rendering) | VERIFIED_REAL for Xray, WireGuard, IKEv2, PPTP, Hysteria2 (4.5-5.9 Mbit/s at 5). Per node: a user on 2 nodes at once gets the limit on each (see known gaps) |
+| ACC-07 | Concurrent device limit in the data plane (identity limits documented) | DevicePlan, agent Kick | — (unit for plan pending) | VERIFIED_REAL (1 node: IPv4 vs IPv6 device; 2 nodes: device on node 2 kicked while the device on node 1 continued) |
 
 ## L. Security
 

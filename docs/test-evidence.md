@@ -88,6 +88,22 @@ the tunnels so the management SSH session was never affected.
 | Speed limit 5 Mbit/s | down 4.65 Mbit/s, up 5.90 Mbit/s; unlimited user 352 Mbit/s |
 | Sessions | real client IP recorded (`hy2ip:65.109.212.75`) |
 
+### Multi-node (session 3) — panel + node 1 `n.vaslid.com` + node 2 `n2.vaslid.com` (91.107.240.43)
+Node 2's ED25519 host key was matched with the fingerprint taken from the
+server by the owner before any operational connection. Node 2 was installed
+with the panel's install command (published v0.1.0-alpha.2), all 7 cores
+activated on both nodes, one host per inbound/core per node.
+
+| Check | Result |
+|---|---|
+| Every link protocol on both nodes (10 Xray configs, 2 × Hysteria2, 2 × WireGuard) | PASS: egress 91.107.245.100 for node-1 hosts, 91.107.240.43 for node-2 hosts |
+| TLS inbound on node 2 | first FAIL (self-signed: ACME for node 1's domain) → fixed (20) → Let's Encrypt `CN=n2.vaslid.com` |
+| Shared accounting, usage ratio 2 on node 2 | 20 MB VMess n1 → 20,000,206 B; 20 MB SS2022 n2 → 40,000,412 B; 10 MB WireGuard n2 → 21,230,936 B; user total = sum (81,951,576 B); node traffic stored raw |
+| Quota 53.7 MB across nodes (20 MB on node 1, then node 2) | user `limited` at 61.7 MB, node-2 download cut, new connections refused on **both** nodes, WireGuard peer removed on both, **no xray restart** (after fixes 21-22) |
+| Device limit 1 across nodes | device on node 1 (IPv4) kept running 70 s; device on node 2 (IPv6) cut after 5.8 s and blocked |
+| Speed limit 5 Mbit/s with downloads on both nodes at once | 4.9 Mbit/s **per node** (≈ 9.8 Mbit/s total): limits are enforced per node |
+| Admin disables the user during downloads on both nodes | traffic stopped on both within ~1.5 s (after fix 23), new connections refused, no xray restart |
+
 ### Bugs found on the real servers and fixed (with regression tests)
 1. install.sh / install-node.sh sourced `/etc/os-release`; its `VERSION` overwrote the release version (download URL would have been `…/download/24.04.4 LTS…`).
 2. Release workflow could not build Xray (`go get xray-core` instead of `xray-core/main`) — the release had never run.
@@ -108,6 +124,10 @@ the tunnels so the management SSH session was never affected.
 17. Hysteria2 per-user speed limit not enforced (no client address in hysteria's API) → auth through the agent.
 18. SSH: Go negotiated the ECDSA host key while admins verify ED25519; first connection was TOFU only → fingerprint field + ED25519 preference + algorithm pinning.
 19. tc: IPv4 and IPv6 u32 filters cannot share a priority (found by the new real-tc CI test).
+20. Multi-node: ACME inbounds requested node 1's domain on every node → certificate domain per node from that node's host SNI.
+21. Multi-node: cut-off kicked before pushing the state without the user → clients reconnected and kept the session; now state on every node first, then the kick.
+22. Cutting off a speed-limited user restarted xray on every node (shaped outbound removed) → limits stay rendered while the user has access.
+23. Admin disable/delete/link reset/bulk status: kick ran with the HTTP request context (cancelled after the response) and before the new state; bulk status never kicked → Manager.Revoke.
 
 ## Not yet executed (see release-readiness.md)
 Real Ubuntu 24.04 panel + 2 nodes, all non-Xray data planes, shaper, installers, ACME, SSH flows, migration, WARP.

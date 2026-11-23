@@ -10,8 +10,8 @@
 | CI on GitHub Actions green | yes | ✅ run #1 (ubuntu-24.04): web, vet, race tests, real Xray e2e, shellcheck, build |
 | Release workflow produced assets + SHA256SUMS | yes | ✅ v0.1.0-alpha.1 |
 | Panel install on clean Ubuntu 24.04 with a real domain + LE certificate | yes | ✅ published alpha.1 one-liner on a cleaned server |
-| ≥ 2 nodes installed (command + SSH), all 7 protocols connecting from real clients | yes | ✅ 1 node, all 7 protocol families (Linux clients) · ✅ install command + SSH install · ⛔ second node |
-| Shared quota cut-off across ≥ 2 nodes and ≥ 3 protocols on real traffic | yes | ✅ usage summed over 6 protocols, cut-off on real traffic (1 node) · ⛔ 2 nodes |
+| ≥ 2 nodes installed (command + SSH), all 7 protocols connecting from real clients | yes | ✅ 1 node, all 7 protocol families (Linux clients) · ✅ install command + SSH install · ✅ second node (session 3) |
+| Shared quota cut-off across ≥ 2 nodes and ≥ 3 protocols on real traffic | yes | ✅ 2 nodes, 3 protocols, usage ratio, cut-off on both nodes |
 | Speed limit and device limit measured on real clients | yes | ✅ device limit; speed limit Xray/WG/IKEv2/PPTP · ✅ Hysteria2 (agent auth, dev.11) |
 | Panel update + rollback, node update + rollback | yes | ✅ updates (10×) · ⏳ forced rollback |
 | Backup → restore on another server / migration | yes | ✅ round-trip unit test · ✅ backup → fresh install → restore on a real server |

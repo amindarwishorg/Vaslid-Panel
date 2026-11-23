@@ -2,10 +2,10 @@
 
 Updated after the real-server validation of session 2 (docs/test-evidence.md).
 
-1. **Single node only.** Shared quota, device limits and node install were
-   exercised with one panel and one node. Multi-node behaviour (quota summed
-   across nodes, device limit across nodes, SSH install of a second node) is
-   covered by automated tests only until a second node server is available.
+1. **Speed limits are per node.** A user connected to two nodes at the same
+   time gets the limit on each node (measured 2 × 4.9 Mbit/s at 5 Mbit/s).
+   Quota and device limits are global. A global speed limit would need the
+   nodes to share live per-user rates (or split the limit by active nodes).
 2. **Hysteria2 depends on the agent for logins** (auth type http on
    127.0.0.1:10086): while the agent is restarting, new Hysteria2 connections
    are refused (established ones continue). Per-user limits are per client
@@ -15,7 +15,12 @@ Updated after the real-server validation of session 2 (docs/test-evidence.md).
    users sharing that public IP (they reconnect immediately). Before this, a
    restart dropped every user of the node.
 4. **Quota overshoot** up to one collection cycle (10 s agent + 5 s panel):
-   ~15 MB at 1 MB/s.
+   measured 8 MB at 2 MB/s on 2 nodes.
+11. **Per-node TLS domains** come from the host SNI: a TLS (ACME) inbound
+   used on several nodes needs a host per node whose SNI is that node's
+   domain; otherwise the node requests the inbound SNI (node 1's domain).
+12. Adding a user with a speed limit (or changing it) still restarts xray
+   on the node (new shaped outbound); quota cut-offs and disables do not.
 5. **IKEv2 PSK mode, iOS/Android/Windows native clients** not yet tested on
    real devices (Linux strongSwan/xl2tpd/pptp clients were used).
 6. **Panel update rollback and node update rollback** are implemented but the
