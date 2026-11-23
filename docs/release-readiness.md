@@ -9,7 +9,7 @@
 | Web UI smoke (desktop + mobile) | yes | ✅ Playwright against the real binary |
 | CI on GitHub Actions green | yes | ✅ run #1 (ubuntu-24.04): web, vet, race tests, real Xray e2e, shellcheck, build |
 | Release workflow produced assets + SHA256SUMS | yes | ✅ v0.1.0-alpha.1 |
-| Panel install on clean Ubuntu 24.04 with a real domain + LE certificate | yes | ✅ alpha.1 on a cleaned server · ⏳ this version on a brand-new server (owner provides it) |
+| Panel install on clean Ubuntu 24.04 with a real domain + LE certificate | yes | ✅ alpha.4 published command on a brand-new server (session 5): install, login, LE, backup/restore, update, forced rollbacks, re-run |
 | ≥ 2 nodes installed (command + SSH), all 7 protocols connecting from real clients | yes | ✅ 1 node, all 7 protocol families (Linux clients) · ✅ install command + SSH install · ✅ second node (session 3) |
 | Shared quota cut-off across ≥ 2 nodes and ≥ 3 protocols on real traffic | yes | ✅ 2 nodes, 3 protocols, usage ratio, cut-off on both nodes |
 | Speed limit and device limit measured on real clients | yes | ✅ device limit (incl. IKEv2 across nodes); speed limit Xray/WG/IKEv2/PPTP/Hysteria2 · ✅ shared limit across nodes |

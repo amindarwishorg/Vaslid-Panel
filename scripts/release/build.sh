@@ -132,6 +132,13 @@ ${CHANGES:-See CHANGELOG.md.}
 $(one install.sh "")
 \`\`\`
 
+### Restore a backup on a new server (instead of step 1)
+Copy the backup (Settings → Backup, or \`vaslid-panel backup FILE\`) to the new server as \`/root/vaslid-backup.tar.gz\`, point the panel domain's A record to the new server, then:
+\`\`\`bash
+$(one install.sh "--restore /root/vaslid-backup.tar.gz")
+\`\`\`
+Users, nodes, settings, admins (same passwords), the secret panel path and the certificate are kept; enrolled nodes keep trusting the panel.
+
 ## 2) Install a node
 Panel → Nodes → select node → **Install command** (contains a one-time token), or **SSH → Auto install**.
 Template (token comes from the panel):

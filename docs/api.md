@@ -57,7 +57,7 @@ unless the field name says `_gb` / `_mbps`.
 | GET | /api/dashboard | any | users, traffic, nodes, system usage |
 | GET | /api/dashboard/traffic | any | `?node=<id>&days=1\|7\|14\|30` |
 | GET | /api/meta | any | protocols, transports, defaults, version |
-| GET | /api/health | public | `{ok, version}` (used by the updater) |
+| GET | /api/health | public | `{"status": "ok"}` (used by the updater and monitoring) |
 
 ### Users
 | Method | Path | Perm | Body / notes |

@@ -39,3 +39,7 @@ Updated after session 4 (docs/test-evidence.md).
 9. **PPTP is insecure** (MS-CHAPv2/MPPE). It is offered only for legacy
    devices, off by default, with a warning on the subscription page.
 10. **Single admin session store in SQLite**; no SSO.
+15. **Ubuntu 26.04 is not supported yet.** The installer refuses it (only
+   24.04 is validated); some providers now offer 26.04 as the default image.
+   Panel support is likely simple (static binary); node support needs
+   pptpd/strongSwan/kernel-module validation.

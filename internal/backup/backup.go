@@ -27,6 +27,11 @@ type Paths struct {
 	DBPath    string // /var/lib/vaslid/vaslid.db
 	MasterKey string // /etc/vaslid/master.key
 	PKIDir    string // /etc/vaslid/pki
+	// ACMEDir is the Let's Encrypt cache (account key + certificates). It is
+	// backed up so a restore or migration reuses the certificate instead of
+	// issuing a new one each time (Let's Encrypt allows 5 duplicates a week;
+	// found on a real reinstall + restore). Optional in archives.
+	ACMEDir string // /var/lib/vaslid/acme
 }
 
 // Manifest describes a backup archive.
@@ -81,10 +86,34 @@ func Create(ctx context.Context, d *sql.DB, p Paths, w io.Writer) error {
 			}
 		}
 	}
+	if p.ACMEDir != "" {
+		entries, _ := os.ReadDir(p.ACMEDir)
+		for _, e := range entries {
+			if e.Type().IsRegular() && safeACMEName(e.Name()) {
+				if err := add("acme/"+e.Name(), filepath.Join(p.ACMEDir, e.Name()), 0o600); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	if err := tw.Close(); err != nil {
 		return err
 	}
 	return gz.Close()
+}
+
+// safeACMEName accepts the flat file names of autocert's DirCache
+// ("acme_account+key", "panel.example.com", "panel.example.com+rsa").
+func safeACMEName(n string) bool {
+	if n == "" || n == "." || n == ".." || strings.HasPrefix(n, ".") {
+		return false
+	}
+	for _, c := range n {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_' || c == '+') {
+			return false
+		}
+	}
+	return true
 }
 
 // Staged is an extracted, validated backup ready to be installed.
@@ -117,7 +146,8 @@ func Stage(r io.Reader, maxBytes int64) (*Staged, error) {
 		name := filepath.Clean(h.Name)
 		// Only regular files with known names; reject traversal and links.
 		if h.Typeflag != tar.TypeReg || strings.Contains(name, "..") || filepath.IsAbs(name) ||
-			!(name == "manifest.json" || name == "vaslid.db" || name == "master.key" || (strings.HasPrefix(name, "pki/") && !strings.Contains(name[4:], "/"))) {
+			!(name == "manifest.json" || name == "vaslid.db" || name == "master.key" || (strings.HasPrefix(name, "pki/") && !strings.Contains(name[4:], "/")) ||
+				(strings.HasPrefix(name, "acme/") && safeACMEName(name[5:]))) {
 			os.RemoveAll(dir)
 			return nil, fmt.Errorf("فایل غیرمجاز در بکاپ: %s", h.Name)
 		}
@@ -194,6 +224,21 @@ func (s *Staged) Install(p Paths) error {
 	for _, e := range entries {
 		if err := move(filepath.Join(s.Dir, "pki", e.Name()), filepath.Join(p.PKIDir, e.Name())); err != nil {
 			return err
+		}
+	}
+	if p.ACMEDir != "" {
+		entries, _ = os.ReadDir(filepath.Join(s.Dir, "acme"))
+		for _, e := range entries {
+			// the cache is replaced file by file; no pre-restore copies (autocert
+			// would try to parse them as certificates)
+			b, err := os.ReadFile(filepath.Join(s.Dir, "acme", e.Name()))
+			if err != nil {
+				return err
+			}
+			os.MkdirAll(p.ACMEDir, 0o700)
+			if err := os.WriteFile(filepath.Join(p.ACMEDir, e.Name()), b, 0o600); err != nil {
+				return err
+			}
 		}
 	}
 	return os.RemoveAll(s.Dir)

@@ -43,7 +43,7 @@ type Dirs struct {
 }
 
 func (d Dirs) paths() backup.Paths {
-	return backup.Paths{DBPath: filepath.Join(d.Data, "vaslid.db"), MasterKey: filepath.Join(d.Etc, "master.key"), PKIDir: filepath.Join(d.Etc, "pki")}
+	return backup.Paths{DBPath: filepath.Join(d.Data, "vaslid.db"), MasterKey: filepath.Join(d.Etc, "master.key"), PKIDir: filepath.Join(d.Etc, "pki"), ACMEDir: filepath.Join(d.Data, "acme")}
 }
 
 func env(k, def string) string {

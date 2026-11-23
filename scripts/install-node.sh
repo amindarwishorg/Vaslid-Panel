@@ -52,7 +52,9 @@ case "$(uname -m)" in
 esac
 
 info "installing system packages (WireGuard, strongSwan, xl2tpd, ppp) ..."
-export DEBIAN_FRONTEND=noninteractive
+# needrestart (Ubuntu) flooded the terminal with progress bars on a fresh
+# server and may ask about services; services are handled by this script.
+export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l
 apt-get update -qq || warn "apt-get update failed; continuing"
 apt-get install -y -qq curl ca-certificates tar iproute2 iptables kmod ppp \
   wireguard-tools strongswan-swanctl charon-systemd libcharon-extra-plugins libstrongswan-extra-plugins \

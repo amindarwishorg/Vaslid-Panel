@@ -32,7 +32,9 @@ tar -xzf "$tmp/node.tgz" -C "$tmp"
 "$tmp/vaslid-agent" version >/dev/null || die "new agent does not run on this system"
 
 # Packages added by newer releases (idempotent; already installed ones are kept).
-export DEBIAN_FRONTEND=noninteractive
+# needrestart (Ubuntu) flooded the terminal with progress bars on a fresh
+# server and may ask about services; services are handled by this script.
+export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l
 need=""
 for p in wireguard-tools strongswan-swanctl charon-systemd libcharon-extra-plugins libstrongswan-extra-plugins xl2tpd ppp iptables kmod; do
   dpkg -s "$p" >/dev/null 2>&1 || need="$need $p"

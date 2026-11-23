@@ -193,5 +193,28 @@ from `swanctl --monitor-sa`, which is block-buffered on a pipe; `stdbuf` has no
 31. UI: selected node unreadable; version label `vv…`; admin CLI usage text.
 32. Agent log filled with the panel's TCP latency probes.
 
+## Session 5 (2026-11-23): fresh install of the published release on a new server
+
+Server `p2.vaslid.com` (91.107.174.89, Hetzner, 2 vCPU / 4 GB). Host key
+verified against the console before connecting (StrictHostKeyChecking=yes,
+ED25519 only). The three main servers were not touched; builds and tests ran
+on the Mac.
+
+| # | Check | Result |
+|---|---|---|
+| 0 | Published install command on the provider's first image (Ubuntu **26.04.1**) | refused before changing anything: "Ubuntu Server 24.04 is required (found Ubuntu 26.04.1 LTS)" — server rebuilt with 24.04.4 by the owner |
+| 1 | Published v0.1.0-alpha.4 install command, interactive, domain typed at the prompt | PASS in 24 s, exit 0 (cosmetic: needrestart progress bars → fixed) |
+| 2 | Prerequisites | curl/ca-certificates/tar/iproute2 installed; DNS and ports 80/443 checked; ufw inactive (opened automatically when active) |
+| 3 | Let's Encrypt for p2.vaslid.com | valid certificate immediately (issuer YE1, to 2027-02-21); renewal by autocert 30 days before expiry (not observable in the test window) |
+| 4 | Credentials | URL with random secret path, `admin`, generated password printed once on the terminal only |
+| 5 | Real login and API | wrong password 401; login + CSRF session; dashboard, settings, meta 200; unauthenticated API 401; SPA only under the secret path (root 404); HTTP → HTTPS; service active+enabled; files 600/700 |
+| 6a | Backup via API and CLI | archive: manifest, DB, master key, PKI |
+| 6b | In-panel restore after deleting a user and changing a setting | data fingerprint (users incl. tokens, groups, hosts, cores, nodes, settings, admins) identical to before |
+| 6c | Disaster: panel removed (moved aside), published command + `--restore` | PASS: same data fingerprint, same secret path, original admin password works, CA and master key identical (nodes keep trusting) — but a **new** LE certificate was issued → fixed: backups include the ACME cache |
+| 7a | Published update command | backup created, data identical, healthy |
+| 7b | Forced failures: broken migration, panel that does not start | both rolled back automatically (binary + database), data identical, panel healthy |
+| 7c | Modified bundle | "checksum mismatch - aborting", nothing changed |
+| 8 | Installer re-run on the existing installation | "Existing admin accounts were kept", data identical, same certificate (serial unchanged) |
+
 ## Not yet executed (see release-readiness.md)
 Real Ubuntu 24.04 panel + 2 nodes, all non-Xray data planes, shaper, installers, ACME, SSH flows, migration, WARP.
