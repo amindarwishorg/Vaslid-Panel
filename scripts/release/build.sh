@@ -116,11 +116,16 @@ one() { # pinned one-liner: download, verify, run
 }
 PRE=""
 case "$V" in *-*) PRE="> **Pre-release** — not production-ready until every gate in docs/release-readiness.md is green." ;; esac
+# the CHANGELOG section of this version ("## [0.1.0-alpha.4] ...") up to the next version
+CHANGES="$(awk -v v="## [${V#v}]" 'index($0, v) == 1 {on=1; next} on && /^## \[/ {exit} on && !/^\[[^]]+\]: / {print}' CHANGELOG.md 2>/dev/null || true)"
 cat > "$OUT/notes.md" <<NOTES
 # Vaslid Panel $V
 $PRE
 
 Commit: \`$C\` · Xray-core ${XRAY_MODULE_VERSION} (v26.3.27) · Hysteria ${HYSTERIA_TAG}
+
+## What's new
+${CHANGES:-See CHANGELOG.md.}
 
 ## 1) Install the panel (Ubuntu Server 24.04, run as root — asks only for the domain)
 \`\`\`bash
@@ -145,6 +150,15 @@ $(one update-node.sh "--version $V")
 \`\`\`
 
 SHA256SUMS is attached; every installer pins the sha256 of the bundles of this release.
+Each command above verifies its installer before running it; nothing is downloaded from outside this release except Ubuntu packages.
+
+## After installing
+1. Log in with the URL, username and password printed on the install terminal (recovery: \`vaslid-panel admin reset-password admin\`).
+2. Nodes → add a node → install it (command or SSH with the host-key fingerprint).
+3. Cores → create the protocols and tick the nodes; Hosts → one host per node with that node's domain.
+4. Users → create users and share the subscription link.
+
+Guides: [Persian admin guide](https://github.com/$REPO/blob/$V/docs/admin-guide-fa.md) · [README](https://github.com/$REPO/blob/$V/README.md) · [Known gaps](https://github.com/$REPO/blob/$V/docs/known-gaps.md) · [Changelog](https://github.com/$REPO/blob/$V/CHANGELOG.md)
 NOTES
 echo "release $V built in dist/ (notes: out/notes.md)"
 ls -l dist

@@ -92,7 +92,7 @@ const certInfo = computed(() => Object.values(st.value?.tls || {}))
   <div class="grid" style="grid-template-columns:minmax(200px,240px) 1fr;align-items:start">
     <div class="card stack" style="gap:4px">
       <button v-for="s in sections" :key="s.id" class="ghost" :class="{ primary: sec === s.id }" style="justify-content:flex-start" @click="sec = s.id">{{ t(s.label) }}</button>
-      <div class="muted small" style="margin-top:8px" v-if="st">v{{ st.version }}</div>
+      <div class="muted small" style="margin-top:8px" v-if="st">{{ st.version.startsWith("v") ? st.version : "v" + st.version }}</div>
     </div>
     <div class="stack" style="gap:14px">
       <template v-if="sec === 'security'">

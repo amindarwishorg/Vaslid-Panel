@@ -43,3 +43,20 @@ Blocked: real Ubuntu 24.04 panel +
 - CI: race tests + real `iptables-restore --test` validation as root.
 - GitHub pushes now use the owner account (`amindarwishorg`) via a
   repository-local credential setting.
+
+## Session 3 (2026-11-22): second node, multi-node validation
+Second node `n2.vaslid.com`, multi-node quota/device/speed/disable tests,
+bugs 20–23 fixed, v0.1.0-alpha.3 published and installed everywhere.
+
+## Session 4 (2026-11-23): owner's real-client findings, release preparation
+- IKEv2 accounting fixed (identity, VICI final counters, rekey) and measured
+  on both nodes; quota and device limit across nodes for IKEv2.
+- Hysteria2: per-node Let's Encrypt mode (V2Box), SNI/certificate fix,
+  secret-only auth; tested with Xray-core 26 and the official client.
+- Shared speed limit across nodes; agent port guard; node update rollback
+  hardened and forced on a real node.
+- Docs: README, CHANGELOG, API reference (+ coverage test), developer guide,
+  Persian admin guide, SECURITY/CONTRIBUTING, issue/PR templates; release
+  notes include the changelog and a quick start.
+- Test admin `claudetest` created with the owner's approval (password only in
+  a root-only file on the panel server) — remove after the tests.

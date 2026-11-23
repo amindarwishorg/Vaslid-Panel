@@ -29,11 +29,11 @@ internal/protocols/protocols_test.go, `sub` = internal/subscription/sub_test.go,
 | PROTO-02 | VMess inbound | same | proto, e2e (ws) | VERIFIED |
 | PROTO-03 | Trojan inbound | same | proto, e2e (grpc+tls) | VERIFIED |
 | PROTO-04 | Shadowsocks inbound, 4 ciphers in a dropdown | same, `SSMethods` | proto, e2e (2022 + classic) | VERIFIED |
-| PROTO-05 | IKEv2 (cert + user/pass, PSK) | protocols/cores.go, agent/strongswan.go | proto (validation), agent (render) | VERIFIED_REAL (cert + EAP-MSCHAPv2; PSK mode not yet tested) |
+| PROTO-05 | IKEv2 (cert + user/pass, PSK) | protocols/cores.go, agent/strongswan.go | proto (validation), agent (render) | VERIFIED_REAL (cert + EAP-MSCHAPv2 incl. IKE identity = username like iOS; accounting with disconnect/rekey/restarts, session 4; PSK mode not yet tested) |
 | PROTO-06 | L2TP/IPsec (PSK) | agent/strongswan.go, agent/ppp.go | agent (render, accounting) | VERIFIED_REAL |
 | PROTO-07 | PPTP (off by default, explicit warning) | agent/ppp.go, CoreForm warning | agent (render) | VERIFIED_REAL (test environment only; pptpd from Debian 12 bundle) |
 | PROTO-08 | WireGuard | agent/wireguard.go | agent (render, counters) , api (sync) | VERIFIED_REAL |
-| PROTO-09 | Hysteria2 | agent/hysteria.go | agent (render) , sub (link) | VERIFIED_REAL (connect, accounting; per-user speed limit: see ACC-06) |
+| PROTO-09 | Hysteria2 | agent/hysteria.go | agent (render) , sub (link) | VERIFIED_REAL (connect, accounting, speed limit; Let's Encrypt per-node mode verified with Xray-core 26 strict TLS and the official client; V2Box re-test by the owner pending) |
 | PROTO-10 | IPsec (IKEv1 XAuth PSK) | agent/strongswan.go | agent (render, SA parsing) | VERIFIED_REAL |
 | PROTO-11 | Invalid combinations documented and rejected (WS+REALITY, VMess+REALITY) | `TransportMatrix`, docs/engineering-decisions.md | proto | VERIFIED |
 
@@ -135,7 +135,7 @@ internal/protocols/protocols_test.go, `sub` = internal/subscription/sub_test.go,
 | NODE-06 | Sync checks connection and shows success/failure; auto every 5 s | nodes.Manager (5 s), SyncNow | api | VERIFIED |
 | NODE-07 | Install command: full command, connects with that command only | InstallCommand + install-node.sh | api (enrol) | VERIFIED_REAL |
 | NODE-08 | After connect, choose node in cores → protocol works, no manual steps | setCoreNodes → SyncNow → agent Apply | api (state push) | VERIFIED (control plane) / VERIFIED_REAL (all 7 protocol families) |
-| NODE-09 | SSH popup tabs: auto install, update, terminal | Nodes.vue | — | IMPLEMENTED_UNVERIFIED |
+| NODE-09 | SSH popup tabs: auto install, update, terminal | Nodes.vue | — | VERIFIED_REAL (install + update over SSH, session 2) |
 | NODE-10 | SSH fields: user, IP from node, port, password or private key; saved for later (encrypted) | SaveSSH (sealed), host key TOFU | store (sealed secrets) | VERIFIED (storage) |
 | NODE-11 | Start install → live SSH output, node online automatically, green "done" | jobs + SSE + waitOnline | — | VERIFIED_REAL |
 | NODE-12 | Edit node with initial fields; re-check after save | updateNode → SyncNow | — | IMPLEMENTED_UNVERIFIED |
@@ -204,10 +204,10 @@ internal/protocols/protocols_test.go, `sub` = internal/subscription/sub_test.go,
 |---|---|---|---|---|
 | ACC-01 | Usage of every protocol is deducted from one quota (1+3+3 = 7 GB) | IngestUsage | store (TestSharedQuota…) | VERIFIED + VERIFIED_REAL (2 nodes, 3 protocols: 20 MB n1 + 20 MB n2 + 10 MB WireGuard n2 summed into one quota) |
 | ACC-02 | Limit reached → account limited and cut off on every node | recompute + cutOff + re-render | store, e2e | VERIFIED + VERIFIED_REAL (2 nodes: 20 MB on node 1 then node 2 cut at the limit; new connections refused on both; no xray restart) |
-| ACC-03 | No double counting on retries / concurrency | usage_batches ledger, epoch acks | store (idempotent, concurrent), agent (journal), api | VERIFIED |
+| ACC-03 | No double counting on retries / concurrency | usage_batches ledger, epoch acks | store (idempotent, concurrent), agent (journal), api | VERIFIED + VERIFIED_REAL (IKEv2: IKE/child rekey, agent and strongSwan restarts without double counting or loss, session 4) |
 | ACC-04 | Usage ratio per node | IngestUsage ratio | store | VERIFIED + VERIFIED_REAL (ratio 2 on node 2: 20 MB counted as 40,000,412 B) |
 | ACC-05 | Expiry starts at first connection when enabled | recomputeTx activate | store | VERIFIED |
-| ACC-06 | Speed limit in the data plane | agent netfilter (tc/iptables), xray marks, hysteria per-client cap | agent (rendering) | VERIFIED_REAL for Xray, WireGuard, IKEv2, PPTP, Hysteria2 (4.5-5.9 Mbit/s at 5). Per node: a user on 2 nodes at once gets the limit on each (see known gaps) |
+| ACC-06 | Speed limit in the data plane | agent netfilter (tc/iptables), xray marks, hysteria per-client cap | agent (rendering) | VERIFIED_REAL for Xray, WireGuard, IKEv2, PPTP, Hysteria2 (4.5-5.9 Mbit/s at 5); scope per node (default) or shared total split across the user's active nodes (8 Mbit/s: 7.0 alone, 3.5 + 4 on two nodes; TestSharedSpeedLimitSplit) |
 | ACC-07 | Concurrent device limit in the data plane (identity limits documented) | DevicePlan, agent Kick | — (unit for plan pending) | VERIFIED_REAL (1 node: IPv4 vs IPv6 device; 2 nodes: device on node 2 kicked while the device on node 1 continued) |
 
 ## L. Security
@@ -219,11 +219,14 @@ internal/protocols/protocols_test.go, `sub` = internal/subscription/sub_test.go,
 | SEC-03 | CSRF, Origin check, SameSite=Strict cookies, CSP, security headers | api middleware | api | VERIFIED |
 | SEC-04 | Brute-force limiting | rateLimiter | api | VERIFIED |
 | SEC-05 | No shell for system commands; validated config values | agent.Runner, validators | agent, proto | VERIFIED |
-| SEC-06 | Checksum-pinned installers | release.yml, pinnedScript | simulation | IMPLEMENTED_UNVERIFIED |
+| SEC-06 | Checksum-pinned installers | release.yml, pinnedScript | simulation | VERIFIED_REAL (published one-liners verify installer sha256; installers verify bundle sha256; forced mismatch refused) |
 | SEC-07 | Audit logging | audit_log | api | VERIFIED |
 | SEC-08 | Backup archive safety (no traversal/links) | backup.Stage | bk | VERIFIED |
 | SEC-09 | No secrets committed to the public repository | .gitignore, review | manual check | VERIFIED |
-| SEC-10 | SSH host key pinning, private keys never sent to the browser | sshx TOFU, resources.go | — | IMPLEMENTED_UNVERIFIED |
+| SEC-10 | SSH host key pinning, private keys never sent to the browser | sshx TOFU, resources.go | — | VERIFIED + VERIFIED_REAL (SHA256 fingerprint checked before the first connection, wrong fingerprint refused, sshx_test) |
 | UI-02 | Bilingual (Persian default), RTL/LTR | i18n.js | ui | VERIFIED |
 | UI-03 | Jalali calendar everywhere | jalali.js/go | jal | VERIFIED |
 | UI-04 | Mobile responsive admin UI | style.css | ui (iPhone 13, no overflow) | VERIFIED |
+| SEC-11 | Agent API reachable only from the panel | agent guard (VASLID-IN / VASLID-IN6) | agent (TestAgentPortGuard), real netfilter CI | VERIFIED_REAL (port dropped from the internet, panel keeps nodes online) |
+| OPS-01 | Node update rolls back a broken agent or xray | update-node.sh healthy/rollback | — | VERIFIED_REAL (crash-looping agent, broken xray bundle) |
+| DOC-01 | API reference lists every route | docs/api.md | api (TestAPIDocsListEveryRoute) | VERIFIED |

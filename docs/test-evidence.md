@@ -129,5 +129,69 @@ activated on both nodes, one host per inbound/core per node.
 22. Cutting off a speed-limited user restarted xray on every node (shaped outbound removed) → limits stay rendered while the user has access.
 23. Admin disable/delete/link reset/bulk status: kick ran with the HTTP request context (cancelled after the response) and before the new state; bulk status never kicked → Manager.Revoke.
 
+## Session 4 (2026-11-23): owner's real-client findings, 2 nodes, test builds v0.1.0-alpha.4.devN
+
+Panel `p.vaslid.com`, nodes `n.vaslid.com` and `n2.vaslid.com` (Ubuntu
+24.04.4), updated through each dev build with the real `update-panel.sh` /
+`update-node.sh --bundle` (sha256 pin enforced). Test clients run on the panel
+host (strongSwan initiator, Xray-core 26.3.27 and official hysteria clients),
+traffic only to /32 test endpoints (Hetzner speed servers).
+
+### IKEv2 accounting (owner: "IKEv2 connects but usage is not charged")
+Root cause: the owner's phone used `u2` as IKE identity, equal to the EAP
+identity, so `swanctl` printed no `EAP:` field and the session was ignored.
+Reproduced with a strongSwan client using `id = u2`: 5 MB → 0 B charged.
+
+| Scenario (tuser2, each node) | Downloaded | Charged (ikev2) |
+|---|---|---|
+| 20 MB, disconnect immediately (no poll during the session) | 20,000,000 B | node 2: 20,893,138 B · node 1: 20,882,459 B (IP/TCP headers ≈ 4 %) |
+| 30 MB with a child rekey and an IKE rekey in between | 30,000,000 B | node 2: 31,366,990 B · node 1: 31,350,999 B (no double count) |
+| 2 concurrent IKE SAs of one user (IPv4 + IPv6 source) | 2 × 15,000,000 B | 31,339,723 B |
+| agent restart during a 20 MB download | 20,000,000 B | 20,841,221 B |
+| strongSwan restart during a 20 MB download (client reconnected) | 20,000,000 B | 20,882,072 B |
+| quota: limit = used + 45 MiB; 30 MB on node 1, then node 2 | 74 MB | user `limited`; SAs on **both** nodes terminated 13 s after node 2 started (≈ 8 s after crossing the limit, at 24 Mbit/s → overrun 30 MB; collection now every 5 s) |
+| limited user reconnects | — | refused on node 1 and node 2 |
+| device limit 1: device A on node 1 downloading, device B connects to node 2 | — | B disconnected within 2–4 s; A finished 40 MB |
+
+Intermediate failure kept for the record: the first fix read final counters
+from `swanctl --monitor-sa`, which is block-buffered on a pipe; `stdbuf` has no
+`libstdbuf.so` on Ubuntu 24.04. Final fix: the agent reads charon's VICI events.
+
+### Hysteria2 in V2Box (owner: "connects in Hiddify, not in V2Box")
+- V2Box 10.2.0 / iOS 26.5.2 (from the subscription log) uses Xray-core 26,
+  which rejects `allowInsecure` ("removed and migrated to
+  pinnedPeerCertSha256"); the panel's links relied on `insecure=1` + `pinSHA256`.
+- At 01:17 the core's SNI had been changed (www.bing.com → www.apple.com); the
+  self-signed certificate kept the old name and hysteria's sniGuard refused
+  every client ("tls: internal error") — also Hiddify.
+- After the fixes, with the core in *Let's Encrypt per node* mode:
+
+| Client | Node 1 link (`sni=n.vaslid.com`) | Node 2 link (`sni=n2.vaslid.com`) |
+|---|---|---|
+| Xray-core 26.3.27, strict TLS (no insecure, no pin), salamander via finalmask, secret-only auth | PASS (egress 91.107.245.100) | PASS (egress 91.107.240.43) |
+| official hysteria v2.14.0 client | PASS | PASS |
+| Xray-core with pin, self-signed mode (before switching) | PASS | PASS |
+| **V2Box on the owner's iPhone** | **not tested by us — needs the owner** | |
+
+### Other checks
+| Check | Result |
+|---|---|
+| Agent port 62050 reachable from the internet | before: open · after: dropped except from the panel (IPv4 + IPv6), panel keeps nodes online |
+| Node update with a crash-looping agent bundle | rolled back automatically, node stayed on the previous version, all services active |
+| Node update with a broken Xray binary | rolled back automatically |
+| Shared speed limit 8 Mbit/s (scope total) | node 1 alone 7.0 Mbit/s; node 1 while also on node 2 3.5 Mbit/s; node 2 40 s average 5.2 Mbit/s (4 while both active, 8 after); no xray restart on re-split |
+| Node certificates | Let's Encrypt `n.vaslid.com` / `n2.vaslid.com`, valid to 2027-02-20, renewed 20 days before expiry |
+
+### Bugs found and fixed in session 4 (with regression tests)
+24. IKEv2/XAuth sessions whose IKE identity equals the EAP/XAuth identity were invisible (no usage, no device limit, no kick).
+25. IKEv2 bytes after the last poll were lost when an SA was deleted or rekeyed; IKE rekey re-counted children; transient SA states lost the baseline.
+26. Hysteria2 links unusable in clients without insecure/pinSHA256 (V2Box) → per-node Let's Encrypt mode.
+27. Hysteria2 SNI change kept the old self-signed certificate → sniGuard refused all clients.
+28. Hysteria2 hosts lost their SNI on save.
+29. Node update accepted a crash-looping agent and never checked Xray.
+30. Agent API port reachable from the whole internet.
+31. UI: selected node unreadable; version label `vv…`; admin CLI usage text.
+32. Agent log filled with the panel's TCP latency probes.
+
 ## Not yet executed (see release-readiness.md)
 Real Ubuntu 24.04 panel + 2 nodes, all non-Xray data planes, shaper, installers, ACME, SSH flows, migration, WARP.

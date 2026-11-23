@@ -1,0 +1,161 @@
+# Vaslid Panel HTTP API
+
+The web UI is a pure client of this API: everything the UI does can be done by
+another front end or a script. The API is versioned with the panel release; the
+panel ⇄ agent contract has its own version (`internal/version.ContractVersion`).
+
+Base URL: `https://<panel-domain>/api/...`. The secret panel path printed by
+the installer (e.g. `/x7k2.../`) only hides the web UI; the API is always under
+`/api/` and every call except login, enrolment and health needs authentication.
+
+## Authentication
+
+| Method | How | Notes |
+|---|---|---|
+| Session (UI) | `POST /api/auth/login {"username","password","totp"?}` sets a `Secure; HttpOnly; SameSite=Strict` cookie and returns `{"csrf": "..."}` | Unsafe methods (POST/PUT/DELETE) need header `X-CSRF-Token: <csrf>` and a same-origin `Origin`. Login is rate limited. |
+| API key (scripts) | `Authorization: Bearer vsl_...` | Created by an owner in Settings → API key (shown once). An API key acts as an owner; no CSRF. |
+
+Errors: HTTP 4xx/5xx with `{"error": "<Persian message>"}`. 401 = not logged in,
+403 = missing permission (or CSRF), 400 = validation, 404 = unknown object.
+
+Permissions (`internal/auth`): `users`, `hosts`, `groups`, `nodes`, `cores`,
+`settings`; owners have all and are the only ones who manage admins, API keys,
+restore, restart and migration.
+
+```bash
+# example: list active users with an API key
+curl -fsS -H "Authorization: Bearer $VASLID_KEY" "https://panel.example.com/api/users?status=active&per_page=50"
+```
+
+## Endpoints
+
+Bodies are JSON. `{id}` is a numeric id. Times are Unix seconds; sizes are bytes
+unless the field name says `_gb` / `_mbps`.
+
+### Session and admins
+| Method | Path | Perm | Body / notes |
+|---|---|---|---|
+| POST | /api/auth/login | public | `{username, password, totp?}` → `{csrf, admin}` |
+| POST | /api/auth/logout | any | |
+| GET | /api/auth/me | any | current admin, permissions |
+| POST | /api/auth/password | any | `{current, new}` |
+| POST | /api/auth/2fa/setup | any | → `{secret, otpauth_url}` |
+| POST | /api/auth/2fa/enable | any | `{code}` |
+| POST | /api/auth/2fa/disable | any | `{password, code}` |
+| GET | /api/admins | settings | |
+| POST | /api/admins | owner | `{username, password, permissions[]}` |
+| PUT | /api/admins/{id} | owner | `{password?, permissions[]}` |
+| DELETE | /api/admins/{id} | owner | |
+| GET | /api/apikeys | settings | |
+| POST | /api/apikeys | owner | `{name}` → key (shown once) |
+| DELETE | /api/apikeys/{id} | owner | |
+| GET | /api/notifications | any | recent audit events |
+
+### Dashboard and metadata
+| Method | Path | Perm | Body / notes |
+|---|---|---|---|
+| GET | /api/dashboard | any | users, traffic, nodes, system usage |
+| GET | /api/dashboard/traffic | any | `?node=<id>&days=1\|7\|14\|30` |
+| GET | /api/meta | any | protocols, transports, defaults, version |
+| GET | /api/health | public | `{ok, version}` (used by the updater) |
+
+### Users
+| Method | Path | Perm | Body / notes |
+|---|---|---|---|
+| GET | /api/users | users | `?status=&search=&group=<id>\|none&page=&per_page=` |
+| GET | /api/users/summary | users | counts per status, top consumers, expiring soon |
+| POST | /api/users | users | `{username, data_limit_gb, expire_at?, device_limit, speed_limit_mbps, note, on_hold, group_ids[]}` (0 = unlimited) |
+| POST | /api/users/bulk | users | `{prefix, count, start_from, data_limit_gb, expire_at?, group_ids[], device_limit, speed_limit_mbps, on_hold, note}` |
+| POST | /api/users/actions | users | `{ids[] \| all + filter{status,group,search}, action: "delete" \| "status:active\|disabled\|..."}` |
+| GET | /api/users/{id} | users | user, groups, devices, online sessions |
+| PUT | /api/users/{id} | users | same body as create |
+| DELETE | /api/users/{id} | users | revokes on every node |
+| POST | /api/users/{id}/status | users | `{status: "active"\|"disabled"}` |
+| POST | /api/users/{id}/reset-links | users | new UUID/secret/subscription token; old links stop on every node |
+| POST | /api/users/{id}/reset-usage | users | |
+| GET | /api/users/{id}/subscription | users | every link/profile of the user (same items as the subscription page) |
+| GET | /api/users/{id}/devices | users | |
+| DELETE | /api/users/{id}/devices | users | forget all devices |
+| DELETE | /api/users/{id}/devices/{did} | users | |
+
+### Groups and hosts
+| Method | Path | Perm | Body / notes |
+|---|---|---|---|
+| GET | /api/groups | any | |
+| POST | /api/groups | groups | `{name, note, host_ids[], user_ids[]}` |
+| GET / PUT / DELETE | /api/groups/{id} | groups | |
+| GET | /api/groups-candidates | groups | `?search=` users to add (default: 100 most recent) |
+| GET | /api/hosts | any | `?protocol=` |
+| POST | /api/hosts | hosts | `{remark, address, protocol, core_id, inbound_id?, node_id?, port?, sni, alpn, fingerprint, path, host_header, security, allow_insecure, fragment_*}` — non-Xray hosts keep only address/node (Hysteria2 also `sni`: its certificate domain) |
+| PUT / DELETE | /api/hosts/{id} | hosts | |
+
+### Nodes
+| Method | Path | Perm | Body / notes |
+|---|---|---|---|
+| GET | /api/nodes | any | |
+| POST | /api/nodes | nodes | `{name, address, agent_port, usage_ratio}` |
+| GET / PUT / DELETE | /api/nodes/{id} | nodes | |
+| POST | /api/nodes/{id}/sync | nodes | push state now, returns `{online, error?}` |
+| POST | /api/nodes/{id}/install-command | nodes | one-line installer with a one-time token (1 h) |
+| GET / PUT / DELETE | /api/nodes/{id}/ssh | nodes | stored SSH credentials (sealed): `{username, port, auth_method: password\|key, password?, private_key?, passphrase?, host_key_fingerprint?: "SHA256:..."}` |
+| POST | /api/nodes/{id}/ssh/install | nodes | starts a job (install over SSH) → `{job}` |
+| POST | /api/nodes/{id}/ssh/update | nodes | starts a job (update over SSH) |
+| POST | /api/nodes/{id}/ssh/exec | nodes | `{command}` → job (terminal) |
+| GET | /api/jobs/{id} | any | Server-Sent Events: live job output, final status |
+
+### Cores (protocols), inbounds, routing
+| Method | Path | Perm | Body / notes |
+|---|---|---|---|
+| GET | /api/cores | any | `?protocol=` |
+| POST | /api/cores | cores | `{name, note, protocol, config{}, secrets{}}` — config per protocol: see `internal/protocols/cores.go` (`HysteriaConfig`, `WireGuardConfig`, `IKEv2Config`...) |
+| GET / PUT / DELETE | /api/cores/{id} | cores | |
+| PUT | /api/cores/{id}/nodes | cores | `{node_ids[]}` activate on nodes (applied immediately) |
+| POST | /api/cores/{id}/inbounds | cores | Xray inbound: `{tag, protocol, transport, security, port, sni, alpn[], fingerprint, path, host_header, service_name, ss_method, tls_mode, reality_dest, reality_private_key, short_ids[]}` |
+| PUT / DELETE | /api/cores/{id}/inbounds/{iid} | cores | |
+| POST | /api/cores/{id}/outbounds | cores | `{tag, link, note}` (share link or WireGuard conf) |
+| POST | /api/cores/{id}/warp | cores | register a Cloudflare WARP outbound |
+| DELETE | /api/cores/{id}/outbounds/{oid} | cores | |
+| PUT | /api/cores/{id}/routing | cores | `{rules: [xray routing rules]}` |
+| POST | /api/cores/{id}/import | cores | import an Xray JSON config |
+| POST | /api/tools/reality-keys | cores | → `{private_key, public_key}` |
+| POST | /api/tools/self-signed | cores | `{name}` |
+| GET | /api/tools/panel-cert | cores | panel certificate for IKEv2 |
+
+### Settings, backup, migration
+| Method | Path | Perm | Body / notes |
+|---|---|---|---|
+| GET | /api/settings | settings | |
+| PUT | /api/settings | settings | any of `panel_domain, panel_path, sub_domain, sub_path, acme_email, geoip_enabled, server_name, vpn_dns, speed_limit_scope (node\|total)` |
+| POST | /api/settings/ssl | settings | obtain the panel certificate now |
+| GET | /api/settings/backup | settings | downloads a `.tar.gz` (DB snapshot + keys) |
+| POST | /api/settings/restore | owner | multipart upload of a backup |
+| POST | /api/settings/restart | owner | |
+| POST | /api/settings/migrate | owner | `{host, username, port, auth_method, password? \| private_key?, passphrase?, host_key_fingerprint?}` → job |
+
+### Node enrolment (agent → panel)
+| Method | Path | Notes |
+|---|---|---|
+| POST | /api/agent/enroll | `{token, csr, ...}` one-time token from the install command → node certificate signed by the panel CA |
+
+## Subscription (public, per user token)
+| Path | Returns |
+|---|---|
+| `GET <sub_path>/<token>` | base64 link list for apps (v2rayNG, V2Box, Hiddify, Streisand, ...), HTML page for browsers; 403 beyond the device limit |
+| `GET <sub_path>/<token>/json` | Xray JSON configs (v2rayNG "custom config") |
+| `GET <sub_path>/<token>/file/<host>/<kind>` | `wg` (.conf), `mobileconfig` (iOS/macOS IKEv2), `sswan` (strongSwan app) |
+| `<sub_path>/<token>/reset` | user self-service link reset (form on the HTML page, CSRF bound to the token) |
+
+## Agent API (panel → node, mutual TLS)
+Not for scripts: only the panel's client certificate is accepted and the
+firewall admits the port only from the panel.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | /v1/status | versions, applied revision, services, system metrics |
+| PUT | /v1/state | full desired `contract.NodeState` (idempotent, revisioned) |
+| POST | /v1/usage | `{ack_seq, ack_epoch}` → journal batches (exactly-once ingest) |
+| POST | /v1/kick | `{user_id, protocol?, device_key?}` |
+| GET | /v1/ping | `?target=host:port` TCP latency from the node |
+
+Types: `internal/contract/contract.go`. A breaking change bumps
+`version.ContractVersion`; agents report it and the panel refuses mismatches.

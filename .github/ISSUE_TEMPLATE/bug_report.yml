@@ -1,0 +1,44 @@
+name: Bug report / گزارش خطا
+description: Something does not work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste passwords, private keys, API keys, subscription links or your secret panel path.
+        رمز، کلید خصوصی، لینک اشتراک یا مسیر مخفی پنل را وارد نکنید.
+  - type: input
+    id: version
+    attributes:
+      label: Versions
+      description: "Output of `vaslid-panel version` and `vaslid-agent version`"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options: [Install / update, Panel UI, Users / limits / accounting, Node / agent, Xray, Hysteria2, WireGuard, IKEv2 / IPsec / L2TP, PPTP, Subscription / client app, Other]
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+  - type: input
+    id: client
+    attributes:
+      label: Client app and OS (for connection problems)
+      placeholder: e.g. V2Box 10.2.0 / iOS 26.5
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: "`journalctl -u vaslid-panel -n 100` or `journalctl -u vaslid-agent -n 100` (remove addresses you do not want to share)"
+      render: text

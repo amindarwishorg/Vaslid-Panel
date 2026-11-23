@@ -77,6 +77,7 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 .primary { background: var(--brand); color: #fff; border-color: var(--brand); } .primary:hover { background: var(--brand); filter: brightness(1.07); }
 .danger { color: var(--bad); } .danger.solid { background: var(--bad); color: #fff; border-color: var(--bad); }
 .ghost { border-color: transparent; background: transparent; }
+.ghost.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
 .icon { padding: 6px; min-width: 34px; justify-content: center; }
 .sm { min-height: 30px; padding: 4px 10px; font-size: 12px; }
 

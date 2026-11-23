@@ -1,0 +1,84 @@
+# Changelog
+
+All notable changes of Vaslid Panel. Versions follow [semver](https://semver.org);
+`-alpha.N` releases are pre-releases (not production-ready, see
+[docs/release-readiness.md](docs/release-readiness.md)). Every release on GitHub
+carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
+
+## [0.1.0-alpha.4] — unreleased
+
+Fixes found by the owner with real clients (iPhone, V2Box, Hiddify) and by a
+third round of real multi-node tests (2 nodes, Ubuntu 24.04).
+
+### Fixed
+- **IKEv2 usage was not charged** for phones. Clients configured by the panel
+  profiles (iOS, strongSwan app, Windows) use the username as IKE identity, so
+  `swanctl` printed no `EAP:` field and the agent ignored the session: no usage,
+  no device-limit session, kicks missed it. The IKE identity is now used when it
+  equals the EAP/XAuth identity.
+- **IKEv2 bytes lost at disconnect / rekey**: the agent subscribes to charon's
+  SA events over VICI (`/var/run/charon.vici`) and charges the final counters of
+  SAs deleted between two polls. Child SAs are keyed by their unique id, so an
+  IKE rekey no longer counts a child twice; counters are charged in every SA
+  state (REKEYING/DELETING).
+- **Hysteria2 did not connect in V2Box**: V2Box (Xray-core 26) removed "allow
+  insecure" and ignores `pinSHA256`. New core option *TLS certificate =
+  Let's Encrypt per node domain* (`tls_mode: acme`): each node obtains a valid
+  certificate for the domain of its own Hysteria2 host and links verify it
+  normally (no `insecure`, no pin).
+- **Hysteria2 refused every client after an SNI change**: the self-signed
+  certificate kept the old name and hysteria's `sniGuard` rejected the
+  handshake. Changing the SNI regenerates the certificate; pinned certificates
+  render `sniGuard: disable`.
+- Hysteria2 links carry the user secret alone as auth (clients disagree on how
+  to read `user:pass`); the agent accepts both forms.
+- Hysteria2 restarts when its certificate is renewed (ACME).
+- **Node update rollback** accepted an agent that crash-looped and never
+  checked Xray; it now requires 8 s of stable uptime, the agent port listening
+  and a running Xray, otherwise restores the previous binaries.
+- Host SNI is kept for Hysteria2 hosts (it was cleared for non-Xray hosts).
+- UI: selected node in the node list was unreadable; version shown as `vv…`.
+- Admin CLI usage text named a non-existent `create` command.
+
+### Added
+- **Shared speed limit across nodes** (Settings → *User speed limit across
+  nodes*: independent per node, or shared total split across the nodes the
+  user is connected to). Re-splitting changes only shaper rates; no restart.
+- **Agent port guard**: the agent API port is admitted only from the panel's
+  addresses (resolved panel domain + addresses the panel connected from), IPv4
+  and IPv6; unknown panel address leaves it open instead of orphaning the node.
+- Usage collection every 5 s (quota overrun ≈ speed × ≤ 10 s).
+
+## [0.1.0-alpha.3] — 2026-11-22
+### Fixed
+- Multi-node: ACME certificate domain per node from that node's host SNI.
+- Multi-node: the new state reaches every node before a cut-off user is kicked.
+- Admin disable / delete / link reset / bulk revocation now reaches every node
+  (it used the request context and was cancelled).
+- Cutting off a speed-limited user no longer restarts Xray.
+### Added
+- Delete stored SSH credentials of a node (API + button).
+
+## [0.1.0-alpha.2] — 2026-11-22
+### Added
+- Hysteria2 authenticates through the agent: per-user speed limit, real client
+  IPs (device limit), user changes without restarting hysteria.
+- SSH install: optional SHA256 host-key fingerprint checked before the first
+  connection; ED25519 preferred and negotiation restricted to the pinned type.
+
+## [0.1.0-alpha.1] — 2026-11-22
+First pre-release: panel (Go + Vue 3, Persian/RTL, Jalali), node agent with
+mTLS, Xray (VLESS/VMess/Trojan/Shadowsocks, REALITY), WireGuard, Hysteria2,
+IKEv2, IPsec XAuth, L2TP/IPsec, PPTP; shared quota across nodes and protocols,
+device limits, per-user speed limits, subscription page and profiles,
+checksum-pinned installers and updaters, backup/restore and migration.
+Fixed during the first real-server validation: os-release parsing in the
+installer, Xray release build, pptpd on Ubuntu 24.04 (bundled Debian 12 debs),
+L2TP kernel module, Xray live user updates without restart, IPv6 socket kills,
+PPTP accounting, nft hashlimit burst, late-session shaping, IPsec MSS clamping,
+REALITY default SNI, data race in the agent.
+
+[0.1.0-alpha.4]: https://github.com/amindarwishorg/Vaslid-Panel/compare/v0.1.0-alpha.3...HEAD
+[0.1.0-alpha.3]: https://github.com/amindarwishorg/Vaslid-Panel/releases/tag/v0.1.0-alpha.3
+[0.1.0-alpha.2]: https://github.com/amindarwishorg/Vaslid-Panel/releases/tag/v0.1.0-alpha.2
+[0.1.0-alpha.1]: https://github.com/amindarwishorg/Vaslid-Panel/releases/tag/v0.1.0-alpha.1

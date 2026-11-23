@@ -1,10 +1,12 @@
 # Next actions (in order)
 
-1. Pre-release with the multi-node fixes; update panel and both nodes with
-   the published commands.
-2. Real devices: iOS IKEv2 profile, Android (v2rayNG/Hiddify, WireGuard,
-   strongSwan), Windows L2TP/PPTP; IKEv2 PSK mode.
-3. Force the node-update rollback path on a real server.
-4. In-panel migration over SSH (CLI backup/restore is validated).
-5. Decide on a global (cross-node) speed limit (known gap 1).
-6. Clash/sing-box subscription formats; IPv6 pools.
+1. Owner: re-test on the iPhone — IKEv2 usage is charged; Hysteria2 in V2Box
+   after refreshing the subscription (core is in Let's Encrypt mode).
+2. Fresh-install test of the alpha.4 release on a brand-new Ubuntu 24.04
+   server (owner provides it), including SSH node install from that panel.
+3. Publish v0.1.0-alpha.4 and update panel + nodes with the published commands.
+4. Real devices: Android (v2rayNG/Hiddify, WireGuard, strongSwan), Windows
+   (L2TP/PPTP/IKEv2), IKEv2 PSK mode.
+5. In-panel migration over SSH on real servers.
+6. Live shaped-outbound add (no xray restart when a speed limit is added).
+7. Clash/sing-box subscription formats; IPv6 client pools.
