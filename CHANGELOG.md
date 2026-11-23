@@ -31,6 +31,11 @@ carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
   node enrols.
 
 ### Fixed
+- **L2TP refused every user on a node after an interrupted apply** (rc.1,
+  real test): xl2tpd kept its install-time config because the file was
+  written but the restart was cancelled, and later applies saw nothing to
+  do. xl2tpd, pptpd and Hysteria2 are now restarted whenever a config file
+  is newer than the running instance.
 - **A node apply could be aborted halfway** (found on rc.1): parallel state
   pushes after activating several cores queued behind a long apply; when the
   panel stopped waiting, the queued apply ran with a cancelled context — config

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -800,5 +801,36 @@ func TestApplyOutlivesTheRequest(t *testing.T) {
 	}
 	if !restarted {
 		t.Fatalf("xl2tpd not (re)started: %v", r.Calls)
+	}
+}
+
+// Regression (rc.1, node n2): an interrupted apply wrote xl2tpd.conf but never
+// restarted xl2tpd; later applies saw an unchanged file and a running service
+// and left the install-time config in place (every L2TP user refused). A
+// config file newer than the running instance now forces the restart.
+func TestStaleServiceConfigIsRestarted(t *testing.T) {
+	a, r := testAgent(t)
+	ctx := context.Background()
+	st := sampleState()
+	if err := a.Apply(ctx, st); err != nil {
+		t.Fatal(err)
+	}
+	show := "systemctl show -p ActiveEnterTimestamp --timestamp=unix --value xl2tpd"
+	restarts := func(ts int64) bool {
+		r.Outputs[show] = []byte("@" + strconv.FormatInt(ts, 10) + "\n")
+		n := len(r.Calls)
+		a.Apply(ctx, st)
+		for _, c := range r.Calls[n:] {
+			if c == "systemctl restart xl2tpd" {
+				return true
+			}
+		}
+		return false
+	}
+	if !restarts(time.Now().Add(-time.Hour).Unix()) {
+		t.Fatal("xl2tpd started before its config was written was not restarted")
+	}
+	if restarts(time.Now().Add(time.Hour).Unix()) {
+		t.Fatal("xl2tpd restarted although it already runs the current config")
 	}
 }

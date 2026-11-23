@@ -185,6 +185,36 @@ func (a *Agent) systemctl(ctx context.Context, args ...string) error {
 	return err
 }
 
+// restartNeeded: a service that reads its config only at start must be
+// restarted when the config changed, when it is not running, or when a config
+// file is newer than the running instance — the last case heals an earlier
+// apply that wrote the file but never restarted the service (interrupted,
+// crashed, cancelled; found on rc.1: xl2tpd kept its install-time config and
+// refused every L2TP user).
+func (a *Agent) restartNeeded(ctx context.Context, unit string, changed bool, files ...string) bool {
+	if changed || !a.active(ctx, unit) {
+		return true
+	}
+	if a.Cfg.DryRun {
+		return false
+	}
+	out, err := a.Runner.Run(ctx, "systemctl", "show", "-p", "ActiveEnterTimestamp", "--timestamp=unix", "--value", unit)
+	if err != nil {
+		return false
+	}
+	ts, err := strconv.ParseInt(strings.TrimPrefix(strings.TrimSpace(string(out)), "@"), 10, 64)
+	if err != nil || ts <= 0 {
+		return false
+	}
+	for _, f := range files {
+		if fi, err := os.Stat(f); err == nil && fi.ModTime().Unix() > ts {
+			a.Log.Info("config newer than the running service: restarting", "unit", unit, "file", f)
+			return true
+		}
+	}
+	return false
+}
+
 func (a *Agent) active(ctx context.Context, unit string) bool {
 	if a.Cfg.DryRun {
 		return true
@@ -505,7 +535,7 @@ func (a *Agent) applyHysteria(ctx context.Context, st *contract.NodeState, block
 		plan.Ports = append(plan.Ports, strconv.Itoa(h.Port)+"/udp")
 		unit := "vaslid-hysteria@" + name
 		var aerr error
-		if changed || !a.active(ctx, unit) {
+		if a.restartNeeded(ctx, unit, changed, filepath.Join(dir, name+".yaml")) {
 			a.systemctl(ctx, "enable", unit)
 			aerr = a.systemctl(ctx, "restart", unit)
 		}
@@ -599,7 +629,7 @@ func (a *Agent) applyPPP(ctx context.Context, st *contract.NodeState, blocked ma
 				err = errors.New("kernel module l2tp_ppp is missing: run `apt-get install linux-modules-extra-$(uname -r)` on the node (or re-run the node installer)")
 			}
 		}
-		if err == nil && (c1 || c2 || !a.active(ctx, "xl2tpd")) {
+		if err == nil && a.restartNeeded(ctx, "xl2tpd", c1 || c2, a.Cfg.sys("/etc/xl2tpd/xl2tpd.conf"), a.Cfg.sys("/etc/ppp/options.xl2tpd")) {
 			a.systemctl(ctx, "enable", "xl2tpd")
 			err = a.systemctl(ctx, "restart", "xl2tpd")
 		}
@@ -620,7 +650,7 @@ func (a *Agent) applyPPP(ctx context.Context, st *contract.NodeState, blocked ma
 			a.Runner.Run(ctx, "modprobe", "nf_conntrack_pptp")
 		}
 		var err error
-		if c1 || c2 || !a.active(ctx, "pptpd") {
+		if a.restartNeeded(ctx, "pptpd", c1 || c2, a.Cfg.sys("/etc/pptpd.conf"), a.Cfg.sys("/etc/ppp/pptpd-options")) {
 			a.systemctl(ctx, "enable", "pptpd")
 			err = a.systemctl(ctx, "restart", "pptpd")
 		}
