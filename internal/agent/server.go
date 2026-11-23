@@ -90,6 +90,22 @@ func (a *Agent) Handler() http.Handler {
 		epoch, _, _ := a.journal.CumSnapshot()
 		write(w, 200, map[string]any{"ok": true, "epoch": epoch})
 	})
+	mux.HandleFunc("POST /v1/update", func(w http.ResponseWriter, r *http.Request) {
+		var req UpdateRequest
+		if err := read(r, &req); err != nil {
+			write(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := a.StartUpdate(r.Context(), req); err != nil {
+			write(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		write(w, 200, map[string]bool{"started": true})
+	})
+	mux.HandleFunc("GET /v1/update", func(w http.ResponseWriter, r *http.Request) {
+		state, log := a.UpdateLog(r.Context())
+		write(w, 200, map[string]string{"state": state, "log": log})
+	})
 	mux.HandleFunc("POST /v1/cert/csr", func(w http.ResponseWriter, r *http.Request) {
 		csr, err := a.rotationCSR()
 		if err != nil {

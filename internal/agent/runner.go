@@ -66,10 +66,15 @@ func (f *FakeRunner) Run(_ context.Context, name string, args ...string) ([]byte
 			return nil, err
 		}
 	}
-	for p, out := range f.Outputs {
-		if strings.HasPrefix(c, p) {
-			return out, nil
+	// the longest matching prefix wins (map order is random)
+	best, found := "", false
+	for p := range f.Outputs {
+		if strings.HasPrefix(c, p) && (!found || len(p) > len(best)) {
+			best, found = p, true
 		}
+	}
+	if found {
+		return f.Outputs[best], nil
 	}
 	return nil, nil
 }

@@ -46,6 +46,25 @@ async function sync() {
   load()
 }
 async function showInstall() { install.value = await act(() => post(`/nodes/${selId.value}/install-command`)) }
+// --- update through the agent (mTLS, no SSH) ---
+const agentUpd = ref(null)
+let agentUpdTimer = null
+async function agentUpdate() {
+  if (!await confirmBox(t('نود از طریق ایجنت (بدون SSH) به نسخه پنل آپدیت شود؟ در صورت خطا خودکار به نسخه قبل برمی‌گردد.'), false)) return
+  const r = await act(() => post(`/nodes/${selId.value}/agent-update`))
+  if (!r) return
+  agentUpd.value = { state: 'running', log: '', version: r.version }
+  clearInterval(agentUpdTimer)
+  agentUpdTimer = setInterval(pollAgentUpdate, 3000)
+}
+async function pollAgentUpdate() {
+  try {
+    const r = await get(`/nodes/${selId.value}/agent-update`)
+    agentUpd.value = { ...agentUpd.value, ...r }
+    if (r.state !== 'running') { clearInterval(agentUpdTimer); load() }
+  } catch (e) { /* the agent restarts during the update */ }
+}
+onBeforeUnmount(() => clearInterval(agentUpdTimer))
 async function rotateCert() {
   const r = await act(() => post(`/nodes/${selId.value}/rotate-cert`), t('گواهی نود تعویض شد'))
   if (r) load()
@@ -118,6 +137,7 @@ async function runJob(kind) {
         <div class="row" style="margin-top:10px">
           <button @click="sync" :disabled="syncMsg?.busy">⟳ {{ t('همگام‌سازی') }}</button>
           <button @click="showInstall">⌨ {{ t('دستور نصب') }}</button>
+          <button v-if="n.enrolled" @click="agentUpdate" :title="t('آپدیت با فایل منتشرشده و checksum از طریق ایجنت، بدون نیاز به SSH')">⬆ {{ t('آپدیت از طریق ایجنت') }}</button>
           <button v-if="n.enrolled" @click="rotateCert" :title="t('کلید و گواهی mTLS نود را بدون قطعی عوض می‌کند (خودکار ۶۰ روز پیش از انقضا)')">🔁 {{ t('تعویض گواهی') }}</button>
           <button v-if="n.enrolled" class="danger" @click="revokeCert">⛔ {{ t('ابطال گواهی') }}</button>
           <button @click="openSSH">🖥 SSH</button>
@@ -174,6 +194,11 @@ async function runJob(kind) {
         <div class="alert bad full" v-if="formErr">{{ formErr }}</div>
       </form>
       <template #footer><button @click="form = null">{{ t('انصراف') }}</button><button class="primary" @click="saveForm">{{ t('ذخیره') }}</button></template>
+    </Modal>
+
+    <Modal v-if="agentUpd" :title="t('آپدیت نود از طریق ایجنت')" size="wide" @close="agentUpd = null">
+      <div class="small muted">{{ t('وضعیت') }}: {{ agentUpd.state === 'running' ? t('در حال اجرا…') : t('پایان یافت') }} — {{ agentUpd.version }}</div>
+      <pre class="box term" v-if="agentUpd.log">{{ agentUpd.log }}</pre>
     </Modal>
 
     <Modal v-if="install" :title="t('دستور نصب نود')" size="wide" @close="install = null">

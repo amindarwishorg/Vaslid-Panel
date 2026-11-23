@@ -686,6 +686,23 @@ func pinnedScript(asset, sha, args string) string {
 		shellQuote(u), asset, sha, asset, args)
 }
 
+// AgentUpdate asks the node's agent to run the published update-node.sh of
+// the panel's release (checksum pinned), over mTLS — no SSH needed.
+func (m *Manager) AgentUpdate(ctx context.Context, n *store.Node) error {
+	if version.NodeUpdaterSHA256 == "" {
+		return errors.New("development build: no published updater to pin")
+	}
+	body := map[string]string{"url": version.ReleaseAssetURL("update-node.sh"), "sha256": version.NodeUpdaterSHA256, "version": version.Version}
+	return m.call(ctx, n, http.MethodPost, "/v1/update", body, nil, 90*time.Second)
+}
+
+// AgentUpdateLog returns the state and log of the last agent-run update.
+func (m *Manager) AgentUpdateLog(ctx context.Context, n *store.Node) (map[string]string, error) {
+	out := map[string]string{}
+	err := m.call(ctx, n, http.MethodGet, "/v1/update", nil, &out, 15*time.Second)
+	return out, err
+}
+
 type clientKey struct{}
 
 // RotateCert replaces a node's mTLS certificate without downtime: the agent

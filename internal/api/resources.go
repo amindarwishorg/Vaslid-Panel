@@ -16,6 +16,7 @@ import (
 	"github.com/amindarwishorg/vaslid-panel/internal/protocols"
 	"github.com/amindarwishorg/vaslid-panel/internal/store"
 	"github.com/amindarwishorg/vaslid-panel/internal/subscription"
+	"github.com/amindarwishorg/vaslid-panel/internal/version"
 )
 
 func (s *Server) meta(w http.ResponseWriter, r *http.Request) {
@@ -371,6 +372,36 @@ func (s *Server) syncNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, res)
+}
+
+// agentUpdate updates a node through its agent (mTLS): the published,
+// checksum-pinned update-node.sh of the panel's release; no SSH needed.
+func (s *Server) agentUpdate(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	n, err := s.S.GetNode(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if r.Method == http.MethodGet {
+		st, err := s.Nodes.AgentUpdateLog(r.Context(), n)
+		if err != nil {
+			badRequest(w, err.Error())
+			return
+		}
+		writeJSON(w, 200, st)
+		return
+	}
+	if err := s.Nodes.AgentUpdate(r.Context(), n); err != nil {
+		badRequest(w, "آپدیت نود از طریق ایجنت شروع نشد: "+err.Error())
+		return
+	}
+	s.audit(r, "node_agent_update", n.Name, version.Version)
+	writeJSON(w, 200, map[string]any{"started": true, "version": version.Version})
 }
 
 // rotateNodeCert renews a node's mTLS certificate (new key on the node).

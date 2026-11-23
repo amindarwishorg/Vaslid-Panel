@@ -97,6 +97,8 @@ unless the field name says `_gb` / `_mbps`.
 | GET / PUT / DELETE | /api/nodes/{id} | nodes | |
 | POST | /api/nodes/{id}/sync | nodes | push state now, returns `{online, error?}` |
 | POST | /api/nodes/{id}/install-command | nodes | one-line installer with a one-time token (1 h); running it re-enrols the node (new pinned certificate) |
+| POST | /api/nodes/{id}/agent-update | nodes | update the node **through its agent** (mTLS, no SSH): the agent downloads the published `update-node.sh` of the panel's release, checks the pinned sha256 and runs it detached (built-in rollback) |
+| GET | /api/nodes/{id}/agent-update | nodes | `{state: running\|inactive, log}` of the last agent-run update |
 | POST | /api/nodes/{id}/rotate-cert | nodes | renew the node's mTLS certificate (new key on the node, no downtime; also automatic 60 days before expiry) → `{cert_not_after}` |
 | POST | /api/nodes/{id}/revoke-cert | nodes | stop trusting the node's certificate (lost/stolen node key); the node must be enrolled again |
 | GET / PUT / DELETE | /api/nodes/{id}/ssh | nodes | stored SSH credentials (sealed): `{username, port, auth_method: password\|key, password?, private_key?, passphrase?, host_key_fingerprint?: "SHA256:..."}` |
@@ -160,6 +162,9 @@ another node's certificate is refused.
 | PUT | /v1/state | full desired `contract.NodeState` (idempotent, revisioned) |
 | POST | /v1/usage | `{ack_seq, ack_epoch}` → journal batches (exactly-once ingest) |
 | POST | /v1/kick | `{user_id, protocol?, device_key?}` |
+| POST | /v1/policy | byte-lease ceilings and shared speed shares (see engineering-decisions) → `{epoch}` |
+| POST | /v1/update | `{url, sha256, version}` — only a GitHub release `update-node.sh` of that version, sha256-verified, run with `systemd-run` |
+| GET | /v1/update | state and last log lines of that run |
 | POST | /v1/cert/csr | new node key (kept on the node, 0600) → `{csr}` |
 | POST | /v1/cert/install | `{cert_pem}` — must be issued by the panel CA for this node and match the pending key; served at once |
 | GET | /v1/ping | `?target=host:port` TCP latency from the node |

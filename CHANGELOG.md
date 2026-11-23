@@ -18,6 +18,10 @@ carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
   distributed by measured demand (a saturated node asks for the whole cap,
   idle nodes keep a small floor, max-min fair), and the confirmed shares of
   all nodes never exceed the cap. Replaces the even split.
+- **Node update through the agent (no SSH):** *Update via agent* makes the
+  node download the published, checksum-pinned `update-node.sh` of the
+  panel's release and run it (built-in rollback); progress/log in the panel.
+  Routine updates no longer need stored SSH credentials.
 
 ### Fixed
 - Adding or removing a user's speed limit no longer restarts xray (the
