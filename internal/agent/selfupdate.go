@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -35,6 +36,20 @@ var (
 
 const updateUnit = "vaslid-node-update"
 
+// The updater's output goes to its own file, ending with an exit marker.
+// Reading the unit's journal instead showed only systemd noise on a real
+// node: the transient unit is removed when it ends (--collect), and every
+// later status query made systemd log "Failed to open
+// /run/systemd/transient/vaslid-node-update.service" under the unit's name,
+// pushing the real output ("node updated to ...") out of the last lines.
+const (
+	updateLogName = "update.log"
+	updateExitTag = "vaslid-update-exit="
+	updateStale   = 20 * time.Minute
+)
+
+var ansiRe = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
+
 // httpGet is replaced in tests.
 var httpGet = func(ctx context.Context, url string) ([]byte, error) {
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -60,7 +75,7 @@ func (a *Agent) StartUpdate(ctx context.Context, r UpdateRequest) error {
 	if a.Cfg.DryRun {
 		return nil
 	}
-	if a.active(ctx, updateUnit) {
+	if state, _ := a.UpdateLog(ctx); state == "running" {
 		return errors.New("an update is already running")
 	}
 	body, err := httpGet(ctx, r.URL)
@@ -75,20 +90,51 @@ func (a *Agent) StartUpdate(ctx context.Context, r UpdateRequest) error {
 	if _, err := writeFileAtomic(f, body, 0o700); err != nil {
 		return err
 	}
+	logf := filepath.Join(a.Cfg.DataDir, updateLogName)
+	if _, err := writeFileAtomic(logf, []byte("update to "+r.Version+" started "+time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600); err != nil {
+		return err
+	}
 	a.Runner.Run(ctx, "systemctl", "reset-failed", updateUnit) // a previous run's unit name
-	if _, err := a.Runner.Run(ctx, "systemd-run", "--unit="+updateUnit, "--collect", "--quiet", "/bin/bash", f, "--version", r.Version); err != nil {
+	// version and path are passed as arguments ($0, $1), never into the script text
+	if _, err := a.Runner.Run(ctx, "systemd-run", "--unit="+updateUnit, "--collect", "--quiet",
+		"-p", "StandardOutput=append:"+logf, "-p", "StandardError=append:"+logf,
+		"/bin/bash", "-c", `bash "$0" --version "$1"; echo "`+updateExitTag+`$?"`, f, r.Version); err != nil {
 		return fmt.Errorf("start updater: %w", err)
 	}
 	a.Log.Info("node update started", "version", r.Version)
 	return nil
 }
 
-// UpdateLog returns the state and the last lines of the updater run.
-func (a *Agent) UpdateLog(ctx context.Context) (string, string) {
-	state := "inactive"
-	if a.active(ctx, updateUnit) {
-		state = "running"
+// UpdateLog returns the state ("inactive", "running", "done", "failed") and
+// the last lines of the last updater run, from its own log file (no systemd
+// queries: polling must not create journal noise). The file survives the
+// agent restart the update causes.
+func (a *Agent) UpdateLog(_ context.Context) (string, string) {
+	logf := filepath.Join(a.Cfg.DataDir, updateLogName)
+	b, err := os.ReadFile(logf)
+	if err != nil {
+		return "inactive", ""
 	}
-	out, _ := a.Runner.Run(ctx, "journalctl", "-u", updateUnit, "-n", "40", "--no-pager", "-o", "cat")
-	return state, strings.TrimSpace(string(out))
+	lines := strings.Split(strings.TrimSpace(ansiRe.ReplaceAllString(string(b), "")), "\n")
+	state := "running"
+	var out []string
+	for _, l := range lines {
+		if code, ok := strings.CutPrefix(strings.TrimSpace(l), updateExitTag); ok {
+			if state = "done"; code != "0" {
+				state = "failed"
+			}
+			continue
+		}
+		out = append(out, strings.TrimRight(l, "\r"))
+	}
+	if state == "running" {
+		if fi, err := os.Stat(logf); err == nil && time.Since(fi.ModTime()) > updateStale {
+			state = "failed" // no output and no exit for 20 min: the runner died
+			out = append(out, "(no result after 20 minutes)")
+		}
+	}
+	if len(out) > 40 {
+		out = out[len(out)-40:]
+	}
+	return state, strings.Join(out, "\n")
 }

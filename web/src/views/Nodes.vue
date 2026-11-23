@@ -208,7 +208,7 @@ async function runJob(kind) {
     </Modal>
 
     <Modal v-if="agentUpd" :title="t('آپدیت نود از طریق ایجنت')" size="wide" @close="agentUpd = null">
-      <div class="small muted">{{ t('وضعیت') }}: {{ agentUpd.state === 'running' ? t('در حال اجرا…') : t('پایان یافت') }} — {{ agentUpd.version }}</div>
+      <div class="small muted">{{ t('وضعیت') }}: {{ agentUpd.state === 'running' ? t('در حال اجرا…') : agentUpd.state === 'failed' ? '✖ ' + t('ناموفق') : agentUpd.state === 'done' ? '✔ ' + t('پایان یافت') : t('پایان یافت') }} — {{ agentUpd.version }}</div>
       <pre class="box term" v-if="agentUpd.log">{{ agentUpd.log }}</pre>
     </Modal>
 

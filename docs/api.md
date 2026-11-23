@@ -98,7 +98,7 @@ unless the field name says `_gb` / `_mbps`.
 | POST | /api/nodes/{id}/sync | nodes | push state now, returns `{online, error?}` |
 | POST | /api/nodes/{id}/install-command | nodes | one-line installer with a one-time token (1 h); running it re-enrols the node (new pinned certificate) |
 | POST | /api/nodes/{id}/agent-update | nodes | update the node **through its agent** (mTLS, no SSH): the agent downloads the published `update-node.sh` of the panel's release, checks the pinned sha256 and runs it detached (built-in rollback) |
-| GET | /api/nodes/{id}/agent-update | nodes | `{state: running\|inactive, log}` of the last agent-run update |
+| GET | /api/nodes/{id}/agent-update | nodes | `{state: running\|done\|failed\|inactive, log}` of the last agent-run update (from the updater's own log file on the node; colour codes removed) |
 | POST | /api/nodes/{id}/rotate-cert | nodes | renew the node's mTLS certificate (new key on the node, no downtime; also automatic 60 days before expiry) → `{cert_not_after}` |
 | POST | /api/nodes/{id}/revoke-cert | nodes | stop trusting the node's certificate (lost/stolen node key); the node must be enrolled again |
 | GET / PUT / DELETE | /api/nodes/{id}/ssh | nodes | stored SSH credentials (sealed): `{username, port, auth_method: password\|key\|panel_key, password?, private_key?, passphrase?, host_key_fingerprint: "SHA256:...", accept_unverified_host_key?}` — a fingerprint is required unless first-use trust is chosen explicitly |

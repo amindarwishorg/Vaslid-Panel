@@ -42,8 +42,34 @@ func TestAgentSelfUpdate(t *testing.T) {
 	if err := a.StartUpdate(ctx, good); err != nil {
 		t.Fatal(err)
 	}
-	if fetched != good.URL || !r.Called("systemd-run --unit=vaslid-node-update --collect --quiet /bin/bash "+filepath.Join(a.Cfg.DataDir, "update-node.sh")+" --version v0.1.0-rc.1") {
+	logf := filepath.Join(a.Cfg.DataDir, "update.log")
+	if fetched != good.URL || !r.Called("systemd-run --unit=vaslid-node-update --collect --quiet -p StandardOutput=append:"+logf+" -p StandardError=append:"+logf+
+		` /bin/bash -c bash "$0" --version "$1"; echo "vaslid-update-exit=$?" `+filepath.Join(a.Cfg.DataDir, "update-node.sh")+" v0.1.0-rc.1") {
 		t.Fatalf("updater not started as expected: %v", r.Calls)
+	}
+	// Regression (real node): the log came from the unit's journal, which
+	// after the run held only systemd's "Failed to open /run/systemd/
+	// transient/..." lines. It now comes from the updater's own file.
+	if st, _ := a.UpdateLog(ctx); st != "running" {
+		t.Fatalf("state after start: %s", st)
+	}
+	if err := a.StartUpdate(ctx, good); err == nil {
+		t.Fatal("second update started while one is running")
+	}
+	n := len(r.Calls)
+	f, _ := os.OpenFile(logf, os.O_APPEND|os.O_WRONLY, 0o600)
+	f.WriteString("\x1b[32mVaslid:\x1b[0m current: vaslid-agent v0.1.0-rc.1\n\x1b[32mVaslid:\x1b[0m node updated to vaslid-agent v0.1.0-rc.2\nvaslid-update-exit=0\n")
+	f.Close()
+	st, log := a.UpdateLog(ctx)
+	if st != "done" || !strings.HasSuffix(log, "Vaslid: node updated to vaslid-agent v0.1.0-rc.2") || strings.Contains(log, "\x1b") || strings.Contains(log, "exit=") {
+		t.Fatalf("state %q log %q", st, log)
+	}
+	if len(r.Calls) != n {
+		t.Fatalf("reading the update state ran commands (journal noise on real nodes): %v", r.Calls[n:])
+	}
+	os.WriteFile(logf, []byte("update to v0.1.0-rc.2\nVaslid error: download failed\nvaslid-update-exit=1\n"), 0o600)
+	if st, _ := a.UpdateLog(ctx); st != "failed" {
+		t.Fatalf("failed run reported as %s", st)
 	}
 	if fi, err := os.Stat(filepath.Join(a.Cfg.DataDir, "update-node.sh")); err != nil || fi.Mode().Perm() != 0o700 {
 		t.Fatalf("script file %v %v", fi, err)

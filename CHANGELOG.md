@@ -31,6 +31,11 @@ carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
   node enrols.
 
 ### Fixed
+- **Agent update log showed only systemd noise** (rc.2, real node): the log
+  came from the transient unit's journal, which after the run held only
+  "Failed to open /run/systemd/transient/…" lines caused by status polling.
+  The updater now writes to its own file with an exit marker; the panel shows
+  running / done / failed and the real output, and polling runs no commands.
 - **L2TP refused every user on a node after an interrupted apply** (rc.1,
   real test): xl2tpd kept its install-time config because the file was
   written but the restart was cancelled, and later applies saw nothing to
