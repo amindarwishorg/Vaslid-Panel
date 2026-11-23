@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -120,5 +122,46 @@ func TestNearLimitSpeedsUpCollection(t *testing.T) {
 	a.mu.Unlock()
 	if !a.nearLimit() {
 		t.Fatal("within 6 s of the ceiling must collect every second")
+	}
+}
+
+// Regression (real 2-node test): a user going from idle to line rate passed
+// its ceiling by a whole collection interval (+674 MB on 500 MiB) because the
+// fast path only knew rates from earlier collections. The lease watch peeks
+// at the uncollected counters (no reset) and triggers the hold at once.
+func TestLeaseWatchSeesUncollectedBytes(t *testing.T) {
+	a, r := testAgent(t)
+	ctx := context.Background()
+	if err := a.Apply(ctx, sampleState()); err != nil {
+		t.Fatal(err)
+	}
+	epoch, _, _ := a.journal.CumSnapshot()
+	a.SetPolicy(ctx, contract.Policy{Full: true, Epoch: epoch, ByteLimits: map[int64]int64{7: 1000}})
+	xray := filepath.Join(a.Cfg.BinDir, "xray")
+	peek := xray + " api statsquery --server=127.0.0.1:" + strconv.Itoa(XrayAPIPort) + " -pattern user>>>"
+	r.Outputs[peek] = []byte(`{"stat":[{"name":"user>>>u7.vless>>>traffic>>>downlink","value":400}]}`)
+	if a.leaseWatch(ctx) {
+		t.Fatal("400 of 1000 bytes: no collection needed yet")
+	}
+	r.Outputs[peek] = []byte(`{"stat":[{"name":"user>>>u7.vless>>>traffic>>>downlink","value":1200}]}`)
+	n := len(r.Calls)
+	if !a.leaseWatch(ctx) {
+		t.Fatal("ceiling passed in the uncollected counters but not detected")
+	}
+	for _, c := range r.Calls[n:] {
+		if strings.Contains(c, "-reset") || strings.Contains(c, "clear=1") {
+			t.Fatalf("the watch must not reset counters: %s", c)
+		}
+	}
+	// once held the user is no longer watched
+	r.Outputs[xray+" api statsquery --server=127.0.0.1:"+strconv.Itoa(XrayAPIPort)+" -pattern user>>> -reset"] = r.Outputs[peek]
+	if err := a.CollectOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !a.isHeld(7) {
+		t.Fatal("collection after the watch did not hold the user")
+	}
+	if a.leaseWatch(ctx) {
+		t.Fatal("held user still watched")
 	}
 }

@@ -60,14 +60,15 @@ func (a *Agent) evalHolds(ctx context.Context) {
 		return
 	}
 	sort.Slice(added, func(i, j int) bool { return added[i] < added[j] })
-	if len(added) > 0 {
-		a.Log.Info("byte lease exhausted: user held on this node", "users", added)
-	}
+	t0 := time.Now()
 	if err := a.Apply(ctx, st); err != nil {
 		a.Log.Warn("apply after lease change", "err", err)
 	}
 	for _, uid := range added {
 		a.Kick(ctx, contract.KickRequest{UserID: uid})
+	}
+	if len(added) > 0 {
+		a.Log.Info("byte lease exhausted: user held on this node", "users", added, "hold_ms", time.Since(t0).Milliseconds())
 	}
 }
 

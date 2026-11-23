@@ -903,7 +903,7 @@ func (a *Agent) Loop(ctx context.Context) {
 	a.healXray(ctx) // the running xray may predate this agent (crash, update)
 	// 5 s like the panel poll: the quota overrun is speed x (collect + poll delay)
 	collect := time.NewTicker(5 * time.Second)
-	fast := time.NewTicker(time.Second) // collection near a byte-lease ceiling
+	fast := time.NewTicker(leaseWatchEvery) // collection at a byte-lease ceiling
 	defer fast.Stop()
 	sample := time.NewTicker(5 * time.Second)
 	heal := time.NewTicker(time.Minute)
@@ -920,7 +920,7 @@ func (a *Agent) Loop(ctx context.Context) {
 		case <-reshapeNow:
 			a.reshape(ctx) // a new IKEv2/XAuth session: shape it now
 		case <-fast.C:
-			if a.nearLimit() {
+			if a.nearLimit() || a.leaseWatch(ctx) {
 				if err := a.CollectOnce(ctx); err != nil {
 					a.Log.Error("collect", "err", err)
 				}
