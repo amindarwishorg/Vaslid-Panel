@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/amindarwishorg/vaslid-panel/internal/auth"
+	"github.com/amindarwishorg/vaslid-panel/internal/certs"
 	"github.com/amindarwishorg/vaslid-panel/internal/contract"
 	"github.com/amindarwishorg/vaslid-panel/internal/telemetry"
 	"github.com/amindarwishorg/vaslid-panel/internal/version"
@@ -96,6 +97,7 @@ type Agent struct {
 	// Resolve looks up the panel host for the agent port guard (tests override).
 	Resolve   func(ctx context.Context, host string) ([]string, error)
 	panelSeen map[string]time.Time
+	certSrc   certs.CertSource // served mTLS certificate (hot-swapped on rotation)
 }
 
 // New creates an agent.

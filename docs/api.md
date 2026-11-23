@@ -96,7 +96,9 @@ unless the field name says `_gb` / `_mbps`.
 | POST | /api/nodes | nodes | `{name, address, agent_port, usage_ratio}` |
 | GET / PUT / DELETE | /api/nodes/{id} | nodes | |
 | POST | /api/nodes/{id}/sync | nodes | push state now, returns `{online, error?}` |
-| POST | /api/nodes/{id}/install-command | nodes | one-line installer with a one-time token (1 h) |
+| POST | /api/nodes/{id}/install-command | nodes | one-line installer with a one-time token (1 h); running it re-enrols the node (new pinned certificate) |
+| POST | /api/nodes/{id}/rotate-cert | nodes | renew the node's mTLS certificate (new key on the node, no downtime; also automatic 60 days before expiry) → `{cert_not_after}` |
+| POST | /api/nodes/{id}/revoke-cert | nodes | stop trusting the node's certificate (lost/stolen node key); the node must be enrolled again |
 | GET / PUT / DELETE | /api/nodes/{id}/ssh | nodes | stored SSH credentials (sealed): `{username, port, auth_method: password\|key, password?, private_key?, passphrase?, host_key_fingerprint?: "SHA256:..."}` |
 | POST | /api/nodes/{id}/ssh/install | nodes | starts a job (install over SSH) → `{job}` |
 | POST | /api/nodes/{id}/ssh/update | nodes | starts a job (update over SSH) |
@@ -147,7 +149,10 @@ unless the field name says `_gb` / `_mbps`.
 
 ## Agent API (panel → node, mutual TLS)
 Not for scripts: only the panel's client certificate is accepted and the
-firewall admits the port only from the panel.
+firewall admits the port only from the panel. In the other direction the
+panel accepts only the certificate pinned for that node at enrolment (exact
+fingerprint), so a deleted node, a re-enrolled node's old certificate or
+another node's certificate is refused.
 
 | Method | Path | Notes |
 |---|---|---|
@@ -155,6 +160,8 @@ firewall admits the port only from the panel.
 | PUT | /v1/state | full desired `contract.NodeState` (idempotent, revisioned) |
 | POST | /v1/usage | `{ack_seq, ack_epoch}` → journal batches (exactly-once ingest) |
 | POST | /v1/kick | `{user_id, protocol?, device_key?}` |
+| POST | /v1/cert/csr | new node key (kept on the node, 0600) → `{csr}` |
+| POST | /v1/cert/install | `{cert_pem}` — must be issued by the panel CA for this node and match the pending key; served at once |
 | GET | /v1/ping | `?target=host:port` TCP latency from the node |
 
 Types: `internal/contract/contract.go`. A breaking change bumps

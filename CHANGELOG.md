@@ -5,6 +5,19 @@ All notable changes of Vaslid Panel. Versions follow [semver](https://semver.org
 [docs/release-readiness.md](docs/release-readiness.md)). Every release on GitHub
 carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
 
+## [Unreleased]
+
+### Security
+- **Node certificates are pinned** at enrolment: the panel accepts only the
+  exact certificate enrolled for a node (not any CA certificate with the
+  node's name). Node ids were reused after a delete, and a re-enrolled
+  node's previous certificate stayed valid for 5 years.
+- **Rotation, renewal, revocation:** node certificates now last 1 year and
+  are rotated automatically 60 days before expiry over mTLS (new key on the
+  node, served without a restart); *Rotate certificate* and *Revoke
+  certificate* in the node page (`/api/nodes/{id}/rotate-cert|revoke-cert`).
+- Node ids are never reused (a new node inherited a deleted node's history).
+
 ## [0.1.0-alpha.8] — 2026-11-23
 
 Findings of installing a node from the panel UI over SSH (real browser) on a

@@ -63,9 +63,15 @@ func (m *Manager) client(id int64) *http.Client {
 	if c, ok := m.clients[id]; ok {
 		return c
 	}
-	c := &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{TLSClientConfig: m.CA.ClientTLS(id), MaxIdleConnsPerHost: 2, IdleConnTimeout: 60 * time.Second, Proxy: nil}}
+	c := &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{TLSClientConfig: m.CA.ClientTLS(id, m.pins(id)), MaxIdleConnsPerHost: 2, IdleConnTimeout: 60 * time.Second, Proxy: nil}}
 	m.clients[id] = c
 	return c
+}
+
+// pins returns the certificate fingerprints accepted from node id, read at
+// every TLS handshake so revocation and rotation take effect at once.
+func (m *Manager) pins(id int64) func() ([]string, error) {
+	return func() ([]string, error) { return m.S.NodeCertPins(context.Background(), id) }
 }
 
 // Forget drops a cached client (node address/cert changed).
@@ -99,7 +105,11 @@ func (m *Manager) call(ctx context.Context, n *store.Node, method, path string, 
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := m.client(n.ID).Do(req)
+	c := m.client(n.ID)
+	if v, ok := ctx.Value(clientKey{}).(*http.Client); ok {
+		c = v
+	}
+	resp, err := c.Do(req)
 	if err != nil {
 		return humanNetErr(err)
 	}
@@ -153,6 +163,8 @@ func (m *Manager) Run(ctx context.Context) {
 	defer t.Stop()
 	statusTick := time.NewTicker(30 * time.Second)
 	defer statusTick.Stop()
+	certTick := time.NewTicker(time.Hour)
+	defer certTick.Stop()
 	for {
 		m.cycle(ctx)
 		select {
@@ -161,6 +173,8 @@ func (m *Manager) Run(ctx context.Context) {
 		case <-t.C:
 		case <-m.kick:
 			time.Sleep(300 * time.Millisecond) // debounce bursts of edits
+		case <-certTick.C:
+			m.renewCerts(ctx)
 		case <-statusTick.C:
 			if changed, err := m.S.RefreshStatuses(ctx); err == nil && len(changed) > 0 {
 				m.S.BumpRevisions(ctx, nil)
@@ -647,4 +661,59 @@ func pinnedScript(asset, sha, args string) string {
 	}
 	return fmt.Sprintf(`( f=$(mktemp) || exit 1; if ! curl -fsSL --proto '=https' --tlsv1.2 %s -o "$f"; then echo 'Vaslid: could not download %s' >&2; r=1; elif ! echo "%s  $f" | sha256sum -c - >/dev/null 2>&1; then echo 'Vaslid: %s checksum mismatch - not running it' >&2; r=1; else bash "$f" %s; r=$?; fi; rm -f "$f"; exit $r )`,
 		shellQuote(u), asset, sha, asset, args)
+}
+
+type clientKey struct{}
+
+// RotateCert replaces a node's mTLS certificate without downtime: the agent
+// makes a new key and CSR, the panel signs it and pins it next to the current
+// one, the agent installs and serves it, the panel connects pinned to the new
+// certificate only, and then the old one is no longer accepted.
+func (m *Manager) RotateCert(ctx context.Context, n *store.Node) error {
+	var r struct {
+		CSR string `json:"csr"`
+	}
+	if err := m.call(ctx, n, http.MethodPost, "/v1/cert/csr", map[string]string{}, &r, 20*time.Second); err != nil {
+		return fmt.Errorf("csr: %w", err)
+	}
+	certPEM, err := m.CA.SignNode(r.CSR, n.ID)
+	if err != nil {
+		return err
+	}
+	if err := m.S.SetNodeNextCert(ctx, n.ID, certPEM); err != nil {
+		return err
+	}
+	if err := m.call(ctx, n, http.MethodPost, "/v1/cert/install", map[string]string{"cert_pem": certPEM}, nil, 20*time.Second); err != nil {
+		return fmt.Errorf("install: %w", err)
+	}
+	fp := certs.FingerprintHex(certPEM)
+	only := &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{Proxy: nil,
+		TLSClientConfig: m.CA.ClientTLS(n.ID, func() ([]string, error) { return []string{fp}, nil })}}
+	defer only.CloseIdleConnections()
+	var st contract.Status
+	if err := m.call(context.WithValue(ctx, clientKey{}, only), n, http.MethodGet, "/v1/status", nil, &st, 15*time.Second); err != nil {
+		return fmt.Errorf("node does not serve the new certificate: %w", err)
+	}
+	if err := m.S.PromoteNodeCert(ctx, n.ID); err != nil {
+		return err
+	}
+	m.Forget(n.ID)
+	m.Log.Info("node certificate rotated", "node", n.Name)
+	return nil
+}
+
+// renewCerts rotates certificates that expire within certs.RenewBefore.
+func (m *Manager) renewCerts(ctx context.Context) {
+	ns, err := m.S.ListNodes(ctx)
+	if err != nil {
+		return
+	}
+	for _, n := range ns {
+		if n.CertNotAfter == 0 || n.Status != "online" || time.Until(time.Unix(n.CertNotAfter, 0)) > certs.RenewBefore {
+			continue
+		}
+		if err := m.RotateCert(ctx, n); err != nil {
+			m.Log.Warn("certificate renewal", "node", n.Name, "err", err)
+		}
+	}
 }

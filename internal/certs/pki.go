@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -153,7 +154,7 @@ func (ca *CA) SignNode(csrPEM string, nodeID int64) (string, error) {
 	if _, ok := csr.PublicKey.(*ecdsa.PublicKey); !ok {
 		return "", errors.New("CSR must use an ECDSA key")
 	}
-	tpl := &x509.Certificate{SerialNumber: serial(), Subject: pkix.Name{CommonName: NodeCN(nodeID)}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(5, 0, 0),
+	tpl := &x509.Certificate{SerialNumber: serial(), Subject: pkix.Name{CommonName: NodeCN(nodeID)}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(NodeCertLifetime),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, DNSNames: []string{NodeCN(nodeID)}}
 	der, err := x509.CreateCertificate(rand.Reader, tpl, ca.Cert, csr.PublicKey, ca.Key)
 	if err != nil {
@@ -169,16 +170,83 @@ func (ca *CA) Pool() *x509.CertPool {
 	return p
 }
 
+// NodeCertLifetime is the validity of node certificates. The panel renews
+// them automatically (RenewBefore) over the existing mTLS channel.
+const NodeCertLifetime = 365 * 24 * time.Hour
+
+// RenewBefore is how long before expiry a node certificate is rotated.
+const RenewBefore = 60 * 24 * time.Hour
+
 // ClientTLS returns the TLS config the panel uses to call node nodeID. The
-// node address is not in the certificate (nodes move); instead the peer must
-// present a CA-issued certificate whose CN is exactly that node's CN.
-func (ca *CA) ClientTLS(nodeID int64) *tls.Config {
+// node address is not in the certificate (nodes move); the peer must present
+// a CA-issued certificate whose CN is that node's CN AND whose exact
+// fingerprint is pinned for that node (pins is called on every handshake).
+// The CN alone was not enough: node ids were reused after a node was deleted
+// and a re-enrolled node's previous certificate stayed valid for years.
+func (ca *CA) ClientTLS(nodeID int64, pins func() ([]string, error)) *tls.Config {
 	return &tls.Config{
 		MinVersion:   tls.VersionTLS13,
 		Certificates: []tls.Certificate{ca.Client},
 		RootCAs:      ca.Pool(),
 		ServerName:   NodeCN(nodeID),
+		VerifyPeerCertificate: func(raw [][]byte, chains [][]*x509.Certificate) error {
+			if len(chains) == 0 || len(raw) == 0 {
+				return errors.New("node certificate not verified")
+			}
+			ok, err := pinned(raw[0], pins)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return errors.New("node certificate is not the one enrolled for this node (revoked, replaced or another node)")
+			}
+			return nil
+		},
 	}
+}
+
+func pinned(leaf []byte, pins func() ([]string, error)) (bool, error) {
+	if pins == nil {
+		return false, errors.New("no certificate pinned for this node")
+	}
+	want, err := pins()
+	if err != nil {
+		return false, err
+	}
+	sum := sha256.Sum256(leaf)
+	fp := hex.EncodeToString(sum[:])
+	for _, w := range want {
+		if strings.EqualFold(w, fp) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// CertSource holds the agent's current server certificate so a rotated
+// certificate is served without restarting the agent.
+type CertSource struct {
+	cur atomic.Pointer[tls.Certificate]
+}
+
+// Load reads a certificate/key pair into the source.
+func (c *CertSource) Load(certFile, keyFile string) error {
+	crt, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		return err
+	}
+	c.cur.Store(&crt)
+	return nil
+}
+
+// Set replaces the served certificate.
+func (c *CertSource) Set(crt *tls.Certificate) { c.cur.Store(crt) }
+
+func (c *CertSource) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	if crt := c.cur.Load(); crt != nil {
+		return crt, nil
+	}
+	return nil, errors.New("no certificate loaded")
 }
 
 // NewCSR creates an agent key and CSR (agent side).
@@ -194,10 +262,9 @@ func NewCSR() (keyPEM, csrPEM string, err error) {
 
 // AgentServerTLS builds the agent's server TLS config: only clients with a
 // certificate from the panel CA and CN=vaslid-panel are accepted.
-func AgentServerTLS(certFile, keyFile, caFile string) (*tls.Config, error) {
-	crt, err := tls.LoadX509KeyPair(certFile, keyFile)
-	if err != nil {
-		return nil, err
+func AgentServerTLS(src *CertSource, caFile string) (*tls.Config, error) {
+	if src.cur.Load() == nil {
+		return nil, errors.New("agent certificate not loaded")
 	}
 	caPEM, err := os.ReadFile(caFile)
 	if err != nil {
@@ -208,10 +275,10 @@ func AgentServerTLS(certFile, keyFile, caFile string) (*tls.Config, error) {
 		return nil, errors.New("invalid CA file")
 	}
 	return &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{crt},
-		ClientCAs:    pool,
-		ClientAuth:   tls.RequireAndVerifyClientCert,
+		MinVersion:     tls.VersionTLS13,
+		GetCertificate: src.get,
+		ClientCAs:      pool,
+		ClientAuth:     tls.RequireAndVerifyClientCert,
 		VerifyPeerCertificate: func(_ [][]byte, chains [][]*x509.Certificate) error {
 			if len(chains) == 0 || chains[0][0].Subject.CommonName != PanelCN {
 				return errors.New("client is not the vaslid panel")
@@ -219,6 +286,17 @@ func AgentServerTLS(certFile, keyFile, caFile string) (*tls.Config, error) {
 			return nil
 		},
 	}, nil
+}
+
+// FingerprintHex returns the lowercase hex sha256 of a PEM certificate's DER
+// (the form used for pinning).
+func FingerprintHex(certPEM string) string {
+	blk, _ := pem.Decode([]byte(certPEM))
+	if blk == nil {
+		return ""
+	}
+	s := sha256.Sum256(blk.Bytes)
+	return hex.EncodeToString(s[:])
 }
 
 // Fingerprint returns the sha256 of a PEM certificate (for display/pinning).

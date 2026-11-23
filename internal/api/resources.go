@@ -373,6 +373,49 @@ func (s *Server) syncNode(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, res)
 }
 
+// rotateNodeCert renews a node's mTLS certificate (new key on the node).
+func (s *Server) rotateNodeCert(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	n, err := s.S.GetNode(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.Nodes.RotateCert(r.Context(), n); err != nil {
+		badRequest(w, "تعویض گواهی ناموفق بود: "+err.Error())
+		return
+	}
+	s.audit(r, "node_cert_rotated", n.Name, "")
+	n, _ = s.S.GetNode(r.Context(), id)
+	writeJSON(w, 200, map[string]any{"ok": true, "cert_not_after": n.CertNotAfter})
+}
+
+// revokeNodeCert withdraws trust in a node's certificate (lost or stolen
+// node key): the panel stops talking to the node until it is enrolled again.
+func (s *Server) revokeNodeCert(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	n, err := s.S.GetNode(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.S.RevokeNodeCert(r.Context(), id); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.Nodes.Forget(id)
+	s.audit(r, "node_cert_revoked", n.Name, "")
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
 func (s *Server) installCommand(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r, "id")
 	if err != nil {

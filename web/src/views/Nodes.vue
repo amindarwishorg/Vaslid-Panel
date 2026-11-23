@@ -46,6 +46,15 @@ async function sync() {
   load()
 }
 async function showInstall() { install.value = await act(() => post(`/nodes/${selId.value}/install-command`)) }
+async function rotateCert() {
+  const r = await act(() => post(`/nodes/${selId.value}/rotate-cert`), t('گواهی نود تعویض شد'))
+  if (r) load()
+}
+async function revokeCert() {
+  if (!await confirmBox(t('گواهی این نود باطل شود؟ پنل تا ثبت دوباره نود با «دستور نصب» با آن ارتباط برقرار نمی‌کند.'))) return
+  await act(() => post(`/nodes/${selId.value}/revoke-cert`), t('گواهی نود باطل شد'))
+  load()
+}
 async function remove() {
   if (!(await confirmBox(t('نود') + ' «' + n.value.name + '» ' + t('حذف شود؟ هسته‌ها روی این نود غیرفعال می‌شوند.')))) return
   await act(() => del(`/nodes/${selId.value}`), t('نود حذف شد')); selId.value = 0; detail.value = null; load()
@@ -109,6 +118,8 @@ async function runJob(kind) {
         <div class="row" style="margin-top:10px">
           <button @click="sync" :disabled="syncMsg?.busy">⟳ {{ t('همگام‌سازی') }}</button>
           <button @click="showInstall">⌨ {{ t('دستور نصب') }}</button>
+          <button v-if="n.enrolled" @click="rotateCert" :title="t('کلید و گواهی mTLS نود را بدون قطعی عوض می‌کند (خودکار ۶۰ روز پیش از انقضا)')">🔁 {{ t('تعویض گواهی') }}</button>
+          <button v-if="n.enrolled" class="danger" @click="revokeCert">⛔ {{ t('ابطال گواهی') }}</button>
           <button @click="openSSH">🖥 SSH</button>
           <button @click="openForm(n)">✎ {{ t('ویرایش') }}</button>
           <button class="danger" @click="remove">🗑 {{ t('حذف') }}</button>
@@ -123,7 +134,7 @@ async function runJob(kind) {
         <div class="card stat"><div class="label">{{ t('ترافیک ۱۴ روز') }}</div><div class="value ltr">{{ formatBytes(detail.d14_bytes) }}</div></div>
         <div class="card stat"><div class="label">{{ t('ترافیک ۳۰ روز') }}</div><div class="value ltr">{{ formatBytes(detail.d30_bytes) }}</div></div>
         <div class="card stat"><div class="label">{{ t('آخرین همگام‌سازی') }}</div><div class="value" style="font-size:15px">{{ n.last_sync_at ? toFa(formatJalali(n.last_sync_at, true)) : '—' }}</div><div class="sub">{{ ago(n.last_seen_at) }}</div></div>
-        <div class="card stat"><div class="label">{{ t('نسخه Xray') }}</div><div class="value ltr" style="font-size:16px">{{ n.xray_version || '—' }}</div><div class="sub">agent {{ n.agent_version || '—' }}</div></div>
+        <div class="card stat"><div class="label">{{ t('نسخه Xray') }}</div><div class="value ltr" style="font-size:16px">{{ n.xray_version || '—' }}</div><div class="sub">agent {{ n.agent_version || '—' }}</div><div class="sub" v-if="n.cert_not_after">{{ t('گواهی mTLS تا') }} {{ toFa(formatJalali(n.cert_not_after)) }}</div></div>
         <div class="card stat"><div class="label">{{ t('منابع نود') }}</div>
           <div class="small">CPU {{ toFa(health.system?.cpu_percent ?? 0) }}٪ ({{ toFa(health.system?.cpu_cores ?? 0) }}) — RAM {{ toFa(pct(health.system?.mem_used, health.system?.mem_total)) }}٪</div>
           <div class="small">{{ t('روشن') }}: {{ duration(health.system?.uptime_sec) }}</div></div>

@@ -379,6 +379,27 @@ func TestEnrollAndSyncWithRealAgent(t *testing.T) {
 	if _, err := plain.Get(fmt.Sprintf("https://127.0.0.1:%d/v1/status", port)); err == nil {
 		t.Fatal("agent accepted a client without the panel certificate")
 	}
+	// mTLS certificate rotation through the API: new key on the agent, served
+	// without restart; afterwards only the new certificate is accepted.
+	before, _ := h.s.NodeCertPins(ctx, int64(nodeID))
+	code, m = h.do("POST", fmt.Sprintf("/api/nodes/%d/rotate-cert", nodeID), nil, true)
+	if code != 200 {
+		t.Fatalf("rotate: %d %v", code, m)
+	}
+	after, _ := h.s.NodeCertPins(ctx, int64(nodeID))
+	if len(before) != 1 || len(after) != 1 || before[0] == after[0] {
+		t.Fatalf("pins before %v after %v", before, after)
+	}
+	if code, m = h.do("POST", fmt.Sprintf("/api/nodes/%d/sync", nodeID), nil, true); code != 200 || m["online"] != true {
+		t.Fatalf("sync after rotation: %v", m)
+	}
+	// revocation: the panel stops trusting the node at once
+	if code, _ = h.do("POST", fmt.Sprintf("/api/nodes/%d/revoke-cert", nodeID), nil, true); code != 200 {
+		t.Fatal("revoke")
+	}
+	if code, m = h.do("POST", fmt.Sprintf("/api/nodes/%d/sync", nodeID), nil, true); m["online"] == true {
+		t.Fatalf("revoked node still trusted: %v", m)
+	}
 }
 
 func TestPortConflictOnActivation(t *testing.T) {

@@ -435,3 +435,28 @@ func TestRemoveAdminByName(t *testing.T) {
 		t.Fatal("unknown admin accepted")
 	}
 }
+
+// Regression (real panel): SQLite handed a deleted node's id to the next
+// node, which inherited the deleted node's traffic history (and, before
+// certificate pinning, its trust).
+func TestNodeIDsNeverReused(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	a, err := s.CreateNode(ctx, NodeInput{Name: "a", Address: "a.example.com", AgentPort: 62050, UsageRatio: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteNode(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.CreateNode(ctx, NodeInput{Name: "b", Address: "b.example.com", AgentPort: 62050, UsageRatio: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.ID == a.ID {
+		t.Fatalf("node id %d reused", b.ID)
+	}
+	if _, err := s.CreateNode(ctx, NodeInput{Name: "b", Address: "c.example.com", AgentPort: 62050, UsageRatio: 1}); err == nil {
+		t.Fatal("duplicate name accepted")
+	}
+}

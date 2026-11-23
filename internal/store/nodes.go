@@ -2,8 +2,13 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/x509"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
+	"fmt"
 	"strings"
 	"time"
 
@@ -28,6 +33,8 @@ type Node struct {
 	CountryCode     string          `json:"country_code"`
 	Provider        string          `json:"provider"`
 	CertPEM         string          `json:"-"`
+	NextCertPEM     string          `json:"-"`
+	CertNotAfter    int64           `json:"cert_not_after"` // 0 = not enrolled
 	DesiredRevision int64           `json:"desired_revision"`
 	AppliedRevision int64           `json:"applied_revision"`
 	LastUsageSeq    int64           `json:"-"`
@@ -70,7 +77,7 @@ func (in *NodeInput) validate() error {
 	return nil
 }
 
-const nodeCols = `id,name,address,agent_port,usage_ratio,status,last_error,last_sync_at,last_seen_at,agent_version,xray_version,public_ip,country,country_code,provider,cert_pem,desired_revision,applied_revision,last_usage_seq,usage_epoch,health_json,created_at,updated_at,
+const nodeCols = `id,name,address,agent_port,usage_ratio,status,last_error,last_sync_at,last_seen_at,agent_version,xray_version,public_ip,country,country_code,provider,cert_pem,next_cert_pem,desired_revision,applied_revision,last_usage_seq,usage_epoch,health_json,created_at,updated_at,
 	EXISTS(SELECT 1 FROM node_ssh s WHERE s.node_id=nodes.id)`
 
 func scanNode(r scanner) (*Node, error) {
@@ -78,12 +85,13 @@ func scanNode(r scanner) (*Node, error) {
 	var ls, lse sql.NullInt64
 	var health string
 	if err := r.Scan(&n.ID, &n.Name, &n.Address, &n.AgentPort, &n.UsageRatio, &n.Status, &n.LastError, &ls, &lse, &n.AgentVersion, &n.XrayVersion,
-		&n.PublicIP, &n.Country, &n.CountryCode, &n.Provider, &n.CertPEM, &n.DesiredRevision, &n.AppliedRevision, &n.LastUsageSeq, &n.UsageEpoch, &health, &n.CreatedAt, &n.UpdatedAt, &n.HasSSH); err != nil {
+		&n.PublicIP, &n.Country, &n.CountryCode, &n.Provider, &n.CertPEM, &n.NextCertPEM, &n.DesiredRevision, &n.AppliedRevision, &n.LastUsageSeq, &n.UsageEpoch, &health, &n.CreatedAt, &n.UpdatedAt, &n.HasSSH); err != nil {
 		return nil, mapErr(err)
 	}
 	n.LastSyncAt, n.LastSeenAt = ptrInt(ls), ptrInt(lse)
 	n.Health = json.RawMessage(health)
 	n.Enrolled = n.CertPEM != ""
+	n.CertNotAfter = certNotAfter(n.CertPEM)
 	return &n, nil
 }
 
@@ -116,15 +124,35 @@ func (s *Store) CreateNode(ctx context.Context, in NodeInput) (*Node, error) {
 		return nil, err
 	}
 	now := s.now()
-	res, err := s.DB.ExecContext(ctx, `INSERT INTO nodes(name,address,agent_port,usage_ratio,created_at,updated_at) VALUES(?,?,?,?,?,?)`,
-		in.Name, in.Address, in.AgentPort, in.UsageRatio, now, now)
+	// Node ids are never reused: SQLite would hand a deleted node's id to the
+	// next node (found on a real panel), which then inherited the deleted
+	// node's traffic history. The id comes from a monotonic counter that also
+	// covers ids still present in history tables.
+	var id int64
+	err := s.Tx(ctx, func(tx *sql.Tx) error {
+		var next int64
+		if err := tx.QueryRowContext(ctx, `SELECT MAX(
+			COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE key='next_node_id'), 1),
+			COALESCE((SELECT MAX(id) FROM nodes), 0) + 1,
+			COALESCE((SELECT MAX(node_id) FROM node_usage_daily), 0) + 1,
+			COALESCE((SELECT MAX(node_id) FROM usage_daily), 0) + 1,
+			COALESCE((SELECT MAX(node_id) FROM usage_batches), 0) + 1)`).Scan(&next); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO nodes(id,name,address,agent_port,usage_ratio,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`,
+			next, in.Name, in.Address, in.AgentPort, in.UsageRatio, now, now); err != nil {
+			return err
+		}
+		id = next
+		_, err := tx.ExecContext(ctx, `INSERT INTO settings(key,value) VALUES('next_node_id',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, fmt.Sprint(next+1))
+		return err
+	})
 	if mapErr(err) == ErrConflict {
 		return nil, errf("نودی با این نام وجود دارد")
 	}
 	if err != nil {
 		return nil, err
 	}
-	id, _ := res.LastInsertId()
 	return s.GetNode(ctx, id)
 }
 
@@ -238,11 +266,76 @@ func (s *Store) ConsumeEnrollToken(ctx context.Context, tok string) (int64, erro
 	return nodeID, err
 }
 
-// SetNodeCert stores the agent certificate issued at enrolment.
+// SetNodeCert stores the agent certificate issued at enrolment. It is the
+// only certificate the panel accepts from that node (pinned); a previous one
+// (re-enrolment) stops working at once.
 func (s *Store) SetNodeCert(ctx context.Context, id int64, certPEM, publicIP string) error {
-	_, err := s.DB.ExecContext(ctx, `UPDATE nodes SET cert_pem=?,public_ip=CASE WHEN ?<>'' THEN ? ELSE public_ip END,status='offline',last_usage_seq=0,usage_epoch='',applied_revision=0,desired_revision=desired_revision+1,updated_at=? WHERE id=?`,
+	_, err := s.DB.ExecContext(ctx, `UPDATE nodes SET cert_pem=?,next_cert_pem='',public_ip=CASE WHEN ?<>'' THEN ? ELSE public_ip END,status='offline',last_usage_seq=0,usage_epoch='',applied_revision=0,desired_revision=desired_revision+1,updated_at=? WHERE id=?`,
 		certPEM, publicIP, publicIP, s.now(), id)
 	return err
+}
+
+// NodeCertPins returns the fingerprints the panel accepts from a node: the
+// current certificate and, during a rotation, the next one.
+func (s *Store) NodeCertPins(ctx context.Context, id int64) ([]string, error) {
+	var cur, next string
+	if err := s.DB.QueryRowContext(ctx, `SELECT cert_pem,next_cert_pem FROM nodes WHERE id=?`, id).Scan(&cur, &next); err != nil {
+		return nil, mapErr(err)
+	}
+	var out []string
+	for _, p := range []string{cur, next} {
+		if fp := pemFingerprint(p); fp != "" {
+			out = append(out, fp)
+		}
+	}
+	return out, nil
+}
+
+// SetNodeNextCert records the certificate a rotation is installing.
+func (s *Store) SetNodeNextCert(ctx context.Context, id int64, certPEM string) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE nodes SET next_cert_pem=?,updated_at=? WHERE id=? AND cert_pem<>''`, certPEM, s.now(), id)
+	return err
+}
+
+// PromoteNodeCert makes the rotated certificate the only accepted one.
+func (s *Store) PromoteNodeCert(ctx context.Context, id int64) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE nodes SET cert_pem=next_cert_pem,next_cert_pem='',updated_at=? WHERE id=? AND next_cert_pem<>''`, s.now(), id)
+	return err
+}
+
+// RevokeNodeCert withdraws trust in a node's certificate: the panel refuses
+// to talk to it until it is enrolled again with a new install command.
+func (s *Store) RevokeNodeCert(ctx context.Context, id int64) error {
+	res, err := s.DB.ExecContext(ctx, `UPDATE nodes SET cert_pem='',next_cert_pem='',status='offline',last_error=?,updated_at=? WHERE id=?`,
+		"گواهی نود باطل شد؛ با دستور نصب دوباره ثبت کنید", s.now(), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func pemFingerprint(p string) string {
+	blk, _ := pem.Decode([]byte(p))
+	if blk == nil {
+		return ""
+	}
+	sum := sha256.Sum256(blk.Bytes)
+	return hex.EncodeToString(sum[:])
+}
+
+func certNotAfter(p string) int64 {
+	blk, _ := pem.Decode([]byte(p))
+	if blk == nil {
+		return 0
+	}
+	c, err := x509.ParseCertificate(blk.Bytes)
+	if err != nil {
+		return 0
+	}
+	return c.NotAfter.Unix()
 }
 
 // ---- SSH credentials ----

@@ -82,8 +82,8 @@ servers 91.107.245.100 and 91.107.254.118 were deleted. No new servers.
 
 Order (check items off here as they land, so work can resume after an
 interruption):
-- [ ] Preserve real-server test harness scripts in `tests/real/` (no secrets).
-- [ ] P0 mTLS: pin node certificate at enrolment (reject reused node IDs and
+- [x] Preserve real-server test harness scripts in `tests/real/` (no secrets).
+- [x] P0 mTLS: pin node certificate at enrolment (reject reused node IDs and
       deleted/re-enrolled certs), rotation, revocation, expiry renewal.
 - [ ] P0 quota: byte leases (panel grants per-node budgets, node enforces
       locally and keeps enforcing when the panel is unreachable).

@@ -68,6 +68,8 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("DELETE /api/nodes/{id}", need(auth.PermNodes, s.deleteNode))
 	m.HandleFunc("POST /api/nodes/{id}/sync", need(auth.PermNodes, s.syncNode))
 	m.HandleFunc("POST /api/nodes/{id}/install-command", need(auth.PermNodes, s.installCommand))
+	m.HandleFunc("POST /api/nodes/{id}/rotate-cert", need(auth.PermNodes, s.rotateNodeCert))
+	m.HandleFunc("POST /api/nodes/{id}/revoke-cert", need(auth.PermNodes, s.revokeNodeCert))
 	m.HandleFunc("GET /api/nodes/{id}/ssh", need(auth.PermNodes, s.getSSH))
 	m.HandleFunc("PUT /api/nodes/{id}/ssh", need(auth.PermNodes, s.saveSSH))
 	m.HandleFunc("DELETE /api/nodes/{id}/ssh", need(auth.PermNodes, s.deleteSSH))

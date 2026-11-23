@@ -77,6 +77,28 @@ func (a *Agent) Handler() http.Handler {
 		}
 		write(w, 200, map[string]bool{"ok": true})
 	})
+	mux.HandleFunc("POST /v1/cert/csr", func(w http.ResponseWriter, r *http.Request) {
+		csr, err := a.rotationCSR()
+		if err != nil {
+			write(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		write(w, 200, map[string]string{"csr": csr})
+	})
+	mux.HandleFunc("POST /v1/cert/install", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			CertPEM string `json:"cert_pem"`
+		}
+		if err := read(r, &req); err != nil {
+			write(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := a.installRotatedCert(req.CertPEM); err != nil {
+			write(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		write(w, 200, map[string]bool{"ok": true})
+	})
 	mux.HandleFunc("GET /v1/ping", func(w http.ResponseWriter, r *http.Request) {
 		t := r.URL.Query().Get("target")
 		if _, _, err := net.SplitHostPort(t); err != nil {
@@ -92,7 +114,12 @@ func (a *Agent) Handler() http.Handler {
 
 // Serve runs the mTLS API until ctx ends.
 func (a *Agent) Serve(ctx context.Context) error {
-	tc, err := certs.AgentServerTLS(filepath.Join(a.Cfg.EtcDir, "agent.crt"), filepath.Join(a.Cfg.EtcDir, "agent.key"), filepath.Join(a.Cfg.EtcDir, "ca.crt"))
+	crt, key, _, ca := a.certPaths()
+	err := a.certSrc.Load(crt, key)
+	var tc *tls.Config
+	if err == nil {
+		tc, err = certs.AgentServerTLS(&a.certSrc, ca)
+	}
 	if err != nil {
 		return fmt.Errorf("agent is not enrolled (%w); run the node install command from the panel", err)
 	}
