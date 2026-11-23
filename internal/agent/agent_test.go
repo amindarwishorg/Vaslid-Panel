@@ -463,7 +463,7 @@ func TestXrayDriftHeals(t *testing.T) {
 	ctx := context.Background()
 	a.Apply(ctx, sampleState())
 	r.Outputs["/bin/xray api inboundusercount --server=127.0.0.1:10085 -tag=vr"] = []byte(`{"count": 1}`)
-	r.Outputs["/bin/xray api inboundusercount --server=127.0.0.1:10085 -tag=ss"] = []byte("{\n}\n") // xray omits zero
+	r.Outputs["/bin/xray api inboundusercount --server=127.0.0.1:10085 -tag=ss"] = []byte("{\n}\n")                 // xray omits zero
 	if d := a.XrayDrift(ctx, a.state.Xray); len(d) != 1 || !strings.Contains(d[0], "ss: running 0 users, want 2") { // 1 user + the reserved SS-2022 user
 		t.Fatalf("drift: %v", d)
 	}
