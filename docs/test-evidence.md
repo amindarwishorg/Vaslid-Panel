@@ -287,5 +287,24 @@ Bugs of session 6 part 2 (fixed, with regression tests):
 40. SS-2022 inbound with no users accepted the server key alone (quota/disable bypass) and refused live user additions.
 41. SSH job output stopped after a progress meter; raw CR broke SSE events.
 
+## Session 7 (2026-11-23): three test servers, Hetzner rebuilds via hcloud
+
+Servers (all test-only): 177074415 `65.109.212.75` p.vaslid.com — panel;
+177246014 `91.107.240.43` n2.vaslid.com — node 1; 177263580
+`91.107.174.89` p2.vaslid.com — node 2. hcloud context `vaslid-test`; official
+image `ubuntu-24.04` (x86, id 161547269); rebuild only, one server at a time.
+
+Host-key verification after a rebuild (no `StrictHostKeyChecking` bypass):
+the ED25519 key is read from three independent network paths — the Mac and
+two already-verified servers (over their pinned SSH) in other datacenters —
+and must be identical; only then is that IP's known_hosts entry replaced;
+after login Hetzner's metadata service must report the expected server id.
+
+| Time (UTC) | Server | Operation | Result |
+|---|---|---|---|
+| 17:08 | 177263580 | backup of the test panel (DB, master key, pre-update backups) and Playwright scripts to the Mac, sha256 verified | `6fa935e9…` |
+| 17:09:29–17:09:47 | 177263580 | `hcloud server rebuild --image 161547269` (ID/IP/arch/context re-checked first) | done |
+| 17:11 | 177263580 | new key `SHA256:1pDOSVhu7S2LK0wE+O4GMonVF64mSDFVzxp0rpd2tY4` identical from Mac, 65.109.212.75 and 91.107.240.43; metadata instance-id 177263580; Ubuntu 24.04.4 x86_64 | verified |
+
 ## Not yet executed (see release-readiness.md)
 Real Ubuntu 24.04 panel + 2 nodes, all non-Xray data planes, shaper, installers, ACME, SSH flows, migration, WARP.
