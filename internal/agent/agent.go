@@ -847,6 +847,10 @@ func (a *Agent) Status() *contract.Status {
 
 // Kick terminates sessions (device-limit enforcement or quota cut-off).
 func (a *Agent) Kick(ctx context.Context, k contract.KickRequest) error {
+	t0 := time.Now()
+	defer func() {
+		a.Log.Info("kick", "user", k.UserID, "protocol", k.Protocol, "device", k.DeviceKey, "ms", time.Since(t0).Milliseconds())
+	}()
 	a.mu.Lock()
 	st := a.state
 	a.mu.Unlock()
