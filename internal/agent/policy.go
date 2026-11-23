@@ -61,6 +61,13 @@ func (a *Agent) evalHolds(ctx context.Context) {
 	}
 	sort.Slice(added, func(i, j int) bool { return added[i] < added[j] })
 	t0 := time.Now()
+	// Close the user's connections first (stops line-rate transfers at once;
+	// the full Apply takes hundreds of ms), then remove the user everywhere
+	// and close again whatever reconnected in between.
+	for _, uid := range added {
+		a.Kick(ctx, contract.KickRequest{UserID: uid})
+	}
+	cutMs := time.Since(t0).Milliseconds()
 	if err := a.Apply(ctx, st); err != nil {
 		a.Log.Warn("apply after lease change", "err", err)
 	}
@@ -68,7 +75,10 @@ func (a *Agent) evalHolds(ctx context.Context) {
 		a.Kick(ctx, contract.KickRequest{UserID: uid})
 	}
 	if len(added) > 0 {
-		a.Log.Info("byte lease exhausted: user held on this node", "users", added, "hold_ms", time.Since(t0).Milliseconds())
+		a.mu.Lock()
+		steps := a.applyMs
+		a.mu.Unlock()
+		a.Log.Info("byte lease exhausted: user held on this node", "users", added, "cut_ms", cutMs, "hold_ms", time.Since(t0).Milliseconds(), "apply_ms", steps)
 	}
 }
 

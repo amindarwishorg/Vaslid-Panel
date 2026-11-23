@@ -22,7 +22,22 @@ import (
 // clear) and WireGuard (counters minus the last baseline): the planes that
 // carry line-rate traffic. IKEv2/XAuth/L2TP/PPTP are checked by the regular
 // and rate-based collections.
-const leaseWatchEvery = 500 * time.Millisecond
+//
+// The watch runs every 500 ms, and every 250 ms while a user is within
+// leaseCloseWindow of its ceiling at the rate seen between two peeks (each
+// peek costs one `xray api` call, ~20 ms).
+const (
+	leaseWatchEvery  = 250 * time.Millisecond
+	leaseCloseWindow = 3 * time.Second
+)
+
+// leaseWatcher is the watch's state; only the agent loop goroutine uses it.
+type leaseWatcher struct {
+	tick    int
+	close   bool
+	at      time.Time
+	pending map[int64]int64
+}
 
 // leaseWatch reports whether a non-held leased user has reached its ceiling
 // counting the not-yet-collected bytes.
@@ -48,13 +63,35 @@ func (a *Agent) leaseWatch(ctx context.Context) bool {
 	if !watch || st == nil {
 		return false
 	}
+	w := &a.watch
+	w.tick++
+	if !w.close && w.tick%2 == 1 {
+		return false // 500 ms unless a user is close to its ceiling
+	}
+	now := time.Now()
 	pending := a.pendingUsage(ctx, st)
+	dt := now.Sub(w.at).Seconds()
+	close, hit := false, false
 	for uid, ceiling := range lim {
-		if !held[uid] && pending[uid] > 0 && cum[uid]+pending[uid] >= ceiling {
-			return true
+		if held[uid] {
+			continue
+		}
+		p := pending[uid]
+		if p > 0 && cum[uid]+p >= ceiling {
+			hit = true
+		}
+		if dt > 0 && dt < 5 {
+			grown := p - w.pending[uid]
+			if grown < 0 {
+				grown = p // counters were collected (reset) in between
+			}
+			if float64(ceiling-cum[uid]-p) < float64(grown)/dt*leaseCloseWindow.Seconds() {
+				close = true
+			}
 		}
 	}
-	return false
+	w.close, w.at, w.pending = close, now, pending
+	return hit
 }
 
 // pendingUsage returns, per user, the bytes (up+down) counted by the data

@@ -140,11 +140,13 @@ func TestLeaseWatchSeesUncollectedBytes(t *testing.T) {
 	xray := filepath.Join(a.Cfg.BinDir, "xray")
 	peek := xray + " api statsquery --server=127.0.0.1:" + strconv.Itoa(XrayAPIPort) + " -pattern user>>>"
 	r.Outputs[peek] = []byte(`{"stat":[{"name":"user>>>u7.vless>>>traffic>>>downlink","value":400}]}`)
+	a.watch.close = true // peek on this tick (else every other tick)
 	if a.leaseWatch(ctx) {
 		t.Fatal("400 of 1000 bytes: no collection needed yet")
 	}
 	r.Outputs[peek] = []byte(`{"stat":[{"name":"user>>>u7.vless>>>traffic>>>downlink","value":1200}]}`)
 	n := len(r.Calls)
+	a.watch.close = true
 	if !a.leaseWatch(ctx) {
 		t.Fatal("ceiling passed in the uncollected counters but not detected")
 	}
@@ -161,7 +163,23 @@ func TestLeaseWatchSeesUncollectedBytes(t *testing.T) {
 	if !a.isHeld(7) {
 		t.Fatal("collection after the watch did not hold the user")
 	}
+	a.watch.close = true
 	if a.leaseWatch(ctx) {
 		t.Fatal("held user still watched")
+	}
+	// idle and far from the ceiling: every other tick only
+	a.SetPolicy(ctx, contract.Policy{Epoch: epoch, ByteLimits: map[int64]int64{7: 1 << 40}})
+	a.watch = leaseWatcher{}
+	n = len(r.Calls)
+	a.leaseWatch(ctx)
+	a.leaseWatch(ctx)
+	peeks := 0
+	for _, c := range r.Calls[n:] {
+		if c == peek {
+			peeks++
+		}
+	}
+	if peeks != 1 {
+		t.Fatalf("idle watch should peek every 500 ms, got %d peeks in two ticks", peeks)
 	}
 }

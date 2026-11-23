@@ -76,6 +76,8 @@ type Agent struct {
 	state       *contract.NodeState
 	applied     int64
 	applyErr    string
+	applyMs     map[string]int64 // duration of each step of the last Apply (ms)
+	watch       leaseWatcher
 	services    map[string]*contract.ServiceStatus
 	kickedUsers map[int64]kick  // device-limit kicks: user blocked on protocols that cannot drop one device
 	kickedXray  map[string]kick // "uid|ip" blocked in xray routing
@@ -220,7 +222,11 @@ func (a *Agent) Apply(ctx context.Context, orig *contract.NodeState) error {
 	var errs []string
 	plan := NetPlan{MainIface: DetectMainIface(ctx, a.Runner), XrayShape: map[int64]int{}, VIPShape: map[string]int{}, WGShape: map[string]map[string]int{}, PPPShape: map[string]int{},
 		AgentPort: a.Cfg.ListenPort, AgentAllow: a.panelSources(ctx)}
+	timings := map[string]int64{}
+	t0 := time.Now()
 	note := func(svc string, err error) {
+		timings[svc] = time.Since(t0).Milliseconds()
+		t0 = time.Now()
 		if err != nil {
 			errs = append(errs, svc+": "+err.Error())
 			a.Log.Error("apply failed", "service", svc, "err", err)
@@ -244,6 +250,7 @@ func (a *Agent) Apply(ctx context.Context, orig *contract.NodeState) error {
 	a.basePlan = plan.clone()
 	a.mu.Unlock()
 	a.shapeDynamic(st, &plan)
+	t0 = time.Now()
 	if !a.Cfg.DryRun {
 		note("netfilter", a.net.Apply(ctx, plan))
 	}
@@ -253,6 +260,7 @@ func (a *Agent) Apply(ctx context.Context, orig *contract.NodeState) error {
 	a.state = orig
 	a.applied = st.Revision
 	a.applyErr = strings.Join(errs, "\n")
+	a.applyMs = timings
 	a.mu.Unlock()
 	if len(errs) > 0 {
 		return errors.New(strings.Join(errs, "; "))
