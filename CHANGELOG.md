@@ -5,7 +5,7 @@ All notable changes of Vaslid Panel. Versions follow [semver](https://semver.org
 [docs/release-readiness.md](docs/release-readiness.md)). Every release on GitHub
 carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
 
-## [0.1.0-alpha.4] — unreleased
+## [0.1.0-alpha.4] — 2026-11-23
 
 Fixes found by the owner with real clients (iPhone, V2Box, Hiddify) and by a
 third round of real multi-node tests (2 nodes, Ubuntu 24.04).
@@ -78,7 +78,7 @@ L2TP kernel module, Xray live user updates without restart, IPv6 socket kills,
 PPTP accounting, nft hashlimit burst, late-session shaping, IPsec MSS clamping,
 REALITY default SNI, data race in the agent.
 
-[0.1.0-alpha.4]: https://github.com/amindarwishorg/Vaslid-Panel/compare/v0.1.0-alpha.3...HEAD
+[0.1.0-alpha.4]: https://github.com/amindarwishorg/Vaslid-Panel/releases/tag/v0.1.0-alpha.4
 [0.1.0-alpha.3]: https://github.com/amindarwishorg/Vaslid-Panel/releases/tag/v0.1.0-alpha.3
 [0.1.0-alpha.2]: https://github.com/amindarwishorg/Vaslid-Panel/releases/tag/v0.1.0-alpha.2
 [0.1.0-alpha.1]: https://github.com/amindarwishorg/Vaslid-Panel/releases/tag/v0.1.0-alpha.1
