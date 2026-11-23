@@ -16,7 +16,7 @@ one-command installers.
 > brand-new server, node install by command and from the panel over SSH,
 > all 7 protocol families with real traffic, shared quota/device/speed limits
 > across nodes, backup/restore, updates and forced rollbacks. Still open:
-> real-device matrix, a demand-based cross-node speed limit, Ubuntu 26.04
+> real-device matrix, Ubuntu 26.04
 > (see [release readiness](docs/release-readiness.md) and
 > [known gaps](docs/known-gaps.md)).
 
@@ -152,13 +152,14 @@ Report vulnerabilities privately: [SECURITY.md](SECURITY.md).
 ## Known limitations
 Honest list in [docs/known-gaps.md](docs/known-gaps.md). Highlights:
 - **Cross-node speed limit:** per node by default (a user on two nodes can
-  get twice the limit); the optional *shared total* splits the limit evenly
-  across the nodes the user is on — not by actual demand.
+  get twice the limit); the optional *shared total* splits the limit by
+  demand (measured: 20 + 20 of 40 Mbit/s on two nodes, 37–40 on one); a
+  re-split takes 10–20 s.
 - **Quota overshoot:** byte leases enforced on each node: a few MB at
   typical speeds (+4.7 MiB at 100 Mbit/s per node on 2 nodes), ~0.3–0.5 s
   of line rate per node without a speed limit.
-- Adding a speed limit to a user restarts Xray on the node; kicking by IP also
-  resets other users behind the same IP; PPTP is insecure by design.
+- Kicking by IP also resets other users behind the same IP; PPTP is
+  insecure by design.
 - Ubuntu 26.04 is not supported yet; real-device coverage is partial.
 
 ## Development

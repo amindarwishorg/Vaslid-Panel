@@ -345,5 +345,35 @@ was printed in the session output by a parsing error. It was invalidated by
 issuing a new token at once (issuing deletes unused tokens; verified: node 3
 has one token, used) and never used.
 
+### Session 7: demand-based shared speed, live speed change, mTLS on real nodes
+
+Shared total 40 Mbit/s (`speed_limit_scope=total`), `tuser1` downloads via
+vmess-ws on n2, then on n2 and n4, then only on n4 (2 s samples,
+`tests/real/panel-host/speed_share.sh`):
+
+| Build | n2 only | both nodes (settled) | n4 only (settled) |
+|---|---|---|---|
+| dev.9 | 2.9 | 4.0 + 2.0 = 5.9 | 2.9 — **FAIL** |
+| dev.10 | 37–40 (after ~4 s) | **~20 + ~20 = 39–40** | **36–40** (after ~10 s) |
+
+dev.9 failure: the panel raised n2's share 2 → 38 Mbit/s, but the agent's
+reshape kept the xray user's tc rate of the last full apply, so the rate
+stayed at ~3, the node looked unsaturated and the panel lowered the share
+again. Fixed in dev.10 (`TestSpeedShareReshapesXrayUsers`). A re-split takes
+~2 poll cycles (10–20 s); the total stayed at the limit (one 2 s sample 42).
+
+Live speed-limit change (per node, user on n2, `live_speed.sh`): no limit
+909.9 Mbit/s → limit 15 added **14.6** → 40 **38.9** → removed 922.2;
+`vaslid-xray` MainPID unchanged on both nodes (no restart), no agent warning.
+
+mTLS on the real agent n4: *rotate* → new certificate (1 year), served by
+the agent at once without a restart, node online; *revoke* → node pending,
+agent port refuses; re-running `install-node.sh` with a new one-time token
+(installer re-run on an installed node: 5 s) → online with a new pinned
+certificate. The installer refuses a panel of a different version
+(`installer v0.1.0-dev.10 does not match the panel version v0.1.0-dev.7`).
+Panel updates alpha.4 → dev.7 → dev.10 with the official updater: healthy,
+schema v4.
+
 ## Not yet executed (see release-readiness.md)
 Real Ubuntu 24.04 panel + 2 nodes, all non-Xray data planes, shaper, installers, ACME, SSH flows, migration, WARP.

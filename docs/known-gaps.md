@@ -2,13 +2,11 @@
 
 Updated after session 4 (docs/test-evidence.md).
 
-1. **Cross-node (aggregate) speed limit is only approximate.** Default:
-   the limit applies on **each node independently** (a user on 2 nodes can
-   get 2×). The *shared total* setting splits the limit **evenly** across the
-   nodes the user currently has sessions on (8 Mbit/s → 7.0 alone, ~3.5 + ~4
-   on two nodes, measured); it does not follow actual demand (a user idle on
-   one node still reserves half there) and a re-split takes about one poll
-   (~5 s). A demand-based global limiter is not implemented.
+1. **Cross-node (aggregate) speed limit** (*shared total*, session 7): split
+   by demand — a saturated node gets more, an idle one keeps a 5 % floor.
+   Measured with 40 Mbit/s on 2 nodes: ~20 + ~20 when both download, 37–40
+   on one node alone. A re-split takes ~2 poll cycles (10–20 s); during it the
+   total stays at or below the limit. Default scope is still *per node*.
 2. **Hysteria2 depends on the agent for logins** (auth type http on
    127.0.0.1:10086): while the agent is restarting, new Hysteria2 connections
    are refused (established ones continue). Per-user limits are per client
@@ -28,8 +26,8 @@ Updated after session 4 (docs/test-evidence.md).
 11. **Per-node TLS domains** come from the host SNI: a TLS (ACME) inbound
    used on several nodes needs a host per node whose SNI is that node's
    domain; otherwise the node requests the inbound SNI (node 1's domain).
-12. Adding a user with a speed limit (or changing it) still restarts xray
-   on the node (new shaped outbound); quota cut-offs and disables do not.
+12. ~~Adding a speed limit restarted xray~~ — fixed (live `ado`/`adrules`/
+   `rmo`; verified on 2 real nodes, xray PID unchanged).
 5. **Real devices**: the owner connected an iPhone (IKEv2, V2Box, Hiddify);
    Android, Windows and IKEv2 PSK mode are untested; V2Box with the new
    Hysteria2 certificate mode must be re-tested by the owner.
