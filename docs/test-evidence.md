@@ -216,6 +216,17 @@ on the Mac.
 | 7c | Modified bundle | "checksum mismatch - aborting", nothing changed |
 | 8 | Installer re-run on the existing installation | "Existing admin accounts were kept", data identical, same certificate (serial unchanged) |
 | 9 | alpha.5 backup | contains the ACME cache — and showed `pki/*.pre-restore-*` copies (old CA keys) left by the earlier restores/rollbacks, nested → fixed in alpha.6 |
+| 10 | Published alpha.6: update, backup, panel removed, **published restore command** with the domain typed at the prompt | PASS: no needrestart output, data fingerprint identical, original admin password works, **same certificate (serial unchanged)**, `pki/` clean (previous state in `/var/lib/vaslid/pre-restore-<time>/`), service active+enabled |
+| — | Not covered | browser login on p2 (API login used; the UI was checked with Playwright on the main panel); certificate renewal itself (autocert, 30 days before expiry); node install against p2 (p2 is a panel-only test server) |
+
+Bugs of session 5 (fixed, with regression tests / CI checks):
+33. Backups lacked the Let's Encrypt cache → every restore/migration issued a new certificate.
+34. needrestart progress-bar flood (and possible prompt) during installs on Ubuntu.
+35. The pinned one-liner could not take `--restore`; release notes now carry a restore command.
+36. Restores left `pki/*.pre-restore-*` copies that backups carried and multiplied.
+
+Test copies of secrets made during the session (terminal logs, extra backups, moved-aside installs) were deleted from p2 and the Mac afterwards.
+
 
 ## Not yet executed (see release-readiness.md)
 Real Ubuntu 24.04 panel + 2 nodes, all non-Xray data planes, shaper, installers, ACME, SSH flows, migration, WARP.

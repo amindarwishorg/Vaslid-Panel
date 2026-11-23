@@ -60,3 +60,9 @@ bugs 20–23 fixed, v0.1.0-alpha.3 published and installed everywhere.
   notes include the changelog and a quick start.
 - Test admin `claudetest` created with the owner's approval (password only in
   a root-only file on the panel server) — remove after the tests.
+
+## Session 5 (2026-11-23): fresh install on a new server
+New test server `p2.vaslid.com` (h-n4). The published one-command install,
+LE, login, backup/restore, disaster restore, update, forced rollbacks and
+re-run passed; 4 bugs fixed (33–36); v0.1.0-alpha.5 and alpha.6 published
+(p2 runs alpha.6; the three main servers were not touched and run alpha.4).
