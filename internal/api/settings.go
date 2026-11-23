@@ -259,6 +259,9 @@ type sshReq struct {
 	// HostKeyFingerprint optionally pins the node's SSH host key before the
 	// first connection ("SHA256:..." from the provider console).
 	HostKeyFingerprint string `json:"host_key_fingerprint"`
+	// AcceptUnverifiedHostKey trusts the first host key seen (TOFU) when no
+	// fingerprint is given; off by default.
+	AcceptUnverifiedHostKey bool `json:"accept_unverified_host_key"`
 }
 
 var sshFPRe = regexp.MustCompile(`^SHA256:[A-Za-z0-9+/]{43}$`)
@@ -301,6 +304,16 @@ func (s *Server) saveSSH(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "اثرانگشت کلید میزبان باید به شکل SHA256:... باشد (خروجی ssh-keygen -lf)")
 		return
 	}
+	if fp == "" {
+		if old, err := s.S.GetSSH(r.Context(), id); err == nil && old.HostKey != "" {
+			fp = old.HostKey // already pinned
+		} else if in.AcceptUnverifiedHostKey {
+			fp = "TOFU"
+		} else {
+			badRequest(w, "اثرانگشت کلید میزبان سرور را وارد کنید (از کنسول ارائه‌دهنده یا ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub)، یا پذیرش کلید در اولین اتصال را صریحاً انتخاب کنید")
+			return
+		}
+	}
 	if err := s.S.SaveSSH(r.Context(), store.SSHCred{NodeID: id, Username: in.Username, Port: in.Port, AuthMethod: in.AuthMethod, Secret: secret, Passphrase: in.Passphrase, HostKey: fp}); err != nil {
 		writeErr(w, err)
 		return
@@ -334,9 +347,24 @@ func (s *Server) sshTarget(ctx context.Context, nodeID int64) (*store.Node, sshx
 		return nil, sshx.Target{}, &store.ValidationError{Msg: "ابتدا اطلاعات ورود SSH را ذخیره کنید"}
 	}
 	t := sshx.Target{Host: n.Address, Port: c.Port, User: c.Username, HostKey: c.HostKey}
-	if c.AuthMethod == "key" {
+	switch c.HostKey {
+	case "":
+		// saved before fingerprints were required: refuse rather than trust
+		// whatever answers
+		return nil, sshx.Target{}, &store.ValidationError{Msg: "اثرانگشت کلید میزبان این نود ثبت نشده است؛ آن را در اطلاعات SSH وارد کنید"}
+	case "TOFU":
+		t.HostKey = "" // the admin chose to trust the first key; it is pinned after this connection
+	}
+	switch c.AuthMethod {
+	case "key":
 		t.PrivateKey, t.Passphrase = c.Secret, c.Passphrase
-	} else {
+	case "panel_key":
+		k, err := s.S.PanelSSHKey(ctx)
+		if err != nil {
+			return nil, sshx.Target{}, err
+		}
+		t.PrivateKey = k
+	default:
 		t.Password = c.Secret
 	}
 	return n, t, nil
@@ -493,11 +521,22 @@ func (s *Server) migrate(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "آدرس سرور مقصد نامعتبر است")
 		return
 	}
-	t := sshx.Target{Host: in.Host, Port: in.Port, User: in.Username, Password: in.Password, PrivateKey: in.PrivateKey, Passphrase: in.Passphrase}
+	// The whole backup, master key included, goes to this server: it must be
+	// the server the admin verified (security review: migration trusted
+	// whatever host key answered).
+	fp := strings.TrimSpace(in.HostKeyFingerprint)
+	switch {
+	case sshFPRe.MatchString(fp):
+	case fp == "" && in.AcceptUnverifiedHostKey:
+	default:
+		badRequest(w, "اثرانگشت کلید میزبان سرور مقصد را وارد کنید (SHA256:... از کنسول ارائه‌دهنده)")
+		return
+	}
+	t := sshx.Target{Host: in.Host, Port: in.Port, User: in.Username, Password: in.Password, PrivateKey: in.PrivateKey, Passphrase: in.Passphrase, HostKey: fp}
 	if t.Port == 0 {
 		t.Port = 22
 	}
-	s.audit(r, "migration_started", in.Host, "")
+	s.audit(r, "migration_started", in.Host, fp)
 	job := s.Jobs.Start("migrate", in.Host, principal(r).AdminID, func(ctx context.Context, j *jobs.Job) error {
 		j.Logf("» ساخت بکاپ کامل از پنل ...")
 		var buf bytes.Buffer

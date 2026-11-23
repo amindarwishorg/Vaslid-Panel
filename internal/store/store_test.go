@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -485,5 +486,47 @@ func TestExpireDue(t *testing.T) {
 	}
 	if v, _ := s.GetUser(ctx, b.ID); v.Status != StatusActive {
 		t.Fatal("future expiry touched")
+	}
+}
+
+// The panel's SSH identity is created once, stable, sealed, and its
+// authorized_keys line is restricted to the panel's address.
+func TestPanelSSHIdentity(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	k1, err := s.PanelSSHKey(ctx)
+	if err != nil || !strings.Contains(k1, "OPENSSH PRIVATE KEY") {
+		t.Fatalf("key: %v", err)
+	}
+	if k2, _ := s.PanelSSHKey(ctx); k2 != k1 {
+		t.Fatal("identity must be stable (no new key per install/update)")
+	}
+	if raw := s.Setting(ctx, "panel_ssh_key"); strings.Contains(raw, "PRIVATE KEY") {
+		t.Fatal("private key stored unsealed")
+	}
+	id, err := Identity(k1, "203.0.113.5")
+	if err != nil || !strings.HasPrefix(id.AuthorizedLine, `from="203.0.113.5",no-agent-forwarding`) || !strings.HasPrefix(id.Fingerprint, "SHA256:") {
+		t.Fatalf("identity %+v %v", id, err)
+	}
+	if KeyBody(id.AuthorizedLine) == "" || !strings.Contains(id.PublicKey, KeyBody(id.AuthorizedLine)) {
+		t.Fatal("key body")
+	}
+	next, _ := s.PanelSSHNextKey(ctx)
+	if next == k1 {
+		t.Fatal("rotation must create a new key")
+	}
+	if err := s.CommitPanelSSHRotation(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if cur, _ := s.PanelSSHKey(ctx); cur != next {
+		t.Fatal("commit did not switch")
+	}
+	// panel_key credentials need no secret
+	n, _ := s.CreateNode(ctx, NodeInput{Name: "n", Address: "n.example.com", AgentPort: 62050, UsageRatio: 1})
+	if err := s.SaveSSH(ctx, SSHCred{NodeID: n.ID, Username: "root", Port: 22, AuthMethod: "panel_key", HostKey: "SHA256:" + strings.Repeat("A", 43)}); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := s.GetSSH(ctx, n.ID); c.AuthMethod != "panel_key" || c.Secret != "" {
+		t.Fatalf("%+v", c)
 	}
 }

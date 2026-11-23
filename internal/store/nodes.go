@@ -362,10 +362,17 @@ func (s *Store) SaveSSH(ctx context.Context, c SSHCred) error {
 	if c.Port < 1 || c.Port > 65535 {
 		return errf("پورت SSH نامعتبر است")
 	}
-	if c.AuthMethod != "password" && c.AuthMethod != "key" {
+	if c.AuthMethod != "password" && c.AuthMethod != "key" && c.AuthMethod != "panel_key" {
 		return errf("روش احراز هویت SSH نامعتبر است")
 	}
-	if c.Secret == "" {
+	if c.AuthMethod == "panel_key" {
+		c.Secret, c.Passphrase = "", "" // the panel's own key is used
+		if c.HostKey == "" {
+			if old, err := s.GetSSH(ctx, c.NodeID); err == nil {
+				c.HostKey = old.HostKey
+			}
+		}
+	} else if c.Secret == "" {
 		old, err := s.GetSSH(ctx, c.NodeID)
 		if err != nil || old.AuthMethod != c.AuthMethod {
 			return errf("رمز عبور یا کلید خصوصی SSH الزامی است")
@@ -397,7 +404,7 @@ func (s *Store) GetSSH(ctx context.Context, nodeID int64) (*SSHCred, error) {
 // PinSSHHostKey stores the host key seen on first connection.
 func (s *Store) PinSSHHostKey(ctx context.Context, nodeID int64, key string) {
 	// replaces an empty pin or a verified "SHA256:" fingerprint by the full key
-	s.DB.ExecContext(ctx, `UPDATE node_ssh SET host_key=? WHERE node_id=? AND (host_key='' OR host_key LIKE 'SHA256:%')`, key, nodeID)
+	s.DB.ExecContext(ctx, `UPDATE node_ssh SET host_key=? WHERE node_id=? AND (host_key='' OR host_key='TOFU' OR host_key LIKE 'SHA256:%')`, key, nodeID)
 }
 
 // DeleteSSH removes stored SSH credentials.

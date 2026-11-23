@@ -78,6 +78,10 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/nodes/{id}/ssh/install", need(auth.PermNodes, s.sshInstall))
 	m.HandleFunc("POST /api/nodes/{id}/ssh/update", need(auth.PermNodes, s.sshUpdate))
 	m.HandleFunc("POST /api/nodes/{id}/ssh/exec", need(auth.PermNodes, s.sshExec))
+	m.HandleFunc("POST /api/nodes/{id}/ssh/adopt-panel-key", need(auth.PermNodes, s.adoptPanelKey))
+	m.HandleFunc("POST /api/nodes/{id}/ssh/revoke-panel-key", need(auth.PermNodes, s.revokePanelKey))
+	m.HandleFunc("GET /api/settings/panel-ssh-key", need(auth.PermNodes, s.getPanelSSHKey))
+	m.HandleFunc("POST /api/settings/panel-ssh-key/rotate", ownerOnly(s.rotatePanelSSHKey))
 	m.HandleFunc("GET /api/jobs/{id}", s.jobStream)
 
 	// cores

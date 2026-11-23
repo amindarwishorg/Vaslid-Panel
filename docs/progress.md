@@ -92,7 +92,7 @@ interruption):
 - [x] P1 add/change speed limit without restarting xray (ado/adrules/rmo; real check pending).
 - [x] P1 PPP (L2TP/PPTP) shaping from the first packet (ip-up → agent reshape).
 - [x] P1 expiry every cycle (ExpireDue); disable/delete via Revoke; leases cut at once.
-- [ ] P1 panel SSH identity (stable key, rotation, revocation).
+- [x] P1 panel SSH identity (stable key, from= restriction, adopt, rotation, revocation) + agent update over mTLS + fingerprint required (also for migration).
 - [ ] Dev builds on h-n1 + h-n3 + h-n4 (needs h-n4 rebuild as a node),
       real 2-node tests of quota leases and aggregate speed.
 - [ ] RC from the official workflow; rebuild all three; clean installs

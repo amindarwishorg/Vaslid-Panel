@@ -486,6 +486,28 @@ func TestSSHCredentialsFingerprintAndDelete(t *testing.T) {
 	if _, m := h.do("GET", "/api/nodes/"+id+"/ssh", nil, false); m["saved"] != false {
 		t.Fatalf("credentials still stored: %v", m)
 	}
+	// Security review: without a verified fingerprint the panel no longer
+	// trusts whatever answers first, unless the admin explicitly chooses it.
+	if code, _ := h.do("PUT", "/api/nodes/"+id+"/ssh", map[string]any{"username": "root", "auth_method": "password", "password": "x"}, true); code != 400 {
+		t.Fatal("credentials without host-key fingerprint accepted")
+	}
+	if code, _ := h.do("PUT", "/api/nodes/"+id+"/ssh", map[string]any{"username": "root", "auth_method": "password", "password": "x", "accept_unverified_host_key": true}, true); code != 200 {
+		t.Fatal("explicit first-use trust refused")
+	}
+	// panel SSH identity: public data only
+	code, m = h.do("GET", "/api/settings/panel-ssh-key", nil, false)
+	raw, _ := json.Marshal(m)
+	if code != 200 || !strings.HasPrefix(m["fingerprint"].(string), "SHA256:") || strings.Contains(string(raw), "PRIVATE") || !strings.Contains(m["authorized_line"].(string), "ssh-ed25519 ") {
+		t.Fatalf("panel key: %d %s", code, raw)
+	}
+	if code, m = h.do("PUT", "/api/nodes/"+id+"/ssh", map[string]any{"username": "root", "auth_method": "panel_key", "host_key_fingerprint": fp}, true); code != 200 {
+		t.Fatalf("panel_key credentials: %v", m)
+	}
+	// Security review (High): migration sends the whole backup, master key
+	// included; it must not trust an unverified host key.
+	if code, m = h.do("POST", "/api/settings/migrate", map[string]any{"host": "203.0.113.9", "username": "root", "password": "x"}, true); code != 400 {
+		t.Fatalf("migration without host-key fingerprint accepted: %d %v", code, m)
+	}
 }
 
 func agentLease(a *agent.Agent) (string, map[int64]int64, map[int64]int64) { return a.LeaseState() }

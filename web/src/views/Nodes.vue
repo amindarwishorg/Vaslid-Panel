@@ -80,13 +80,23 @@ async function remove() {
 }
 
 // --- SSH: auto install / update / terminal ---
+const panelKey = ref(null)
+async function sshAction(path) {
+  const s = ssh.value
+  s.err = ''; s.lines = []; s.done = null; s.running = true
+  try {
+    const r = await post(`/nodes/${selId.value}/ssh/${path}`)
+    streamJob(r.job_id, (line) => s.lines.push(line), (d) => { s.running = false; s.done = d; openSSH().then(() => { ssh.value.lines = s.lines; ssh.value.done = d }) })
+  } catch (e) { s.running = false; s.err = e.message }
+}
 async function openSSH() {
   const s = await get(`/nodes/${selId.value}/ssh`)
-  ssh.value = { tab: 'install', saved: s.saved, username: s.username || 'root', port: s.port || 22, auth_method: s.auth_method || 'password', password: '', private_key: '', passphrase: '', host_key: s.host_key, host_key_fingerprint: '', command: '', lines: [], running: false, done: null, err: '' }
+  ssh.value = { tab: 'install', saved: s.saved, username: s.username || 'root', port: s.port || 22, auth_method: s.auth_method || 'password', password: '', private_key: '', passphrase: '', host_key: s.host_key, host_key_fingerprint: '', accept_unverified: false, command: '', lines: [], running: false, done: null, err: '' }
+  panelKey.value = await get('/settings/panel-ssh-key').catch(() => null)
 }
 async function saveSSH() {
   const s = ssh.value
-  await put(`/nodes/${selId.value}/ssh`, { username: s.username, port: Number(s.port), auth_method: s.auth_method, password: s.password, private_key: s.private_key, passphrase: s.passphrase, host_key_fingerprint: s.host_key_fingerprint })
+  await put(`/nodes/${selId.value}/ssh`, { username: s.username, port: Number(s.port), auth_method: s.auth_method, password: s.password, private_key: s.private_key, passphrase: s.passphrase, host_key_fingerprint: s.host_key_fingerprint, accept_unverified_host_key: s.accept_unverified })
   s.saved = true; s.password = ''; s.private_key = ''
 }
 async function deleteSSH() {
@@ -224,13 +234,20 @@ async function runJob(kind) {
         <label class="f">{{ t('کاربر SSH') }}<input v-model.trim="ssh.username" class="ltr"></label>
         <label class="f">{{ t('آدرس') }}<input :value="n.address" class="ltr" disabled></label>
         <label class="f">{{ t('پورت SSH') }}<input v-model="ssh.port" type="number" class="ltr"></label>
-        <label class="f">{{ t('روش ورود') }}<select v-model="ssh.auth_method"><option value="password">{{ t('رمز عبور') }}</option><option value="key">{{ t('کلید خصوصی') }}</option></select></label>
+        <label class="f">{{ t('روش ورود') }}<select v-model="ssh.auth_method"><option value="panel_key">{{ t('کلید SSH پنل (پیشنهادی)') }}</option><option value="password">{{ t('رمز عبور') }}</option><option value="key">{{ t('کلید خصوصی') }}</option></select></label>
+        <div class="full alert info" v-if="ssh.auth_method === 'panel_key' && panelKey">
+          {{ t('این خط را یک بار در /root/.ssh/authorized_keys سرور نود قرار دهید (فقط از IP پنل قابل استفاده است):') }}
+          <pre class="box ltr" style="white-space:pre-wrap;word-break:break-all">{{ panelKey.authorized_line }}</pre>
+          <Copy :text="panelKey.authorized_line" small /> <span class="small ltr">{{ panelKey.fingerprint }}</span>
+        </div>
         <label class="f full" v-if="ssh.auth_method === 'password'">{{ t('رمز سرور') }}<input v-model="ssh.password" type="password" class="ltr" :placeholder="ssh.saved ? t('ذخیره شده — برای تغییر وارد کنید') : ''" autocomplete="off"></label>
         <template v-else>
           <label class="f full">{{ t('کلید خصوصی') }}<textarea v-model="ssh.private_key" class="ltr mono" :placeholder="ssh.saved ? t('ذخیره شده — برای تغییر وارد کنید') : '-----BEGIN OPENSSH PRIVATE KEY-----'"></textarea></label>
           <label class="f">{{ t('رمز کلید (اختیاری)') }}<input v-model="ssh.passphrase" type="password" class="ltr"></label>
         </template>
-        <label class="f full">{{ t('اثرانگشت کلید میزبان (اختیاری، توصیه‌شده)') }}<input v-model.trim="ssh.host_key_fingerprint" class="ltr mono" placeholder="SHA256:..." autocomplete="off"></label>
+        <label class="f full">{{ t('اثرانگشت کلید میزبان (الزامی)') }}<input v-model.trim="ssh.host_key_fingerprint" class="ltr mono" placeholder="SHA256:..." autocomplete="off">
+          <span class="hint" v-if="ssh.host_key">{{ t('ثبت‌شده') }}: <span class="ltr">{{ ssh.host_key.length > 60 ? ssh.host_key.slice(0, 40) + '…' : ssh.host_key }}</span></span></label>
+        <label class="full row" style="gap:6px" v-if="!ssh.host_key"><input type="checkbox" v-model="ssh.accept_unverified"> {{ t('بدون اثرانگشت، اولین کلید میزبان را بپذیر (توصیه نمی‌شود)') }}</label>
         <div class="full muted small">{{ t('اطلاعات ورود رمزنگاری‌شده ذخیره می‌شود. اگر اثرانگشت را از کنسول ارائه‌دهنده (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub) وارد کنید، اتصال اول فقط با همان سرور برقرار می‌شود؛ در غیر این صورت کلید میزبان در اولین اتصال ثبت و در اتصال‌های بعدی بررسی می‌شود.') }}<span v-if="ssh.host_key" class="ltr"> {{ ssh.host_key.slice(0, 40) }}…</span></div>
         <div class="full" v-if="ssh.tab === 'install'"><div class="small muted">{{ t('روش نصب: بسته کامل نود به‌صورت آنلاین از GitHub (نسخه هم‌خوان با پنل، با بررسی checksum)') }}</div></div>
         <label class="f full" v-if="ssh.tab === 'terminal'">{{ t('دستور') }}<input v-model="ssh.command" class="ltr mono" placeholder="systemctl status vaslid-agent" @keyup.enter="runJob('exec')"></label>
@@ -241,6 +258,8 @@ async function runJob(kind) {
       <template #footer>
         <button @click="saveSSH" :disabled="ssh.running">{{ t('ذخیره اطلاعات SSH') }}</button>
         <button class="danger" v-if="ssh.saved" :disabled="ssh.running" @click="deleteSSH">{{ t('حذف اطلاعات SSH') }}</button>
+        <button v-if="ssh.saved && ssh.auth_method !== 'panel_key'" :disabled="ssh.running" @click="sshAction('adopt-panel-key')" :title="t('کلید پنل روی نود اضافه و رمز/کلید فعلی از پنل حذف می‌شود')">🔑 {{ t('جایگزینی با کلید پنل') }}</button>
+        <button class="danger" v-if="ssh.saved && ssh.auth_method === 'panel_key'" :disabled="ssh.running" @click="sshAction('revoke-panel-key')">{{ t('حذف کلید پنل از نود') }}</button>
         <button class="primary" v-if="ssh.tab === 'install'" :disabled="ssh.running" @click="runJob('install')">▶ {{ t('شروع نصب') }}</button>
         <button class="primary" v-if="ssh.tab === 'update'" :disabled="ssh.running" @click="runJob('update')">▶ {{ t('آپدیت نود') }}</button>
         <button class="primary" v-if="ssh.tab === 'terminal'" :disabled="ssh.running || !ssh.command" @click="runJob('exec')">▶ {{ t('اجرا') }}</button>

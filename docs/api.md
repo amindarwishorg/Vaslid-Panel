@@ -101,7 +101,11 @@ unless the field name says `_gb` / `_mbps`.
 | GET | /api/nodes/{id}/agent-update | nodes | `{state: running\|inactive, log}` of the last agent-run update |
 | POST | /api/nodes/{id}/rotate-cert | nodes | renew the node's mTLS certificate (new key on the node, no downtime; also automatic 60 days before expiry) → `{cert_not_after}` |
 | POST | /api/nodes/{id}/revoke-cert | nodes | stop trusting the node's certificate (lost/stolen node key); the node must be enrolled again |
-| GET / PUT / DELETE | /api/nodes/{id}/ssh | nodes | stored SSH credentials (sealed): `{username, port, auth_method: password\|key, password?, private_key?, passphrase?, host_key_fingerprint?: "SHA256:..."}` |
+| GET / PUT / DELETE | /api/nodes/{id}/ssh | nodes | stored SSH credentials (sealed): `{username, port, auth_method: password\|key\|panel_key, password?, private_key?, passphrase?, host_key_fingerprint: "SHA256:...", accept_unverified_host_key?}` — a fingerprint is required unless first-use trust is chosen explicitly |
+| POST | /api/nodes/{id}/ssh/adopt-panel-key | nodes | job: authorize the panel's own SSH key on the node with the stored credentials, verify it, switch to it and forget the stored password/key |
+| POST | /api/nodes/{id}/ssh/revoke-panel-key | nodes | job: remove the panel key from the node and forget its SSH credentials |
+| GET | /api/settings/panel-ssh-key | nodes | the panel's SSH public key, fingerprint and the `from="<panel IP>"` restricted `authorized_keys` line (private key never returned) |
+| POST | /api/settings/panel-ssh-key/rotate | owner | job: new panel key on every panel-key node (add → verify → remove old); switches only when all succeed |
 | POST | /api/nodes/{id}/ssh/install | nodes | starts a job (install over SSH) → `{job}` |
 | POST | /api/nodes/{id}/ssh/update | nodes | starts a job (update over SSH) |
 | POST | /api/nodes/{id}/ssh/exec | nodes | `{command}` → job (terminal) |

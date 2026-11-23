@@ -24,7 +24,7 @@ const newAdmin = ref({ username: '', password: '', permissions: [] })
 const keys = ref([]), keyName = ref(''), newKey = ref('')
 const sslDomain = ref(''), sslBusy = ref(false)
 const restoreFile = ref(null)
-const mig = ref({ host: '', port: 22, username: 'root', auth_method: 'password', password: '', private_key: '', lines: [], running: false, done: null })
+const mig = ref({ host: '', port: 22, username: 'root', auth_method: 'password', password: '', private_key: '', host_key_fingerprint: '', accept_unverified: false, lines: [], running: false, done: null })
 const permLabel = { users: 'کاربران', hosts: 'هاست‌ها', nodes: 'نودها', cores: 'هسته‌ها', groups: 'گروه‌ها', settings: 'تنظیمات' }
 
 async function loadSettings() { if (can('settings')) { st.value = await get('/settings'); sslDomain.value = st.value.settings.panel_domain || '' } }
@@ -76,12 +76,23 @@ async function restart() {
   await act(() => post('/settings/restart'), t('پنل در حال ریستارت است…'))
   setTimeout(() => location.reload(), 5000)
 }
+const panelKey = ref(null)
+const pk = ref({ lines: [], running: false, done: null })
+get('/settings/panel-ssh-key').then((r) => { panelKey.value = r }).catch(() => {})
+async function rotatePanelKey() {
+  if (!(await confirmBox(t('کلید جدید روی همه نودهایی که با کلید پنل مدیریت می‌شوند جایگزین می‌شود.'), false))) return
+  pk.value = { lines: [], running: true, done: null }
+  try {
+    const r = await post('/settings/panel-ssh-key/rotate')
+    streamJob(r.job_id, (l) => pk.value.lines.push(l), (d) => { pk.value.running = false; pk.value.done = d; get('/settings/panel-ssh-key').then((x) => { panelKey.value = x }) })
+  } catch (e) { pk.value.running = false; toast(e.message, 'error') }
+}
 async function migrate() {
   if (!(await confirmBox(t('کل پنل با همه اطلاعات روی سرور مقصد نصب و بازیابی می‌شود. ادامه می‌دهید؟'), false))) return
   const m = mig.value
   m.lines = []; m.done = null; m.running = true
   try {
-    const r = await post('/settings/migrate', { host: m.host, port: Number(m.port), username: m.username, password: m.auth_method === 'password' ? m.password : '', private_key: m.auth_method === 'key' ? m.private_key : '' })
+    const r = await post('/settings/migrate', { host: m.host, port: Number(m.port), username: m.username, password: m.auth_method === 'password' ? m.password : '', private_key: m.auth_method === 'key' ? m.private_key : '', host_key_fingerprint: m.host_key_fingerprint, accept_unverified_host_key: m.accept_unverified })
     streamJob(r.job_id, (l) => m.lines.push(l), (d) => { m.running = false; m.done = d })
   } catch (e) { m.running = false; toast(e.message, 'error') }
 }
@@ -204,6 +215,17 @@ const certInfo = computed(() => Object.values(st.value?.tls || {}))
         <button class="primary" @click="downloadBackup">⬇ {{ t('دانلود بکاپ') }}</button>
       </div>
 
+      <div class="card" v-if="sec === 'security' && panelKey">
+        <h2 style="margin-bottom:10px">{{ t('کلید SSH پنل') }}</h2>
+        <p class="small muted">{{ t('این خط را یک بار در /root/.ssh/authorized_keys سرور نود قرار دهید (فقط از IP پنل قابل استفاده است):') }}</p>
+        <pre class="box ltr" style="white-space:pre-wrap;word-break:break-all">{{ panelKey.authorized_line }}</pre>
+        <div class="row"><Copy :text="panelKey.authorized_line" small /><span class="small ltr">{{ panelKey.fingerprint }}</span>
+          <button v-if="session.admin?.owner" :disabled="pk.running" @click="rotatePanelKey">🔁 {{ t('تعویض کلید SSH پنل') }}</button></div>
+        <div class="small muted">{{ t('کلید جدید روی همه نودهایی که با کلید پنل مدیریت می‌شوند جایگزین می‌شود.') }}</div>
+        <pre class="box term" v-if="pk.lines.length">{{ pk.lines.join('\n') }}</pre>
+        <div v-if="pk.done" class="alert" :class="pk.done.status === 'success' ? 'ok' : 'bad'">{{ pk.done.status === 'success' ? '✔ ' + t('تمام شد') : '✖ ' + pk.done.error }}</div>
+      </div>
+
       <div class="card" v-if="sec === 'migrate'">
         <h2 style="margin-bottom:10px">{{ t('انتقال به سرور دیگر') }}</h2>
         <p class="small muted">{{ t('پنل از طریق SSH به سرور مقصد (Ubuntu 24.04) وصل می‌شود، خودش را با همه اطلاعات نصب و بازیابی می‌کند. پس از پایان، رکورد DNS دامنه را به IP سرور جدید تغییر دهید.') }}</p>
@@ -214,6 +236,8 @@ const certInfo = computed(() => Object.values(st.value?.tls || {}))
           <label class="f">{{ t('روش ورود') }}<select v-model="mig.auth_method"><option value="password">{{ t('رمز عبور') }}</option><option value="key">{{ t('کلید خصوصی') }}</option></select></label>
           <label class="f full" v-if="mig.auth_method === 'password'">{{ t('رمز عبور') }}<input v-model="mig.password" type="password" class="ltr"></label>
           <label class="f full" v-else>{{ t('کلید خصوصی') }}<textarea v-model="mig.private_key" class="ltr mono"></textarea></label>
+          <label class="f full">{{ t('اثرانگشت کلید میزبان (الزامی)') }}<input v-model.trim="mig.host_key_fingerprint" class="ltr mono" placeholder="SHA256:..." autocomplete="off"></label>
+          <label class="full row" style="gap:6px"><input type="checkbox" v-model="mig.accept_unverified"> {{ t('بدون اثرانگشت، اولین کلید میزبان را بپذیر (توصیه نمی‌شود)') }}</label>
           <div class="full row" style="justify-content:flex-end"><button class="primary" :disabled="mig.running || !mig.host" @click="migrate">▶ {{ t('شروع انتقال') }}</button></div>
         </div>
         <pre class="box term" v-if="mig.lines.length || mig.running">{{ mig.lines.join('\n') }}</pre>

@@ -33,6 +33,16 @@ carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
   of the 30 s status sweep.
 
 ### Security
+- **Panel migration verified the target's host key nowhere** (High): the
+  whole backup, master key included, went to whatever server answered. A
+  host-key fingerprint is now required (or explicit first-use trust).
+- SSH to nodes requires the host-key fingerprint by default (first-use trust
+  only when the admin explicitly chooses it).
+- **Panel SSH identity:** the panel has its own ED25519 key (sealed, never
+  returned) for node SSH, authorized with a `from="<panel IP>"` restricted
+  line; *Switch to the panel key* replaces a stored password/key, rotation
+  (add → verify → remove, switch only when all nodes succeed) and per-node
+  revocation. No new key per install or update.
 - **Node certificates are pinned** at enrolment: the panel accepts only the
   exact certificate enrolled for a node (not any CA certificate with the
   node's name). Node ids were reused after a delete, and a re-enrolled
