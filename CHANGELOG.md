@@ -5,6 +5,11 @@ All notable changes of Vaslid Panel. Versions follow [semver](https://semver.org
 [docs/release-readiness.md](docs/release-readiness.md)). Every release on GitHub
 carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
 
+## [Unreleased]
+### Added
+- `vaslid-panel admin delete USER` removes an admin (also an extra owner)
+  from the server's command line; the last owner can never be removed.
+
 ## [0.1.0-alpha.7] — 2026-11-23
 
 Findings of the first install of a node from the published command on a

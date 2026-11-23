@@ -148,6 +148,34 @@ func (s *Store) DeleteAdmin(ctx context.Context, id int64) error {
 	return err
 }
 
+// RemoveAdminByName deletes an admin (owners included) from the server's
+// command line. The last owner can never be removed. The admin's sessions are
+// removed with it (API keys are not personal: created_by becomes NULL). Found when cleaning up a temporary test
+// owner: the API (rightly) refuses owners and there was no other way.
+func (s *Store) RemoveAdminByName(ctx context.Context, name string) error {
+	a, err := s.GetAdminByName(ctx, name)
+	if err != nil {
+		return errf("ادمین پیدا نشد")
+	}
+	return s.Tx(ctx, func(tx *sql.Tx) error {
+		if a.IsOwner {
+			var owners int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM admins WHERE is_owner=1`).Scan(&owners); err != nil {
+				return err
+			}
+			if owners <= 1 {
+				return errf("آخرین ادمین اصلی قابل حذف نیست")
+			}
+		}
+		for _, q := range []string{`DELETE FROM admin_sessions WHERE admin_id=?`, `DELETE FROM admins WHERE id=?`} {
+			if _, err := tx.ExecContext(ctx, q, a.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // CheckPassword verifies credentials. It always spends a hash computation to
 // avoid username enumeration through timing.
 func (s *Store) CheckPassword(ctx context.Context, username, password string) (*Admin, bool) {

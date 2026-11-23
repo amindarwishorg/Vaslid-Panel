@@ -248,7 +248,7 @@ func detectPublicIP() string {
 
 func adminCmd(args []string) error {
 	if len(args) < 1 {
-		return errors.New("usage: vaslid-panel admin reset-password [username] | create-owner USER")
+		return errors.New("usage: vaslid-panel admin reset-password [username] | create-owner USER | delete USER")
 	}
 	s, err := openStore(defaultDirs())
 	if err != nil {
@@ -283,6 +283,14 @@ func adminCmd(args []string) error {
 			return err
 		}
 		fmt.Printf("username: %s\npassword: %s\n", args[1], pw)
+	case "delete":
+		if len(args) < 2 {
+			return errors.New("usage: vaslid-panel admin delete USERNAME")
+		}
+		if err := s.RemoveAdminByName(ctx, args[1]); err != nil {
+			return err
+		}
+		fmt.Printf("admin %s deleted\n", args[1])
 	default:
 		return errors.New("unknown admin command")
 	}

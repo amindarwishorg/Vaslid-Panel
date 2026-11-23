@@ -410,3 +410,28 @@ func TestMigrationsOnFileDB(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Regression: a temporary extra owner could not be removed (API refuses
+// owners, no CLI). The CLI path removes it but never the last owner.
+func TestRemoveAdminByName(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	if _, err := s.CreateAdmin(ctx, "admin", "Passw0rd-long-1", true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateAdmin(ctx, "tempowner", "Passw0rd-long-2", true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveAdminByName(ctx, "tempowner"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetAdminByName(ctx, "tempowner"); err == nil {
+		t.Fatal("still there")
+	}
+	if err := s.RemoveAdminByName(ctx, "admin"); err == nil {
+		t.Fatal("last owner removed")
+	}
+	if err := s.RemoveAdminByName(ctx, "nobody"); err == nil {
+		t.Fatal("unknown admin accepted")
+	}
+}

@@ -228,5 +228,39 @@ Bugs of session 5 (fixed, with regression tests / CI checks):
 Test copies of secrets made during the session (terminal logs, extra backups, moved-aside installs) were deleted from p2 and the Mac afterwards.
 
 
+## Owner's real-client confirmations (previous environment: p.vaslid.com + n/n2)
+Reported by the owner after alpha.4, on their own phone — not re-run by us on n3:
+- IKEv2 connects and its traffic is deducted correctly from the quota.
+- Hysteria2 connects and works in V2Box (core in Let's Encrypt-per-node mode).
+
+## Session 6 (2026-11-23): node from the published command on a clean server (n3) → fresh panel p2
+
+Node `n3.vaslid.com` (91.107.254.118, Ubuntu 24.04.4, host key verified against
+the console, strict SSH), panel `p2.vaslid.com` (fresh install of session 5,
+own CA/admin). Test owner `claudetest` on p2 (approved; password only in a
+root-only file on p2). p2 also served as the test client (client tools from
+the published node bundle, sha256 checked). Main servers untouched except the
+approved removal of the old `claudetest` account on p.vaslid.com (backup first).
+
+| Check | Result |
+|---|---|
+| Node created in p2, install command from the panel | command points to the published alpha.6 release, installer sha256 pinned and equal to the release `SHA256SUMS` |
+| Install on clean Ubuntu 24.04 (root, pasted as-is) | PASS in 133 s: packages, `linux-modules-extra` (l2tp), panel reachability, bundle sha256, enrolment (one-time token, mTLS cert), services started; node **online** in p2 (country/provider detected, revision applied, no error) |
+| Kernel/network | `ip_forward=1`, `l2tp_ppp` + `wireguard` loaded; agent port 62050 admitted only from p2 (IPv4) and dropped on IPv6; `agent.json` points only to p2 |
+| TLS | Let's Encrypt `CN=n3.vaslid.com` issued automatically when the TLS cores were activated; Hysteria2 links `sni=n3.vaslid.com`, no insecure |
+| Protocols (all cores created from the panel API) | PASS with egress from n3: VLESS-REALITY, VLESS-WS-TLS, VMess-WS, Trojan-gRPC-TLS, SS2022, Hysteria2, WireGuard; IKEv2 (username as IKE id), IPsec XAuth, L2TP/IPsec, PPTP (test only) |
+| Accounting per protocol (20 MB each) | IKEv2 20.85 MB, XAuth 20.90 MB, L2TP 21.56 MB, PPTP 21.16 MB charged (PPP/IP overhead) |
+| Quota (VLESS-REALITY Vision, limit +30 MiB) | **FAIL on alpha.6**: 80 MB passed, charged only when the connection closed (xray splice) → fixed in alpha.7: cut at 50.4 MB, connection dropped, new connections refused |
+| Device limit 1 (A: VMess IPv4, B: VLESS-WS-TLS over IPv6) | B cut after ~20 s and refused; A finished 30 MB |
+| Speed limit 5 Mbit/s | VLESS-REALITY 4.59, WireGuard 4.80, Hysteria2 4.71 Mbit/s; IKEv2 **FAIL on alpha.6** (40 MB in 0.5 s before the session was shaped) → fixed in alpha.7: 4.5 Mbit/s from the first second |
+| Reboot of n3 | all services back (agent starts xl2tpd/pptpd for active cores), enrolment kept, node online, all link protocols pass again |
+| Published update alpha.6 → alpha.7 (p2 + n3) | PASS; xray runs with `XRAY_BUF_SPLICE=disable` from the official unit; enrolment kept |
+| Forced node-update failures on n3 (crash-looping agent, broken xray) | both rolled back automatically; agent/xray/hysteria active; enrolment kept |
+
+Bugs of session 6 (fixed, with regression tests / CI checks):
+37. VLESS Vision traffic was charged only when the connection closed (kernel splice) → quota bypass for long connections.
+38. New IKEv2/XAuth sessions ran unshaped until the next collection.
+39. No way to remove an extra owner account (API/UI refuse owners, no CLI) → `vaslid-panel admin delete` (see below).
+
 ## Not yet executed (see release-readiness.md)
 Real Ubuntu 24.04 panel + 2 nodes, all non-Xray data planes, shaper, installers, ACME, SSH flows, migration, WARP.
