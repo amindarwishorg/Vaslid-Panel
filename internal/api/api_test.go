@@ -564,3 +564,13 @@ func TestInstallErrorIsShownOnTheNode(t *testing.T) {
 		t.Fatalf("not cleared after enrolment: %q", e)
 	}
 }
+
+// Regression (rc.2, real servers): the migration target refused to set up
+// because the panel domain still pointed to the old server — the documented
+// order is migrate first, then switch DNS.
+func TestMigrationSkipsTheDNSCheck(t *testing.T) {
+	c := migrateSetupCmd("", "p.example.com")
+	if !strings.Contains(c, "--restore /tmp/vaslid-migrate/backup.tar.gz") || !strings.Contains(c, "--skip-dns-check") || !strings.Contains(c, "--domain 'p.example.com'") {
+		t.Fatal(c)
+	}
+}

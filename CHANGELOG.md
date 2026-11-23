@@ -31,6 +31,11 @@ carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
   node enrols.
 
 ### Fixed
+- **Panel migration refused on the target** (rc.2, real servers): the
+  target's setup required the panel domain to point to it already, but the
+  documented order is migrate first, then switch DNS (the old panel keeps
+  serving). The migration now runs the setup with `--skip-dns-check`; the TLS
+  certificate comes from the backup.
 - **Agent update log showed only systemd noise** (rc.2, real node): the log
   came from the transient unit's journal, which after the run held only
   "Failed to open /run/systemd/transient/…" lines caused by status polling.

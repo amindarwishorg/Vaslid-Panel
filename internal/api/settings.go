@@ -569,8 +569,7 @@ func (s *Server) migrate(w http.ResponseWriter, r *http.Request) {
 		}
 		j.Logf("» نصب پنل و بازیابی اطلاعات روی سرور مقصد ...")
 		domain := s.S.Setting(ctx, store.SetPanelDomain)
-		setup := sudo + "chmod 755 /tmp/vaslid-migrate/vaslid-panel && $S /tmp/vaslid-migrate/vaslid-panel setup --restore /tmp/vaslid-migrate/backup.tar.gz --domain " + shq(domain) + " --yes; r=$?; rm -rf /tmp/vaslid-migrate; exit $r"
-		if err := c.Run(ctx, setup, nil, j); err != nil {
+		if err := c.Run(ctx, migrateSetupCmd(sudo, domain), nil, j); err != nil {
 			return fmt.Errorf("نصب روی مقصد ناموفق بود: %w", err)
 		}
 		j.Logf("✔ انتقال کامل شد. رکورد DNS دامنه " + domain + " را به IP سرور جدید (" + in.Host + ") تغییر دهید؛ نودها پس از تغییر DNS به پنل جدید وصل می‌مانند.")
@@ -580,3 +579,12 @@ func (s *Server) migrate(w http.ResponseWriter, r *http.Request) {
 }
 
 var _ = io.Discard
+
+// migrateSetupCmd installs and restores the panel on the migration target.
+// The DNS check is skipped: during a migration the domain still points to
+// the old panel (which keeps serving) and is switched only afterwards; the
+// TLS certificate comes from the backup. Real test (rc.2): the setup refused
+// with "p.vaslid.com resolves to [old IP], not to this server".
+func migrateSetupCmd(sudo, domain string) string {
+	return sudo + "chmod 755 /tmp/vaslid-migrate/vaslid-panel && $S /tmp/vaslid-migrate/vaslid-panel setup --restore /tmp/vaslid-migrate/backup.tar.gz --domain " + shq(domain) + " --skip-dns-check --yes; r=$?; rm -rf /tmp/vaslid-migrate; exit $r"
+}
