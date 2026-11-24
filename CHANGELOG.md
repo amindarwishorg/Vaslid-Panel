@@ -31,11 +31,15 @@ carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
   node enrols.
 
 ### Fixed
-- **Quota not enforced on a node with a full disk** (rc.3, real test): a
-  failed usage-journal write returned before the leases were evaluated, so a
-  user passing its ceiling was not held, and the panel showed the node as
-  healthy. Holds now use the in-memory counters (usage is kept and sent once
-  stored, as before) and the failure is shown on the node.
+- **Quota not enforced on a node with a full disk** (rc.3/rc.4, real tests):
+  a failed usage-journal write returned before the leases were evaluated, and
+  the panel showed the node as healthy (fixed in rc.4); then, on rc.4, the
+  held user still stayed in xray because the apply returned on the config
+  write before any live change, and the drift heal restarted xray from the
+  stale config on disk (51.8 MiB through a 10 MiB lease). Without a writable
+  disk held users now leave xray through the API and WireGuard with `wg set`,
+  xray is never restarted from a config that could not be written, and a
+  repeated removal ("User … not found") no longer restarts xray.
 - **A stopped WireGuard client blocked a device slot for up to 3 minutes**
   (rc.3, real test): WireGuard sessions were "online" while the last
   handshake was under 180 s old, so a user with a device limit of 1 who

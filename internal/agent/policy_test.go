@@ -249,3 +249,61 @@ func TestLeaseEnforcedWhenTheJournalCannotBeWritten(t *testing.T) {
 		t.Fatalf("usage lost: cum %d", cum[7])
 	}
 }
+
+// Regression (rc.4, real node with a full disk): the hold was decided but the
+// held user stayed in xray (the apply returned on the config write before any
+// live change), and the drift heal then restarted xray from the stale config
+// on disk, bringing the user back (51.8 MiB through a 10 MiB lease). Without
+// a writable disk the user must still leave xray (API) and WireGuard (wg set),
+// and nothing may restart xray from the stale file.
+func TestHeldUserLeavesTheDataPlanesWhenTheDiskIsFull(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	a, r := testAgent(t)
+	ctx := context.Background()
+	if err := a.Apply(ctx, sampleState()); err != nil {
+		t.Fatal(err)
+	}
+	epoch, _, _ := a.journal.CumSnapshot()
+	a.SetPolicy(ctx, contract.Policy{Full: true, Epoch: epoch, ByteLimits: map[int64]int64{7: 1000}})
+	r.Outputs["wg show vsl2 peers"] = []byte("PUBKEY7xxxxxxxxxxxx\n")
+	collect := filepath.Join(a.Cfg.BinDir, "xray") + " api statsquery --server=127.0.0.1:" + strconv.Itoa(XrayAPIPort) + " -pattern user>>> -reset"
+	r.Outputs[collect] = []byte(`{"stat":[{"name":"user>>>u7.vless>>>traffic>>>downlink","value":1500}]}`)
+	full := []string{a.Cfg.DataDir, filepath.Join(a.Cfg.EtcDir, "xray"), a.Cfg.sys("/etc/wireguard"), a.Cfg.sys("/etc/swanctl/conf.d"), a.Cfg.sys("/etc/ppp")}
+	for _, d := range full {
+		os.Chmod(d, 0o500)
+	}
+	defer func() {
+		for _, d := range full {
+			os.Chmod(d, 0o700)
+		}
+	}()
+	n := len(r.Calls)
+	a.CollectOnce(ctx)
+	if !a.isHeld(7) {
+		t.Fatal("not held")
+	}
+	calls := strings.Join(r.Calls[n:], "\n")
+	if !strings.Contains(calls, " api rmu --server=127.0.0.1:10085 -tag=vr u7.") || !strings.Contains(calls, " api rmu --server=127.0.0.1:10085 -tag=ss u7.") {
+		t.Fatalf("held user not removed from xray through the API:\n%s", calls)
+	}
+	if !strings.Contains(calls, "wg set vsl2 peer PUBKEY7xxxxxxxxxxxx remove") {
+		t.Fatalf("held user not removed from WireGuard:\n%s", calls)
+	}
+	if strings.Contains(calls, "systemctl restart vaslid-xray") {
+		t.Fatal("xray restarted from a config that could not be written")
+	}
+	// the drift heal sees the user still counted in xray: live removal again, no restart
+	r.Outputs["/bin/xray api inboundusercount --server=127.0.0.1:10085 -tag=vr"] = []byte(`{"count": 1}`)
+	n = len(r.Calls)
+	a.healXray(ctx)
+	calls = strings.Join(r.Calls[n:], "\n")
+	if strings.Contains(calls, "systemctl restart vaslid-xray") || !strings.Contains(calls, " api rmu ") {
+		t.Fatalf("heal with a stale config must remove live, not restart:\n%s", calls)
+	}
+	// "not found" on a repeated removal is success, not a reason to restart
+	if err := checkRemoved("remove user: u7.vless\nrpc error: code = Unknown desc = proxy/vless/inbound: User u7.vless not found.\nRemoved 0 user(s) in total.\n", 1); err != nil {
+		t.Fatal(err)
+	}
+}

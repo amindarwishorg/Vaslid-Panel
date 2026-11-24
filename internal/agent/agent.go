@@ -72,19 +72,23 @@ type Agent struct {
 	certs   *CertManager
 	hy      *HysteriaClient
 
-	mu          sync.Mutex
-	state       *contract.NodeState
-	applied     int64
-	applyErr    string
-	applyMs     map[string]int64 // duration of each step of the last Apply (ms)
-	collectErr  string           // last usage-journal failure (reported in status)
-	watch       leaseWatcher
-	services    map[string]*contract.ServiceStatus
-	kickedUsers map[int64]kick  // device-limit kicks: user blocked on protocols that cannot drop one device
-	kickedXray  map[string]kick // "uid|ip" blocked in xray routing
-	kickedHy    map[string]kick // "uid|ip" refused by the hysteria auth hook
-	hyClients   map[int64]map[string]hyClient
-	lastSess    []contract.Session
+	mu         sync.Mutex
+	state      *contract.NodeState
+	applied    int64
+	applyErr   string
+	applyMs    map[string]int64 // duration of each step of the last Apply (ms)
+	collectErr string           // last usage-journal failure (reported in status)
+	// xrayConfigStale: the last apply could not write xray's config (disk
+	// full); the running xray was changed live only, so it must not be
+	// restarted from the file on disk.
+	xrayConfigStale bool
+	watch           leaseWatcher
+	services        map[string]*contract.ServiceStatus
+	kickedUsers     map[int64]kick  // device-limit kicks: user blocked on protocols that cannot drop one device
+	kickedXray      map[string]kick // "uid|ip" blocked in xray routing
+	kickedHy        map[string]kick // "uid|ip" refused by the hysteria auth hook
+	hyClients       map[int64]map[string]hyClient
+	lastSess        []contract.Session
 	// xray live updates (API) vs full restarts, exposed for tests/diagnostics
 	xrayLiveUpdates int
 	xrayRestarts    int
@@ -392,6 +396,17 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 	// file must end in .json (".json.new" fails with "Failed to get format").
 	tmp := filepath.Join(rt.Dir, "config.next.json")
 	if _, err := writeFileAtomic(tmp, cfg, 0o600); err != nil {
+		// cannot write (disk full): still take removed/held users out of the
+		// running xray through the API, then report the write error. The
+		// config on disk is now stale: a restart would bring the users back.
+		a.mu.Lock()
+		a.xrayConfigStale = true
+		a.mu.Unlock()
+		if a.active(ctx, "vaslid-xray") {
+			if lerr := a.xrayRemoveLive(ctx, rt, a.loadXrayApplied(), &spec, certFor); lerr != nil {
+				a.Log.Warn("live removal without a config write failed", "err", lerr)
+			}
+		}
 		return err
 	}
 	if !a.Cfg.DryRun {
@@ -405,6 +420,9 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 	if err := os.Rename(tmp, rt.ConfigPath()); err != nil {
 		return err
 	}
+	a.mu.Lock()
+	a.xrayConfigStale = false
+	a.mu.Unlock()
 	prev := a.loadXrayApplied()
 	var runErr error
 	switch {
@@ -464,6 +482,9 @@ func (a *Agent) applyWireGuard(ctx context.Context, st *contract.NodeState, bloc
 		path := filepath.Join(dir, iface+".conf")
 		changed, err := writeFileAtomic(path, []byte(RenderWireGuard(w, bk)), 0o600)
 		if err != nil {
+			// cannot write (disk full): remove unwanted peers live so held and
+			// cut-off users still leave the interface
+			a.wgRemoveLive(ctx, iface, w, bk)
 			errs = append(errs, err.Error())
 			continue
 		}
@@ -1120,4 +1141,27 @@ func joinErr(a, b string) string {
 		return a
 	}
 	return a + "\n" + b
+}
+
+// wgRemoveLive removes from a running interface every peer that is not in
+// the desired spec (or is blocked), without writing any file.
+func (a *Agent) wgRemoveLive(ctx context.Context, iface string, w contract.WireGuardSpec, blocked map[string]bool) {
+	if a.Cfg.DryRun {
+		return
+	}
+	out, err := a.Runner.Run(ctx, "wg", "show", iface, "peers")
+	if err != nil {
+		return
+	}
+	keep := map[string]bool{}
+	for _, p := range w.Peers {
+		if !blocked[p.PublicKey] {
+			keep[p.PublicKey] = true
+		}
+	}
+	for _, k := range strings.Fields(string(out)) {
+		if !keep[k] {
+			a.Runner.Run(ctx, "wg", "set", iface, "peer", k, "remove")
+		}
+	}
 }

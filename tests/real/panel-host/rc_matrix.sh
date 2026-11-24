@@ -48,7 +48,7 @@ if want wg; then
   ip netns del vwg 2>/dev/null; ip netns add vwg; ip link add vwg0 type wireguard; wg setconf vwg0 <(wg-quick strip ./w.conf); ip link set vwg0 netns vwg
   A=$(awk -F' = ' '/^Address/{print $2}' w.conf | cut -d, -f1); ip -n vwg addr add $A dev vwg0; ip -n vwg link set lo up; ip -n vwg link set vwg0 mtu 1420 up; ip -n vwg route add default dev vwg0
   mkdir -p /etc/netns/vwg; echo 'nameserver 1.1.1.1' > /etc/netns/vwg/resolv.conf
-  B=$(snap); e=$(ip netns exec vwg curl -4 -s --max-time 12 https://icanhazip.com); g=$(ip netns exec vwg bash -c "$(declare -f get); MB=$MB TIP=$TIP TH=$TH get"); ip netns del vwg
+  B=$(snap); e=$(ip netns exec vwg curl -4 -s --max-time 12 https://icanhazip.com); g=$(ip netns exec vwg bash -c "$(declare -f get); T=$T MB=$MB TIP=$TIP TH=$TH get"); ip netns del vwg
   row "wireguard" wireguard "$e" "$g" "$B"
 fi
 systemctl is-active --quiet strongswan || systemctl start strongswan

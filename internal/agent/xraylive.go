@@ -146,6 +146,63 @@ func checkCount(out string, want int) error {
 	return nil
 }
 
+// checkRemoved is checkCount for removals: a client xray no longer has
+// ("User … not found.") is already removed. This happens after a removal that
+// could only be done live (disk full) and is repeated by the next apply;
+// treating it as a failure would restart xray and drop every user.
+func checkRemoved(out string, want int) error {
+	gone := strings.Count(out, " not found.")
+	if m := xrayCountRe.FindStringSubmatch(out); m != nil {
+		if n, _ := strconv.Atoi(m[1]); n+gone == want {
+			return nil
+		}
+	}
+	return checkCount(out, want)
+}
+
+// xrayRemoveLive removes through the API only (no file written) every client
+// the running xray has (prev) that next no longer contains. Used when the
+// config cannot be written (disk full, measured on a real node): a user held
+// by its byte lease or cut off must still leave the data plane.
+func (a *Agent) xrayRemoveLive(ctx context.Context, rt *XrayRuntime, prev *xrayApplied, next *contract.XraySpec, certFor func(contract.XrayInbound) (string, string)) error {
+	if a.Cfg.DryRun || prev == nil {
+		return nil
+	}
+	before, _, err := xrayClients(&prev.Spec, certFor)
+	if err != nil {
+		return err
+	}
+	after, _, err := xrayClients(next, certFor)
+	if err != nil {
+		return err
+	}
+	tags := make([]string, 0, len(before))
+	for t := range before {
+		tags = append(tags, t)
+	}
+	sort.Strings(tags)
+	for _, tag := range tags {
+		var removed []string
+		for email := range before[tag] {
+			if _, ok := after[tag][email]; !ok {
+				removed = append(removed, email)
+			}
+		}
+		if len(removed) == 0 {
+			continue
+		}
+		sort.Strings(removed)
+		out, err := a.xrayAPI(ctx, rt, append([]string{"rmu", "-tag=" + tag}, removed...)...)
+		if err == nil {
+			err = checkRemoved(out, len(removed))
+		}
+		if err != nil {
+			return fmt.Errorf("rmu %s: %w", tag, err)
+		}
+	}
+	return nil
+}
+
 // xrayLive moves the running xray from prev to next without a restart.
 func (a *Agent) xrayLive(ctx context.Context, rt *XrayRuntime, prev *xrayApplied, next *contract.XraySpec, kicks map[string]json.RawMessage, shaped []int64, rendered []byte, certFor func(contract.XrayInbound) (string, string)) error {
 	if a.Cfg.DryRun {
@@ -190,7 +247,7 @@ func (a *Agent) xrayLive(ctx context.Context, rt *XrayRuntime, prev *xrayApplied
 			sort.Strings(removed)
 			out, err := a.xrayAPI(ctx, rt, append([]string{"rmu", "-tag=" + tag}, removed...)...)
 			if err == nil {
-				err = checkCount(out, len(removed))
+				err = checkRemoved(out, len(removed))
 			}
 			if err != nil {
 				return fmt.Errorf("rmu %s: %w", tag, err)
@@ -398,6 +455,20 @@ func (a *Agent) healXray(ctx context.Context) {
 		return
 	}
 	if d := a.XrayDrift(ctx, st.Xray); len(d) > 0 {
+		a.mu.Lock()
+		stale := a.xrayConfigStale
+		a.mu.Unlock()
+		if stale {
+			// The config on disk could not be written: restarting would load
+			// users that must be gone (real node, disk full: a held user came
+			// back). Remove the extra users live and keep xray running.
+			rt := &XrayRuntime{Bin: filepath.Join(a.Cfg.BinDir, "xray"), Dir: filepath.Join(a.Cfg.EtcDir, "xray"), Runner: a.Runner}
+			spec := a.withSSPlaceholder(st.Xray)
+			noCert := func(contract.XrayInbound) (string, string) { return "", "" }
+			err := a.xrayRemoveLive(ctx, rt, a.loadXrayApplied(), &spec, noCert)
+			a.Log.Warn("xray users drifted while its config cannot be written; removed live, not restarting", "drift", strings.Join(d, "; "), "err", err)
+			return
+		}
 		a.Log.Warn("xray users drifted from the desired state; restarting", "drift", strings.Join(d, "; "))
 		os.Remove(a.xrayAppliedPath())
 		a.systemctl(ctx, "restart", "vaslid-xray")
