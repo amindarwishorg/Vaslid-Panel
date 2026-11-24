@@ -1,0 +1,130 @@
+/*
+ * Vaslid brand design tokens.
+ *
+ * Light values on :root, dark values on [data-theme="dark"] and, when no
+ * theme is forced, for users whose system prefers dark. Contrast ratios
+ * (WCAG 2.x) are listed in BRAND.md. Token names are deliberately generic
+ * (role, not hue) so a future redesign can change values without renaming.
+ */
+
+:root {
+  color-scheme: light;
+
+  /* Brand */
+  --brand-primary: #0B77A0;            /* buttons, links, focus; white text on it 5.05:1 */
+  --brand-primary-hover: #085F80;
+  --brand-primary-contrast: #FFFFFF;   /* text/icons on --brand-primary */
+  --brand-primary-soft: #EDF7FA;       /* tinted backgrounds; primary text on it 4.64:1 */
+  --brand-accent: #E8553A;             /* "connected" signal colour; graphics and large text only */
+  --brand-accent-text: #B93A22;        /* accent used as body text on light surfaces (5.69:1) */
+  --brand-accent-contrast: #0B1220;    /* text on --brand-accent (5.16:1) */
+  --brand-gradient-start: #0A8FA3;
+  --brand-gradient-end: #1E56C8;
+  --brand-gradient: linear-gradient(135deg, var(--brand-gradient-start), var(--brand-gradient-end));
+
+  /* Neutrals */
+  --brand-bg: #F6F8FB;
+  --brand-surface: #FFFFFF;
+  --brand-surface-2: #F1F4F8;
+  --brand-text: #0B1220;
+  --brand-muted: #526079;
+  --brand-border: #DCE3EC;             /* decorative dividers */
+  --brand-border-strong: #7C8BA1;      /* input outlines, 3.46:1 on white */
+  --brand-focus: #0B77A0;
+
+  /* Status (text on white >= 5:1, white text on them >= 5:1) */
+  --brand-success: #15803D;
+  --brand-warning: #B45309;
+  --brand-danger: #C62828;
+  --brand-info: #0B77A0;
+  --brand-status-contrast: #FFFFFF;
+
+  /* Shape and depth */
+  --radius-sm: 6px;
+  --radius: 10px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
+  --shadow-sm: 0 1px 2px rgba(11, 18, 32, 0.06), 0 1px 3px rgba(11, 18, 32, 0.08);
+  --shadow: 0 4px 12px rgba(11, 18, 32, 0.08), 0 2px 4px rgba(11, 18, 32, 0.06);
+  --shadow-lg: 0 16px 40px rgba(11, 18, 32, 0.14);
+
+  /* Spacing and motion */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --duration-fast: 120ms;
+  --duration: 200ms;
+  --easing: cubic-bezier(0.2, 0, 0, 1);
+}
+
+:root[data-theme="dark"],
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --brand-primary: #38C6E0;            /* dark text on it 9.20:1; on --brand-bg 9.20:1 */
+  --brand-primary-hover: #6FD8EA;
+  --brand-primary-contrast: #0B1220;
+  --brand-primary-soft: #0E2A38;       /* primary text on it 7.34:1 */
+  --brand-accent: #FF8A65;
+  --brand-accent-text: #FF8A65;        /* 7.36:1 on --brand-surface */
+  --brand-accent-contrast: #0B1220;    /* 8.09:1 */
+  --brand-gradient-start: #3CE0D2;
+  --brand-gradient-end: #5B8CFF;
+
+  --brand-bg: #0B1220;
+  --brand-surface: #131C2E;
+  --brand-surface-2: #1A2438;
+  --brand-text: #EAF0F7;
+  --brand-muted: #9AA8BD;
+  --brand-border: #2A3650;
+  --brand-border-strong: #64748B;      /* 3.58:1 on --brand-surface */
+  --brand-focus: #38C6E0;
+
+  --brand-success: #4ADE80;
+  --brand-warning: #FBBF24;
+  --brand-danger: #F87171;
+  --brand-info: #38C6E0;
+  --brand-status-contrast: #0B1220;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.55);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+
+    --brand-primary: #38C6E0;
+    --brand-primary-hover: #6FD8EA;
+    --brand-primary-contrast: #0B1220;
+    --brand-primary-soft: #0E2A38;
+    --brand-accent: #FF8A65;
+    --brand-accent-text: #FF8A65;
+    --brand-accent-contrast: #0B1220;
+    --brand-gradient-start: #3CE0D2;
+    --brand-gradient-end: #5B8CFF;
+
+    --brand-bg: #0B1220;
+    --brand-surface: #131C2E;
+    --brand-surface-2: #1A2438;
+    --brand-text: #EAF0F7;
+    --brand-muted: #9AA8BD;
+    --brand-border: #2A3650;
+    --brand-border-strong: #64748B;
+    --brand-focus: #38C6E0;
+
+    --brand-success: #4ADE80;
+    --brand-warning: #FBBF24;
+    --brand-danger: #F87171;
+    --brand-info: #38C6E0;
+    --brand-status-contrast: #0B1220;
+
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+    --shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+    --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.55);
+  }
+}
