@@ -548,5 +548,25 @@ result file; the checks were repeated after the re-run finished.)
 Updaters (`update-panel.sh`, `update-node.sh`) unchanged since alpha.8, so the
 forced-rollback results of sessions 4–6 still apply.
 
+### Session 7 (rc.4): WireGuard device window, disk full again
+
+rc.4 (`b85971d`, official workflow): panel by the *update panel* command,
+both nodes through their agents (panel showed `done` and the real last line
+for each). Device limit 1 + 4 Mbit/s on n2 (`wg_switch.sh`): WireGuard then
+IKEv2 at once → IKEv2 rejected as a second device (00:10:13, 3.19 MB then
+cut) — the limit works; WireGuard, 45 s pause, IKEv2 → **PASS 10 MB at
+3.6 Mbit/s, no rejection** (before: blocked up to 3 min).
+
+Disk full on n4 with a lease (tuser2 +20 MiB, 10 MiB per node, 20 Mbit/s,
+client reconnecting for 40 s): **FAIL** — 51.8 MiB through n4, 46.2 MiB charged
+after recovery. Agent log: hold decided at 00:15:54 (kick 30 ms) but every
+config write failed, so the user stayed in xray; at 00:16:19 the drift heal
+restarted xray from the stale config file and the user was back. Usage itself
+was not lost. Fixed after rc.4 (`TestHeldUserLeavesTheDataPlanesWhenTheDiskIsFull`):
+live removal from xray (API) and WireGuard (`wg set … remove`) without a
+writable disk, no restart from a stale config, repeated removals tolerated.
+Also seen: the node showed the journal error only after a delay, and an apply
+error from the full period stayed on the node until the next apply.
+
 ## Not yet executed (see release-readiness.md)
 Real Ubuntu 24.04 panel + 2 nodes, all non-Xray data planes, shaper, installers, ACME, SSH flows, migration, WARP.
