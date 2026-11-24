@@ -52,7 +52,9 @@ fi
 if ! dpkg -s pptpd >/dev/null 2>&1 && ls "$tmp"/debs/*.deb >/dev/null 2>&1; then
   info "installing pptpd from the release bundle ..."
   apt-get install -y -qq "$tmp"/debs/*.deb >/dev/null 2>&1 || echo "Vaslid: pptpd could not be installed" >&2
-  systemctl is-active --quiet pptpd || systemctl disable pptpd >/dev/null 2>&1 || true
+  # the package's postinst starts and enables pptpd; PPTP stays off until a
+  # PPTP core is enabled on this node (the agent starts it then)
+  systemctl disable --now pptpd >/dev/null 2>&1 || true
 fi
 
 info "current: $("$BIN/vaslid-agent" version)"
@@ -74,15 +76,26 @@ restart_planes() {
   systemctl try-restart vaslid-xray >/dev/null 2>&1 || true
   for u in $(systemctl list-units --plain --no-legend 'vaslid-hysteria@*' | awk '{print $1}'); do systemctl try-restart "$u" || true; done
 }
+UNITS_PREV=/var/lib/vaslid-agent/units.prev
 rollback() {
+  trap - ERR
   echo "Vaslid: $1, rolling back to the previous binaries" >&2
   rm -rf "$BIN"; mv "$BIN.prev" "$BIN"
+  # the previous units too (a release may change ExecStart for new binaries)
+  if [ -d "$UNITS_PREV" ]; then
+    cp -a "$UNITS_PREV"/*.service /etc/systemd/system/ 2>/dev/null || true
+    systemctl daemon-reload || true
+  fi
   systemctl restart vaslid-agent
   restart_planes
   die "rolled back; the node keeps running $("$BIN/vaslid-agent" version)"
 }
 
 rm -rf "$BIN.prev"; cp -a "$BIN" "$BIN.prev"
+rm -rf "$UNITS_PREV"; mkdir -p "$UNITS_PREV"
+cp -a /etc/systemd/system/vaslid-*.service "$UNITS_PREV"/ 2>/dev/null || true
+# any failure from here on (disk full, failed install) rolls back
+trap 'rollback "update step failed"' ERR
 for f in vaslid-agent xray hysteria; do install -m 755 "$tmp/$f" "$BIN/$f"; done
 for f in geoip.dat geosite.dat; do [ -f "$tmp/$f" ] && install -m 644 "$tmp/$f" "$BIN/$f"; done
 install -m 644 "$tmp/systemd/"*.service /etc/systemd/system/
@@ -95,4 +108,6 @@ if [ "$xray_was_active" = 1 ]; then
   sleep 3
   systemctl is-active --quiet vaslid-xray || rollback "xray failed with the new binary"
 fi
+trap - ERR
+rm -rf "$UNITS_PREV"
 info "node updated to $("$BIN/vaslid-agent" version)"

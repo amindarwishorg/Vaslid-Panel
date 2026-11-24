@@ -25,8 +25,11 @@ report() {
   REPORTED=1
   local msg
   msg="$(printf '%s' "$*" | tr -d '\000-\037"\\' | cut -c1-400)"
-  curl -fsS --proto '=https' --tlsv1.2 --max-time 10 -o /dev/null -H 'Content-Type: application/json' \
-    --data "{\"token\":\"$TOKEN\",\"error\":\"$msg\"}" "$PANEL/api/agent/install-report" 2>/dev/null || true
+  # the body (with the one-time token) goes through stdin, not the command
+  # line (readable by every local user in /proc/<pid>/cmdline)
+  printf '{"token":"%s","error":"%s"}' "$TOKEN" "$msg" |
+    curl -fsS --proto '=https' --tlsv1.2 --max-time 10 -o /dev/null -H 'Content-Type: application/json' \
+      --data @- "$PANEL/api/agent/install-report" 2>/dev/null || true
 }
 die() { printf '%s\n' "${c_red}Vaslid error:${c_rst} $*" >&2; report "$*"; exit 1; }
 trap 'die "unexpected failure at line $LINENO (the command can be run again safely)"' ERR

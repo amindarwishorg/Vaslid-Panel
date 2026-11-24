@@ -41,22 +41,31 @@ info "backup -> $BACKUP"
 $BIN backup "$BACKUP"
 cp -a "$BIN" "$BIN.prev"
 
+# the panel's port (the restore below must keep it; setup defaults to 443)
+PORT="$(grep -oE 'VASLID_LISTEN=.*:([0-9]+)' /etc/vaslid/panel.env 2>/dev/null | grep -oE '[0-9]+$' || echo 443)"
+
 rollback() {
+  trap - ERR
   echo "Vaslid: update failed, rolling back to $CUR ..." >&2
   systemctl stop vaslid-panel || true
   cp -a "$BIN.prev" "$BIN"
-  "$BIN" setup --restore "$BACKUP" --yes --skip-dns-check >/dev/null 2>&1 || systemctl restart vaslid-panel
-  die "rolled back to $CUR; database restored from $BACKUP"
+  if "$BIN" setup --restore "$BACKUP" --port "$PORT" --yes --skip-dns-check >/dev/null 2>&1; then
+    die "rolled back to $CUR; database restored from $BACKUP"
+  fi
+  systemctl restart vaslid-panel || true
+  die "rolled back the binary to $CUR, but restoring the database failed; restore it with: $BIN setup --restore $BACKUP --port $PORT"
 }
+# any failure from here on (disk full, failed install) rolls back
+trap rollback ERR
 
 systemctl stop vaslid-panel
 install -m 755 "$tmp/vaslid-panel" "$BIN"
 "$BIN" migrate-db || rollback
 systemctl start vaslid-panel
-PORT="$(grep -oE 'VASLID_LISTEN=.*:([0-9]+)' /etc/vaslid/panel.env 2>/dev/null | grep -oE '[0-9]+$' || echo 443)"
 for _ in $(seq 1 30); do
   if curl -fsSk --max-time 3 "https://127.0.0.1:$PORT/api/health" 2>/dev/null | grep -q ok; then
     info "panel $VERSION is healthy. Nodes keep working; update them from Nodes -> SSH -> Update (or update-node.sh)."
+    trap - ERR
     find /var/lib/vaslid/backups -name 'pre-update-*' -mtime +30 -delete 2>/dev/null || true
     exit 0
   fi

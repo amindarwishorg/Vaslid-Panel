@@ -87,7 +87,8 @@ while :; do
   DOMAIN="$(echo "$DOMAIN" | tr 'A-Z' 'a-z' | tr -d '[:space:]')"
   if ! valid_domain "$DOMAIN"; then warn "'$DOMAIN' is not a valid domain name"; DOMAIN=""; continue; fi
   if [ -n "$PUBLIC_IP" ] && ! resolves_here "$DOMAIN"; then
-    current="$(getent ahostsv4 "$DOMAIN" | awk '{print $1}' | sort -u | tr '\n' ' ')"
+    # no A record yet (getent exits 2): show the hint, do not abort (set -E/pipefail)
+    current="$(getent ahostsv4 "$DOMAIN" 2>/dev/null | awk '{print $1}' | sort -u | tr '\n' ' ' || true)"
     warn "DNS: $DOMAIN points to [${current:-nothing}] but this server is $PUBLIC_IP."
     warn "Create an A record '$DOMAIN -> $PUBLIC_IP' (disable CDN proxy), wait a minute, then try again."
     [ "$YES" = 1 ] && exit 1

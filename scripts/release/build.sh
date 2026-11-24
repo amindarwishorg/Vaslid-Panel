@@ -45,12 +45,17 @@ for a in $ARCHES; do
     -o "$OUT/node-$a/hysteria" .)
 done
 
-# --- geo data (checksummed) ----------------------------------------------
+# --- geo data: pinned release and sha256 (reproducible; a substituted
+# "latest" file is refused) -------------------------------------------------
+GEO_TAG=202611232203
+declare -A GEO_PIN=(
+  [geoip.dat]=d4ec4c5e5d5a38c1399964ea9fd8c94288426a3b31b483904b67819fc07f4466
+  [geosite.dat]=2750ac87489925b493cdfe16a5478b332ecc7e748fc017f9f1a3c63ae30e25ba
+)
 for f in geoip.dat geosite.dat; do
-  if [ ! -f "$OUT/$f" ] || ! (cd "$OUT" && sha256sum -c "$f.sha256sum" >/dev/null 2>&1); then
-    curl -fsSL --retry 5 --retry-delay 15 --retry-all-errors -o "$OUT/$f" "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/$f"
-    curl -fsSL --retry 5 --retry-delay 15 --retry-all-errors -o "$OUT/$f.sha256sum" "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/$f.sha256sum"
-    (cd "$OUT" && sha256sum -c "$f.sha256sum")
+  if [ ! -f "$OUT/$f" ] || ! echo "${GEO_PIN[$f]}  $OUT/$f" | sha256sum -c - >/dev/null 2>&1; then
+    curl -fsSL --retry 5 --retry-delay 15 --retry-all-errors -o "$OUT/$f" "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/download/$GEO_TAG/$f"
+    echo "${GEO_PIN[$f]}  $OUT/$f" | sha256sum -c - || { echo "geo data $f does not match its pin"; exit 1; }
   fi
 done
 
