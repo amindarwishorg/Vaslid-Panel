@@ -3,6 +3,7 @@
 # Measures bulk create, node sync, API latency, steady CPU/RAM; deletes them.
 # usage: load_test.sh N
 N=${1:-5000}; V=/root/.vt/vapi.py
+# HOLD=1: keep the users (to run other tests under load); delete with HOLD=0 later
 synced() { $V GET /api/nodes | python3 -c "import json,sys; d=json.load(sys.stdin); d=d if isinstance(d,list) else d['nodes']; print(all(n.get('applied_revision')==n.get('desired_revision') and n['status']=='online' for n in d))"; }
 t0=$(date +%s.%N)
 for start in $(seq 1 1000 $N); do
@@ -41,3 +42,9 @@ def rss(n):
 a=t('vaslid-panel'); time.sleep(60); print("panel steady: CPU %.1f%% of one core, RSS %d MB" % ((t('vaslid-panel')-a)/60*100, rss('vaslid-panel')))
 P
 echo "db: $(du -sh /var/lib/vaslid/vaslid.db* | awk '{print $1}' | tr '\n' ' ')"
+# remove the load users again unless HOLD=1 (a leftover run distorted the next tests)
+[ "${HOLD:-0}" = 1 ] && { echo "load users kept (HOLD=1)"; exit 0; }
+t2=$(date +%s.%N)
+$V POST /api/users/actions '{"all":true,"filter":{"search":"load"},"action":"delete"}' >/dev/null
+for i in $(seq 1 90); do [ "$(synced)" = True ] && [ $i -gt 1 ] && break; sleep 2; done
+echo "load users deleted; nodes in sync after $(echo "$(date +%s.%N) - $t2" | bc | cut -c1-5) s"
