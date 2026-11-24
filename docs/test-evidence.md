@@ -691,5 +691,23 @@ those are read every 100 ms with one QueryStats pattern per user; holds
 remove the user through HandlerService.AlterInbound in-process (both checked
 against real xray 26.3.27).
 
+**rc.10 — FAIL, found under load:** the 5000 load users of the rc.9 run had
+not been deleted, so the whole rc.10 batch ran with ~5000 users per node.
+Node n2 charged **nothing** during its matrix (0.00 MB on every protocol) and
+leases were not enforced (overshoots of hundreds of MiB to GiB); n4 passed.
+Analysis: no usage batches from n2 for minutes, the panel's state pushes to
+n2 timed out, a goroutine dump showed the loop idle again afterwards. On the
+node, `swanctl --load-all --clear` with 10,000 secrets took **15–16 s** and
+ran on every apply; the agent loop's reshape waited for the apply lock, so
+collection and lease enforcement stopped while applies ran back to back.
+Fixed in rc.11: user secrets synced into charon incrementally over VICI
+(`load-shared`/`unload-shared` of the difference — checked against a real
+charon holding 10,005 secrets: milliseconds), a full load only when
+connections, pools or PSKs change, after a start or a charon restart; the
+loop's reshape never waits for an apply (retried on the next tick); slow
+applies are logged with their steps; the load test deletes its users unless
+`HOLD=1`. Also seen: an agent update reported "unknown" state while the agent
+restarted itself (the UI keeps polling through that; the test script did not).
+
 ## Not yet executed (see release-readiness.md)
 Real Ubuntu 24.04 panel + 2 nodes, all non-Xray data planes, shaper, installers, ACME, SSH flows, migration, WARP.
