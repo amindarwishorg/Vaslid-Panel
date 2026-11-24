@@ -20,7 +20,7 @@ row() { # NAME PROTO EGRESS BYTES BEFORE
   python3 -c "
 import json; a=json.loads('$a'); b=json.loads('$b'); d=b.get('$2',0)-a.get('$2',0); got=int('${4:-0}' or 0)
 ok='PASS' if got>=$MB*1000000*0.99 and '$3' in ('$SIP','$SIP6') and d>=got else 'FAIL'
-t=float(open('$T/m/get.out').read().split()[1])
+p=open('$T/m/get.out').read().split(); t=float(p[1]) if len(p)>1 else 0.0  # a refused login: no transfer
 print('%-26s egress %-15s got %6.2f MB in %5.1f s (%6.1f Mbit/s)  charged %6.2f MB  %s' % ('$1', '$3', got/1e6, t, got*8/1e6/max(t,0.01), d/1e6, ok))"; }
 # ---- xray ----
 curl -fsS -A v2rayNG/1.9 "$SUB/json" -o all.json

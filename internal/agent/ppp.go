@@ -57,10 +57,15 @@ iface=$(printf '%s' "$1" | tr -cd 'A-Za-z0-9')
 ans=""
 command -v curl >/dev/null 2>&1 && ans=$(curl -s -m 3 -X POST "http://127.0.0.1:10086/ppp/up?stage=pre&iface=$iface&user=$user&proto=$6" 2>/dev/null)
 if [ "$ans" != "ok" ]; then
-  # fail-closed: no answer (agent down, curl missing) refuses as well
+  # fail-closed: no answer (agent down, curl missing) refuses as well.
+  # pppd handles the signal only after this script, then still brings the
+  # interface up for a moment before it terminates (real node: ip-up ran
+  # ~40 ms later): make the interface drop everything first. These qdiscs
+  # belong to the interface and vanish with it.
+  tc qdisc replace dev "$iface" root pfifo limit 0 2>/dev/null
+  tc qdisc replace dev "$iface" ingress 2>/dev/null && tc filter replace dev "$iface" parent ffff: matchall action drop 2>/dev/null
   pid=$(printf '%s' "$PPPD_PID" | tr -cd '0-9')
   [ -n "$pid" ] && kill "$pid" 2>/dev/null
-  ip link set dev "$iface" down 2>/dev/null
 fi
 exit 0
 `

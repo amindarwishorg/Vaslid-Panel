@@ -798,6 +798,11 @@ func TestPPPAdmissionFailClosed(t *testing.T) {
 	if !strings.Contains(pppIPPreUp, "stage=pre") {
 		t.Fatal("ip-pre-up must ask before the interface is up")
 	}
+	for _, want := range []string{"pfifo limit 0", "matchall action drop"} {
+		if !strings.Contains(pppIPPreUp, want) {
+			t.Fatalf("a refused PPP interface must drop traffic before it comes up (missing %q)", want)
+		}
+	}
 	a, _ := testAgent(t)
 	ctx := context.Background()
 	a.Apply(ctx, sampleState())
