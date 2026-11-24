@@ -75,7 +75,9 @@ evidence in [docs/test-evidence.md](docs/test-evidence.md).
   concurrent edit; one slow node no longer delays expiry for all nodes.
 - **Xray cut per user:** connections are closed by client ip:port (access log
   in tmpfs, truncated continuously), so other users behind the same IP stay
-  connected.
+  connected. (rc.17 found that dual-stack addresses `::ffff:a.b.c.d` made the
+  tracker forget long-running connections; fixed in rc.18, plus a check that
+  the user is offline after the cut.)
 - **L2TP/PPTP admission before the interface comes up** (`ip-pre-up`): a
   refused session never carries traffic.
 - **Lease landing:** users whose lease ends within ~0.5 s are read every
