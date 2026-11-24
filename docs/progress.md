@@ -106,11 +106,25 @@ interruption):
       reboot, agent crash, backup/restore, migration over SSH, updates by
       command and through the agent, installer re-run, external security
       checks, load (1000 users). Bugs found on each rc fixed in the next one.
+- [x] Round 2 (owner's review of rc.6), rc.7 … rc.15 from the official
+      workflow (build provenance attestations from rc.7): fail-closed on a
+      full disk for IKEv2/XAuth/L2TP/PPTP (VICI unload of secrets, PPP
+      admission hook, sweeps); byte-lease precision (in-process xray gRPC
+      reads, 100 ms watch on users near a ceiling, cut before collect, live
+      IPs from xray, no double spend of lowered leases); device leases with
+      local admission on every node; IFB shaping; incremental strongSwan
+      (VICI) and WireGuard (`wg set`) applies for 5000+ users; agent loop
+      never waits for an apply; revocation closes open sessions in the agent;
+      bulk deletes without kick storms; enrolment token via environment;
+      actions pinned to SHAs; PPTP warning. Real-server finds per RC and their
+      fixes: docs/test-evidence.md (rc.7–rc.15); final run on rc.15 incl.
+      fail-closed and forced rollbacks.
 - [ ] Owner review → approval → merge PR #1 into `main` → base release from `main`.
 
-Current state of the test servers (2026-11-24): panel 177074415
+Current state of the test servers (2026-11-24, end of round 2): panel 177074415
 (p.vaslid.com) and nodes 177246014 (n2-nbg, n2.vaslid.com) and 177263580
-(n4-fsn, p2.vaslid.com) all on **v0.1.0-rc.6**; test users tuser1–3. The
+(n4-fsn, p2.vaslid.com) all on **v0.1.0-rc.15**; test users tuser1–3
+(no load users left; speed scope "node", tuser1 restored to its baseline). The
 admin password is only in root-only files on the panel host
 (`/root/.vt/`); recovery: `vaslid-panel admin reset-password admin`.
 Test harness: `tests/real/panel-host/` (client = panel host).
