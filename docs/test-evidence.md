@@ -765,5 +765,28 @@ no agent panic since the update. Under load, every apply took ~6 s on n2
 +62.8 MiB, revocation Xray ~2 s, IKEv2 10.8 s → fixed in rc.15 (WireGuard
 peers applied as a difference).
 
+### rc.15 (`2fd2e86`) — final regression run of round 2
+
+Official release (workflow, `SHA256SUMS` checked, build provenance verified
+with `gh attestation verify` for both bundles: `refs/tags/v0.1.0-rc.15`);
+panel updated with the published command, nodes through their agents (mTLS).
+
+| Test | Result |
+|---|---|
+| Matrix, 11 protocol paths × 2 nodes (egress proven by traffic: IPsec SA / `ppp0` counters) | **11/11 PASS on n2 and on n4**; again 11/11 on n2 with 5000 extra users |
+| Byte leases, 2 nodes, 4 streams per node (no load) | 20 Mbit/s **+0.64 MiB**; 100 **+3.47**; 500 ×3 **+8.7 / +13.0 / +14.4 MiB** (max 1.44 %); unlimited ×3 **+17.6 / +18.3 / +23.0 MiB** (max 4.6 % of 500 MiB) |
+| Byte leases with 5000 extra users | 500 Mbit/s ×2: **+15.0 / +17.3 MiB** (rc.14: +62.8); unlimited: **+72.1 MiB (14.4 %)** — the cut took 125–212 ms on the busier node (50–80 ms without load) |
+| IFB shaping, 1 and 4 connections, both nodes | 19.0/20, 94.5–94.8/100 Mbit/s |
+| Shared 40 Mbit/s (scope total) | 19.1 + 19.1 on two nodes, 36.2–36.3 alone, re-split within ~10–20 s; user and scope restored afterwards |
+| Device limit 1 (local admission) | Hysteria2 refused at login; Xray device B refused 0.69 s after connecting **with the panel stopped**; device A never cut |
+| Revocation (disable during an open download, measured at the node) | Xray **0.36–0.38 s** (known session and session newer than the panel's poll); IKEv2 SA ended **0.82–1.79 s**; new logins refused. With 5000 extra users: Xray 2.0 s, IKEv2 **2.6 s** (rc.14: 10.8 s) |
+| Load: 5000 extra users | bulk create 1.4 s; nodes in sync **23.8 s**; API median 36–47 ms, max 70 ms; panel **4.7 %** of one core, 37 MB RSS; DB 3.2 MB |
+| Bulk delete of 5000 users | nodes in sync after **29 s**; **0 kicks** on the nodes |
+| WireGuard apply with 5000 peers | 0.1–0.4 s per apply (rc.14: 4–5 s); no fallback to the full path |
+| Agent health during the whole run | 1 start per node (the update), **0 panics**, 0 errors; slow applies (>3 s) only during the bulk create/delete (strongSwan 9–11 s for ~10,000 secret changes, xray 3–5 s) |
+| **Fail-closed, disk full on n4** (0 bytes free, ENOSPC for root; `chap-secrets` and swanctl config still list u3) | baseline 4/4 PASS; tuser3 disabled: **IKEv2** `no EAP key found … 'u3'`, **XAuth** `no XAuth secret found … 'u3'`, **L2TP** and **PPTP** `ppp session refused user=u3` + pppd terminated — **4/4 refused, 0 charged**. PPTP: ~0.16 MB reached the client in the milliseconds between the PPP interface coming up and the refusal in `ip-up` (not charged; known gap). Disk freed, user enabled: 4/4 PASS |
+| **Forced rollback, panel** (broken build from the official build script, sha256-consistent) | "update failed, rolling back … database restored" — back on rc.15 after **32.5 s**, panel active, users and nodes intact |
+| **Forced rollback, node n4** | "the new agent is not healthy, rolling back" — rc.15 after **11.7 s**, agent/xray/strongSwan active, node online, traffic charged correctly right after |
+
 ## Not yet executed (see release-readiness.md)
 Real Ubuntu 24.04 panel + 2 nodes, all non-Xray data planes, shaper, installers, ACME, SSH flows, migration, WARP.
