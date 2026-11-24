@@ -568,5 +568,17 @@ writable disk, no restart from a stale config, repeated removals tolerated.
 Also seen: the node showed the journal error only after a delay, and an apply
 error from the full period stayed on the node until the next apply.
 
+### Session 7 (rc.5): disk full with a lease — PASS
+
+rc.5 (`92d138d`, official workflow): panel by the *update panel* command,
+both nodes through their agents (`done` with the real last line). Same test
+as on rc.4 (tuser2 +20 MiB, 10 MiB lease per node, 20 Mbit/s, disk on n4
+filled until root gets ENOSPC, client reconnecting for 40 s): through n4 the
+client got **10.6 MiB** (lease 10 MiB) — held at 00:32:57 (cut 23 ms), all 53
+later reconnects refused, no xray restart; after freeing the disk **10.7 MiB
+charged** (rc.4: 51.8 MiB through n4, 46.2 MiB charged). The node was healthy
+without a stale error afterwards. The journal error appears only after the
+filesystem stops accepting small writes (~20–25 s after filling, seen on rc.4).
+
 ## Not yet executed (see release-readiness.md)
 Real Ubuntu 24.04 panel + 2 nodes, all non-Xray data planes, shaper, installers, ACME, SSH flows, migration, WARP.
