@@ -287,6 +287,15 @@ func TestPPPCollector(t *testing.T) {
 		t.Fatalf("final delta %v", d)
 	}
 	os.WriteFile(filepath.Join(live, "ppp1.json"), []byte(`{"iface":"ppp1","user":"u9","param":"vaslid-pptp","start":5,"pid":"77"}`), 0o644)
+	// a stale session file: PID 77 now belongs to another process
+	p.Proc = filepath.Join(dir, "proc")
+	os.MkdirAll(filepath.Join(p.Proc, "77"), 0o755)
+	os.WriteFile(filepath.Join(p.Proc, "77", "comm"), []byte("sshd\n"), 0o644)
+	p.Kick(context.Background(), 9, "pptp", "")
+	if r.Called("kill -TERM 77") {
+		t.Fatal("killed a process that is not pppd")
+	}
+	os.WriteFile(filepath.Join(p.Proc, "77", "comm"), []byte("pppd\n"), 0o644)
 	p.Kick(context.Background(), 9, "pptp", "")
 	if !r.Called("kill -TERM 77") {
 		t.Fatal("kick did not kill pppd")
@@ -619,7 +628,7 @@ func TestRenderHysteriaSNIGuard(t *testing.T) {
 // the internet on real nodes); unknown panel addresses keep it open.
 func TestAgentPortGuard(t *testing.T) {
 	p := NetPlan{AgentPort: 62050}
-	if strings.Contains(RenderIPTables(p), "62050") || RenderIP6Tables(p) != "" {
+	if strings.Contains(RenderIPTables(p), "62050") || strings.Contains(RenderIP6Tables(p), "62050") {
 		t.Fatal("guard without known panel addresses must not drop the port")
 	}
 	p.AgentAllow = []string{"65.109.212.75", "2a01:4f9:c010::1"}
@@ -779,14 +788,26 @@ func TestPPPUpReshapesImmediately(t *testing.T) {
 // "ok" — held, kicked and unknown users are refused, and so is everyone when
 // the agent does not answer.
 func TestPPPAdmissionFailClosed(t *testing.T) {
-	for _, want := range []string{`[ "$ans" != "ok" ]`, `kill "$pid"`, "user=$user"} {
-		if !strings.Contains(pppIPUp, want) {
-			t.Fatalf("ip-up hook is not fail-closed (missing %q)", want)
+	for _, hook := range []string{pppIPPreUp, pppIPUp} {
+		for _, want := range []string{`[ "$ans" != "ok" ]`, `kill "$pid"`, "user=$user"} {
+			if !strings.Contains(hook, want) {
+				t.Fatalf("PPP hook is not fail-closed (missing %q):\n%s", want, hook)
+			}
 		}
+	}
+	if !strings.Contains(pppIPPreUp, "stage=pre") {
+		t.Fatal("ip-pre-up must ask before the interface is up")
 	}
 	a, _ := testAgent(t)
 	ctx := context.Background()
 	a.Apply(ctx, sampleState())
+	// both hooks are installed: the decision before the interface comes up,
+	// the second check (and the session record) at ip-up
+	for _, f := range []string{"/etc/ppp/ip-pre-up.d/vaslid", "/etc/ppp/ip-up.d/vaslid"} {
+		if b, err := os.ReadFile(a.Cfg.sys(f)); err != nil || !strings.Contains(string(b), "127.0.0.1:10086/ppp/up") {
+			t.Fatalf("%s not installed: %v", f, err)
+		}
+	}
 	if !a.pppAdmit("u7") {
 		t.Fatal("allowed user refused")
 	}
@@ -991,5 +1012,50 @@ func TestWireGuardPeersSyncedIncrementally(t *testing.T) {
 	a.Apply(ctx, st5)
 	if s, _ := full(n); s != 1 {
 		t.Fatalf("a failed wg set must fall back to the full path: %v", r.Calls[n:])
+	}
+}
+
+// Proxied users may not reach the node itself (xray API, agent hooks), the
+// cloud metadata service or private ranges: every xray user outbound carries
+// the proxy mark and the kernel rejects those destinations for it; hysteria
+// refuses them in its ACL; VPN clients cannot reach link-local.
+func TestProxyCannotReachTheNodeItself(t *testing.T) {
+	cfg, err := RenderXray(sampleState().Xray, map[int64]int{7: 10}, func(contract.XrayInbound) (string, string) { return "c", "k" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Outbounds []struct {
+			Tag      string `json:"tag"`
+			Protocol string `json:"protocol"`
+			Stream   struct {
+				Sockopt struct {
+					Mark uint32 `json:"mark"`
+				} `json:"sockopt"`
+			} `json:"streamSettings"`
+		} `json:"outbounds"`
+	}
+	if err := json.Unmarshal(cfg, &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range doc.Outbounds {
+		if o.Protocol == "freedom" && o.Stream.Sockopt.Mark&0xf0000000 != 0x10000000 {
+			t.Fatalf("freedom outbound %s without the proxy mark (%#x)", o.Tag, o.Stream.Sockopt.Mark)
+		}
+	}
+	v4, v6 := RenderIPTables(NetPlan{}), RenderIP6Tables(NetPlan{})
+	for _, want := range []string{"-A VASLID-OUT -m mark --mark 0x10000000/0xf0000000 -d 127.0.0.0/8 -j REJECT", "-d 169.254.0.0/16 -j REJECT", "-A VASLID-FWD -d 169.254.0.0/16 -j DROP"} {
+		if !strings.Contains(v4, want) {
+			t.Fatalf("v4 missing %q:\n%s", want, v4)
+		}
+	}
+	if !strings.Contains(v6, "-A VASLID-OUT6 -m mark --mark 0x10000000/0xf0000000 -d ::1/128 -j REJECT") {
+		t.Fatalf("v6:\n%s", v6)
+	}
+	hy := RenderHysteria(contract.Hysteria2Spec{CoreID: 3, Port: 8443}, "c", "k", "s")
+	for _, want := range []string{"acl:", "reject(localhost)", "reject(127.0.0.0/8)", "reject(169.254.0.0/16)", "reject(::1/128)"} {
+		if !strings.Contains(hy, want) {
+			t.Fatalf("hysteria ACL missing %q:\n%s", want, hy)
+		}
 	}
 }

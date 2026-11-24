@@ -255,7 +255,9 @@ func statsJSON(m map[string]int64) []byte {
 // xrayQueryPatterns is xrayQueryStats for several substrings at once
 // (QueryStatsRequest.patterns = 3): the lease watch reads only the counters
 // of users close to their ceiling every 100 ms.
-func xrayQueryPatterns(ctx context.Context, port int, patterns []string) (map[string]int64, error) {
+var xrayQueryPatterns = xrayQueryPatternsGRPC // a variable for tests
+
+func xrayQueryPatternsGRPC(ctx context.Context, port int, patterns []string) (map[string]int64, error) {
 	var msg []byte
 	for _, p := range patterns {
 		msg = append(msg, pbString(3, p)...)

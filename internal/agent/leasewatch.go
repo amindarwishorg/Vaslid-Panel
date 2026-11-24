@@ -28,6 +28,16 @@ import (
 // local HTTP API; WireGuard needs a `wg` process and is read every 500 ms, or
 // every 100 ms while a user is within leaseCloseWindow of its ceiling.
 const (
+	// landing: users whose lease ends within leaseLandWindow at their rate
+	// (or with less than leaseLandSmall left) are read every leaseLandEvery
+	// instead of every 100 ms — only them, only for that last moment. The
+	// user gets every byte of the lease (no early cut); the overshoot is the
+	// rate times the read interval plus the cut, so a 4x shorter interval at
+	// the end is what reduces it.
+	leaseLandEvery  = 25 * time.Millisecond
+	leaseLandWindow = 500 * time.Millisecond
+	leaseLandSmall  = 16 << 20
+
 	leaseWatchEvery  = 100 * time.Millisecond
 	leaseCloseWindow = 3 * time.Second
 	// xrayCLIEvery bounds the fallback to `xray api statsquery` when the
@@ -47,6 +57,10 @@ type leaseWatcher struct {
 	// closeSet: users read every 100 ms (small lease left, or close to the
 	// ceiling at their rate); decided at every full read (500 ms)
 	closeSet map[int64]bool
+	// landSet: users read every 25 ms (lease ends within ~0.5 s); rate:
+	// bytes/s per user measured between full reads
+	landSet map[int64]bool
+	rate    map[int64]float64
 }
 
 // leaseWatch reports whether a non-held leased user has reached its ceiling
@@ -116,6 +130,18 @@ func (a *Agent) leaseWatch(ctx context.Context) bool {
 	}
 	if full {
 		dt := now.Sub(w.at).Seconds()
+		if w.rate == nil {
+			w.rate = map[int64]float64{}
+		}
+		if dt > 0 && dt < 5 {
+			for uid := range lim {
+				grown := pending[uid] - w.pending[uid]
+				if grown < 0 {
+					grown = pending[uid]
+				}
+				w.rate[uid] = float64(grown) / dt
+			}
+		}
 		next := map[int64]bool{}
 		for uid, ceiling := range lim {
 			if held[uid] {
@@ -139,6 +165,68 @@ func (a *Agent) leaseWatch(ctx context.Context) bool {
 		}
 		w.closeSet, w.close, w.at, w.pending = next, len(next) > 0, now, pending
 	}
+	w.landSet = a.landing(lim, cum, held, pending)
+	return hit
+}
+
+// landing returns the users whose lease ends within leaseLandWindow at
+// their measured rate (or with less than leaseLandSmall left).
+func (a *Agent) landing(lim, cum map[int64]int64, held map[int64]bool, pending map[int64]int64) map[int64]bool {
+	w := &a.watch
+	var out map[int64]bool
+	for uid := range w.closeSet {
+		if held[uid] {
+			continue
+		}
+		left := lim[uid] - cum[uid] - pending[uid]
+		if left < leaseLandSmall || float64(left) < w.rate[uid]*leaseLandWindow.Seconds() {
+			if out == nil {
+				out = map[int64]bool{}
+			}
+			out[uid] = true
+		}
+	}
+	return out
+}
+
+// leaseLand reads the counters of the landing users only (between the
+// 100 ms watch ticks) and reports whether one reached its ceiling; such users
+// are pre-held like in leaseWatch.
+func (a *Agent) leaseLand(ctx context.Context) bool {
+	w := &a.watch
+	if len(w.landSet) == 0 {
+		return false
+	}
+	_, cum, lim := a.journal.CumSnapshot()
+	a.mu.Lock()
+	st := a.state
+	held := make(map[int64]bool, len(a.held))
+	for k, v := range a.held {
+		held[k] = v
+	}
+	a.mu.Unlock()
+	if st == nil {
+		return false
+	}
+	a.collectMu.Lock()
+	pending := a.pendingFor(ctx, st, w.landSet)
+	a.collectMu.Unlock()
+	if pending == nil {
+		return false
+	}
+	hit := false
+	for uid := range w.landSet {
+		if ceiling, ok := lim[uid]; ok && !held[uid] && pending[uid] > 0 && cum[uid]+pending[uid] >= ceiling {
+			hit = true
+			a.mu.Lock()
+			if a.preHeld == nil {
+				a.preHeld = map[int64]int64{}
+			}
+			a.preHeld[uid] = a.collectGen.Load()
+			a.mu.Unlock()
+		}
+	}
+	w.landSet = a.landing(lim, cum, held, pending)
 	return hit
 }
 

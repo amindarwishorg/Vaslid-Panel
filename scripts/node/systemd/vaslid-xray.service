@@ -12,6 +12,9 @@ Environment=XRAY_LOCATION_ASSET=/usr/local/lib/vaslid/bin
 # at the quota - until it ended (found on a real node: 80 MB through a 30 MiB
 # limit). Without splice usage is charged while it flows.
 Environment=XRAY_BUF_SPLICE=disable
+# Access log in tmpfs (root only; the agent maps connections to users from it
+# and truncates it): /run is empty after a reboot, so create it before xray.
+ExecStartPre=/bin/mkdir -p -m 0700 /run/vaslid/xray
 ExecStart=/usr/local/lib/vaslid/bin/xray run -c /etc/vaslid-agent/xray/config.json
 Restart=on-failure
 RestartSec=2

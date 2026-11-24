@@ -207,7 +207,18 @@ func (s *Store) SyncSessions(ctx context.Context, nodeID int64, sessions []contr
 				}
 				id, _ = r.LastInsertId()
 				if n, _ := r.RowsAffected(); n == 0 {
-					continue
+					// the same session was closed earlier (a failed poll, or a
+					// rejection whose kick did not reach the node) and is live
+					// again: reopen it, otherwise it is never counted again
+					// for the device limit
+					err := tx.QueryRowContext(ctx, `UPDATE conn_sessions SET ended_at=NULL, rejected=0, last_seen=?, remote_ip=?
+						WHERE node_id=? AND protocol=? AND user_id=? AND device_key=? AND started_at=? RETURNING id`,
+						now, se.RemoteIP, nodeID, se.Protocol, se.UserID, se.DeviceKey, se.StartedAt).Scan(&id)
+					if err == sql.ErrNoRows {
+						continue // user gone
+					} else if err != nil {
+						return err
+					}
 				}
 				started = append(started, ActiveSession{ID: id, UserID: se.UserID, NodeID: nodeID, Protocol: se.Protocol, DeviceKey: se.DeviceKey, RemoteIP: se.RemoteIP, StartedAt: se.StartedAt, LastSeen: now})
 			} else if err != nil {

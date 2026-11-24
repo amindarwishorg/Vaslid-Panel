@@ -92,6 +92,7 @@ type Agent struct {
 	reshapePending atomic.Bool
 	collectMu      sync.Mutex
 	wgLive         map[string]*wgLiveState // per interface; used under applyMu
+	xconn          *xrayConnTracker        // xray client connection -> user
 	watchFull      atomic.Bool             // the lease watch re-decides its close set now
 	collectGen     atomic.Int64            // incremented by every collection
 	// device leases (devicelease.go), under mu
@@ -144,7 +145,7 @@ func New(cfg Config, r Runner, log *slog.Logger) (*Agent, error) {
 		certs:    &CertManager{Dir: filepath.Join(cfg.EtcDir, "certs"), CacheDir: filepath.Join(cfg.DataDir, "acme"), Log: log},
 		hy:       &HysteriaClient{HTTP: &http.Client{Timeout: 5 * time.Second}, Secret: secret},
 		services: map[string]*contract.ServiceStatus{}, reshapeCh: make(chan struct{}, 1), kickedUsers: map[int64]kick{}, kickedXray: map[string]kick{}, kickedHy: map[string]kick{},
-		hyClients: map[int64]map[string]hyClient{}, held: map[int64]bool{}, rates: map[int64]int64{}, wgLive: map[string]*wgLiveState{},
+		hyClients: map[int64]map[string]hyClient{}, held: map[int64]bool{}, rates: map[int64]int64{}, wgLive: map[string]*wgLiveState{}, xconn: newXrayConnTracker(XrayAccessLog),
 		wg:   &WGCollector{Runner: r, Base: filterBase(base, "wg:")},
 		swan: &SwanCollector{Runner: r, Base: filterBase(base, "swan:")},
 		ppp:  &PPPCollector{Runner: r, LiveDir: cfg.sys(PPPLiveDir), DoneDir: cfg.sys(PPPDoneDir), SysNet: cfg.sys("/sys/class/net"), Base: filterBase(base, "ppp:")},
@@ -251,6 +252,27 @@ func (a *Agent) active(ctx context.Context, unit string) bool {
 func (a *Agent) Apply(ctx context.Context, orig *contract.NodeState) error {
 	a.applyMu.Lock()
 	defer a.applyMu.Unlock()
+	return a.applyLocked(ctx, orig)
+}
+
+// reapply applies the current state again (after a hold, a kick or a kick
+// expiry). It reads a.state only once it holds applyMu: callers used to copy
+// the state first and could roll back a newer state the panel pushed while
+// they waited for the lock (re-admitting a user it had just disabled).
+func (a *Agent) reapply(ctx context.Context) error {
+	a.applyMu.Lock()
+	defer a.applyMu.Unlock()
+	a.mu.Lock()
+	st := a.state
+	a.mu.Unlock()
+	if st == nil {
+		return nil
+	}
+	return a.applyLocked(ctx, st)
+}
+
+// applyLocked is Apply with applyMu held.
+func (a *Agent) applyLocked(ctx context.Context, orig *contract.NodeState) error {
 	st := a.effectiveState(orig) // byte-lease holds and shared speed shares
 	a.mu.Lock()
 	blockedUsers := map[int64]bool{}
@@ -371,6 +393,7 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 		a.systemctl(ctx, "disable", "--now", "vaslid-xray")
 		return nil
 	}
+	ensureXrayAccessDir(a.Cfg.sys)
 	spec := a.withSSPlaceholder(st.Xray)
 	// Device-limit kicks: block that user+source IP at the top of routing.
 	// They are written to the config (survive restarts) and applied live.
@@ -460,6 +483,7 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 		// them from the inbound does not end their open connections, so
 		// read their live source IPs first and close those sockets after
 		gone := xrayUsersGone(&prev.Spec, &spec)
+		a.xconn.read() // connections accepted since the last read
 		live := a.xrayLiveIPs(ctx, &contract.NodeState{Xray: &prev.Spec}, gone)
 		if err := a.xrayLive(ctx, rt, prev, &spec, kicks, shaped, cfg, certFor); err != nil {
 			a.Log.Warn("xray live update failed, restarting", "err", err)
@@ -468,7 +492,7 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 			a.mu.Lock()
 			a.xrayLiveUpdates++
 			a.mu.Unlock()
-			a.KillXraySockets(ctx, &prev.Spec, live)
+			a.killXrayUsers(ctx, &prev.Spec, gone, "", live)
 		}
 	default:
 		a.systemctl(ctx, "enable", "vaslid-xray")
@@ -870,6 +894,7 @@ func (a *Agent) applyPPP(ctx context.Context, st *contract.NodeState, blocked ma
 	if _, err := writeFileAtomic(a.Cfg.sys("/etc/ppp/chap-secrets"), []byte(RenderChapSecrets(l2tpOf(st), st.PPTP, blocked)), 0o600); err != nil {
 		return err
 	}
+	writeFileAtomic(a.Cfg.sys("/etc/ppp/ip-pre-up.d/vaslid"), []byte(pppIPPreUp), 0o755)
 	writeFileAtomic(a.Cfg.sys("/etc/ppp/ip-up.d/vaslid"), []byte(pppIPUp), 0o755)
 	writeFileAtomic(a.Cfg.sys("/etc/ppp/ip-down.d/vaslid"), []byte(pppIPDown), 0o755)
 	if l := l2tpOf(st); l != nil {
@@ -1280,8 +1305,10 @@ func (a *Agent) Kick(ctx context.Context, k contract.KickRequest) error {
 		a.mu.Lock()
 		a.kickedXray[strconv.FormatInt(k.UserID, 10)+"|"+ip] = kick{until: until}
 		a.mu.Unlock()
-		err := a.Apply(ctx, st)
-		a.KillXraySockets(ctx, st.Xray, []string{ip})
+		err := a.reapply(ctx)
+		a.xconn.read()
+		// only this user's connections from that IP (others behind it stay)
+		a.killXrayUsers(ctx, st.Xray, []int64{k.UserID}, ip, []string{ip})
 		return err
 	case k.Protocol == "" && k.DeviceKey == "":
 		// Full cut-off (quota/expiry): terminate everything of the user now.
@@ -1297,7 +1324,8 @@ func (a *Agent) Kick(ctx context.Context, k contract.KickRequest) error {
 		a.mu.Unlock()
 		// plus connections newer than the last collection (from xray itself)
 		ips = append(ips, a.xrayLiveIPs(ctx, st, []int64{k.UserID})...)
-		a.KillXraySockets(ctx, st.Xray, ips)
+		a.xconn.read()
+		a.killXrayUsers(ctx, st.Xray, []int64{k.UserID}, "", ips)
 		a.ppp.Kick(ctx, k.UserID, "", "")
 		for _, h := range st.Hysteria2 {
 			a.hy.Kick(ctx, h.CoreID, []int64{k.UserID})
@@ -1311,7 +1339,7 @@ func (a *Agent) Kick(ctx context.Context, k contract.KickRequest) error {
 		}
 	}
 	if reapply {
-		return a.Apply(ctx, st)
+		return a.reapply(ctx)
 	}
 	return nil
 }
@@ -1324,10 +1352,8 @@ func (a *Agent) Loop(ctx context.Context) {
 			a.Log.Error("hysteria auth listener", "err", err)
 		}
 	}()
-	if a.state != nil {
-		if err := a.Apply(ctx, a.state); err != nil {
-			a.Log.Warn("re-apply on start", "err", err)
-		}
+	if err := a.reapply(ctx); err != nil {
+		a.Log.Warn("re-apply on start", "err", err)
 	}
 	go a.discoverPublicIP(ctx)
 	reshapeNow := a.reshapeCh
@@ -1339,6 +1365,11 @@ func (a *Agent) Loop(ctx context.Context) {
 	}
 	a.swan.OnEstablished = func(sas []IKESA) { a.swanTerminateHeld(context.Background(), sas) }
 	a.swan.OnConnect = func() {
+		// under applyMu: an apply that restarted charon finishes first, so
+		// fail-closed compares with the state it applied (not an older one
+		// that would unload the secrets of users it just added)
+		a.applyMu.Lock()
+		defer a.applyMu.Unlock()
 		a.swanSynced.Store(false) // charon (re)started from its file: full load next
 		a.mu.Lock()
 		st := a.state
@@ -1346,6 +1377,8 @@ func (a *Agent) Loop(ctx context.Context) {
 		a.swanFailClosed(context.Background(), a.effectiveState(st))
 	}
 	if !a.Cfg.DryRun {
+		a.xconn.path = a.Cfg.sys(XrayAccessLog)
+		go a.runXrayConnTracker(ctx)
 		go a.swan.Monitor(ctx, func() bool {
 			a.mu.Lock()
 			defer a.mu.Unlock()
@@ -1355,7 +1388,8 @@ func (a *Agent) Loop(ctx context.Context) {
 	a.healXray(ctx) // the running xray may predate this agent (crash, update)
 	// 5 s like the panel poll: the quota overrun is speed x (collect + poll delay)
 	collect := time.NewTicker(5 * time.Second)
-	fast := time.NewTicker(leaseWatchEvery) // collection at a byte-lease ceiling
+	fast := time.NewTicker(leaseLandEvery) // lease landing; every 4th tick: the 100 ms watch
+	fastN := 0
 	defer fast.Stop()
 	sample := time.NewTicker(5 * time.Second)
 	heal := time.NewTicker(time.Minute)
@@ -1372,6 +1406,17 @@ func (a *Agent) Loop(ctx context.Context) {
 		case <-reshapeNow:
 			a.reshape(ctx) // a new IKEv2/XAuth session: shape it now
 		case <-fast.C:
+			fastN++
+			if fastN%int(leaseWatchEvery/leaseLandEvery) != 0 {
+				// between the 100 ms ticks: only users whose lease is ending
+				if a.leaseLand(ctx) {
+					a.evalHolds(ctx)
+					if err := a.CollectOnce(ctx); err != nil {
+						a.Log.Error("collect", "err", err)
+					}
+				}
+				continue
+			}
 			if a.reshapePending.Load() {
 				a.reshape(ctx)
 			}
@@ -1454,7 +1499,7 @@ func (a *Agent) expireKicks(ctx context.Context) {
 	st := a.state
 	a.mu.Unlock()
 	if expired && st != nil {
-		if err := a.Apply(ctx, st); err != nil {
+		if err := a.reapply(ctx); err != nil {
 			a.Log.Warn("re-apply after kick expiry", "err", err)
 		}
 	}

@@ -141,8 +141,9 @@ func (s *Server) audit(r *http.Request, action, target, detail string) {
 // ---- rate limiting (login brute force) ----
 
 type rateLimiter struct {
-	mu   sync.Mutex
-	hits map[string][]time.Time
+	mu    sync.Mutex
+	hits  map[string][]time.Time
+	swept time.Time
 }
 
 func (l *rateLimiter) allow(key string, max int, window time.Duration) bool {
@@ -160,8 +161,23 @@ func (l *rateLimiter) allow(key string, max int, window time.Duration) bool {
 		return false
 	}
 	l.hits[key] = append(h, now)
+	// keys whose hits are all older than every window in use (≤ 10 min) are
+	// dropped once in a while, so a flood of source addresses cannot grow the
+	// map without bound
+	if len(l.hits) > 4096 && now.Sub(l.swept) > time.Minute {
+		l.swept = now
+		for k, ts := range l.hits {
+			if len(ts) == 0 || now.Sub(ts[len(ts)-1]) > rateLimitMaxWindow {
+				delete(l.hits, k)
+			}
+		}
+	}
 	return true
 }
+
+// rateLimitMaxWindow bounds the windows passed to allow (login, enrolment,
+// install report: 10 min; subscription: 1 min).
+const rateLimitMaxWindow = 15 * time.Minute
 
 func (l *rateLimiter) reset(key string) {
 	l.mu.Lock()

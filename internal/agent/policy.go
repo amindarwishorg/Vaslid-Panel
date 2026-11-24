@@ -130,20 +130,24 @@ func (a *Agent) evalHolds(ctx context.Context) {
 	// only the kick first, a reconnecting client got back in during the full
 	// apply.
 	// the users' live xray connections, read before they leave the inbound
+	a.xconn.read()
 	live := a.xrayLiveIPs(ctx, st, added)
 	a.fastRemove(ctx, added)
+	// xray connections first (the line-rate plane, ms); Kick then ends the
+	// other protocols' sessions (processes: slower on a loaded node — rc.15
+	// under load: cut 125-212 ms when xray came after them)
+	a.killXrayUsers(ctx, st.Xray, added, "", live)
+	cutMs := time.Since(t0).Milliseconds()
 	for _, uid := range added {
 		a.Kick(ctx, contract.KickRequest{UserID: uid})
 	}
-	a.KillXraySockets(ctx, st.Xray, live)
-	cutMs := time.Since(t0).Milliseconds()
-	if err := a.Apply(ctx, st); err != nil {
+	if err := a.reapply(ctx); err != nil {
 		a.Log.Warn("apply after lease change", "err", err)
 	}
 	for _, uid := range added {
 		a.Kick(ctx, contract.KickRequest{UserID: uid})
 	}
-	a.KillXraySockets(ctx, st.Xray, live)
+	a.killXrayUsers(ctx, st.Xray, added, "", live)
 	if len(added) > 0 {
 		a.mu.Lock()
 		steps := a.applyMs

@@ -192,6 +192,10 @@ func (m *Manager) Run(ctx context.Context) {
 	}
 }
 
+// syncWait bounds how long a poll cycle waits for the node syncs before it
+// enforces expiry, byte leases and device limits.
+const syncWait = 2 * PollInterval
+
 func (m *Manager) cycle(ctx context.Context) {
 	ns, err := m.S.ListNodes(ctx)
 	if err != nil {
@@ -214,7 +218,18 @@ func (m *Manager) cycle(ctx context.Context) {
 			m.SyncNode(ctx, n)
 		}(n)
 	}
-	wg.Wait()
+	// Expiry, leases and device limits must not wait for one slow node (a
+	// hanging apply can take ~2 min of timeouts): after syncWait they run with
+	// the nodes that answered; slow syncs finish in the background (busy flag).
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		return
+	case <-time.After(syncWait):
+		m.Log.Warn("a node sync is slow; enforcing expiry and policies meanwhile")
+	}
 	if gone, err := m.S.ExpireDue(ctx); err == nil && len(gone) > 0 {
 		m.S.BumpRevisions(ctx, nil)
 		m.cutOff(ctx, gone)
@@ -654,7 +669,10 @@ func (m *Manager) enforceDevices(ctx context.Context) {
 				continue
 			}
 			m.Log.Info("device limit: rejecting session", "user", u.Username, "protocol", s.Protocol, "device", s.DeviceKey)
-			m.call(ctx, n, http.MethodPost, "/v1/kick", contract.KickRequest{UserID: uid, Protocol: s.Protocol, DeviceKey: s.DeviceKey}, nil, 10*time.Second)
+			if err := m.call(ctx, n, http.MethodPost, "/v1/kick", contract.KickRequest{UserID: uid, Protocol: s.Protocol, DeviceKey: s.DeviceKey}, nil, 10*time.Second); err != nil {
+				m.Log.Warn("device limit: kick failed; retried next cycle", "node", n.Name, "err", err)
+				continue // not marked: the session is still counted and retried
+			}
 			m.S.MarkSessionRejected(ctx, s.ID)
 			m.S.Audit(ctx, "system", "device_limit", u.Username, fmt.Sprintf("%s %s %s", n.Name, s.Protocol, s.RemoteIP), "")
 		}

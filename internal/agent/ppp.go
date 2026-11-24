@@ -43,6 +43,28 @@ fi
 exit 0
 `
 
+// pppIPPreUp decides admission before pppd brings the interface up: pppd
+// waits for /etc/ppp/ip-pre-up (Ubuntu runs ip-pre-up.d with run-parts), so
+// a refused session never carries IP traffic. Real test (rc.15, disk full):
+// with the decision only in ip-up, ~0.16 MB of a refused PPTP session got
+// through in the milliseconds before the refusal. ip-up still checks again
+// (second line, e.g. when an admin's ip-pre-up.local skips the .d scripts).
+const pppIPPreUp = `#!/bin/sh
+# Managed by vaslid-agent: admission before the PPP interface comes up.
+case "$6" in vaslid-l2tp|vaslid-pptp) ;; *) exit 0 ;; esac
+user=$(printf '%s' "$PEERNAME" | tr -cd 'A-Za-z0-9_')
+iface=$(printf '%s' "$1" | tr -cd 'A-Za-z0-9')
+ans=""
+command -v curl >/dev/null 2>&1 && ans=$(curl -s -m 3 -X POST "http://127.0.0.1:10086/ppp/up?stage=pre&iface=$iface&user=$user&proto=$6" 2>/dev/null)
+if [ "$ans" != "ok" ]; then
+  # fail-closed: no answer (agent down, curl missing) refuses as well
+  pid=$(printf '%s' "$PPPD_PID" | tr -cd '0-9')
+  [ -n "$pid" ] && kill "$pid" 2>/dev/null
+  ip link set dev "$iface" down 2>/dev/null
+fi
+exit 0
+`
+
 const pppIPDown = `#!/bin/sh
 # Managed by vaslid-agent: final byte counters of a PPP session.
 case "$6" in vaslid-l2tp|vaslid-pptp) ;; *) exit 0 ;; esac
@@ -162,6 +184,7 @@ type PPPCollector struct {
 	LiveDir string
 	DoneDir string
 	SysNet  string // /sys/class/net
+	Proc    string // /proc (tests)
 	Base    map[string][2]int64
 }
 
@@ -255,8 +278,23 @@ func (p *PPPCollector) Kick(ctx context.Context, uid int64, proto, deviceKey str
 		if s.User != contract.UserEmail(uid) || (proto != "" && pppProto(s.Param) != proto) || (deviceKey != "" && deviceKey != "ppp:"+s.Iface) {
 			continue
 		}
-		if s.PID != "" {
+		// a session file can outlive its pppd (killed without ip-down); its
+		// PID may belong to another process by now: only signal a pppd
+		if s.PID != "" && p.isPPPD(s.PID) {
 			p.Runner.Run(ctx, "kill", "-TERM", s.PID)
 		}
 	}
+}
+
+// isPPPD reports whether pid is a running pppd (/proc/<pid>/comm).
+func (p *PPPCollector) isPPPD(pid string) bool {
+	if _, err := strconv.Atoi(pid); err != nil {
+		return false
+	}
+	proc := p.Proc
+	if proc == "" {
+		proc = "/proc"
+	}
+	b, err := os.ReadFile(filepath.Join(proc, pid, "comm"))
+	return err == nil && strings.TrimSpace(string(b)) == "pppd"
 }

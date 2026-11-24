@@ -530,3 +530,60 @@ func TestPanelSSHIdentity(t *testing.T) {
 		t.Fatalf("%+v", c)
 	}
 }
+
+// User ids are never reused either: a node that was offline during a delete
+// still holds usage batches for the deleted id; with a reused id they were
+// charged to the next new user.
+func TestUserIDsNeverReused(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	a, err := s.CreateUser(ctx, UserInput{Username: "first"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := s.CreateUser(ctx, UserInput{Username: "second"}, 0)
+	if _, err := s.DeleteUsers(ctx, []int64{b.ID}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := s.CreateUser(ctx, UserInput{Username: "third"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.ID == b.ID || c.ID <= a.ID {
+		t.Fatalf("user id %d reused/not monotonic (a=%d b=%d)", c.ID, a.ID, b.ID)
+	}
+	// deleting the newest user again and creating more: still above every id
+	if _, err := s.DeleteUsers(ctx, []int64{c.ID}); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.CreateUser(ctx, UserInput{Username: "fourth"}, 0)
+	if err != nil || d.ID <= c.ID {
+		t.Fatalf("id %d after deleting %d: %v", d.ID, c.ID, err)
+	}
+}
+
+// A session closed by a failed poll (or a rejection whose kick failed) that
+// is reported again is reopened, so the device limit keeps counting it.
+func TestSessionReopenedAfterAFailedPoll(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	n, _ := s.CreateNode(ctx, NodeInput{Name: "n", Address: "n.example.com", AgentPort: 62050, UsageRatio: 1})
+	u, _ := s.CreateUser(ctx, UserInput{Username: "dev"}, 0)
+	sess := []contract.Session{{UserID: u.ID, Protocol: "hysteria2", DeviceKey: "ip:198.51.100.7", RemoteIP: "198.51.100.7", StartedAt: 1000}}
+	if _, err := s.SyncSessions(ctx, n.ID, sess); err != nil {
+		t.Fatal(err)
+	}
+	s.CloseNodeSessions(ctx, n.ID) // one poll timed out
+	if _, err := s.SyncSessions(ctx, n.ID, sess); err != nil {
+		t.Fatal(err)
+	}
+	act, _ := s.ActiveSessions(ctx, u.ID)
+	if len(act) != 1 {
+		t.Fatalf("session reported again is not active: %v", act)
+	}
+	s.MarkSessionRejected(ctx, act[0].ID)
+	s.SyncSessions(ctx, n.ID, sess) // still live: the kick did not land
+	if act, _ = s.ActiveSessions(ctx, u.ID); len(act) != 1 {
+		t.Fatalf("live rejected session no longer counted: %v", act)
+	}
+}

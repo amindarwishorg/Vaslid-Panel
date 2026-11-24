@@ -106,7 +106,11 @@ func (a *Agent) refreshGuard(ctx context.Context) {
 		return
 	}
 	src := a.panelSources(ctx)
-	a.applyMu.Lock()
+	// never wait for a long apply here: this runs in the agent loop, which
+	// must keep collecting and enforcing leases; retried next minute
+	if !a.applyMu.TryLock() {
+		return
+	}
 	defer a.applyMu.Unlock()
 	a.mu.Lock()
 	st, base := a.state, a.basePlan
@@ -116,7 +120,7 @@ func (a *Agent) refreshGuard(ctx context.Context) {
 	}
 	base.AgentAllow = src
 	plan := base.clone()
-	a.shapeDynamic(st, plan)
+	a.shapeDynamic(a.effectiveState(st), plan) // shared speed shares and holds
 	if err := a.net.Apply(ctx, *plan); err != nil {
 		a.Log.Warn("agent port guard", "err", err)
 	}

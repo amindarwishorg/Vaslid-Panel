@@ -142,6 +142,10 @@ func TestAuthCSRFAndRBAC(t *testing.T) {
 	if code != 200 {
 		t.Fatal("create admin", code)
 	}
+	// an admin with the settings permission (not owner)
+	if code, _ = h.do("POST", "/api/admins", map[string]any{"username": "ops", "password": "ops-pass-12345", "permissions": []string{"settings"}}, true); code != 200 {
+		t.Fatal("create settings admin", code)
+	}
 	code, m = h.do("POST", "/api/apikeys", map[string]any{"name": "bot"}, true)
 	if code != 200 {
 		t.Fatal("api key")
@@ -162,12 +166,31 @@ func TestAuthCSRFAndRBAC(t *testing.T) {
 	if code, _ := h.do("POST", "/api/apikeys", map[string]any{"name": "x"}, true); code != 403 {
 		t.Error("non-owner created an API key")
 	}
+	// the backup holds the master key and the CA key: owner only, also for an
+	// admin with the settings permission
+	h.do("POST", "/api/auth/logout", nil, true)
+	if h.login("ops", "ops-pass-12345", "") != 200 {
+		t.Fatal("settings admin login")
+	}
+	if code, _ := h.do("GET", "/api/settings", nil, false); code != 200 {
+		t.Fatal("settings admin must read settings")
+	}
+	if code, _ := h.do("GET", "/api/settings/backup", nil, false); code != 403 {
+		t.Fatalf("non-owner downloaded a backup (%d)", code)
+	}
 	// API key has full access without CSRF
 	req, _ := http.NewRequest("GET", h.ts.URL+"/api/settings", nil)
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	resp, _ := h.ts.Client().Do(req)
 	if resp.StatusCode != 200 {
 		t.Fatal("api key rejected", resp.StatusCode)
+	}
+	// an API key may create another key (created_by is NULL, not admin 0)
+	kreq, _ := http.NewRequest("POST", h.ts.URL+"/api/apikeys", strings.NewReader(`{"name":"bot2"}`))
+	kreq.Header.Set("Authorization", "Bearer "+apiKey)
+	kreq.Header.Set("Content-Type", "application/json")
+	if kresp, err := h.ts.Client().Do(kreq); err != nil || kresp.StatusCode != 200 {
+		t.Fatalf("API key could not create a key: %v %v", err, kresp.StatusCode)
 	}
 	req.Header.Set("Authorization", "Bearer vsl_wrong")
 	resp, _ = h.ts.Client().Do(req)
@@ -190,6 +213,10 @@ func TestTwoFactorLogin(t *testing.T) {
 	cur, _ := auth.TOTPCode(secret, time.Now())
 	if code, _ := h.do("POST", "/api/auth/2fa/enable", map[string]string{"code": cur}, true); code != 200 {
 		t.Fatal("enable 2fa failed")
+	}
+	// a (stolen) session alone cannot replace the second factor
+	if code, _ := h.do("POST", "/api/auth/2fa/setup", nil, true); code != 400 {
+		t.Fatalf("2fa setup while enabled: %d", code)
 	}
 	h.do("POST", "/api/auth/logout", nil, true)
 	code, m = h.do("POST", "/api/auth/login", map[string]string{"username": "owner", "password": "owner-password-1"}, false)
@@ -576,5 +603,19 @@ func TestMigrationSkipsTheDNSCheck(t *testing.T) {
 	c := migrateSetupCmd("", "p.example.com")
 	if !strings.Contains(c, "--restore /tmp/vaslid-migrate/backup.tar.gz") || !strings.Contains(c, "--skip-dns-check") || !strings.Contains(c, "--domain 'p.example.com'") {
 		t.Fatal(c)
+	}
+}
+
+// The rate limiter forgets inert keys, so a flood of addresses cannot grow
+// it without bound.
+func TestRateLimiterForgetsInertKeys(t *testing.T) {
+	l := &rateLimiter{hits: map[string][]time.Time{}}
+	old := time.Now().Add(-time.Hour)
+	for i := 0; i < 5000; i++ {
+		l.hits[fmt.Sprintf("sub:198.51.%d.%d", i/256, i%256)] = []time.Time{old}
+	}
+	l.allow("sub:203.0.113.1", 120, time.Minute)
+	if len(l.hits) != 1 {
+		t.Fatalf("inert keys kept: %d", len(l.hits))
 	}
 }

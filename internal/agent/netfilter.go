@@ -87,6 +87,18 @@ func DetectMainIface(ctx context.Context, r Runner) string {
 	return "eth0"
 }
 
+// Destinations proxied users may not reach: the node itself (loopback: xray's
+// API on 127.0.0.1:10085 would let a user reset its own counters or change
+// users; the agent's hook endpoint on :10086), link-local (the cloud metadata
+// service at 169.254.169.254) and private/CGNAT ranges (the provider's
+// internal networks). Xray connections are matched by their mark (also when a
+// domain resolves to such an address); VPN clients (FORWARD) cannot route to
+// loopback, and the metadata/link-local range is dropped for them.
+var proxyBlocked4 = []string{"127.0.0.0/8", "0.0.0.0/8", "169.254.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"}
+var proxyBlocked6 = []string{"::1/128", "fe80::/10", "fc00::/7"}
+
+const proxyMarkMatch = "0x10000000/0xf0000000"
+
 // RenderIPTables renders an iptables-restore --noflush document that owns the
 // VASLID-* chains only, so admin rules are never touched.
 func RenderIPTables(p NetPlan) string {
@@ -95,8 +107,12 @@ func RenderIPTables(p NetPlan) string {
 	for _, pool := range p.Pools {
 		fmt.Fprintf(&b, "-A VASLID-NAT -s %s -o %s -j MASQUERADE\n", pool, p.MainIface)
 	}
-	b.WriteString("COMMIT\n*filter\n:VASLID-FWD - [0:0]\n:VASLID-IN - [0:0]\n-F VASLID-FWD\n-F VASLID-IN\n")
+	b.WriteString("COMMIT\n*filter\n:VASLID-FWD - [0:0]\n:VASLID-IN - [0:0]\n:VASLID-OUT - [0:0]\n-F VASLID-FWD\n-F VASLID-IN\n-F VASLID-OUT\n")
+	for _, n := range proxyBlocked4 {
+		fmt.Fprintf(&b, "-A VASLID-OUT -m mark --mark %s -d %s -j REJECT\n", proxyMarkMatch, n)
+	}
 	b.WriteString("-A VASLID-FWD -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\n")
+	b.WriteString("-A VASLID-FWD -d 169.254.0.0/16 -j DROP\n")
 	for _, pool := range p.Pools {
 		fmt.Fprintf(&b, "-A VASLID-FWD -s %s -j ACCEPT\n-A VASLID-FWD -d %s -j ACCEPT\n", pool, pool)
 	}
@@ -302,12 +318,16 @@ func (n *Netfilter) hook(ctx context.Context, table, chain, target string, pos s
 // RenderIP6Tables renders the IPv6 side of the agent port guard (empty when
 // the guard is off). It owns the VASLID-IN6 chain only.
 func RenderIP6Tables(p NetPlan) string {
+	var b strings.Builder
+	b.WriteString("*filter\n:VASLID-OUT6 - [0:0]\n-F VASLID-OUT6\n:VASLID-IN6 - [0:0]\n-F VASLID-IN6\n")
+	for _, n := range proxyBlocked6 {
+		fmt.Fprintf(&b, "-A VASLID-OUT6 -m mark --mark %s -d %s -j REJECT\n", proxyMarkMatch, n)
+	}
 	if p.AgentPort <= 0 || len(p.AgentAllow) == 0 {
-		return ""
+		b.WriteString("COMMIT\n") // guard off: empty VASLID-IN6
+		return b.String()
 	}
 	port := strconv.Itoa(p.AgentPort)
-	var b strings.Builder
-	b.WriteString("*filter\n:VASLID-IN6 - [0:0]\n-F VASLID-IN6\n")
 	fmt.Fprintf(&b, "-A VASLID-IN6 -p tcp --dport %s -s ::1/128 -j ACCEPT\n", port)
 	for _, ip := range p.AgentAllow {
 		if a := net.ParseIP(ip); a != nil && a.To4() == nil {
@@ -339,15 +359,13 @@ func (n *Netfilter) Apply(ctx context.Context, p NetPlan) error {
 		n.hook(ctx, "nat", "POSTROUTING", "VASLID-NAT", "A")
 		n.hook(ctx, "filter", "FORWARD", "VASLID-FWD", "I")
 		n.hook(ctx, "filter", "INPUT", "VASLID-IN", "I")
+		n.hook(ctx, "filter", "OUTPUT", "VASLID-OUT", "I")
 		n.hook(ctx, "mangle", "FORWARD", "VASLID-MARK", "A")
 		n.hook(ctx, "mangle", "FORWARD", "VASLID-MSS", "A")
 		n.hook(ctx, "mangle", "OUTPUT", "VASLID-MARK", "A")
 	}
 	if ip6 := RenderIP6Tables(p); ip6 != n.lastIP6 {
 		doc := ip6
-		if doc == "" {
-			doc = "*filter\n:VASLID-IN6 - [0:0]\n-F VASLID-IN6\nCOMMIT\n" // guard off: empty chain
-		}
 		f, err := os.CreateTemp(n.TmpDir, "ip6t-*")
 		if err != nil {
 			return err
@@ -361,6 +379,9 @@ func (n *Netfilter) Apply(ctx context.Context, p NetPlan) error {
 			n.lastIP6 = ip6
 			if _, err := n.Runner.Run(ctx, "ip6tables", "-C", "INPUT", "-j", "VASLID-IN6"); err != nil {
 				n.Runner.Run(ctx, "ip6tables", "-I", "INPUT", "1", "-j", "VASLID-IN6")
+			}
+			if _, err := n.Runner.Run(ctx, "ip6tables", "-C", "OUTPUT", "-j", "VASLID-OUT6"); err != nil {
+				n.Runner.Run(ctx, "ip6tables", "-I", "OUTPUT", "1", "-j", "VASLID-OUT6")
 			}
 		}
 	}

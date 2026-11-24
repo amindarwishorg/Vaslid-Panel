@@ -301,7 +301,7 @@ func (s *Store) CreateAPIKey(ctx context.Context, name string, by int64) (string
 	}
 	key := "vsl_" + auth.RandomAlnum(40)
 	res, err := s.DB.ExecContext(ctx, `INSERT INTO api_keys(name,key_hash,prefix,created_by,created_at) VALUES(?,?,?,?,?)`,
-		name, auth.HashToken(key), key[:10], by, s.now())
+		name, auth.HashToken(key), key[:10], nullInt64(by), s.now()) // by 0: created with an API key
 	if err != nil {
 		return "", nil, err
 	}
@@ -360,4 +360,12 @@ func (s *Store) UseTOTPStep(ctx context.Context, adminID, step int64) bool {
 	}
 	n, _ := res.RowsAffected()
 	return n == 1
+}
+
+// nullInt64 stores 0 as NULL (no referenced row).
+func nullInt64(v int64) any {
+	if v == 0 {
+		return nil
+	}
+	return v
 }

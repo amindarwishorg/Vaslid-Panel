@@ -272,9 +272,12 @@ func (s *Store) ConsumeEnrollToken(ctx context.Context, tok string) (int64, erro
 
 // SetNodeCert stores the agent certificate issued at enrolment. It is the
 // only certificate the panel accepts from that node (pinned); a previous one
-// (re-enrolment) stops working at once.
+// (re-enrolment) stops working at once. The usage cursor (epoch, last
+// sequence) is kept: a re-enrolled node usually keeps its journal, and a
+// reset made the panel ingest the last batches again (double charge); a new
+// journal brings a new epoch, which IngestUsage handles.
 func (s *Store) SetNodeCert(ctx context.Context, id int64, certPEM, publicIP string) error {
-	_, err := s.DB.ExecContext(ctx, `UPDATE nodes SET cert_pem=?,next_cert_pem='',install_error='',install_error_at=0,public_ip=CASE WHEN ?<>'' THEN ? ELSE public_ip END,status='offline',last_usage_seq=0,usage_epoch='',applied_revision=0,desired_revision=desired_revision+1,updated_at=? WHERE id=?`,
+	_, err := s.DB.ExecContext(ctx, `UPDATE nodes SET cert_pem=?,next_cert_pem='',install_error='',install_error_at=0,public_ip=CASE WHEN ?<>'' THEN ? ELSE public_ip END,status='offline',applied_revision=0,desired_revision=desired_revision+1,updated_at=? WHERE id=?`,
 		certPEM, publicIP, publicIP, s.now(), id)
 	return err
 }

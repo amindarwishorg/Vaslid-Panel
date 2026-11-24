@@ -108,7 +108,9 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/settings", need(auth.PermSettings, s.getSettings))
 	m.HandleFunc("PUT /api/settings", need(auth.PermSettings, s.putSettings))
 	m.HandleFunc("POST /api/settings/ssl", need(auth.PermSettings, s.obtainSSL))
-	m.HandleFunc("GET /api/settings/backup", need(auth.PermSettings, s.downloadBackup))
+	// owner only, like restore: a backup holds the master key and the CA key
+	// (control of every node), more than the settings permission grants
+	m.HandleFunc("GET /api/settings/backup", ownerOnly(s.downloadBackup))
 	m.HandleFunc("POST /api/settings/restore", ownerOnly(s.restoreBackup))
 	m.HandleFunc("POST /api/settings/restart", ownerOnly(s.restartPanel))
 	m.HandleFunc("POST /api/settings/migrate", ownerOnly(s.migrate))
@@ -229,6 +231,12 @@ func (s *Server) totpSetup(w http.ResponseWriter, r *http.Request) {
 	if a == nil {
 		return
 	}
+	if a.TOTPEnabled {
+		// a stolen session must not replace the second factor: disable it
+		// first (needs the password and a current code)
+		badRequest(w, "ورود دومرحله‌ای فعال است؛ برای تنظیم دوباره، ابتدا آن را غیرفعال کنید")
+		return
+	}
 	secret := auth.NewTOTPSecret()
 	if err := s.S.SetTOTPPending(r.Context(), a.ID, secret); err != nil {
 		writeErr(w, err)
@@ -251,6 +259,10 @@ func (s *Server) totpEnable(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, err)
+		return
+	}
+	if a.TOTPEnabled {
+		badRequest(w, "ورود دومرحله‌ای فعال است؛ برای تنظیم دوباره، ابتدا آن را غیرفعال کنید")
 		return
 	}
 	if a.TOTPPending() == "" || !auth.VerifyTOTP(a.TOTPPending(), in.Code, time.Now()) {

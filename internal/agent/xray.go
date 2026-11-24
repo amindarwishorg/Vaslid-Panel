@@ -14,6 +14,10 @@ import (
 // XrayAPIPort is the loopback port of the xray gRPC API (stats + handler).
 const XrayAPIPort = 10085
 
+// XrayProxyMark marks xray's direct outbound; with ShapedMark (same prefix)
+// every connection xray makes for a user carries 0x1xxxxxxx.
+const XrayProxyMark = 0x10000000
+
 // ShapedMark returns the fwmark used for a speed-limited user's xray traffic.
 func ShapedMark(userID int64) uint32 { return 0x10000000 | uint32(userID&0x0fffffff) }
 
@@ -32,7 +36,10 @@ func RenderXray(spec *contract.XraySpec, limits map[int64]int, certFor func(ib c
 			return nil, fmt.Errorf("extra config: %w", err)
 		}
 	}
-	base["log"] = map[string]any{"loglevel": "warning", "access": "none"}
+	// access log in tmpfs: the agent maps client ip:port -> user from it to
+	// close one user's connections without touching others behind the same
+	// IP (xrayconn.go); read and truncated continuously, never on disk
+	base["log"] = map[string]any{"loglevel": "warning", "access": XrayAccessLog}
 	// HandlerService: live user add/remove; RoutingService: live kick rules.
 	base["api"] = map[string]any{"tag": "api", "services": []string{"StatsService", "HandlerService", "RoutingService"}}
 	base["stats"] = map[string]any{}
@@ -50,7 +57,11 @@ func RenderXray(spec *contract.XraySpec, limits map[int64]int, certFor func(ib c
 	}
 	base["inbounds"] = inbounds
 	outbounds := []any{
-		map[string]any{"tag": "direct", "protocol": "freedom", "settings": map[string]any{"domainStrategy": "UseIPv4v6"}},
+		// marked like the shaped outbounds (user 0: no shaper class), so the
+		// kernel refuses proxied connections to the node itself and to
+		// link-local/private ranges (netfilter.go, VASLID-OUT)
+		map[string]any{"tag": "direct", "protocol": "freedom", "settings": map[string]any{"domainStrategy": "UseIPv4v6"},
+			"streamSettings": map[string]any{"sockopt": map[string]any{"mark": XrayProxyMark}}},
 		map[string]any{"tag": "block", "protocol": "blackhole"},
 	}
 	for _, o := range spec.Outbounds {

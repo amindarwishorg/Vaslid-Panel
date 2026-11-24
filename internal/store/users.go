@@ -187,9 +187,17 @@ func (s *Store) insertUser(ctx context.Context, tx *sql.Tx, in UserInput, create
 	}
 	status := EffectiveStatus(u, now)
 	wgPriv, wgPub := keys.WireGuardPair()
-	res, err := tx.ExecContext(ctx, `INSERT INTO users(username,status,data_limit,expire_at,on_hold,on_hold_days,device_limit,speed_limit_mbps,note,sub_token,uuid,secret,wg_private_key,wg_public_key,created_at,updated_at,created_by)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		in.Username, status, u.DataLimit, nullInt(u.ExpireAt), boolInt(in.OnHold), onHoldDays, in.DeviceLimit, in.SpeedLimitMbps, in.Note,
+	// never reuse an id (migration 0006): nodes may still report usage for a
+	// deleted user's id
+	var next int64
+	if err := tx.QueryRowContext(ctx, `SELECT MAX(
+		COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE key='next_user_id'), 1),
+		COALESCE((SELECT MAX(id) FROM users), 0) + 1)`).Scan(&next); err != nil {
+		return 0, err
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO users(id,username,status,data_limit,expire_at,on_hold,on_hold_days,device_limit,speed_limit_mbps,note,sub_token,uuid,secret,wg_private_key,wg_public_key,created_at,updated_at,created_by)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		next, in.Username, status, u.DataLimit, nullInt(u.ExpireAt), boolInt(in.OnHold), onHoldDays, in.DeviceLimit, in.SpeedLimitMbps, in.Note,
 		auth.RandomAlnum(24), keys.UUID(), s.seal(auth.RandomAlnum(20)), s.seal(wgPriv), wgPub, now, now, createdBy)
 	if err != nil {
 		if mapErr(err) == ErrConflict {
@@ -198,6 +206,9 @@ func (s *Store) insertUser(ctx context.Context, tx *sql.Tx, in UserInput, create
 		return 0, err
 	}
 	id, _ := res.LastInsertId()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO settings(key,value) VALUES('next_user_id',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, fmt.Sprint(next+1)); err != nil {
+		return 0, err
+	}
 	for _, g := range uniq(in.GroupIDs) {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO user_groups(user_id,group_id) VALUES(?,?)`, id, g); err != nil {
 			return 0, err
@@ -687,8 +698,15 @@ func (s *Store) RefreshStatuses(ctx context.Context) ([]int64, error) {
 	for _, u := range users {
 		st := EffectiveStatus(u, now)
 		if st != u.Status {
-			if _, err := s.DB.ExecContext(ctx, `UPDATE users SET status=? WHERE id=?`, st, u.ID); err != nil {
+			// only if the user is unchanged since it was read: an admin who
+			// extended the user meanwhile must not be overwritten with a
+			// status computed from the old values
+			r, err := s.DB.ExecContext(ctx, `UPDATE users SET status=? WHERE id=? AND status=? AND updated_at=?`, st, u.ID, u.Status, u.UpdatedAt)
+			if err != nil {
 				return nil, err
+			}
+			if n, _ := r.RowsAffected(); n == 0 {
+				continue // changed meanwhile: the next pass decides
 			}
 			if Allowed(st) != Allowed(u.Status) {
 				changed = append(changed, u.ID)

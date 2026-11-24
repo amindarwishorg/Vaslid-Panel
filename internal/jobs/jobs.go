@@ -33,6 +33,7 @@ type Job struct {
 	mu      sync.Mutex
 	lines   []string // complete lines, without the trailing newline
 	partial string   // current unfinished line
+	dropped int      // lines trimmed from the front (absolute positions)
 	notify  chan struct{}
 	cancel  context.CancelFunc
 }
@@ -60,7 +61,9 @@ func (j *Job) Write(p []byte) (int, error) {
 	}
 	j.partial = lastSegment(j.partial + s)
 	if len(j.lines) > 5000 {
-		j.lines = j.lines[len(j.lines)-5000:]
+		drop := len(j.lines) - 5000
+		j.lines = j.lines[drop:]
+		j.dropped += drop // positions stay absolute for streaming readers
 	}
 	close(j.notify)
 	j.notify = make(chan struct{})
@@ -81,14 +84,28 @@ func lastSegment(s string) string {
 func (j *Job) Logf(s string) { j.Write([]byte(s + "\n")) }
 
 // Snapshot returns lines from index from and a channel closed on new output.
-func (j *Job) Snapshot(from int) ([]string, string, <-chan struct{}) {
+func (j *Job) Snapshot(from int) ([]string, int, string, <-chan struct{}) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if from > len(j.lines) {
-		from = len(j.lines)
+	// from is an absolute line position (lines received so far); lines
+	// already trimmed are skipped
+	i := from - j.dropped
+	if i < 0 {
+		i = 0
 	}
-	out := append([]string(nil), j.lines[from:]...)
-	return out, j.Status, j.notify
+	if i > len(j.lines) {
+		i = len(j.lines)
+	}
+	out := append([]string(nil), j.lines[i:]...)
+	// next: the absolute position after the returned lines
+	return out, j.dropped + len(j.lines), j.Status, j.notify
+}
+
+// Result returns the job's status and error.
+func (j *Job) Result() (status, errText string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.Status, j.Error
 }
 
 // Cancel stops the job.
@@ -113,7 +130,10 @@ func (r *Registry) Start(kind, target string, owner int64, fn func(ctx context.C
 	j := &Job{ID: auth.RandomToken(12), Kind: kind, Target: target, Status: Running, Started: time.Now(), OwnerID: owner, notify: make(chan struct{}), cancel: cancel}
 	r.mu.Lock()
 	for id, old := range r.jobs {
-		if old.Status != Running && time.Since(old.Finished) > time.Hour {
+		old.mu.Lock()
+		expired := old.Status != Running && time.Since(old.Finished) > time.Hour
+		old.mu.Unlock()
+		if expired {
 			delete(r.jobs, id)
 		}
 	}

@@ -700,3 +700,46 @@ func TestSweepRevokedEndsSessionsOfUnservedUsers(t *testing.T) {
 		t.Fatalf("unserved user 42 must be kicked once (got %d kicks): %v", lists, r.Calls[n:])
 	}
 }
+
+// Landing: a user whose lease ends within ~0.5 s at its rate is read every
+// 25 ms (targeted, only that user) and pre-held as soon as the uncollected
+// bytes reach the ceiling; users far from their ceiling are not read.
+func TestLeaseLandingReadsOnlyEndingUsers(t *testing.T) {
+	a, _ := testAgent(t)
+	ctx := context.Background()
+	if err := a.Apply(ctx, sampleState()); err != nil && !strings.Contains(err.Error(), "certificate") {
+		t.Fatal(err)
+	}
+	epoch, _, _ := a.journal.CumSnapshot()
+	a.SetPolicy(ctx, contract.Policy{Full: true, Epoch: epoch, ByteLimits: map[int64]int64{7: 100 << 20, 8: 100 << 30}})
+	var reads [][]string
+	pend := int64(90 << 20)
+	old := xrayQueryPatterns
+	t.Cleanup(func() { xrayQueryPatterns = old })
+	xrayQueryPatterns = func(_ context.Context, _ int, pats []string) (map[string]int64, error) {
+		reads = append(reads, pats)
+		return map[string]int64{"user>>>u7.vless>>>traffic>>>downlink": pend}, nil
+	}
+	w := &a.watch
+	w.closeSet = map[int64]bool{7: true, 8: true}
+	w.rate = map[int64]float64{7: 100 << 20, 8: 1 << 20} // 7: 10 MiB left at 100 MiB/s
+	_, cum, lim := a.journal.CumSnapshot()
+	w.landSet = a.landing(lim, cum, map[int64]bool{}, map[int64]int64{7: pend})
+	if !w.landSet[7] || w.landSet[8] {
+		t.Fatalf("landing set %v (want only 7)", w.landSet)
+	}
+	if a.leaseLand(ctx) {
+		t.Fatal("90 of 100 MiB: no hit yet")
+	}
+	if len(reads) != 1 || len(reads[0]) != 1 || !strings.Contains(reads[0][0], "u7.") {
+		t.Fatalf("landing must read user 7 only: %v", reads)
+	}
+	pend = 101 << 20
+	if !a.leaseLand(ctx) {
+		t.Fatal("ceiling passed during landing but not detected")
+	}
+	a.evalHolds(ctx)
+	if !a.isHeld(7) {
+		t.Fatal("landing hit did not hold the user")
+	}
+}

@@ -42,6 +42,13 @@ func RenderHysteria(s contract.Hysteria2Spec, certFile, keyFile, statsSecret str
 		fmt.Fprintf(&b, "bandwidth:\n  up: %d mbps\n  down: %d mbps\nignoreClientBandwidth: false\n\n", s.BandwidthMbps, s.BandwidthMbps)
 	}
 	fmt.Fprintf(&b, "auth:\n  type: http\n  http:\n    url: %s\n    insecure: false\n", yamlQuote(HyAuthURL(s.CoreID)))
+	// users may not reach the node itself, link-local (cloud metadata) or
+	// private ranges through the proxy (same list as xray's, netfilter.go);
+	// hysteria resolves domains before matching IP rules
+	b.WriteString("\nacl:\n  inline:\n    - reject(localhost)\n")
+	for _, n := range append(append([]string{}, proxyBlocked4...), proxyBlocked6...) {
+		fmt.Fprintf(&b, "    - reject(%s)\n", n)
+	}
 	fmt.Fprintf(&b, "\ntrafficStats:\n  listen: 127.0.0.1:%d\n  secret: %s\n\nmasquerade:\n  type: string\n  string:\n    content: \"not found\"\n    statusCode: 404\n", HysteriaStatsPort(s.CoreID), yamlQuote(statsSecret))
 	return b.String()
 }

@@ -484,14 +484,15 @@ func (s *Server) jobStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	pos := 0
 	for {
-		lines, status, ch := j.Snapshot(pos)
-		pos += len(lines)
+		lines, next, status, ch := j.Snapshot(pos)
+		pos = next // absolute: lines trimmed meanwhile are skipped, never resent
 		for _, l := range lines {
 			// SSE lines end at \r or \n: neither may appear inside the data
 			fmt.Fprintf(w, "data: %s\n\n", strings.NewReplacer("\r", " ", "\n", " ").Replace(l))
 		}
 		if status != jobs.Running {
-			fmt.Fprintf(w, "event: done\ndata: {\"status\":%q,\"error\":%q}\n\n", status, j.Error)
+			_, errText := j.Result()
+			fmt.Fprintf(w, "event: done\ndata: {\"status\":%q,\"error\":%q}\n\n", status, errText)
 			fl.Flush()
 			return
 		}

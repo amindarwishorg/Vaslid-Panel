@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -134,7 +135,9 @@ func (a *Agent) hyAuthHandler() http.Handler {
 		// decide from memory first (fast, no lock held by an apply), then
 		// shape in the background
 		q := r.URL.Query()
-		ok := a.pppAdmit(q.Get("user"))
+		// only a real PPP interface name (the hooks pass pppd's), so local
+		// callers cannot fill the device memory with made-up sessions
+		ok := pppIfaceRe.MatchString(q.Get("iface")) && a.pppAdmit(q.Get("user"))
 		if ok {
 			if uid, isUser := contract.ParseUserEmail(q.Get("user")); isUser {
 				proto := contract.ProtoL2TP
@@ -144,9 +147,12 @@ func (a *Agent) hyAuthHandler() http.Handler {
 				ok = a.deviceAdmit(uid, contract.DeviceIdentity(proto, "ppp:"+q.Get("iface"), ""))
 			}
 		}
-		a.triggerReshape()
+		pre := q.Get("stage") == "pre" // before the interface is up: nothing to shape yet
+		if !pre {
+			a.triggerReshape()
+		}
 		if !ok {
-			a.Log.Info("ppp session refused", "user", r.URL.Query().Get("user"), "iface", r.URL.Query().Get("iface"))
+			a.Log.Info("ppp session refused", "user", r.URL.Query().Get("user"), "iface", r.URL.Query().Get("iface"), "before_interface_up", pre)
 			w.Write([]byte("deny"))
 			return
 		}
@@ -287,3 +293,5 @@ func (a *Agent) triggerReshape() {
 	default:
 	}
 }
+
+var pppIfaceRe = regexp.MustCompile(`^ppp[0-9]{1,5}$`)

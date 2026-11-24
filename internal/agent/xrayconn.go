@@ -1,0 +1,302 @@
+package agent
+
+import (
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/amindarwishorg/vaslid-panel/internal/contract"
+)
+
+// Per-connection cut-off for Xray.
+//
+// Xray's API can remove a user from an inbound but cannot close that user's
+// open connections, and its online list (GetStatsOnlineIpList) gives source
+// IPs without ports. Closing every socket from such an IP also dropped other
+// users behind the same address (NAT, mobile carrier). Xray's access log
+// records, for every accepted connection, the client's address and port and
+// the user ("from tcp:1.2.3.4:5678 accepted tcp:… [in >> out] email: u7.vless").
+// The agent points the access log at a file in tmpfs (RAM, root only, never on
+// disk), reads it continuously, keeps only "client ip:port -> user" for live
+// connections and truncates the file, so destinations are not kept. A cut then
+// closes exactly that user's TCP connections; when the mapping is missing (a
+// line lost at truncation) it falls back to the source IP and says so.
+
+// XrayAccessLog is the access log file (tmpfs).
+const XrayAccessLog = "/run/vaslid/xray/access.log"
+
+const (
+	xrayConnReadEvery = 200 * time.Millisecond
+	xrayConnMaxLog    = 1 << 20 // truncate the file beyond this
+	xrayConnPrune     = 30 * time.Second
+	xrayKillBatch     = 64 // connections per `ss -K` call
+)
+
+var xrayAccessRe = regexp.MustCompile(`from (?:tcp:)?(\[[0-9A-Fa-f:.]+\]|[0-9.]+):(\d+) accepted .* email: (\S+)`)
+
+type xrayConn struct {
+	uid  int64
+	seen time.Time
+}
+
+// xrayConnTracker maps live client connections (ip|port) to users.
+type xrayConnTracker struct {
+	mu       sync.Mutex
+	path     string
+	off      int64
+	conns    map[string]xrayConn
+	prunedAt time.Time
+}
+
+func newXrayConnTracker(path string) *xrayConnTracker {
+	return &xrayConnTracker{path: path, conns: map[string]xrayConn{}}
+}
+
+// parseXrayAccess extracts (ip, port, uid) from access log lines. Lines
+// without a usable client port (port 0: the address came from an
+// X-Forwarded-For header) or without a user are skipped.
+func parseXrayAccess(b []byte, now time.Time, into map[string]xrayConn) {
+	for _, line := range strings.Split(string(b), "\n") {
+		m := xrayAccessRe.FindStringSubmatch(line)
+		if m == nil || m[2] == "0" {
+			continue
+		}
+		uid, _, ok := contract.ParseXrayEmail(m[3])
+		if !ok {
+			continue
+		}
+		ip := NormalizeIP(strings.Trim(m[1], "[]"))
+		into[ip+"|"+m[2]] = xrayConn{uid: uid, seen: now}
+	}
+}
+
+// read consumes new log lines; truncates the file once it is large.
+func (t *xrayConnTracker) read() {
+	f, err := os.OpenFile(t.path, os.O_RDWR, 0)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if st.Size() < t.off { // truncated or recreated (xray restart)
+		t.off = 0
+	}
+	if st.Size() == t.off {
+		return
+	}
+	buf := make([]byte, st.Size()-t.off)
+	n, _ := f.ReadAt(buf, t.off)
+	buf = buf[:n]
+	// only complete lines; a partial last line is read next time
+	if i := strings.LastIndexByte(string(buf), '\n'); i >= 0 {
+		buf = buf[:i+1]
+	} else {
+		return
+	}
+	parseXrayAccess(buf, time.Now(), t.conns)
+	t.off += int64(len(buf))
+	if t.off >= xrayConnMaxLog {
+		// lines appended between the read and the truncation are lost; the
+		// cut falls back to the source IP for such connections
+		if rest, err := io.ReadAll(io.NewSectionReader(f, t.off, 1<<20)); err == nil && len(rest) > 0 {
+			if i := strings.LastIndexByte(string(rest), '\n'); i >= 0 {
+				parseXrayAccess(rest[:i+1], time.Now(), t.conns)
+			}
+		}
+		f.Truncate(0)
+		t.off = 0
+	}
+}
+
+// prune drops connections that are no longer established (live = the set of
+// "ip|port" client addresses of established TCP connections to xray).
+func (t *xrayConnTracker) prune(live map[string]bool, now time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for k, c := range t.conns {
+		if !live[k] && now.Sub(c.seen) > 10*time.Second {
+			delete(t.conns, k)
+		}
+	}
+	t.prunedAt = now
+}
+
+// of returns the "ip|port" keys of the given users' known connections
+// (optionally only from one IP).
+func (t *xrayConnTracker) of(uids map[int64]bool, onlyIP string) []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var out []string
+	for k, c := range t.conns {
+		if uids[c.uid] && (onlyIP == "" || strings.HasPrefix(k, onlyIP+"|")) {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// owners returns the users with a known connection from ip.
+func (t *xrayConnTracker) owners(ip string) map[int64]bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := map[int64]bool{}
+	for k, c := range t.conns {
+		if strings.HasPrefix(k, ip+"|") {
+			out[c.uid] = true
+		}
+	}
+	return out
+}
+
+// runXrayConnTracker reads the access log until ctx ends and prunes the map
+// against the established connections every xrayConnPrune.
+func (a *Agent) runXrayConnTracker(ctx context.Context) {
+	tick := time.NewTicker(xrayConnReadEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			a.xconn.read()
+			if time.Since(a.xconn.prunedAt) >= xrayConnPrune {
+				a.xconn.prune(a.xrayEstablished(ctx), time.Now())
+			}
+		}
+	}
+}
+
+// xrayEstablished returns "ip|port" of the clients connected to xray's
+// inbound ports (one `ss` call).
+func (a *Agent) xrayEstablished(ctx context.Context) map[string]bool {
+	a.mu.Lock()
+	st := a.state
+	a.mu.Unlock()
+	out := map[string]bool{}
+	if st == nil || st.Xray == nil {
+		return out
+	}
+	ports := map[string]bool{}
+	for _, ib := range st.Xray.Inbounds {
+		ports[strconv.Itoa(ib.Port)] = true
+	}
+	raw, err := a.Runner.Run(ctx, "ss", "-tnH", "state", "established")
+	if err != nil {
+		return out
+	}
+	for _, l := range strings.Split(string(raw), "\n") {
+		f := strings.Fields(l)
+		if len(f) < 4 {
+			continue
+		}
+		local, peer := f[len(f)-2], f[len(f)-1]
+		if i := strings.LastIndexByte(local, ':'); i < 0 || !ports[local[i+1:]] {
+			continue
+		}
+		i := strings.LastIndexByte(peer, ':')
+		if i < 0 {
+			continue
+		}
+		ip := NormalizeIP(strings.Trim(peer[:i], "[]"))
+		out[ip+"|"+peer[i+1:]] = true
+	}
+	return out
+}
+
+// killXrayUsers closes the given users' xray connections: precisely by
+// client ip:port where known; for source IPs of these users without a known
+// connection (fallbackIPs, e.g. from xray's online list) the whole IP is
+// closed, but only when no other user is known to be connected from it.
+func (a *Agent) killXrayUsers(ctx context.Context, spec *contract.XraySpec, uids []int64, onlyIP string, fallbackIPs []string) {
+	if a.Cfg.DryRun || spec == nil || len(spec.Inbounds) == 0 || len(uids) == 0 {
+		return
+	}
+	want := map[int64]bool{}
+	for _, u := range uids {
+		want[u] = true
+	}
+	conns := a.xconn.of(want, onlyIP)
+	covered := map[string]bool{}
+	for _, k := range conns {
+		covered[k[:strings.LastIndexByte(k, '|')]] = true
+	}
+	ports := make([]int, 0, len(spec.Inbounds))
+	seenPort := map[int]bool{}
+	for _, ib := range spec.Inbounds {
+		if !seenPort[ib.Port] {
+			seenPort[ib.Port] = true
+			ports = append(ports, ib.Port)
+		}
+	}
+	sort.Ints(ports)
+	for len(conns) > 0 {
+		n := min(len(conns), xrayKillBatch)
+		args := []string{"-K", "-t", "("}
+		for i, k := range conns[:n] {
+			if i > 0 {
+				args = append(args, "or")
+			}
+			j := strings.LastIndexByte(k, '|')
+			ip, port := k[:j], k[j+1:]
+			if strings.Contains(ip, ":") {
+				ip = "[" + ip + "]"
+			}
+			args = append(args, "(", "dst", ip, "and", "dport", "=", ":"+port, ")")
+		}
+		args = append(args, ")", "and", "(")
+		for i, p := range ports {
+			if i > 0 {
+				args = append(args, "or")
+			}
+			args = append(args, "sport", "=", ":"+strconv.Itoa(p))
+		}
+		args = append(args, ")")
+		a.Runner.Run(ctx, "ss", args...)
+		conns = conns[n:]
+	}
+	var fb []string
+	for _, ip := range fallbackIPs {
+		if ip == "" || covered[ip] || (onlyIP != "" && ip != onlyIP) {
+			continue
+		}
+		others := a.xconn.owners(ip)
+		shared := false
+		for u := range others {
+			if !want[u] {
+				shared = true
+			}
+		}
+		if shared {
+			// the unknown connection of this user would take another user's
+			// connections with it; the next collection's sweep retries
+			a.Log.Info("xray cut: no known connection of the user from a shared IP; other users kept", "ip", ip)
+			continue
+		}
+		fb = append(fb, ip)
+	}
+	if len(fb) > 0 {
+		a.Log.Info("xray cut by source IP (connection not in the access log)", "ips", len(fb))
+		a.KillXraySockets(ctx, spec, fb)
+	}
+}
+
+// ensureXrayAccessDir creates the root-only tmpfs directory of the access
+// log before xray starts.
+func ensureXrayAccessDir(sys func(string) string) {
+	d := sys(filepath.Dir(XrayAccessLog))
+	os.MkdirAll(d, 0o700)
+	os.Chmod(d, 0o700)
+}

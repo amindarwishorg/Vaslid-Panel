@@ -81,6 +81,8 @@ func (a *Agent) deviceAdmitLocked(uid int64, identity string) bool {
 	for id, at := range a.devAdmitted[uid] {
 		if now.Sub(at) < deviceAdmitMemory {
 			add(id)
+		} else {
+			delete(a.devAdmitted[uid], id) // bounded: IKE ids are new per connection
 		}
 	}
 	if now.Sub(a.devAt) < deviceOthersTTL {
