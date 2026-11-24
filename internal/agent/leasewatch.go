@@ -72,6 +72,12 @@ func (a *Agent) leaseWatch(ctx context.Context) bool {
 	}
 	w := &a.watch
 	w.tick++
+	// every 100 ms only while a user is close to its ceiling (or has a small
+	// lease left); otherwise every 500 ms. Real load test (5000 users): reading
+	// every counter every 100 ms cost the agent up to 14 % of a core.
+	if !w.close && w.tick%5 != 0 && !smallLease(cum, lim, held) {
+		return false
+	}
 	now := time.Now()
 	pending := a.pendingUsage(ctx, st, w.close || w.tick%5 == 0)
 	dt := now.Sub(w.at).Seconds()
@@ -177,4 +183,17 @@ func (w *WGCollector) Pending(ctx context.Context, s contract.WireGuardSpec) map
 		out[uid] += (p.RX - prev[0]) + (p.TX - prev[1])
 	}
 	return out
+}
+
+// leaseSmall: a lease with less than this left is watched every 100 ms (a
+// burst from idle can use it up before two 500 ms reads).
+const leaseSmall = 64 << 20
+
+func smallLease(cum, lim map[int64]int64, held map[int64]bool) bool {
+	for uid, ceiling := range lim {
+		if !held[uid] && ceiling-cum[uid] < leaseSmall {
+			return true
+		}
+	}
+	return false
 }

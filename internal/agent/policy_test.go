@@ -172,8 +172,8 @@ func TestLeaseWatchSeesUncollectedBytes(t *testing.T) {
 		t.Fatal("held user still watched")
 	}
 	// without xray's gRPC the CLI fallback runs at most every 500 ms, not on
-	// every 100 ms tick
-	a.SetPolicy(ctx, contract.Policy{Epoch: epoch, ByteLimits: map[int64]int64{7: 1 << 40}})
+	// every 100 ms tick (a small lease keeps the watch at 100 ms)
+	a.SetPolicy(ctx, contract.Policy{Epoch: epoch, ByteLimits: map[int64]int64{7: 1 << 20}})
 	a.watch = leaseWatcher{}
 	n = len(r.Calls)
 	a.leaseWatch(ctx)
@@ -376,5 +376,59 @@ func TestHoldRemovesLiveBeforeKick(t *testing.T) {
 		if c == "systemctl restart vaslid-xray" {
 			t.Fatal("the repeated removal in the full apply restarted xray")
 		}
+	}
+}
+
+// Far from every ceiling the watch reads every 500 ms (CPU with thousands of
+// users); a small lease or a user close to its ceiling keeps it at 100 ms.
+func TestLeaseWatchAdaptiveInterval(t *testing.T) {
+	a, r := testAgent(t)
+	ctx := context.Background()
+	if err := a.Apply(ctx, sampleState()); err != nil {
+		t.Fatal(err)
+	}
+	epoch, _, _ := a.journal.CumSnapshot()
+	peeks := func(limit int64, ticks int) int {
+		a.SetPolicy(ctx, contract.Policy{Full: true, Epoch: epoch, ByteLimits: map[int64]int64{7: limit}})
+		a.watch = leaseWatcher{}
+		n := len(r.Calls)
+		for i := 0; i < ticks; i++ {
+			a.watch.cliAt = time.Time{}
+			a.leaseWatch(ctx)
+		}
+		c := 0
+		for _, x := range r.Calls[n:] {
+			if strings.Contains(x, " api statsquery ") {
+				c++
+			}
+		}
+		return c
+	}
+	if n := peeks(1<<40, 10); n != 2 {
+		t.Fatalf("far from the ceiling: %d reads in 10 ticks (want 2, every 500 ms)", n)
+	}
+	if n := peeks(1<<20, 10); n != 10 {
+		t.Fatalf("small lease: %d reads in 10 ticks (want 10, every 100 ms)", n)
+	}
+}
+
+// Counter reports carry only users with something to say (real load test:
+// 5000 unchanged users per node were rewritten by the panel every poll).
+func TestCountersReportOnlyChangedUsers(t *testing.T) {
+	a, _ := testAgent(t)
+	ctx := context.Background()
+	a.Apply(ctx, sampleState())
+	old := time.Now().Add(-time.Minute)
+	a.journal.Record([]contract.UsageEntry{{UserID: 7, Protocol: "vless", Down: 10}, {UserID: 8, Protocol: "vless", Down: 10}}, nil, old)
+	a.journal.Record([]contract.UsageEntry{{UserID: 9, Protocol: "vless", Down: 10}}, nil, time.Now())
+	a.mu.Lock()
+	a.held[8] = true
+	a.mu.Unlock()
+	c := a.counters()
+	if _, ok := c[7]; ok {
+		t.Fatal("idle, unchanged user reported")
+	}
+	if !c[8].Held || c[9].Cum != 10 {
+		t.Fatalf("held or changed user missing: %+v", c)
 	}
 }

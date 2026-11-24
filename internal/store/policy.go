@@ -38,7 +38,7 @@ func (s *Store) SaveCounters(ctx context.Context, nodeID int64, epoch string, cs
 			}
 		}
 		// users the node no longer reports are idle there
-		_, err := tx.ExecContext(ctx, `UPDATE node_user_policy SET rate=0, held=0 WHERE node_id=? AND updated_at<?`, nodeID, now)
+		_, err := tx.ExecContext(ctx, `UPDATE node_user_policy SET rate=0, held=0 WHERE node_id=? AND updated_at<? AND (rate<>0 OR held<>0)`, nodeID, now)
 		return err
 	})
 }

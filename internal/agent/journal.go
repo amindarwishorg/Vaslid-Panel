@@ -15,6 +15,7 @@ import (
 type Journal struct {
 	path    string
 	mu      sync.Mutex
+	changed map[int64]time.Time // when each counter last grew (not persisted)
 	Epoch   string              `json:"epoch"`
 	NextSeq int64               `json:"next_seq"`
 	Batches []JournalBatch      `json:"batches"`
@@ -90,12 +91,18 @@ func (j *Journal) Record(entries []contract.UsageEntry, base map[string][2]int64
 		cp[k] = v
 	}
 	j.Base = cp
+	if j.changed == nil {
+		j.changed = map[int64]time.Time{}
+	}
 	for _, e := range entries {
 		if e.Up > 0 {
 			j.Cum[e.UserID] += e.Up
 		}
 		if e.Down > 0 {
 			j.Cum[e.UserID] += e.Down
+		}
+		if e.Up > 0 || e.Down > 0 {
+			j.changed[e.UserID] = now
 		}
 	}
 	if len(entries) == 0 {
@@ -229,4 +236,18 @@ func (j *Journal) ApplyPolicy(p contract.Policy) (bytesChanged, speedChanged boo
 		}
 	}
 	return bytesChanged, speedChanged, j.saveLocked()
+}
+
+// ChangedSince reports, per user, whether its counter grew after t (in
+// memory: after a restart every counter counts as unchanged).
+func (j *Journal) ChangedSince(t time.Time) map[int64]bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	out := map[int64]bool{}
+	for uid, at := range j.changed {
+		if at.After(t) {
+			out[uid] = true
+		}
+	}
+	return out
 }

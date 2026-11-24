@@ -118,21 +118,33 @@ func (a *Agent) nearLimit() bool {
 
 // counters reports cum/rate/held for every user the node has counted or
 // leased.
+//
+// Only users with something to say are reported: held, with a current rate,
+// or whose counter changed within counterRepeat (a lost report is repeated).
+// A user left out is idle on this node for the panel. Real load test (5000
+// users): reporting every user every cycle made the panel rewrite 10,000
+// rows per poll.
 func (a *Agent) counters() map[int64]contract.UserCounter {
-	_, cum, lim := a.journal.CumSnapshot()
+	_, cum, _ := a.journal.CumSnapshot()
+	recent := a.journal.ChangedSince(time.Now().Add(-counterRepeat))
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	out := make(map[int64]contract.UserCounter, len(cum))
+	out := map[int64]contract.UserCounter{}
 	for uid, c := range cum {
-		out[uid] = contract.UserCounter{Cum: c, Rate: a.rates[uid], Held: a.held[uid]}
+		if a.held[uid] || a.rates[uid] > 0 || recent[uid] {
+			out[uid] = contract.UserCounter{Cum: c, Rate: a.rates[uid], Held: a.held[uid]}
+		}
 	}
-	for uid := range lim {
-		if _, ok := out[uid]; !ok {
-			out[uid] = contract.UserCounter{Held: a.held[uid]}
+	for uid := range a.held {
+		if _, ok := out[uid]; !ok && a.held[uid] {
+			out[uid] = contract.UserCounter{Cum: cum[uid], Held: true}
 		}
 	}
 	return out
 }
+
+// counterRepeat: a changed counter is reported for this long.
+const counterRepeat = 30 * time.Second
 
 // effectiveState is the state the data planes run: users held by their
 // byte lease removed, shared speed shares applied. The panel's state is
