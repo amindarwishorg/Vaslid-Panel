@@ -709,5 +709,18 @@ applies are logged with their steps; the load test deletes its users unless
 `HOLD=1`. Also seen: an agent update reported "unknown" state while the agent
 restarted itself (the UI keeps polling through that; the test script did not).
 
+**rc.11 (`75e49ca`):** no load — leases +2.19 MiB at 20, **+4.27 MiB (+0.85 %)
+at 100**, +110.6 MiB at 500, +60.8 MiB unlimited; matrix 11/11 PASS on both
+nodes. **With 5000 extra users kept on both nodes:** nodes in sync 28 s after
+the bulk calls (rc.8: 54 s); API 34–76 ms; panel 5.2 % CPU; **matrix on n2
+under load PASS** (vmess 10.02, WireGuard 10.76, IKEv2 10.43, L2TP 11.13 MB
+charged — rc.10 charged nothing); lease under load +7.33 MiB at 100 Mbit/s,
++148 MiB at 500. Applies with 5000 users still take 6–13 s on the nodes
+(WireGuard `syncconf`, xray live updates, strongSwan when thousands of
+secrets change), but no longer block collection. Remaining overshoot at
+500 Mbit/s: the panel's small raises were used up before the next 500 ms full
+read decided the 100 ms set → fixed in rc.12 (a new ceiling forces a full
+read at once; leases below 128 MiB are always read every 100 ms).
+
 ## Not yet executed (see release-readiness.md)
 Real Ubuntu 24.04 panel + 2 nodes, all non-Xray data planes, shaper, installers, ACME, SSH flows, migration, WARP.
