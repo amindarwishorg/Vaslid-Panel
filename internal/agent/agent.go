@@ -611,7 +611,7 @@ func (a *Agent) applyStrongSwan(ctx context.Context, st *contract.NodeState, blo
 	if _, err := writeFileAtomic(confPath, []byte(RenderSwanctl(ss, blocked)), 0o600); err != nil {
 		// cannot rewrite the credentials (disk full): charon still has the
 		// old ones loaded, so take the held users' secrets out of its memory
-		a.swanFailClosed(ctx)
+		a.swanFailClosed(ctx, st)
 		return err
 	}
 	cores := []int64{}
@@ -636,43 +636,78 @@ func (a *Agent) applyStrongSwan(ctx context.Context, st *contract.NodeState, blo
 	if err == nil && !a.Cfg.DryRun {
 		_, err = a.Runner.Run(ctx, "swanctl", "--load-all", "--clear")
 	}
-	a.swanFailClosed(ctx) // also after a load that read a stale file
+	a.swanFailClosed(ctx, st) // also after a load that read a stale file
 	a.setService("strongswan", cores, a.active(ctx, "strongswan"), err, []string{"500/udp", "4500/udp"})
 	return err
 }
 
-// swanFailClosed removes the EAP and XAuth secrets of every held or kicked
-// user from charon's memory (VICI, no file involved) and terminates their
-// SAs. With a writable disk their secrets are not in the file anyway; when
-// the file cannot be rewritten (disk full) or charon reloaded a stale one,
-// this keeps them out — fail-closed. EAP and XAuth secrets are the same type
-// in charon, so both are removed (real node: removing only the EAP secret
-// still let the user log in with the identical XAuth one).
-func (a *Agent) swanFailClosed(ctx context.Context) {
+// swanFailClosed removes from charon's memory (VICI, no file involved) the
+// EAP and XAuth secret of every user that may not log in now: held by its
+// byte lease, kicked, or no longer in the desired state at all (disabled,
+// expired, deleted). With a writable disk those secrets are not in the file
+// anyway; when it cannot be rewritten (disk full) or charon reloaded a stale
+// one, this keeps them out — fail-closed. EAP and XAuth secrets are the same
+// type in charon, so both are removed (real node: removing only the EAP
+// secret still let the user log in with the identical XAuth one).
+//
+// want is the effective state being applied (held users already removed);
+// nil means the current one. It must be the new state during an apply: the
+// agent's own state is updated only after the apply, and comparing with the
+// old one would unload users added by this very apply.
+func (a *Agent) swanFailClosed(ctx context.Context, want *contract.NodeState) {
 	if a.Cfg.DryRun {
 		return
 	}
 	a.mu.Lock()
-	var uids []int64
+	orig := want
+	if orig == nil {
+		orig = a.state
+	}
+	blocked := map[int64]bool{}
 	for uid := range a.held {
-		uids = append(uids, uid)
+		blocked[uid] = true
 	}
 	for uid, k := range a.kickedUsers {
 		if time.Now().Before(k.until) {
-			uids = append(uids, uid)
+			blocked[uid] = true
 		}
 	}
 	a.mu.Unlock()
-	if len(uids) == 0 {
+	allowed := map[string]bool{}
+	if orig != nil && orig.StrongSwan != nil {
+		if k := orig.StrongSwan.IKEv2; k != nil {
+			for _, u := range k.Users {
+				if !blocked[u.UserID] {
+					allowed[SwanSecretID("eap", u.UserID)] = true
+				}
+			}
+		}
+		if x := orig.StrongSwan.XAuth; x != nil {
+			for _, u := range x.Users {
+				if !blocked[u.UserID] {
+					allowed[SwanSecretID("xauth", u.UserID)] = true
+				}
+			}
+		}
+	}
+	loaded, err := a.swan.SharedIDs()
+	if err != nil {
+		return // charon not running: nothing loaded
+	}
+	var drop []string
+	for _, id := range loaded {
+		if (strings.HasPrefix(id, "eap-u") || strings.HasPrefix(id, "xauth-u")) && !allowed[id] {
+			drop = append(drop, id)
+		}
+	}
+	if len(drop) == 0 {
 		return
 	}
-	sort.Slice(uids, func(i, j int) bool { return uids[i] < uids[j] })
-	ids := make([]string, 0, 2*len(uids))
-	for _, uid := range uids {
-		ids = append(ids, SwanSecretID("eap", uid), SwanSecretID("xauth", uid))
-	}
-	if err := a.swan.UnloadShared(ids); err != nil {
-		a.Log.Warn("unload held users' secrets", "err", err)
+	sort.Strings(drop)
+	if err := a.swan.UnloadShared(drop); err != nil {
+		a.Log.Warn("unload secrets of users that may not log in", "err", err)
+	} else {
+		a.Log.Info("secrets of users that may not log in removed from charon", "ids", drop)
 	}
 }
 
@@ -1065,7 +1100,12 @@ func (a *Agent) Loop(ctx context.Context) {
 		}
 	}
 	a.swan.OnEstablished = func(sas []IKESA) { a.swanTerminateHeld(context.Background(), sas) }
-	a.swan.OnConnect = func() { a.swanFailClosed(context.Background()) }
+	a.swan.OnConnect = func() {
+		a.mu.Lock()
+		st := a.state
+		a.mu.Unlock()
+		a.swanFailClosed(context.Background(), a.effectiveState(st))
+	}
 	if !a.Cfg.DryRun {
 		go a.swan.Monitor(ctx, func() bool {
 			a.mu.Lock()

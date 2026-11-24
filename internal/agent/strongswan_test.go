@@ -317,8 +317,8 @@ func TestSwanFailClosedUnloadsHeldSecrets(t *testing.T) {
 		if loaded["eap-u7"] || loaded["xauth-u7"] {
 			t.Fatalf("held user's secrets still loaded in charon: %v", loaded)
 		}
-		if !loaded["eap-u8"] || !loaded["ike-v1psk-0"] {
-			t.Fatalf("other secrets removed: %v", loaded)
+		if !loaded["ike-v1psk-0"] {
+			t.Fatalf("the shared PSK must stay: %v", loaded)
 		}
 	}) {
 		return
@@ -327,8 +327,45 @@ func TestSwanFailClosedUnloadsHeldSecrets(t *testing.T) {
 	mu.Lock()
 	loaded["eap-u7"], loaded["xauth-u7"] = true, true
 	mu.Unlock()
-	a.swanFailClosed(ctx)
+	a.swanFailClosed(ctx, nil)
 	if ids, _ := a.swan.SharedIDs(); strings.Contains(strings.Join(ids, ","), "u7") {
 		t.Fatalf("after a charon reload: %v", ids)
+	}
+	// a user disabled or deleted while the file cannot be rewritten (no
+	// lease, not held): its secrets are not in the desired state, so they go
+	// too ("eap-u8" was never in the state; the agent's own users stay)
+	mu.Lock()
+	loaded["eap-u9"], loaded["xauth-u9"] = true, true
+	mu.Unlock()
+	a.swanFailClosed(ctx, nil)
+	mu.Lock()
+	defer mu.Unlock()
+	if loaded["eap-u9"] || loaded["xauth-u9"] || loaded["eap-u8"] {
+		t.Fatalf("secrets of users outside the desired state still loaded: %v", loaded)
+	}
+	if !loaded["ike-v1psk-0"] {
+		t.Fatal("non-user secret removed")
+	}
+}
+
+// During an apply the new state decides: a user added by this apply must not
+// be unloaded because the agent's previous state did not have it yet.
+func TestSwanFailClosedUsesTheNewState(t *testing.T) {
+	a, _ := testAgent(t)
+	ctx := context.Background()
+	old := sampleState()
+	if err := a.Apply(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	loaded := map[string]bool{"eap-u7": true, "eap-u8": true, "xauth-u7": true}
+	a.swan.Dial = fakeViciShared(t, loaded, &mu)
+	next := sampleState()
+	next.StrongSwan.IKEv2.Users = append(next.StrongSwan.IKEv2.Users, contract.PassUser{UserID: 8, Name: "u8", Password: "pw8"})
+	a.swanFailClosed(ctx, next) // as called from inside the apply of next
+	mu.Lock()
+	defer mu.Unlock()
+	if !loaded["eap-u8"] || !loaded["eap-u7"] {
+		t.Fatalf("allowed users unloaded: %v", loaded)
 	}
 }

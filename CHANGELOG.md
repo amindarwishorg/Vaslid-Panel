@@ -63,7 +63,9 @@ evidence in [docs/test-evidence.md](docs/test-evidence.md).
   while a node's disk was full, because their credentials live in files that
   cannot be rewritten): the agent removes held users' EAP and XAuth secrets
   from charon's memory (VICI `unload-shared`, after every load and after a
-  charon restart) and terminates their SAs on the up event; the PPP `ip-up`
+  charon restart; also users disabled, expired or deleted while the file
+  cannot be rewritten — every `eap-u*`/`xauth-u*` secret not allowed by the
+  state being applied) and terminates their SAs on the up event; the PPP `ip-up`
   hook asks the agent and ends the session unless it answers "ok" (no answer
   = refused); every collection ends any remaining session of a held user.
 - **Shared speed limit stuck at the 5 % floor** (rc.5, real test with a
