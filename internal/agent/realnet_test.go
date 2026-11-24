@@ -107,3 +107,32 @@ func TestRealXrayStatsGRPC(t *testing.T) {
 	}
 	t.Logf("grpc query: %d counters in %v", len(got), took)
 }
+
+// TestRealXrayOnlineGRPC compares the in-process online user/IP queries with
+// the xray CLI while a client is connected (VASLID_REAL_XRAY_API=port).
+func TestRealXrayOnlineGRPC(t *testing.T) {
+	port, _ := strconv.Atoi(os.Getenv("VASLID_REAL_XRAY_API"))
+	if port == 0 {
+		t.Skip("set VASLID_REAL_XRAY_API")
+	}
+	ctx := context.Background()
+	users, err := xrayOnlineUsers(ctx, port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _ := exec.Command("/usr/local/lib/vaslid/bin/xray", "api", "statsgetallonlineusers", "--server=127.0.0.1:"+strconv.Itoa(port)).Output()
+	if len(users) == 0 || !strings.Contains(string(out), users[0]) {
+		t.Fatalf("grpc users %v vs cli %s", users, out)
+	}
+	ips, err := xrayOnlineIPs(ctx, port, users[0])
+	if err != nil || len(ips) == 0 {
+		t.Fatalf("ips %v %v", ips, err)
+	}
+	cli, _ := exec.Command("/usr/local/lib/vaslid/bin/xray", "api", "statsonlineiplist", "--server=127.0.0.1:"+strconv.Itoa(port), "-email", users[0]).Output()
+	for ip := range ips {
+		if !strings.Contains(string(cli), ip) {
+			t.Fatalf("grpc ip %s not in cli %s", ip, cli)
+		}
+	}
+	t.Logf("online %v, ips of %s: %v", users, users[0], ips)
+}

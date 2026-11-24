@@ -1,0 +1,162 @@
+package agent
+
+import (
+	"context"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/amindarwishorg/vaslid-panel/internal/contract"
+)
+
+// Device leases: local admission for device limits.
+//
+// The panel sends, per user with a device limit, the limit and the devices
+// active on the other nodes (contract.DeviceLease). A new device is admitted
+// on this node only while the union of this node's devices, the other nodes'
+// devices and the new one stays within the limit — at login for Hysteria2,
+// at ip-up for L2TP/PPTP, on the up event for IKEv2/XAuth, and within
+// deviceCheckEvery for Xray (no login hook: its online IP list is read
+// in-process and the extra device kicked). Before, the panel found extra
+// devices only after a node collection and its own poll (~4–5 s).
+//
+// Two new devices on two nodes within the same poll cycle can both be
+// admitted (each node sees the other's only after the panel's next push); the
+// panel's own enforcement (DevicePlan) still rejects the newer one then.
+// Without the panel the limit stays; the other nodes' devices are trusted for
+// deviceOthersTTL, then only this node's devices count.
+
+const (
+	deviceOthersTTL   = 2 * time.Minute
+	deviceAdmitMemory = 20 * time.Second // a just-admitted device counts before the next collection sees it
+	deviceCheckEvery  = 500 * time.Millisecond
+)
+
+// setDeviceLeases stores the leases of a policy update.
+func (a *Agent) setDeviceLeases(p contract.Policy) {
+	if !p.DevicesSet {
+		return
+	}
+	a.mu.Lock()
+	a.devLeases = p.Devices
+	a.devAt = time.Now()
+	a.mu.Unlock()
+}
+
+// deviceAdmitLocked decides whether identity may be a device of uid now and
+// records it when admitted. a.mu must be held.
+func (a *Agent) deviceAdmitLocked(uid int64, identity string) bool {
+	l, ok := a.devLeases[uid]
+	if !ok || l.Limit <= 0 {
+		return true
+	}
+	now := time.Now()
+	// PPP sessions are identified by interface; only live ones count, so a
+	// user's own reconnect (new pppN while the old one is still in the last
+	// collection) is not taken for a second device
+	livePPP := map[string]bool{}
+	for _, s := range a.ppp.Live() {
+		livePPP["ppp:"+s.Iface] = true
+	}
+	isPPP := func(id string) (string, bool) {
+		for _, p := range []string{contract.ProtoL2TP + "|", contract.ProtoPPTP + "|"} {
+			if strings.HasPrefix(id, p) {
+				return strings.TrimPrefix(id, p), true
+			}
+		}
+		return "", false
+	}
+	set := map[string]bool{}
+	add := func(id string) {
+		if key, ok := isPPP(id); ok && !livePPP[key] {
+			return
+		}
+		set[id] = true
+	}
+	for _, s := range a.lastSess {
+		if s.UserID == uid {
+			add(contract.DeviceIdentity(s.Protocol, s.DeviceKey, s.RemoteIP))
+		}
+	}
+	for id, at := range a.devAdmitted[uid] {
+		if now.Sub(at) < deviceAdmitMemory {
+			add(id)
+		}
+	}
+	if now.Sub(a.devAt) < deviceOthersTTL {
+		for _, id := range l.Others {
+			set[id] = true
+		}
+	}
+	if !set[identity] && len(set) >= l.Limit {
+		return false
+	}
+	if a.devAdmitted == nil {
+		a.devAdmitted = map[int64]map[string]time.Time{}
+	}
+	if a.devAdmitted[uid] == nil {
+		a.devAdmitted[uid] = map[string]time.Time{}
+	}
+	a.devAdmitted[uid][identity] = now
+	return true
+}
+
+func (a *Agent) deviceAdmit(uid int64, identity string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.deviceAdmitLocked(uid, identity)
+}
+
+// xrayDeviceCheck reads xray's online IPs of users with a device lease
+// (in-process) and kicks the devices beyond the limit.
+func (a *Agent) xrayDeviceCheck(ctx context.Context) {
+	a.mu.Lock()
+	var uids []int64
+	for uid, l := range a.devLeases {
+		if l.Limit > 0 {
+			uids = append(uids, uid)
+		}
+	}
+	st := a.state
+	a.mu.Unlock()
+	if len(uids) == 0 || st == nil || st.Xray == nil || len(st.Xray.Inbounds) == 0 {
+		return
+	}
+	online, err := xrayOnlineUsers(ctx, XrayAPIPort)
+	if err != nil {
+		return
+	}
+	limited := map[int64]bool{}
+	for _, uid := range uids {
+		limited[uid] = true
+	}
+	type dev struct {
+		uid   int64
+		email string
+		ip    string
+		seen  int64
+	}
+	var devs []dev
+	for _, email := range online {
+		uid, _, ok := contract.ParseXrayEmail(email)
+		if !ok || !limited[uid] {
+			continue
+		}
+		ips, err := xrayOnlineIPs(ctx, XrayAPIPort, email)
+		if err != nil {
+			continue
+		}
+		for ip, at := range ips {
+			devs = append(devs, dev{uid, email, NormalizeIP(ip), at})
+		}
+	}
+	// oldest first, so a device that was already there keeps its place
+	sort.Slice(devs, func(i, j int) bool { return devs[i].seen < devs[j].seen })
+	for _, d := range devs {
+		if !a.deviceAdmit(d.uid, "ip:"+d.ip) {
+			a.Log.Info("device limit: rejecting xray device", "user", d.uid, "ip", d.ip)
+			_, proto, _ := contract.ParseXrayEmail(d.email)
+			a.Kick(ctx, contract.KickRequest{UserID: d.uid, Protocol: proto, DeviceKey: "ip:" + d.ip})
+		}
+	}
+}

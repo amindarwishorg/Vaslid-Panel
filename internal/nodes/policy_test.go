@@ -161,3 +161,24 @@ func speedIn(p policyPlan, node, uid int64) int {
 	}
 	return p[node].SpeedMbps[uid]
 }
+
+// The device lease of a node lists the devices of the other nodes only.
+func TestDeviceLeasesPerNode(t *testing.T) {
+	nodes := twoNodes()
+	sess := []store.ActiveSession{
+		{UserID: 7, NodeID: 1, Protocol: "vless", DeviceKey: "ip:1.1.1.1", RemoteIP: "1.1.1.1"},
+		{UserID: 7, NodeID: 2, Protocol: "hysteria2", DeviceKey: "hy2ip:2.2.2.2", RemoteIP: "2.2.2.2"},
+		{UserID: 7, NodeID: 2, Protocol: "ikev2", DeviceKey: "ike:4", RemoteIP: "1.1.1.1"}, // same device as on node 1
+		{UserID: 8, NodeID: 1, Protocol: "vless", DeviceKey: "ip:3.3.3.3", RemoteIP: "3.3.3.3"}, // no device limit
+	}
+	p := deviceLeases(nodes, map[int64]int{7: 2}, sess)
+	if l := p[1][7]; l.Limit != 2 || len(l.Others) != 2 || l.Others[0] != "ip:1.1.1.1" || l.Others[1] != "ip:2.2.2.2" {
+		t.Fatalf("node 1: %+v", l)
+	}
+	if l := p[2][7]; len(l.Others) != 1 || l.Others[0] != "ip:1.1.1.1" {
+		t.Fatalf("node 2: %+v", l)
+	}
+	if _, ok := p[1][8]; ok {
+		t.Fatal("lease for a user without a device limit")
+	}
+}

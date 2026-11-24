@@ -22,6 +22,7 @@ const nearLimitWindow = 6 * time.Second
 
 // SetPolicy applies a policy update from the panel.
 func (a *Agent) SetPolicy(ctx context.Context, p contract.Policy) error {
+	a.setDeviceLeases(p)
 	bytesChanged, speedChanged, err := a.journal.ApplyPolicy(p)
 	if err != nil {
 		return err

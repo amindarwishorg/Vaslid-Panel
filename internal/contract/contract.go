@@ -307,6 +307,31 @@ type Policy struct {
 	// Absent users use the node state's SpeedLimits.
 	SpeedMbps   map[int64]int `json:"speed_mbps,omitempty"`
 	SpeedRemove []int64       `json:"speed_remove,omitempty"`
+	// Devices (when DevicesSet) replaces the node's device leases: per user
+	// with a device limit, the limit and the devices active on the other
+	// nodes. The node admits a new device only while the union of its own
+	// devices, the others and the new one stays within the limit.
+	Devices    map[int64]DeviceLease `json:"devices,omitempty"`
+	DevicesSet bool                  `json:"devices_set,omitempty"`
+}
+
+// DeviceLease is a user's device-limit admission data for one node.
+type DeviceLease struct {
+	Limit  int      `json:"limit"`
+	Others []string `json:"others,omitempty"` // DeviceIdentity values on other nodes
+}
+
+// DeviceIdentity is how panel and nodes count devices: a client's source IP
+// is one device across protocols and nodes; a PPP session (whose address is a
+// tunnel address) is one device on its own.
+func DeviceIdentity(protocol, deviceKey, remoteIP string) string {
+	if strings.HasPrefix(deviceKey, "ip:") {
+		return deviceKey
+	}
+	if remoteIP != "" && protocol != ProtoL2TP && protocol != ProtoPPTP {
+		return "ip:" + remoteIP
+	}
+	return protocol + "|" + deviceKey
 }
 
 // UsageBatch is an immutable, sequence-numbered traffic delta. The panel

@@ -37,6 +37,15 @@ evidence in [docs/test-evidence.md](docs/test-evidence.md).
   expired token) are recorded; the node page shows the last one until the
   node enrols.
 
+### Added (device limit)
+- **Device leases (local admission):** the panel sends each node, per user
+  with a device limit, the limit and the devices active on the other nodes;
+  the node refuses a device beyond the limit itself — at login for
+  Hysteria2, at `ip-up` for L2TP/PPTP, on the up event for IKEv2/XAuth and
+  within 0.5 s for Xray (online IPs read in-process). Before, extra devices
+  were found only after a collection and the panel's poll (~4–5 s). One
+  device identity everywhere: a client's source IP (PPP: the session).
+
 ### Changed
 - **Byte-lease watch every 100 ms** instead of 250–500 ms: xray's counters are
   read in-process from its StatsService (gRPC over unencrypted HTTP/2 on the

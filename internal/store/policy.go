@@ -111,3 +111,25 @@ func (s *Store) PolicyUsers(ctx context.Context) ([]QuotaUser, error) {
 	}
 	return out, rows.Err()
 }
+
+// DeviceLimits returns the device limit of every allowed user that has one.
+func (s *Store) DeviceLimits(ctx context.Context) (map[int64]int, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id,device_limit,status FROM users WHERE device_limit>0`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]int{}
+	for rows.Next() {
+		var id int64
+		var lim int
+		var st string
+		if err := rows.Scan(&id, &lim, &st); err != nil {
+			return nil, err
+		}
+		if Allowed(st) {
+			out[id] = lim
+		}
+	}
+	return out, rows.Err()
+}

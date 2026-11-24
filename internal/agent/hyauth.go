@@ -103,6 +103,9 @@ func (a *Agent) hyAuthenticate(coreID int64, req hyAuthReq) hyAuthResp {
 			if k, ok := a.kickedHy[strconv.FormatInt(uid, 10)+"|"+ip]; ok && time.Now().Before(k.until) {
 				return hyAuthResp{}
 			}
+			if !a.deviceAdmitLocked(uid, contract.DeviceIdentity(contract.ProtoHysteria2, "hy2ip:"+ip, ip)) {
+				return hyAuthResp{} // device limit: refused before any traffic
+			}
 			if a.hyClients[uid] == nil {
 				a.hyClients[uid] = map[string]hyClient{}
 			}
@@ -130,7 +133,17 @@ func (a *Agent) hyAuthHandler() http.Handler {
 	mux.HandleFunc("POST /ppp/up", func(w http.ResponseWriter, r *http.Request) {
 		// decide from memory first (fast, no lock held by an apply), then
 		// shape in the background
-		ok := a.pppAdmit(r.URL.Query().Get("user"))
+		q := r.URL.Query()
+		ok := a.pppAdmit(q.Get("user"))
+		if ok {
+			if uid, isUser := contract.ParseUserEmail(q.Get("user")); isUser {
+				proto := contract.ProtoL2TP
+				if q.Get("proto") == "vaslid-pptp" {
+					proto = contract.ProtoPPTP
+				}
+				ok = a.deviceAdmit(uid, contract.DeviceIdentity(proto, "ppp:"+q.Get("iface"), ""))
+			}
+		}
 		a.triggerReshape()
 		if !ok {
 			a.Log.Info("ppp session refused", "user", r.URL.Query().Get("user"), "iface", r.URL.Query().Get("iface"))

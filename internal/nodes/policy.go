@@ -2,6 +2,7 @@ package nodes
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"net/http"
@@ -336,6 +337,80 @@ func (m *Manager) pushPolicies(ctx context.Context) {
 			}(n, p)
 		}
 		wg.Wait()
+	}
+	m.pushDeviceLeases(ctx, nodes, byID)
+}
+
+// deviceLeases computes, per node, the device leases of every user with a
+// device limit: the limit and the device identities active on the other
+// nodes (the node adds its own and admits a new device only within the limit).
+func deviceLeases(nodes []polNode, limits map[int64]int, sessions []store.ActiveSession) map[int64]map[int64]contract.DeviceLease {
+	byUserNode := map[int64]map[int64]map[string]bool{}
+	for _, s := range sessions {
+		if limits[s.UserID] == 0 {
+			continue
+		}
+		if byUserNode[s.UserID] == nil {
+			byUserNode[s.UserID] = map[int64]map[string]bool{}
+		}
+		if byUserNode[s.UserID][s.NodeID] == nil {
+			byUserNode[s.UserID][s.NodeID] = map[string]bool{}
+		}
+		byUserNode[s.UserID][s.NodeID][contract.DeviceIdentity(s.Protocol, s.DeviceKey, s.RemoteIP)] = true
+	}
+	out := map[int64]map[int64]contract.DeviceLease{}
+	for _, n := range nodes {
+		leases := map[int64]contract.DeviceLease{}
+		for uid, lim := range limits {
+			seen := map[string]bool{}
+			for nid, ids := range byUserNode[uid] {
+				if nid == n.ID {
+					continue
+				}
+				for id := range ids {
+					seen[id] = true
+				}
+			}
+			others := make([]string, 0, len(seen))
+			for id := range seen {
+				others = append(others, id)
+			}
+			sort.Strings(others)
+			leases[uid] = contract.DeviceLease{Limit: lim, Others: others}
+		}
+		out[n.ID] = leases
+	}
+	return out
+}
+
+// pushDeviceLeases sends changed device leases to the online nodes.
+func (m *Manager) pushDeviceLeases(ctx context.Context, nodes []polNode, byID map[int64]*store.Node) {
+	limits, err := m.S.DeviceLimits(ctx)
+	if err != nil {
+		return
+	}
+	sessions, err := m.S.ActiveSessions(ctx, 0)
+	if err != nil {
+		return
+	}
+	plan := deviceLeases(nodes, limits, sessions)
+	for _, n := range nodes {
+		if !n.Online || byID[n.ID] == nil {
+			continue
+		}
+		p := contract.Policy{Epoch: n.Epoch, Devices: plan[n.ID], DevicesSet: true}
+		key, _ := json.Marshal(p.Devices)
+		m.mu.Lock()
+		same := m.devSent[n.ID] == string(key)
+		m.mu.Unlock()
+		if same {
+			continue
+		}
+		if err := m.call(ctx, byID[n.ID], http.MethodPost, "/v1/policy", p, nil, 10*time.Second); err == nil {
+			m.mu.Lock()
+			m.devSent[n.ID] = string(key)
+			m.mu.Unlock()
+		}
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -93,18 +94,13 @@ func pbFields(b []byte, fn func(num int, varint uint64, data []byte)) error {
 	return nil
 }
 
-// xrayQueryStats returns name -> value of the counters matching pattern.
-func xrayQueryStats(ctx context.Context, port int, pattern string, reset bool) (map[string]int64, error) {
-	msg := []byte{0x0a}
-	msg = pbAppendVarint(msg, uint64(len(pattern)))
-	msg = append(msg, pattern...)
-	if reset {
-		msg = append(msg, 0x10, 1)
-	}
+// xrayGRPC calls a unary method of xray's API and returns the response
+// messages (protobuf bytes).
+func xrayGRPC(ctx context.Context, port int, method string, msg []byte) ([][]byte, error) {
 	frame := make([]byte, 5, 5+len(msg))
 	binary.BigEndian.PutUint32(frame[1:], uint32(len(msg)))
 	frame = append(frame, msg...)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(port)+xrayStatsMethod, bytes.NewReader(frame))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(port)+method, bytes.NewReader(frame))
 	if err != nil {
 		return nil, err
 	}
@@ -119,19 +115,42 @@ func xrayQueryStats(ctx context.Context, port int, pattern string, reset bool) (
 	if err != nil {
 		return nil, err
 	}
-	if st := resp.Trailer.Get("Grpc-Status"); st != "" && st != "0" {
-		return nil, fmt.Errorf("xray stats: grpc-status %s %s", st, resp.Trailer.Get("Grpc-Message"))
+	for _, h := range []http.Header{resp.Trailer, resp.Header} {
+		if st := h.Get("Grpc-Status"); st != "" && st != "0" {
+			return nil, fmt.Errorf("xray api: grpc-status %s %s", st, h.Get("Grpc-Message"))
+		}
 	}
-	if st := resp.Header.Get("Grpc-Status"); st != "" && st != "0" {
-		return nil, fmt.Errorf("xray stats: grpc-status %s %s", st, resp.Header.Get("Grpc-Message"))
-	}
-	out := map[string]int64{}
+	var out [][]byte
 	for len(body) >= 5 {
 		l := int(binary.BigEndian.Uint32(body[1:5]))
 		if body[0] != 0 || len(body) < 5+l {
-			return nil, errors.New("xray stats: bad grpc frame")
+			return nil, errors.New("xray api: bad grpc frame")
 		}
-		err := pbFields(body[5:5+l], func(num int, _ uint64, data []byte) {
+		out = append(out, body[5:5+l])
+		body = body[5+l:]
+	}
+	return out, nil
+}
+
+func pbString(num int, v string) []byte {
+	b := pbAppendVarint(nil, uint64(num<<3|2))
+	b = pbAppendVarint(b, uint64(len(v)))
+	return append(b, v...)
+}
+
+// xrayQueryStats returns name -> value of the counters matching pattern.
+func xrayQueryStats(ctx context.Context, port int, pattern string, reset bool) (map[string]int64, error) {
+	msg := pbString(1, pattern)
+	if reset {
+		msg = append(msg, 0x10, 1)
+	}
+	msgs, err := xrayGRPC(ctx, port, xrayStatsMethod, msg)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]int64{}
+	for _, m := range msgs {
+		err := pbFields(m, func(num int, _ uint64, data []byte) {
 			if num != 1 {
 				return
 			}
@@ -152,7 +171,59 @@ func xrayQueryStats(ctx context.Context, port int, pattern string, reset bool) (
 		if err != nil {
 			return nil, err
 		}
-		body = body[5+l:]
+	}
+	return out, nil
+}
+
+// xrayOnlineUsers returns the emails of users with live connections
+// (GetAllOnlineUsers: "user>>>u7.vless>>>online" -> "u7.vless").
+func xrayOnlineUsers(ctx context.Context, port int) ([]string, error) {
+	msgs, err := xrayGRPC(ctx, port, "/xray.app.stats.command.StatsService/GetAllOnlineUsers", nil)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, m := range msgs {
+		pbFields(m, func(num int, _ uint64, d []byte) {
+			if num == 1 {
+				name := string(d)
+				if p := strings.Split(name, ">>>"); len(p) >= 2 {
+					name = p[1]
+				}
+				out = append(out, name)
+			}
+		})
+	}
+	return out, nil
+}
+
+// xrayOnlineIPs returns ip -> last seen (unix) of a user's live connections
+// (GetStatsOnlineIpList).
+func xrayOnlineIPs(ctx context.Context, port int, email string) (map[string]int64, error) {
+	msgs, err := xrayGRPC(ctx, port, "/xray.app.stats.command.StatsService/GetStatsOnlineIpList", pbString(1, "user>>>"+email+">>>online"))
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]int64{}
+	for _, m := range msgs {
+		pbFields(m, func(num int, _ uint64, d []byte) {
+			if num != 2 { // map<string,int64> ips = 2: entries {key = 1, value = 2}
+				return
+			}
+			var ip string
+			var at int64
+			pbFields(d, func(n int, v uint64, kd []byte) {
+				switch n {
+				case 1:
+					ip = string(kd)
+				case 2:
+					at = int64(v)
+				}
+			})
+			if ip != "" {
+				out[ip] = at
+			}
+		})
 	}
 	return out, nil
 }

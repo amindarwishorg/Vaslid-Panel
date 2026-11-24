@@ -34,7 +34,7 @@ mv "/run/vaslid/ppp/$iface.json.tmp" "/run/vaslid/ppp/$iface.json"
 # file (disk full) must never let a held user in. The agent also shapes the
 # session at once.
 ans=""
-command -v curl >/dev/null 2>&1 && ans=$(curl -s -m 3 -X POST "http://127.0.0.1:10086/ppp/up?iface=$iface&user=$user" 2>/dev/null)
+command -v curl >/dev/null 2>&1 && ans=$(curl -s -m 3 -X POST "http://127.0.0.1:10086/ppp/up?iface=$iface&user=$user&proto=$6" 2>/dev/null)
 if [ "$ans" != "ok" ]; then
   rm -f "/run/vaslid/ppp/$iface.json"
   pid=$(printf '%s' "$PPPD_PID" | tr -cd '0-9')

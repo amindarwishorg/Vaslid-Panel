@@ -85,13 +85,18 @@ type Agent struct {
 	xrayConfigStale bool
 	reshapeCh       chan struct{} // immediate reshape requests (loop)
 	collectGen      atomic.Int64  // incremented by every collection
-	watch           leaseWatcher
-	services        map[string]*contract.ServiceStatus
-	kickedUsers     map[int64]kick  // device-limit kicks: user blocked on protocols that cannot drop one device
-	kickedXray      map[string]kick // "uid|ip" blocked in xray routing
-	kickedHy        map[string]kick // "uid|ip" refused by the hysteria auth hook
-	hyClients       map[int64]map[string]hyClient
-	lastSess        []contract.Session
+	// device leases (devicelease.go), under mu
+	devLeases   map[int64]contract.DeviceLease
+	devAt       time.Time
+	devAdmitted map[int64]map[string]time.Time
+	devCheckAt  time.Time
+	watch       leaseWatcher
+	services    map[string]*contract.ServiceStatus
+	kickedUsers map[int64]kick  // device-limit kicks: user blocked on protocols that cannot drop one device
+	kickedXray  map[string]kick // "uid|ip" blocked in xray routing
+	kickedHy    map[string]kick // "uid|ip" refused by the hysteria auth hook
+	hyClients   map[int64]map[string]hyClient
+	lastSess    []contract.Session
 	// xray live updates (API) vs full restarts, exposed for tests/diagnostics
 	xrayLiveUpdates int
 	xrayRestarts    int
@@ -671,14 +676,24 @@ func (a *Agent) swanFailClosed(ctx context.Context) {
 	}
 }
 
-// swanTerminateHeld ends the IKE SAs of held users (event monitor, sweep).
+// swanTerminateHeld ends, on the up event, the IKE SAs of held users and of
+// devices beyond the user's device limit.
 func (a *Agent) swanTerminateHeld(ctx context.Context, sas []IKESA) {
 	for _, sa := range sas {
 		uid, ok := contract.ParseUserEmail(sa.Identity)
-		if !ok || !a.isHeld(uid) {
+		if !ok {
 			continue
 		}
-		a.Log.Info("held user connected over IPsec: terminating", "user", uid, "ike", sa.ID)
+		why := ""
+		switch {
+		case a.isHeld(uid):
+			why = "held by its byte lease"
+		case !a.deviceAdmit(uid, contract.DeviceIdentity(swanProto(sa.Conn), fmt.Sprintf("ike:%d", sa.ID), sa.RemoteIP)):
+			why = "device limit"
+		default:
+			continue
+		}
+		a.Log.Info("IPsec session refused: terminating", "user", uid, "ike", sa.ID, "reason", why)
 		a.Runner.Run(ctx, "swanctl", "--terminate", "--ike-id", strconv.Itoa(sa.ID), "--force")
 	}
 }
@@ -1078,6 +1093,10 @@ func (a *Agent) Loop(ctx context.Context) {
 		case <-reshapeNow:
 			a.reshape(ctx) // a new IKEv2/XAuth session: shape it now
 		case <-fast.C:
+			if time.Since(a.devCheckAt) >= deviceCheckEvery {
+				a.devCheckAt = time.Now()
+				a.xrayDeviceCheck(ctx)
+			}
 			if a.nearLimit() || a.leaseWatch(ctx) {
 				if err := a.CollectOnce(ctx); err != nil {
 					a.Log.Error("collect", "err", err)

@@ -54,13 +54,14 @@ type Manager struct {
 	// changes): parallel state pushes queued behind a long apply and were
 	// abandoned by the panel while the agent still ran them.
 	syncMu  map[int64]*sync.Mutex
+	devSent map[int64]string // device leases last confirmed per node (JSON)
 	kick    chan struct{}
 	geoDone map[int64]string
 }
 
 // NewManager creates a manager.
 func NewManager(s *store.Store, ca *certs.CA, env func() protocols.Env, log *slog.Logger) *Manager {
-	return &Manager{S: s, CA: ca, Env: env, Log: log, clients: map[int64]*http.Client{}, busy: map[int64]bool{}, syncMu: map[int64]*sync.Mutex{}, noPolicy: map[int64]bool{}, agentVers: map[int64]string{}, kick: make(chan struct{}, 1), geoDone: map[int64]string{},
+	return &Manager{S: s, CA: ca, Env: env, Log: log, clients: map[int64]*http.Client{}, busy: map[int64]bool{}, syncMu: map[int64]*sync.Mutex{}, devSent: map[int64]string{}, noPolicy: map[int64]bool{}, agentVers: map[int64]string{}, kick: make(chan struct{}, 1), geoDone: map[int64]string{},
 		GeoURL: "https://ipwho.is/"}
 }
 
@@ -532,7 +533,7 @@ func (m *Manager) KickUser(ctx context.Context, uid int64) {
 }
 
 // DevicePlan decides which sessions exceed a user's device limit. Sessions
-// are grouped into devices by (protocol, device key); the oldest devices
+// are grouped into devices by source IP (PPP: by session); the oldest devices
 // keep access and the newest ones are rejected.
 func DevicePlan(sessions []store.ActiveSession, limit int) []store.ActiveSession {
 	if limit <= 0 {
@@ -545,11 +546,9 @@ func DevicePlan(sessions []store.ActiveSession, limit int) []store.ActiveSession
 	}
 	byKey := map[string]*dev{}
 	for _, s := range sessions {
-		k := s.Protocol + "|" + s.DeviceKey
-		if strings.HasPrefix(s.DeviceKey, "ip:") {
-			// one source IP across xray protocols is one device
-			k = s.DeviceKey
-		}
+		// same identity as the nodes' local admission (contract.DeviceIdentity):
+		// one source IP is one device across protocols and nodes
+		k := contract.DeviceIdentity(s.Protocol, s.DeviceKey, s.RemoteIP)
 		d := byKey[k]
 		if d == nil {
 			d = &dev{key: k, first: s.StartedAt}
