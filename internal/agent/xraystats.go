@@ -9,9 +9,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/amindarwishorg/vaslid-panel/internal/contract"
 )
 
 // In-process query of xray's StatsService (gRPC over unencrypted HTTP/2 on
@@ -198,8 +201,10 @@ func xrayOnlineUsers(ctx context.Context, port int) ([]string, error) {
 }
 
 // xrayOnlineIPs returns ip -> last seen (unix) of a user's live connections
-// (GetStatsOnlineIpList).
-func xrayOnlineIPs(ctx context.Context, port int, email string) (map[string]int64, error) {
+// (GetStatsOnlineIpList). A variable for tests.
+var xrayOnlineIPs = xrayOnlineIPsGRPC
+
+func xrayOnlineIPsGRPC(ctx context.Context, port int, email string) (map[string]int64, error) {
 	msgs, err := xrayGRPC(ctx, port, "/xray.app.stats.command.StatsService/GetStatsOnlineIpList", pbString(1, "user>>>"+email+">>>online"))
 	if err != nil {
 		return nil, err
@@ -298,4 +303,45 @@ func xrayRemoveUser(ctx context.Context, port int, tag, email string) error {
 	msg = append(msg, tm...)
 	_, err := xrayGRPC(ctx, port, "/xray.app.proxyman.command.HandlerService/AlterInbound", msg)
 	return err
+}
+
+// xrayLiveIPs returns the source IPs of the given users' live xray
+// connections, straight from xray (not from the last collection).
+//
+// Real test (dev.102): a user that had connected 2 s before its lease ran out
+// was not in the last collection's sessions yet, so the cut removed it from
+// the inbound but closed none of its open connections, which kept running at
+// line rate until the panel's kick ~2.5 s later (+760 MiB on 500 MiB).
+func (a *Agent) xrayLiveIPs(ctx context.Context, st *contract.NodeState, uids []int64) []string {
+	if a.Cfg.DryRun || st == nil || st.Xray == nil || len(uids) == 0 {
+		return nil
+	}
+	want := map[int64]bool{}
+	for _, uid := range uids {
+		want[uid] = true
+	}
+	seen := map[string]bool{}
+	var out []string
+	asked := map[string]bool{}
+	for _, ib := range st.Xray.Inbounds {
+		for _, u := range ib.Users {
+			email := contract.XrayEmail(u.UserID, ib.Protocol)
+			if !want[u.UserID] || asked[email] {
+				continue
+			}
+			asked[email] = true
+			ips, err := xrayOnlineIPs(ctx, XrayAPIPort, email)
+			if err != nil {
+				continue
+			}
+			for ip := range ips {
+				if ip = NormalizeIP(ip); ip != "" && !seen[ip] {
+					seen[ip] = true
+					out = append(out, ip)
+				}
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }

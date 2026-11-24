@@ -1124,6 +1124,8 @@ func (a *Agent) Kick(ctx context.Context, k contract.KickRequest) error {
 			}
 		}
 		a.mu.Unlock()
+		// plus connections newer than the last collection (from xray itself)
+		ips = append(ips, a.xrayLiveIPs(ctx, st, []int64{k.UserID})...)
 		a.KillXraySockets(ctx, st.Xray, ips)
 		a.ppp.Kick(ctx, k.UserID, "", "")
 		for _, h := range st.Hysteria2 {

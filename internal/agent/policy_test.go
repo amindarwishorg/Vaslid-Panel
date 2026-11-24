@@ -536,3 +536,50 @@ func TestLeaseWatchHoldsBeforeCollecting(t *testing.T) {
 		t.Fatal("a pre-hold must not outlive the collection that did not confirm it")
 	}
 }
+
+// A user whose connection is newer than the last collection (not in its
+// sessions) still has its open xray connections closed on a hold: the IPs
+// come from xray itself, read before the user leaves the inbound (real test
+// dev.102: +760 MiB on 500 MiB, the connections ran on until the panel's kick).
+func TestHoldClosesConnectionsNewerThanTheLastCollection(t *testing.T) {
+	a, r := testAgent(t)
+	ctx := context.Background()
+	if err := a.Apply(ctx, sampleState()); err != nil {
+		t.Fatal(err)
+	}
+	asked := []string{}
+	old := xrayOnlineIPs
+	xrayOnlineIPs = func(_ context.Context, _ int, email string) (map[string]int64, error) {
+		asked = append(asked, email)
+		if strings.HasPrefix(email, "u7.") {
+			return map[string]int64{"203.0.113.9": time.Now().Unix()}, nil
+		}
+		return nil, nil
+	}
+	t.Cleanup(func() { xrayOnlineIPs = old })
+	a.mu.Lock()
+	a.lastSess = nil // the last collection did not see the connection yet
+	a.mu.Unlock()
+	epoch, _, _ := a.journal.CumSnapshot()
+	a.SetPolicy(ctx, contract.Policy{Full: true, Epoch: epoch, ByteLimits: map[int64]int64{7: 1000}})
+	a.journal.Record([]contract.UsageEntry{{UserID: 7, Protocol: "vless", Down: 2000}}, nil, time.Now())
+	n := len(r.Calls)
+	a.evalHolds(ctx)
+	if !a.isHeld(7) {
+		t.Fatal("not held")
+	}
+	killed := false
+	for _, c := range r.Calls[n:] {
+		if strings.HasPrefix(c, "ss -K -t dst 203.0.113.9 ") {
+			killed = true
+		}
+	}
+	if !killed {
+		t.Fatalf("live connection of the held user not closed (asked xray for %v)", asked)
+	}
+	for _, e := range asked {
+		if !strings.HasPrefix(e, "u7.") {
+			t.Fatalf("asked xray about another user: %s", e)
+		}
+	}
+}

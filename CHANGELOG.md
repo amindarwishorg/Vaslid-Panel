@@ -63,6 +63,12 @@ evidence in [docs/test-evidence.md](docs/test-evidence.md).
   ceiling); a cached WireGuard read never outlives a collection.
 
 ### Fixed
+- **A cut-off left a fresh Xray connection running** (real test dev.102:
+  +760 MiB on 500 MiB): the sockets to close were taken from the last
+  collection's sessions, so a connection newer than that collection was
+  removed from the inbound but kept running until the panel's kick. The cut
+  now reads the user's live source IPs from xray itself (before removing the
+  user) and closes those sockets too; panel kicks use the same source.
 - **Lease watch: hold first, collect after.** When the 100 ms watch saw a
   user past its ceiling in the uncollected counters, the agent ran a full
   collection (every data plane, journal fsync) before holding; at line rate

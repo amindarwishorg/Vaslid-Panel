@@ -129,10 +129,13 @@ func (a *Agent) evalHolds(ctx context.Context) {
 	// whole state (hundreds of ms) and close again. Real test (rc.8): with
 	// only the kick first, a reconnecting client got back in during the full
 	// apply.
+	// the users' live xray connections, read before they leave the inbound
+	live := a.xrayLiveIPs(ctx, st, added)
 	a.fastRemove(ctx, added)
 	for _, uid := range added {
 		a.Kick(ctx, contract.KickRequest{UserID: uid})
 	}
+	a.KillXraySockets(ctx, st.Xray, live)
 	cutMs := time.Since(t0).Milliseconds()
 	if err := a.Apply(ctx, st); err != nil {
 		a.Log.Warn("apply after lease change", "err", err)
@@ -140,6 +143,7 @@ func (a *Agent) evalHolds(ctx context.Context) {
 	for _, uid := range added {
 		a.Kick(ctx, contract.KickRequest{UserID: uid})
 	}
+	a.KillXraySockets(ctx, st.Xray, live)
 	if len(added) > 0 {
 		a.mu.Lock()
 		steps := a.applyMs
@@ -149,7 +153,7 @@ func (a *Agent) evalHolds(ctx context.Context) {
 		for _, uid := range added {
 			over[uid] = cumNow[uid] - limNow[uid] // collected past the ceiling (negative: held by the watch before the collection)
 		}
-		a.Log.Info("byte lease exhausted: user held on this node", "users", added, "over_bytes", over, "cut_ms", cutMs, "hold_ms", time.Since(t0).Milliseconds(), "apply_ms", steps)
+		a.Log.Info("byte lease exhausted: user held on this node", "users", added, "over_bytes", over, "live_ips", len(live), "cut_ms", cutMs, "hold_ms", time.Since(t0).Milliseconds(), "apply_ms", steps)
 	}
 }
 
