@@ -24,7 +24,9 @@ $X run -c s14603.json >/dev/null 2>&1 & P3=$!
 trap 'kill $P1 $P3 2>/dev/null; status active' EXIT
 sleep 2
 # tuser1: 20 MB at 2 MB/s (~10 s); tuser3: long download
-curl -s -x socks5h://127.0.0.1:14601 $RES -r 0-19999999 --limit-rate 2M --max-time 60 -o /dev/null -w "%{size_download} %{exitcode}" https://$TH/1GB.bin > s1.out &
+# tuser1 uses another speed server (a 429/403 page from a busy server once
+# looked like a failed control transfer); the HTTP status is checked
+curl -s -x socks5h://127.0.0.1:14601 -r 0-19999999 --limit-rate 2M --max-time 60 -o /dev/null -w "%{size_download} %{exitcode} %{http_code}" https://nbg1-speed.hetzner.com/1GB.bin > s1.out &
 C1=$!
 curl -s -x socks5h://127.0.0.1:14603 $RES -r 0-199999999 --limit-rate 2M --max-time 60 -o /dev/null -w "%{size_download} %{exitcode}" https://$TH/1GB.bin > s3.out &
 C3=$!
@@ -39,6 +41,10 @@ b1=$(conns $P1)
 wait $C1; r1=$(cat s1.out); wait $C3; r3=$(cat s3.out)
 python3 -c "
 c='$cut'; print('tuser3 (disabled): node closed its connection %s after the disable; curl: bytes %s exit %s' % (('%.2f s' % (float(c)-$t0)) if c else 'NOT within 20 s', *'$r3'.split()))
-print('tuser1 (same IP, still active): %s connection(s) right after the cut (before: $a1); download: bytes %s exit %s' % ('$b1', *'$r1'.split()))
-ok = c != '' and '$r1'.split() == ['20000000','0'] and int('$b1') >= int('$a1')
-print('RESULT:', 'PASS (only the disabled user was cut)' if ok else 'FAIL')"
+r1='$r1'.split()
+print('tuser1 (same IP, still active): %s connection(s) right after the cut (before: $a1); download: bytes %s exit %s http %s' % ('$b1', *r1))
+if int('$a1') < 1 or r1[2] != '206':
+    print('RESULT: INVALID (the control download of tuser1 was not running before the cut; not a statement about the cut)')
+else:
+    ok = c != '' and r1[:2] == ['20000000','0'] and int('$b1') >= int('$a1')
+    print('RESULT:', 'PASS (only the disabled user was cut)' if ok else 'FAIL')"

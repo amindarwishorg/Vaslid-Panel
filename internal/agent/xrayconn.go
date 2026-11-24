@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -59,6 +60,22 @@ func newXrayConnTracker(path string) *xrayConnTracker {
 	return &xrayConnTracker{path: path, conns: map[string]xrayConn{}}
 }
 
+// canonIP is the tracker's address form: brackets removed and IPv4-mapped
+// IPv6 (::ffff:a.b.c.d, how `ss` shows dual-stack sockets) as plain IPv4, so
+// log lines, `ss` output and online lists compare equal. Real test (rc.17):
+// without it every prune dropped the mapping of connections older than 10 s,
+// and long downloads survived a cut-off.
+func canonIP(s string) string {
+	s = NormalizeIP(strings.Trim(strings.TrimSpace(s), "[]"))
+	if ip := net.ParseIP(s); ip != nil {
+		if v4 := ip.To4(); v4 != nil {
+			return v4.String()
+		}
+		return ip.String()
+	}
+	return s
+}
+
 // parseXrayAccess extracts (ip, port, uid) from access log lines. Lines
 // without a usable client port (port 0: the address came from an
 // X-Forwarded-For header) or without a user are skipped.
@@ -72,8 +89,7 @@ func parseXrayAccess(b []byte, now time.Time, into map[string]xrayConn) {
 		if !ok {
 			continue
 		}
-		ip := NormalizeIP(strings.Trim(m[1], "[]"))
-		into[ip+"|"+m[2]] = xrayConn{uid: uid, seen: now}
+		into[canonIP(m[1])+"|"+m[2]] = xrayConn{uid: uid, seen: now}
 	}
 }
 
@@ -210,8 +226,7 @@ func (a *Agent) xrayEstablished(ctx context.Context) map[string]bool {
 		if i < 0 {
 			continue
 		}
-		ip := NormalizeIP(strings.Trim(peer[:i], "[]"))
-		out[ip+"|"+peer[i+1:]] = true
+		out[canonIP(peer[:i])+"|"+peer[i+1:]] = true
 	}
 	return out
 }
@@ -228,7 +243,11 @@ func (a *Agent) killXrayUsers(ctx context.Context, spec *contract.XraySpec, uids
 	for _, u := range uids {
 		want[u] = true
 	}
+	if onlyIP != "" {
+		onlyIP = canonIP(onlyIP)
+	}
 	conns := a.xconn.of(want, onlyIP)
+	precise := len(conns)
 	covered := map[string]bool{}
 	for _, k := range conns {
 		covered[k[:strings.LastIndexByte(k, '|')]] = true
@@ -267,11 +286,23 @@ func (a *Agent) killXrayUsers(ctx context.Context, spec *contract.XraySpec, uids
 		a.Runner.Run(ctx, "ss", args...)
 		conns = conns[n:]
 	}
+	// still online after the precise cut (a connection whose log line was
+	// lost): those IPs are not covered after all
+	if precise > 0 {
+		still := a.xrayLiveIPs(ctx, &contract.NodeState{Xray: spec}, uids)
+		for _, ip := range still {
+			delete(covered, canonIP(ip))
+		}
+		fallbackIPs = append(fallbackIPs, still...)
+	}
 	var fb []string
+	seenFB := map[string]bool{}
 	for _, ip := range fallbackIPs {
-		if ip == "" || covered[ip] || (onlyIP != "" && ip != onlyIP) {
+		ip = canonIP(ip)
+		if ip == "" || covered[ip] || seenFB[ip] || (onlyIP != "" && ip != onlyIP) {
 			continue
 		}
+		seenFB[ip] = true
 		others := a.xconn.owners(ip)
 		shared := false
 		for u := range others {

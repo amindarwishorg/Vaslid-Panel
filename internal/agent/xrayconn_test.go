@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"fmt"
+	"github.com/amindarwishorg/vaslid-panel/internal/contract"
 	"os"
 	"path/filepath"
 	"strings"
@@ -127,6 +129,63 @@ func TestKillXrayUsersSparesOtherUsersBehindTheSameIP(t *testing.T) {
 	for _, c := range r.Calls[n:] {
 		if strings.HasPrefix(c, "ss -K") && strings.Contains(c, "198.51.100.7") {
 			t.Fatalf("device kick touched another IP: %s", c)
+		}
+	}
+}
+
+// `ss` shows dual-stack sockets as ::ffff:a.b.c.d; the log has a.b.c.d. A
+// prune must keep a live connection either way (rc.17: long downloads lost
+// their mapping and survived a cut-off).
+func TestXrayConnPruneKeepsMappedIPv4(t *testing.T) {
+	a, r := testAgent(t)
+	ctx := context.Background()
+	st := sampleState()
+	if err := a.Apply(ctx, st); err != nil && !strings.Contains(err.Error(), "certificate") {
+		t.Fatal(err)
+	}
+	port := st.Xray.Inbounds[0].Port
+	r.Outputs["ss -tnH state established"] = []byte(fmt.Sprintf("0 0 [::ffff:10.0.0.5]:%d [::ffff:198.51.100.7]:40001\n0 0 10.0.0.5:%d 203.0.113.9:5000\n", port, port))
+	old := time.Now().Add(-time.Minute)
+	a.xconn.conns = map[string]xrayConn{"198.51.100.7|40001": {uid: 7, seen: old}, "203.0.113.9|5000": {uid: 8, seen: old}, "192.0.2.1|1": {uid: 9, seen: old}}
+	a.xconn.prune(a.xrayEstablished(ctx), time.Now())
+	if _, ok := a.xconn.conns["198.51.100.7|40001"]; !ok {
+		t.Fatalf("live dual-stack connection pruned: %v", a.xconn.conns)
+	}
+	if _, ok := a.xconn.conns["203.0.113.9|5000"]; !ok || len(a.xconn.conns) != 2 {
+		t.Fatalf("prune: %v", a.xconn.conns)
+	}
+}
+
+// A user still online after the precise cut (a log line was lost) is cut by
+// IP — unless another user is known on that IP.
+func TestKillXrayUsersVerifiesAfterThePreciseCut(t *testing.T) {
+	a, r := testAgent(t)
+	ctx := context.Background()
+	st := sampleState()
+	if err := a.Apply(ctx, st); err != nil && !strings.Contains(err.Error(), "certificate") {
+		t.Fatal(err)
+	}
+	proto := st.Xray.Inbounds[0].Protocol
+	oldU, oldI := xrayOnlineUsers, xrayOnlineIPs
+	t.Cleanup(func() { xrayOnlineUsers, xrayOnlineIPs = oldU, oldI })
+	xrayOnlineUsers = func(context.Context, int) ([]string, error) { return []string{contract.XrayEmail(7, proto)}, nil }
+	ips := map[string]int64{"::ffff:203.0.113.20": 1}
+	xrayOnlineIPs = func(context.Context, int, string) (map[string]int64, error) { return ips, nil }
+	now := time.Now()
+	a.xconn.conns = map[string]xrayConn{"203.0.113.20|40001": {uid: 7, seen: now}}
+	n := len(r.Calls)
+	a.killXrayUsers(ctx, st.Xray, []int64{7}, "", nil)
+	if !r.Called("ss -K -t dst 203.0.113.20 ") {
+		t.Fatalf("still online after the precise cut but no IP cut: %v", r.Calls[n:])
+	}
+	// the same with another user known on that IP: no IP-wide cut
+	a.xconn.conns = map[string]xrayConn{"198.51.100.7|40001": {uid: 7, seen: now}, "198.51.100.7|40009": {uid: 8, seen: now}}
+	ips = map[string]int64{"198.51.100.7": 1}
+	n = len(r.Calls)
+	a.killXrayUsers(ctx, st.Xray, []int64{7}, "", nil)
+	for _, c := range r.Calls[n:] {
+		if strings.HasPrefix(c, "ss -K -t dst 198.51.100.7 ") {
+			t.Fatalf("IP-wide cut on a shared IP: %s", c)
 		}
 	}
 }
