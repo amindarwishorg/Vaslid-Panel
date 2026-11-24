@@ -91,13 +91,23 @@ func (a *Agent) SetPolicyCounted(ctx context.Context, p contract.Policy) (map[in
 // evalHolds compares counters with ceilings and (un)holds users.
 func (a *Agent) evalHolds(ctx context.Context) {
 	_, cum, lim := a.journal.CumSnapshot()
+	gen := a.collectGen.Load()
 	next := map[int64]bool{}
+	a.mu.Lock()
 	for uid, ceiling := range lim {
 		if cum[uid] >= ceiling {
 			next[uid] = true
 		}
 	}
-	a.mu.Lock()
+	// held by the lease watch from uncollected counters: kept until the next
+	// collection has recorded those bytes (then the counter decides)
+	for uid, at := range a.preHeld {
+		if _, leased := lim[uid]; leased && at == gen {
+			next[uid] = true
+		} else {
+			delete(a.preHeld, uid)
+		}
+	}
 	var added []int64
 	changed := len(next) != len(a.held)
 	for uid := range next {
@@ -137,7 +147,7 @@ func (a *Agent) evalHolds(ctx context.Context) {
 		_, cumNow, limNow := a.journal.CumSnapshot()
 		over := map[int64]int64{}
 		for _, uid := range added {
-			over[uid] = cumNow[uid] - limNow[uid] // counted past the ceiling when the hold was decided
+			over[uid] = cumNow[uid] - limNow[uid] // collected past the ceiling (negative: held by the watch before the collection)
 		}
 		a.Log.Info("byte lease exhausted: user held on this node", "users", added, "over_bytes", over, "cut_ms", cutMs, "hold_ms", time.Since(t0).Milliseconds(), "apply_ms", steps)
 	}

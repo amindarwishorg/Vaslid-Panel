@@ -122,6 +122,7 @@ type Agent struct {
 	panelSeen map[string]time.Time
 	certSrc   certs.CertSource // served mTLS certificate (hot-swapped on rotation)
 	held      map[int64]bool   // users blocked on this node by their byte lease
+	preHeld   map[int64]int64  // held by the lease watch: uid -> collectGen at that time
 	rates     map[int64]int64  // bytes/s per user over the last collection
 	lastColl  time.Time
 }
@@ -1205,7 +1206,16 @@ func (a *Agent) Loop(ctx context.Context) {
 				a.devCheckAt = time.Now()
 				a.xrayDeviceCheck(ctx)
 			}
-			if a.nearLimit() || a.leaseWatch(ctx) {
+			near := a.nearLimit()
+			hit := !near && a.leaseWatch(ctx)
+			if hit {
+				// cut first, collect after: the collection (every data
+				// plane, journal fsync) took ~100-200 ms at line rate in
+				// which the user kept transferring (real test, dev.101:
+				// +17..20 MB before and +14..27 MB after the hold per node)
+				a.evalHolds(ctx)
+			}
+			if near || hit {
 				if err := a.CollectOnce(ctx); err != nil {
 					a.Log.Error("collect", "err", err)
 				}

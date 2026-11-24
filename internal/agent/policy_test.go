@@ -499,3 +499,40 @@ func TestLoweredLeaseReportsCounted(t *testing.T) {
 		t.Fatalf("another epoch's ceilings are ignored, got %v", c)
 	}
 }
+
+// A user found over its ceiling in the uncollected counters is held before
+// the collection runs, stays held until the collection has recorded the
+// bytes, and is released by the collection if the bytes are not there.
+func TestLeaseWatchHoldsBeforeCollecting(t *testing.T) {
+	a, r := testAgent(t)
+	ctx := context.Background()
+	if err := a.Apply(ctx, sampleState()); err != nil {
+		t.Fatal(err)
+	}
+	epoch, _, _ := a.journal.CumSnapshot()
+	a.SetPolicy(ctx, contract.Policy{Full: true, Epoch: epoch, ByteLimits: map[int64]int64{7: 1000}})
+	xray := filepath.Join(a.Cfg.BinDir, "xray")
+	peek := xray + " api statsquery --server=127.0.0.1:" + strconv.Itoa(XrayAPIPort) + " -pattern user>>>"
+	r.Outputs[peek] = []byte(`{"stat":[{"name":"user>>>u7.vless>>>traffic>>>downlink","value":1200}]}`)
+	a.watch.close = true
+	a.watch.cliAt = time.Time{}
+	if !a.leaseWatch(ctx) {
+		t.Fatal("not detected")
+	}
+	a.evalHolds(ctx)
+	if !a.isHeld(7) {
+		t.Fatal("the watch's hit must hold before the collection")
+	}
+	a.SetPolicy(ctx, contract.Policy{Epoch: epoch, ByteLimits: map[int64]int64{7: 1000, 8: 50}}) // an unrelated push re-evaluates
+	if !a.isHeld(7) {
+		t.Fatal("a policy push before the collection released the pre-held user")
+	}
+	// the collection finds nothing (counters gone, e.g. xray restarted): released
+	delete(r.Outputs, peek) // (prefix of the collection's -reset query too)
+	if err := a.CollectOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if a.isHeld(7) {
+		t.Fatal("a pre-hold must not outlive the collection that did not confirm it")
+	}
+}

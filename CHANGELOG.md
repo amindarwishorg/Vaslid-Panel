@@ -63,6 +63,13 @@ evidence in [docs/test-evidence.md](docs/test-evidence.md).
   ceiling); a cached WireGuard read never outlives a collection.
 
 ### Fixed
+- **Lease watch: hold first, collect after.** When the 100 ms watch saw a
+  user past its ceiling in the uncollected counters, the agent ran a full
+  collection (every data plane, journal fsync) before holding; at line rate
+  that cost +17…20 MB before and +14…27 MB after the hold per node (real
+  test, unlimited speed). The user is now held and cut at once; the hold
+  stays until the next collection has recorded the bytes, which then
+  decides.
 - **Quota overshoot at high rates across nodes** (real test rc.11/rc.12:
   +110…+148 MiB on a 1000 MiB allowance at 500 Mbit/s per node): the panel
   lowered a node's lease from the counter it saw at its last poll; the node

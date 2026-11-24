@@ -50,7 +50,8 @@ type leaseWatcher struct {
 }
 
 // leaseWatch reports whether a non-held leased user has reached its ceiling
-// counting the not-yet-collected bytes.
+// counting the not-yet-collected bytes; such users are marked pre-held (the
+// loop holds them at once and collects after).
 func (a *Agent) leaseWatch(ctx context.Context) bool {
 	_, cum, lim := a.journal.CumSnapshot()
 	if len(lim) == 0 {
@@ -100,6 +101,12 @@ func (a *Agent) leaseWatch(ctx context.Context) bool {
 	for uid, ceiling := range lim {
 		if !held[uid] && pending[uid] > 0 && cum[uid]+pending[uid] >= ceiling {
 			hit = true
+			a.mu.Lock()
+			if a.preHeld == nil {
+				a.preHeld = map[int64]int64{}
+			}
+			a.preHeld[uid] = a.collectGen.Load()
+			a.mu.Unlock()
 		}
 	}
 	if full {
