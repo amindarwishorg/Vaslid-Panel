@@ -735,5 +735,35 @@ build script and installed with `update-node.sh --bundle`, sha256-checked):
 | dev.102 | **regression**: unlimited +63 / +472 / +760 MiB, 500 Mbit/s up to +560 MiB. The cut closed the sockets of the IPs in the *last collection's* sessions; a client connected 2 s earlier was not in them, so it was removed from the inbound but its open connections ran on at line rate until the panel's kick ~2.5 s later. dev.101 hid this only because it collected right before the cut. A latent bug since the kick was introduced. | The cut reads the user's live source IPs from xray (`GetStatsOnlineIpList`, before removing the user) and closes those sockets too; panel kicks use the same source (`TestHoldClosesConnectionsNewerThanTheLastCollection`). |
 | dev.103 | 20: +0.29 MiB; 100: +1.85 MiB; **500 ×3: +16.7 / +14.8 / +20.1 MiB (max 2.0 %)**; **unlimited ×3: +11.6 / +23.0 / +46.2 MiB (max 9.2 % of 500 MiB)**; live IPs found in 85 of 86 holds; no errors. | — |
 
+**rc.13 (`ff2e3ac`, official release, provenance verified):** leases +0.96
+MiB at 20, +2.39 at 100, +13.6 at 500 Mbit/s, +17.5 unlimited; IFB 19.0/20
+and 94.4–94.8/100 Mbit/s (1 and 4 connections, both nodes); shared 40 Mbit/s
+19.1 + 19.1, 36.3 alone; device admission as in rc.8; 5000-user load: sync
+28 s, API 33–78 ms, panel 4.2 % CPU. Found:
+| # | Finding | Cause | Fix |
+|---|---|---|---|
+| 1 | **Agent crash on n4** (`fatal error: concurrent map read and map write`, systemd restarted it) | rc.13's own change: a policy push now collects in the HTTP handler while the loop's lease watch reads the WireGuard baselines | lease-watch reads serialised with collections (rc.14); `TestLeaseWatchAndPolicyCollectionDoNotRace` reports a DATA RACE without the fix |
+| 2 | IKEv2/XAuth "charged 0.00 MB" on both nodes | **test client**, not the product: an unattended upgrade (`sudo`, 06:59) restarted systemd-networkd on the panel/test host, which removed charon's client rule `lookup 220`; the test traffic left outside the tunnel (SA counters 0 packets) and the harness reported "egress = node" because it only checked that a policy existed | harness: egress of IPsec verified by the client's SA byte counters (≥ 90 % of the download), PPP by `ppp0`; the rule is re-added when missing. With the rule back both PASS on both nodes (10.4–10.9 MB charged per 10 MB) |
+| 3 | Deleting 5000 users: ~11 min of kicks per node | the panel kicked every revoked user on every node, sequentially (~130 ms each) | rc.14: kicks only for users with a known session, nodes in parallel; the agent itself ends open sessions of users it no longer serves |
+| 4 | Matrix under load at ~10 Mbit/s | test leftover: `speed_share.sh` left tuser1 at 40 Mbit/s and the scope at "total" | script restores both on exit |
+
+**rc.14 (`7b1899e`):** leases (2 nodes, 4 streams per node) **+0.53 MiB at
+20, +1.98 at 100, 500 ×3: +11.2 / +8.7 / +11.5 MiB, unlimited ×3: +13.8 /
++13.4 / +20.9 MiB**; matrix 10/10 + PPTP (harness checked IPsec SA bytes for
+PPP → fixed; PPTP charged correctly 10.55 MB); IFB 18.9–19.0/20, 94.6–94.8/100;
+shared 19.1 + 19.1; device admission: Hysteria2 refused at login, Xray
+refused 0.84 s after connecting with the panel stopped, device A never cut.
+**Revocation (new test `revoke_test.sh`, tuser3 disabled during an open
+download, measured at the node):** Xray connection closed **0.38 s** after
+the disable (session known to the panel) and **0.39–0.47 s** (connection
+newer than the panel's poll — only the agent can end it); new connections
+refused; IKEv2 SA ended **0.85–0.95 s** after the disable, re-login refused.
+5000-user load: sync 26 s, API 33–78 ms, panel 4.6 % CPU; bulk delete of 5000:
+nodes in sync after 31 s, **0 kicks** on the nodes (rc.13: ~5000 per node);
+no agent panic since the update. Under load, every apply took ~6 s on n2
+(WireGuard `strip` + `syncconf` of 5000 peers: 4–5 s) → lease at 500 Mbit/s
++62.8 MiB, revocation Xray ~2 s, IKEv2 10.8 s → fixed in rc.15 (WireGuard
+peers applied as a difference).
+
 ## Not yet executed (see release-readiness.md)
 Real Ubuntu 24.04 panel + 2 nodes, all non-Xray data planes, shaper, installers, ACME, SSH flows, migration, WARP.
