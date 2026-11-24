@@ -59,7 +59,17 @@ func TestRealTCAcceptsRenderedShaper(t *testing.T) {
 		defer exec.Command("ip", "link", "del", d).Run()
 		exec.Command("ip", "link", "set", d, "up").Run()
 	}
-	p := NetPlan{MainIface: dev, XrayShape: map[int64]int{7: 5}, VIPShape: map[string]int{"10.73.0.2": 5},
+	ifb := "vsltcifb"
+	exec.Command("ip", "link", "del", ifb).Run()
+	exec.Command("modprobe", "ifb", "numifbs=0").Run()
+	if out, err := exec.Command("ip", "link", "add", ifb, "type", "ifb").CombinedOutput(); err != nil {
+		t.Logf("no ifb in this kernel (policing fallback only): %v %s", err, out)
+		ifb = ""
+	} else {
+		defer exec.Command("ip", "link", "del", ifb).Run()
+		exec.Command("ip", "link", "set", ifb, "up").Run()
+	}
+	p := NetPlan{MainIface: dev, IFB: ifb, XrayShape: map[int64]int{7: 5}, VIPShape: map[string]int{"10.73.0.2": 5},
 		HyShape:  map[int64]HyShaped{8: {Mbps: 5, Addrs: []string{"198.51.100.7:40000", "[2001:db8::5]:41000"}}},
 		WGShape:  map[string]map[string]int{wg: {"10.66.0.2": 5, "10.66.0.3": 20}},
 		PPPShape: map[string]int{ppp: 5}}
@@ -80,6 +90,13 @@ func TestRealTCAcceptsRenderedShaper(t *testing.T) {
 	show, _ := exec.Command("tc", "filter", "show", "dev", dev).CombinedOutput()
 	if !strings.Contains(string(show), "flowid 1:") {
 		t.Fatalf("filters missing after apply:\n%s", show)
+	}
+	if ifb != "" {
+		in, _ := exec.Command("tc", "filter", "show", "dev", dev, "ingress").CombinedOutput()
+		cls, _ := exec.Command("tc", "class", "show", "dev", ifb).CombinedOutput()
+		if !strings.Contains(string(in), "mirred") || !strings.Contains(string(cls), "rate 5Mbit") {
+			t.Fatalf("xray download not shaped on the ifb device:\n%s\n%s", in, cls)
+		}
 	}
 }
 

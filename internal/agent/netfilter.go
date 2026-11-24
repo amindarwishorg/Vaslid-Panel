@@ -8,11 +8,16 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // NetPlan is what the firewall/shaper must enforce on the node.
 type NetPlan struct {
 	MainIface string
+	// IFB: when set, xray users' download (ingress on MainIface) is redirected
+	// to this IFB device and shaped there (HTB + fq_codel: queued, not
+	// dropped). Empty: policed on ingress (fallback without the ifb module).
+	IFB       string
 	Pools     []string                  // client address pools to NAT and forward
 	Ports     []string                  // "443/tcp" service ports to open when ufw is active
 	XrayShape map[int64]int             // uid -> Mbps for xray users (fwmark based)
@@ -195,7 +200,14 @@ func RenderTC(p NetPlan) string {
 			fmt.Fprintf(&b, "class add dev %s parent 1: classid 1:%x htb rate %dmbit ceil %dmbit\n", dev, minor, mbps, mbps)
 			fmt.Fprintf(&b, "filter add dev %s parent 1: prio 2 protocol all handle 0x%x fw flowid 1:%x\n", dev, ShapedMark(uid), minor)
 			// ingress (replies from the internet = client download), restored connmark
-			fmt.Fprintf(&b, "filter add dev %s parent ffff: prio 2 protocol all handle 0x%x fw action police rate %dmbit burst %s drop\n", dev, ShapedMark(uid), mbps, burst(mbps))
+			if p.IFB != "" {
+				// shaped on the IFB device: a policer drops whole bursts and
+				// TCP backs off far below the limit on long paths (measured:
+				// 13 of 20 Mbit/s through one node); a queue keeps the rate
+				fmt.Fprintf(&b, "filter add dev %s parent ffff: prio 2 protocol all handle 0x%x fw action mirred egress redirect dev %s\n", dev, ShapedMark(uid), p.IFB)
+			} else {
+				fmt.Fprintf(&b, "filter add dev %s parent ffff: prio 2 protocol all handle 0x%x fw action police rate %dmbit burst %s drop\n", dev, ShapedMark(uid), mbps, burst(mbps))
+			}
 			minor++
 		}
 		for i, ip := range sortedKeys(p.VIPShape) {
@@ -226,6 +238,20 @@ func RenderTC(p NetPlan) string {
 			minor++
 		}
 	}
+	if p.IFB != "" {
+		fmt.Fprintf(&b, "qdisc del dev %s root\n", p.IFB)
+		if len(p.XrayShape) > 0 {
+			fmt.Fprintf(&b, "qdisc add dev %s root handle 1: htb default ffff\nclass add dev %s parent 1: classid 1:ffff htb rate 100gbit\n", p.IFB, p.IFB)
+			minor := 0x10
+			for _, uid := range sortedUIDs(p.XrayShape) {
+				mbps := p.XrayShape[uid]
+				fmt.Fprintf(&b, "class add dev %s parent 1: classid 1:%x htb rate %dmbit ceil %dmbit\n", p.IFB, minor, mbps, mbps)
+				fmt.Fprintf(&b, "qdisc add dev %s parent 1:%x fq_codel\n", p.IFB, minor)
+				fmt.Fprintf(&b, "filter add dev %s parent 1: prio 2 protocol all handle 0x%x fw flowid 1:%x\n", p.IFB, ShapedMark(uid), minor)
+				minor++
+			}
+		}
+	}
 	for _, iface := range sortedKeys(p.WGShape) {
 		ips := p.WGShape[iface]
 		fmt.Fprintf(&b, "qdisc del dev %s root\nqdisc del dev %s ingress\n", iface, iface)
@@ -253,11 +279,14 @@ func RenderTC(p NetPlan) string {
 
 // Netfilter applies NAT, forwarding and shaping.
 type Netfilter struct {
-	Runner  Runner
-	TmpDir  string
-	lastTC  string
-	lastIPT string
-	lastIP6 string
+	Runner Runner
+	TmpDir string
+	lastTC string
+	// IFB device state: 0 unknown, 1 ready, -1 unavailable (retried later)
+	ifbState int
+	ifbTried time.Time
+	lastIPT  string
+	lastIP6  string
 }
 
 func (n *Netfilter) hook(ctx context.Context, table, chain, target string, pos string) {
@@ -335,6 +364,9 @@ func (n *Netfilter) Apply(ctx context.Context, p NetPlan) error {
 			}
 		}
 	}
+	if len(p.XrayShape) > 0 {
+		p.IFB = n.ensureIFB(ctx)
+	}
 	tc := RenderTC(p)
 	if tc != n.lastTC {
 		f, err := os.CreateTemp(n.TmpDir, "tc-*")
@@ -363,4 +395,32 @@ func (n *Netfilter) Apply(ctx context.Context, p NetPlan) error {
 		return fmt.Errorf("%s", strings.Join(errs, "; "))
 	}
 	return nil
+}
+
+// IFBDevice is the IFB device used to shape xray users' download.
+const IFBDevice = "vslifb0"
+
+// ensureIFB creates the IFB device once; "" when the kernel cannot (the
+// shaper then falls back to ingress policing).
+func (n *Netfilter) ensureIFB(ctx context.Context) string {
+	if n.ifbState == 1 {
+		return IFBDevice
+	}
+	if n.ifbState == -1 && time.Since(n.ifbTried) < 10*time.Minute {
+		return ""
+	}
+	n.ifbTried = time.Now()
+	if _, err := n.Runner.Run(ctx, "ip", "link", "show", IFBDevice); err != nil {
+		n.Runner.Run(ctx, "modprobe", "ifb", "numifbs=0")
+		if _, err := n.Runner.Run(ctx, "ip", "link", "add", IFBDevice, "type", "ifb"); err != nil {
+			n.ifbState = -1
+			return ""
+		}
+	}
+	if _, err := n.Runner.Run(ctx, "ip", "link", "set", IFBDevice, "up"); err != nil {
+		n.ifbState = -1
+		return ""
+	}
+	n.ifbState = 1
+	return IFBDevice
 }

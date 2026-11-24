@@ -47,6 +47,10 @@ evidence in [docs/test-evidence.md](docs/test-evidence.md).
   device identity everywhere: a client's source IP (PPP: the session).
 
 ### Changed
+- **Xray download shaped instead of policed:** the download direction of
+  speed-limited Xray users is redirected to an IFB device and shaped there
+  (HTB + fq_codel), so TCP keeps the limit on long paths instead of backing
+  off after policer drops; falls back to policing when the kernel has no ifb.
 - **Byte-lease watch every 100 ms** instead of 250–500 ms: xray's counters are
   read in-process from its StatsService (gRPC over unencrypted HTTP/2 on the
   loopback API port, hand-encoded protobuf, no new dependency) instead of
