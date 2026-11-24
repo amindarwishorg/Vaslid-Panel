@@ -1,7 +1,10 @@
 package brand
 
 import (
+	"bytes"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -19,5 +22,17 @@ func TestBrandFilesEmbedded(t *testing.T) {
 	}
 	if !strings.Contains(string(MarkSVG()), "currentColor") {
 		t.Fatal("mono mark must use currentColor")
+	}
+}
+
+// web/public carries copies of the favicon files (Vite serves public/ at the
+// root); they must stay identical to the brand files.
+func TestWebPublicIconsMatchBrand(t *testing.T) {
+	for _, f := range []string{"favicon.svg", "favicon.ico", "apple-touch-icon.png"} {
+		want, _ := fs.ReadFile(Static, "logo/"+f)
+		got, err := os.ReadFile(filepath.Join("..", "..", "web", "public", f))
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("web/public/%s differs from internal/brand/files/logo/%s (copy it)", f, f)
+		}
 	}
 }
