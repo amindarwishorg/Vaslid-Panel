@@ -84,6 +84,7 @@ const statusBadge = (s) => ({ running: 'b-online', error: 'b-error', pending: 'b
               <button class="icon danger" @click="remove(c)" :title="t('حذف')">🗑</button>
             </div>
           </div>
+          <div v-if="c.protocol === 'pptp'" class="alert bad small" style="margin-top:8px">⚠ {{ t('PPTP امن نیست: احراز هویت MS-CHAPv2 و رمزنگاری MPPE شکسته شده‌اند و ترافیک قابل شنود است. فقط برای دستگاه‌های قدیمی که پروتکل دیگری ندارند فعال کنید؛ برای کاربران عادی IKEv2، WireGuard یا Xray را انتخاب کنید.') }}</div>
           <div class="sep"></div>
           <div class="small muted" style="margin-bottom:6px">{{ t('با انتخاب هر نود، هسته بلافاصله روی آن فعال می‌شود') }}</div>
           <div class="row">

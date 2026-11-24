@@ -126,7 +126,9 @@ systemctl daemon-reload
 
 info "enrolling this node with the panel ..."
 systemctl stop vaslid-agent >/dev/null 2>&1 || true
-"$BIN/vaslid-agent" enroll --panel "$PANEL" --token "$TOKEN" --port "$PORT"
+# the token goes in the environment: other local users can read every
+# process's command line, but not its environment
+VASLID_ENROLL_TOKEN="$TOKEN" "$BIN/vaslid-agent" enroll --panel "$PANEL" --port "$PORT"
 
 if ufw status 2>/dev/null | grep -q 'Status: active'; then
   panel_host="$(echo "$PANEL" | sed -E 's#https://([^/:]+).*#\1#')"

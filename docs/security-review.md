@@ -1,5 +1,7 @@
 # Security review (base version, session 7)
 
+This is the project's own review (not an independent external audit).
+
 Scope: the panel (auth, RBAC, sessions, CSRF, XSS, SSRF, injection, path
 traversal, backup/restore, secrets, SSH, migration), the panel⇄agent link
 (mTLS, replay, races), the agent and the installers/updaters. Method:
@@ -56,6 +58,22 @@ Severity: **Critical** (remote compromise without credentials), **High**
   hook) are reachable only on the node itself and change nothing beyond an
   immediate reshape / an auth answer.
 - **Races:** the whole test suite runs with `-race` in CI.
+
+## Second round (after rc.6)
+
+| # | Severity | Finding | Fix | Regression test |
+|---|---|---|---|---|
+| 10 | High | **Fail-open on a full disk for IKEv2/XAuth/L2TP/PPTP**: a held user could log in again because the credentials live in files that cannot be rewritten (charon/pppd keep the old ones). | Held users' EAP and XAuth secrets removed from charon's memory over VICI (`unload-shared`, after every load and every charon reconnect; both types — they are the same in charon); SAs of held users terminated on the up event; PPP `ip-up` admission ends the session unless the agent answers "ok" (no answer = refused); a sweep in every collection ends remaining sessions of held users. Verified on a real node: with the user's secrets unloaded IKEv2 and XAuth logins fail. | `TestSwanFailClosedUnloadsHeldSecrets`, `TestPPPAdmissionFailClosed` |
+| 11 | Low | The one-time enrolment token was passed to `vaslid-agent enroll` on the command line (readable by every local user via `/proc/<pid>/cmdline` during enrolment). | Passed in the environment (`VASLID_ENROLL_TOKEN`, readable by root only). The install command the admin runs still contains the token (one-time, 1 h, consumed at enrolment). | installer checks |
+| 12 | Low (hardening) | Release artifacts had sha256 pins but no verifiable provenance; GitHub Actions referenced by mutable tags. | Signed build provenance for every release file (`gh attestation verify FILE --repo …`); actions pinned to commit SHAs. | release workflow |
+| 13 | Low | PPTP shown only as "legacy / insecure" in the core list. | Clear warning on the PPTP core (broken MS-CHAPv2/MPPE, use only for old devices, safer alternatives named); the subscription page already warned. | UI |
+
+Reviewed in this round, no change needed: request paths and tokens are not
+logged; installers and updaters use HTTPS only (`--proto '=https'
+--tlsv1.2`), check the bundle's sha256 before extracting, clean temporary
+directories with a trap, and report failures without secrets; the public-IP
+probe uses HTTPS; agent loopback endpoints decide from memory only; the
+xray stats client talks to 127.0.0.1 only.
 
 ## Accepted / open (documented in known gaps)
 

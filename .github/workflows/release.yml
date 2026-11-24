@@ -8,6 +8,8 @@ on:
     tags: ["v*"]
 permissions:
   contents: write
+  id-token: write      # build provenance (sigstore)
+  attestations: write
 env:
   XRAY_MODULE_VERSION: v1.260327.0     # Xray-core v26.3.27
   HYSTERIA_TAG: app/v2.14.0
@@ -16,7 +18,7 @@ jobs:
   release:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Resolve version
         run: |
           V="${GITHUB_REF_NAME}"
@@ -25,12 +27,12 @@ jobs:
           echo "V=$V" >> "$GITHUB_ENV"
         env:
           GH_TOKEN: ${{ github.token }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
       - name: Web UI
@@ -39,6 +41,15 @@ jobs:
         run: make test && make e2e
       - name: Build release (bundles, pinned installers, SHA256SUMS, notes)
         run: SKIP_WEB=1 scripts/release/build.sh "$V" "$REPO"
+      - name: Build provenance attestation
+        # signed SLSA provenance for every published file: verify with
+        #   gh attestation verify FILE --repo amindarwishorg/Vaslid-Panel
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: "dist/*"
+      - name: Note how to verify
+        run: |
+          printf '\n### Verifying the files\nEvery file of this release has a signed build provenance attestation (GitHub Actions, sigstore):\n```bash\ngh attestation verify vaslid-panel-linux-amd64.tar.gz --repo %s\n```\nThe commands above also check the sha256 written into them.\n' "$REPO" >> out/notes.md
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

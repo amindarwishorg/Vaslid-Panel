@@ -1,6 +1,7 @@
 // Command vaslid-agent runs on every node server.
 //
-//	vaslid-agent enroll --panel https://panel.example.com --token TOKEN --port 62050
+//	VASLID_ENROLL_TOKEN=TOKEN vaslid-agent enroll --panel https://panel.example.com --port 62050
+//	(or --token TOKEN; the environment keeps it out of the process list)
 //	vaslid-agent run
 //	vaslid-agent version
 package main
@@ -35,6 +36,12 @@ func main() {
 		pin := fs.String("panel-sha256", "", "optional sha256 pin of the panel TLS certificate")
 		etc := fs.String("etc", "/etc/vaslid-agent", "config directory")
 		fs.Parse(os.Args[2:])
+		if *token == "" {
+			// preferred: the installer passes the one-time token in the
+			// environment (readable by root only), not on the command line
+			// (/proc/<pid>/cmdline is readable by every local user)
+			*token = os.Getenv("VASLID_ENROLL_TOKEN")
+		}
 		if *panel == "" || *token == "" {
 			fmt.Fprintln(os.Stderr, "enroll: --panel and --token are required")
 			os.Exit(2)
