@@ -63,6 +63,14 @@ evidence in [docs/test-evidence.md](docs/test-evidence.md).
   ceiling); a cached WireGuard read never outlives a collection.
 
 ### Fixed
+- **Usage collection and lease enforcement stopped during long applies**
+  (rc.10, real node with 5000 users): every apply ran `swanctl --load-all`
+  (~15 s with 10,000 secrets) and the agent loop's reshape waited for it, so
+  no usage was collected and leases were not enforced for minutes. User
+  secrets are now synced into charon incrementally over VICI (full load only
+  when connections, pools or PSKs change, after a start or a charon
+  restart); the loop never waits for an apply; slow applies are logged with
+  their step durations.
 - **Fail-closed IKEv2/XAuth/L2TP/PPTP** (was: a held user could log in again
   while a node's disk was full, because their credentials live in files that
   cannot be rewritten): the agent removes held users' EAP and XAuth secrets

@@ -264,6 +264,9 @@ func fakeViciShared(t *testing.T, ids map[string]bool, mu *sync.Mutex) func() (n
 					}
 					sort.Strings(keys)
 					resp = viciMsg{"keys": keys}
+				case "load-shared":
+					ids[m.str("id")] = true
+					resp = viciMsg{"success": "yes"}
 				case "unload-shared":
 					if ids[m.str("id")] {
 						delete(ids, m.str("id"))
@@ -367,5 +370,57 @@ func TestSwanFailClosedUsesTheNewState(t *testing.T) {
 	defer mu.Unlock()
 	if !loaded["eap-u8"] || !loaded["eap-u7"] {
 		t.Fatalf("allowed users unloaded: %v", loaded)
+	}
+}
+
+// Regression (real node, 5000 users): every apply ran `swanctl --load-all`
+// (~15 s with 10,000 secrets). User secrets are now synced incrementally
+// over VICI; a full load only when connections/pools/PSKs change.
+func TestSwanUserSecretsSyncedIncrementally(t *testing.T) {
+	a, r := testAgent(t)
+	ctx := context.Background()
+	var mu sync.Mutex
+	loaded := map[string]bool{}
+	a.swan.Dial = fakeViciShared(t, loaded, &mu)
+	st := sampleState()
+	if err := a.Apply(ctx, st); err != nil {
+		t.Fatal(err)
+	}
+	full := func(from int) int {
+		c := 0
+		for _, x := range r.Calls[from:] {
+			if strings.HasPrefix(x, "swanctl --load-all") {
+				c++
+			}
+		}
+		return c
+	}
+	if full(0) == 0 {
+		t.Fatal("first apply must load everything")
+	}
+	n := len(r.Calls)
+	st2 := sampleState()
+	st2.Revision++
+	st2.StrongSwan.IKEv2.Users = append(st2.StrongSwan.IKEv2.Users, contract.PassUser{UserID: 8, Name: "u8", Password: "pw8"})
+	if err := a.Apply(ctx, st2); err != nil {
+		t.Fatal(err)
+	}
+	if full(n) != 0 {
+		t.Fatal("a user change reloaded everything (slow with thousands of users)")
+	}
+	mu.Lock()
+	ok := loaded["eap-u8"]
+	mu.Unlock()
+	if !ok {
+		t.Fatalf("new user's secret not loaded through VICI: %v", loaded)
+	}
+	// a connection change (new pool) still loads everything
+	n = len(r.Calls)
+	st3 := sampleState()
+	st3.Revision += 2
+	st3.StrongSwan.IKEv2.Pool = "10.99.0.0/16"
+	a.Apply(ctx, st3)
+	if full(n) == 0 {
+		t.Fatal("connection change must load everything")
 	}
 }

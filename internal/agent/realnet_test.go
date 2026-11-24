@@ -191,3 +191,29 @@ func TestRealXrayPatternsAndRemove(t *testing.T) {
 		t.Logf("removing a missing user: %v", err)
 	}
 }
+
+// TestRealViciLoadShared loads, lists and unloads user secrets in a real
+// charon (VASLID_REAL_VICI=1, run as root on a node; uses test ids only).
+func TestRealViciLoadShared(t *testing.T) {
+	if os.Getenv("VASLID_REAL_VICI") != "1" {
+		t.Skip("set VASLID_REAL_VICI=1")
+	}
+	s := &SwanCollector{}
+	want := map[string]SwanSecret{"eap-u999999": {"EAP", "u999999", "pw-test-1"}, "xauth-u999999": {"XAUTH", "u999999", "pw-test-1"}}
+	if err := s.SyncShared(nil, want); err != nil {
+		t.Fatal(err)
+	}
+	ids, _ := s.SharedIDs()
+	got := strings.Join(ids, ",")
+	if !strings.Contains(got, "eap-u999999") || !strings.Contains(got, "xauth-u999999") {
+		t.Fatalf("not loaded: %s", got)
+	}
+	if err := s.SyncShared(want, nil); err != nil {
+		t.Fatal(err)
+	}
+	ids, _ = s.SharedIDs()
+	if strings.Contains(strings.Join(ids, ","), "u999999") {
+		t.Fatalf("not unloaded: %v", ids)
+	}
+	t.Logf("load/unload ok; %d secrets loaded in charon", len(ids))
+}

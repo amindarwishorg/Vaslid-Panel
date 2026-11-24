@@ -84,7 +84,13 @@ type Agent struct {
 	// restarted from the file on disk.
 	xrayConfigStale bool
 	reshapeCh       chan struct{} // immediate reshape requests (loop)
-	collectGen      atomic.Int64  // incremented by every collection
+	// strongSwan user secrets as loaded into charon (applyMu)
+	swanLoaded   map[string]SwanSecret
+	swanBaseHash string
+	swanSynced   atomic.Bool
+	// reshapePending: a reshape was skipped because an apply was running
+	reshapePending atomic.Bool
+	collectGen     atomic.Int64 // incremented by every collection
 	// device leases (devicelease.go), under mu
 	devLeases   map[int64]contract.DeviceLease
 	devAt       time.Time
@@ -294,6 +300,13 @@ func (a *Agent) Apply(ctx context.Context, orig *contract.NodeState) error {
 	}
 	b, _ := json.Marshal(orig)
 	writeFileAtomic(filepath.Join(a.Cfg.DataDir, "state.json"), b, 0o600)
+	total := int64(0)
+	for _, v := range timings {
+		total += v
+	}
+	if total > 3000 {
+		a.Log.Warn("slow apply", "ms", total, "steps", timings)
+	}
 	a.mu.Lock()
 	a.state = orig
 	a.applied = st.Revision
@@ -608,9 +621,37 @@ func (a *Agent) applyStrongSwan(ctx context.Context, st *contract.NodeState, blo
 			return err
 		}
 	}
+	// User secrets are synced into charon incrementally (VICI): a full
+	// `swanctl --load-all` with thousands of users took ~15 s on a real node
+	// and ran on every apply, blocking the agent. A full load runs only when
+	// the non-user part (connections, pools, PSKs) changed, after an agent
+	// start, or after a charon restart.
+	want := swanUserSecrets(ss, blocked)
+	baseSS := *ss
+	if ss.IKEv2 != nil {
+		k := *ss.IKEv2
+		k.Users = nil
+		baseSS.IKEv2 = &k
+	}
+	if ss.XAuth != nil {
+		x := *ss.XAuth
+		x.Users = nil
+		baseSS.XAuth = &x
+	}
+	certPart := ""
+	if ss.IKEv2 != nil {
+		certPart = ss.IKEv2.CertPEM + ss.IKEv2.KeyPEM // a new certificate needs a full load too
+	}
+	baseSum := sha256.Sum256([]byte(RenderSwanctl(&baseSS, blocked) + certPart))
+	baseHash := hex.EncodeToString(baseSum[:])
 	if _, err := writeFileAtomic(confPath, []byte(RenderSwanctl(ss, blocked)), 0o600); err != nil {
-		// cannot rewrite the credentials (disk full): charon still has the
-		// old ones loaded, so take the held users' secrets out of its memory
+		// cannot rewrite the credentials (disk full): sync charon's memory
+		// directly (no file needed) and remove whatever may not log in
+		if a.swanSynced.Load() && !a.Cfg.DryRun {
+			if serr := a.swan.SyncShared(a.swanLoaded, want); serr == nil {
+				a.swanLoaded = want
+			}
+		}
 		a.swanFailClosed(ctx, st)
 		return err
 	}
@@ -632,9 +673,19 @@ func (a *Agent) applyStrongSwan(ctx context.Context, st *contract.NodeState, blo
 		a.systemctl(ctx, "enable", "strongswan")
 		err = a.systemctl(ctx, "restart", "strongswan")
 		time.Sleep(time.Second)
+		a.swanSynced.Store(false)
 	}
 	if err == nil && !a.Cfg.DryRun {
-		_, err = a.Runner.Run(ctx, "swanctl", "--load-all", "--clear")
+		if !a.swanSynced.Load() || baseHash != a.swanBaseHash {
+			if _, err = a.Runner.Run(ctx, "swanctl", "--load-all", "--clear"); err == nil {
+				a.swanLoaded, a.swanBaseHash = want, baseHash
+				a.swanSynced.Store(true)
+			}
+		} else if err = a.swan.SyncShared(a.swanLoaded, want); err == nil {
+			a.swanLoaded = want
+		} else {
+			a.swanSynced.Store(false) // next apply loads everything
+		}
 	}
 	a.swanFailClosed(ctx, st) // also after a load that read a stale file
 	a.setService("strongswan", cores, a.active(ctx, "strongswan"), err, []string{"500/udp", "4500/udp"})
@@ -1101,6 +1152,7 @@ func (a *Agent) Loop(ctx context.Context) {
 	}
 	a.swan.OnEstablished = func(sas []IKESA) { a.swanTerminateHeld(context.Background(), sas) }
 	a.swan.OnConnect = func() {
+		a.swanSynced.Store(false) // charon (re)started from its file: full load next
 		a.mu.Lock()
 		st := a.state
 		a.mu.Unlock()
@@ -1133,6 +1185,9 @@ func (a *Agent) Loop(ctx context.Context) {
 		case <-reshapeNow:
 			a.reshape(ctx) // a new IKEv2/XAuth session: shape it now
 		case <-fast.C:
+			if a.reshapePending.Load() {
+				a.reshape(ctx)
+			}
 			if time.Since(a.devCheckAt) >= deviceCheckEvery {
 				a.devCheckAt = time.Now()
 				a.xrayDeviceCheck(ctx)
@@ -1217,8 +1272,16 @@ func (a *Agent) reshape(ctx context.Context) {
 	if a.Cfg.DryRun {
 		return
 	}
-	a.applyMu.Lock()
+	// Never wait for a running apply: the agent loop calls this, and waiting
+	// stopped usage collection and byte-lease enforcement for the whole apply
+	// (real node, 5000 users: no usage for minutes). The apply ends with the
+	// full shaper anyway; the loop retries the reshape on its next tick.
+	if !a.applyMu.TryLock() {
+		a.reshapePending.Store(true)
+		return
+	}
 	defer a.applyMu.Unlock()
+	a.reshapePending.Store(false)
 	a.mu.Lock()
 	st, base := a.state, a.basePlan
 	a.mu.Unlock()
@@ -1301,4 +1364,24 @@ func (a *Agent) wgRemoveLive(ctx context.Context, iface string, w contract.WireG
 			a.Runner.Run(ctx, "wg", "set", iface, "peer", k, "remove")
 		}
 	}
+}
+
+// swanUserSecrets are the EAP and XAuth secrets charon must hold.
+func swanUserSecrets(ss *contract.StrongSwanSpec, blocked map[int64]bool) map[string]SwanSecret {
+	out := map[string]SwanSecret{}
+	if k := ss.IKEv2; k != nil {
+		for _, u := range k.Users {
+			if !blocked[u.UserID] {
+				out[SwanSecretID("eap", u.UserID)] = SwanSecret{Type: "EAP", Owner: u.Name, Secret: u.Password}
+			}
+		}
+	}
+	if x := ss.XAuth; x != nil {
+		for _, u := range x.Users {
+			if !blocked[u.UserID] {
+				out[SwanSecretID("xauth", u.UserID)] = SwanSecret{Type: "XAUTH", Owner: u.Name, Secret: u.Password}
+			}
+		}
+	}
+	return out
 }

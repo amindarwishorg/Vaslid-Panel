@@ -275,6 +275,15 @@ func viciWatch(conn net.Conn, fn func([]IKESA)) error {
 // viciCommand sends one command request with key=value arguments and returns
 // the decoded response.
 func viciCommand(conn net.Conn, cmd string, args map[string]string) (viciMsg, error) {
+	m := make(map[string]any, len(args))
+	for k, v := range args {
+		m[k] = v
+	}
+	return viciCommandAny(conn, cmd, m)
+}
+
+// viciCommandAny is viciCommand with string or []string (list) values.
+func viciCommandAny(conn net.Conn, cmd string, args map[string]any) (viciMsg, error) {
 	conn.SetDeadline(time.Now().Add(5 * time.Second))
 	defer conn.SetDeadline(time.Time{})
 	pkt := []byte{viciCmdRequest, byte(len(cmd))}
@@ -284,12 +293,25 @@ func viciCommand(conn net.Conn, cmd string, args map[string]string) (viciMsg, er
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	for _, k := range keys {
-		v := args[k]
-		pkt = append(pkt, viciKeyValue, byte(len(k)))
-		pkt = append(pkt, k...)
+	val := func(v string) {
 		pkt = append(pkt, byte(len(v)>>8), byte(len(v)))
 		pkt = append(pkt, v...)
+	}
+	for _, k := range keys {
+		switch v := args[k].(type) {
+		case string:
+			pkt = append(pkt, viciKeyValue, byte(len(k)))
+			pkt = append(pkt, k...)
+			val(v)
+		case []string:
+			pkt = append(pkt, viciListStart, byte(len(k)))
+			pkt = append(pkt, k...)
+			for _, it := range v {
+				pkt = append(pkt, viciListItem)
+				val(it)
+			}
+			pkt = append(pkt, viciListEnd)
+		}
 	}
 	var hdr [4]byte
 	binary.BigEndian.PutUint32(hdr[:], uint32(len(pkt)))
@@ -359,4 +381,56 @@ func (s *SwanCollector) dial() (net.Conn, error) {
 		return s.Dial()
 	}
 	return net.DialTimeout("unix", ViciSocket, 5*time.Second)
+}
+
+// SwanSecret is one EAP or XAuth user secret as charon holds it.
+type SwanSecret struct {
+	Type   string // "EAP" or "XAUTH"
+	Owner  string // the user's identity (u7)
+	Secret string
+}
+
+// SyncShared moves charon's user secrets from have to want through VICI
+// (load-shared / unload-shared of the difference only). With thousands of
+// users a full `swanctl --load-all` takes ~15 s on a real node; this takes
+// milliseconds per changed user and writes no file.
+func (s *SwanCollector) SyncShared(have, want map[string]SwanSecret) error {
+	var unload, load []string
+	for id := range have {
+		if _, ok := want[id]; !ok {
+			unload = append(unload, id)
+		}
+	}
+	for id, w := range want {
+		if h, ok := have[id]; !ok || h != w {
+			load = append(load, id)
+		}
+	}
+	if len(unload) == 0 && len(load) == 0 {
+		return nil
+	}
+	sort.Strings(unload)
+	sort.Strings(load)
+	if err := s.UnloadShared(unload); err != nil {
+		return err
+	}
+	if len(load) == 0 {
+		return nil
+	}
+	conn, err := s.dial()
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	for _, id := range load {
+		w := want[id]
+		m, err := viciCommandAny(conn, "load-shared", map[string]any{"id": id, "type": w.Type, "data": w.Secret, "owners": []string{w.Owner}})
+		if err != nil {
+			return err
+		}
+		if m.str("success") != "yes" {
+			return fmt.Errorf("vici load-shared %s: %s", id, m.str("errmsg"))
+		}
+	}
+	return nil
 }

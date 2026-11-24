@@ -901,3 +901,27 @@ func TestWGSessionEndsWhenTrafficStops(t *testing.T) {
 		t.Fatal("traffic again: online")
 	}
 }
+
+// Regression (real node, 5000 users): the agent loop's reshape waited for a
+// long apply and usage collection / lease enforcement stopped meanwhile.
+func TestReshapeNeverWaitsForAnApply(t *testing.T) {
+	a, _ := testAgent(t)
+	a.Apply(context.Background(), sampleState())
+	a.applyMu.Lock() // an apply is running
+	done := make(chan struct{})
+	go func() { a.reshape(context.Background()); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		a.applyMu.Unlock()
+		t.Fatal("reshape blocked on a running apply")
+	}
+	a.applyMu.Unlock()
+	if !a.reshapePending.Load() {
+		t.Fatal("skipped reshape not marked for retry")
+	}
+	a.reshape(context.Background())
+	if a.reshapePending.Load() {
+		t.Fatal("retry did not clear the mark")
+	}
+}
