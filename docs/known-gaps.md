@@ -1,6 +1,6 @@
 # Known gaps and risks (honest list)
 
-Updated after session 4 (docs/test-evidence.md).
+Updated after session 7, round 2 (rc.15; docs/test-evidence.md).
 
 1. **Cross-node (aggregate) speed limit** (*shared total*): split by demand —
    the only active node gets the cap at once, several active nodes share it
@@ -25,7 +25,11 @@ Updated after session 4 (docs/test-evidence.md).
    all four refused for a disabled user while the stale files still listed
    it). Usage is kept in memory and charged once the disk has space; the
    node shows the journal error. While the agent restarts, new Hysteria2 and
-   L2TP/PPTP logins are refused (fail-closed).
+   L2TP/PPTP logins are refused (fail-closed). Re-verified on rc.15: 4/4
+   refused, 0 charged. **PPP window:** L2TP/PPTP are refused in pppd's
+   `ip-up` hook, i.e. after the interface is up; in the PPTP test ~0.16 MB
+   reached the client in those milliseconds (not charged). Deciding in
+   `ip-pre-up` (interface not yet up) would close it — next step.
 2. **Hysteria2 depends on the agent for logins** (auth type http on
    127.0.0.1:10086): while the agent is restarting, new Hysteria2 connections
    are refused (established ones continue). Per-user limits are per client
@@ -35,12 +39,16 @@ Updated after session 4 (docs/test-evidence.md).
    users sharing that public IP (they reconnect immediately). Before this, a
    restart dropped every user of the node.
 4. **Quota overshoot** (byte leases): each node enforces its own share of
-   the remaining quota locally; the overshoot is what passes between two
-   counter reads (100 ms near a ceiling, 500 ms otherwise) and the cut. It is
-   never zero: measured on 2 nodes (rc.8) +0.71 MiB at 20 Mbit/s, +7.5 MiB at
-   100, +20.2 MiB at 500 Mbit/s per node, +55 MiB with no speed limit
-   (~1 Gbit/s per node) — see test-evidence for the latest release.
-   IKEv2/XAuth/L2TP/PPTP are read at the 1–5 s collections (lower rates).
+   the remaining quota locally; the overshoot is what passes between the
+   100 ms counter read and the cut. It is **never zero**. Measured on rc.15
+   (2 nodes, 4 streams per node, maximum of the runs): **+0.64 MiB** at
+   20 Mbit/s per node, **+3.5 MiB** at 100, **+14.4 MiB (1.4 %)** at 500,
+   **+23 MiB (4.6 % of 500 MiB)** without a speed limit (~1.1 Gbit/s per
+   node). With 5000 extra users on the nodes: +17.3 MiB at 500 Mbit/s and
+   **+72 MiB (14 %) without a speed limit** (the cut takes 125–212 ms on a
+   loaded node). IKEv2/XAuth/L2TP/PPTP are read at the 1–5 s collections
+   (lower rates). An early hold (before the ceiling) would remove most of it
+   but deny bytes the user paid for; not adopted.
 11. **Per-node TLS domains** come from the host SNI: a TLS (ACME) inbound
    used on several nodes needs a host per node whose SNI is that node's
    domain; otherwise the node requests the inbound SNI (node 1's domain).
@@ -74,7 +82,22 @@ Updated after session 4 (docs/test-evidence.md).
 17. **Real devices**: confirmed by the owner on an iPhone in the earlier
    environment (IKEv2 accounting, Hysteria2 in V2Box); Android, Windows and
    IKEv2 PSK mode are untested; the n3/p2 results come from Linux clients.
-18. **The three main servers still run alpha.4** (not updated during these
-   tests on purpose); they lack the alpha.5–alpha.8 fixes (VLESS-Vision quota,
-   SS-2022 server-key access, IKEv2 shaping, backup/restore fixes) until the
-   owner approves updating them.
+18. ~~The three main servers still run alpha.4~~ — obsolete: the earlier
+   environment's servers were replaced; the three current test servers run
+   rc.15.
+19. **Revocation of open sessions** (disable, delete, expiry, quota): the
+   node removes the user and closes its open connections itself (Xray at the
+   apply, every other protocol at the next collection); measured on rc.15:
+   Xray 0.36–0.38 s, IKEv2 0.8–1.8 s after the admin's action; with 5000
+   extra users 2.0 s and 2.6 s. Closing Xray sockets is per source IP: other
+   users behind the same IP reconnect (item 3).
+20. **Automatic OS upgrades restart systemd-networkd** (seen on all three
+   servers). Nodes are unaffected (the agent's interfaces are not managed by
+   networkd; checked after the restarts), but a host that is also an IPsec
+   *client* loses charon's `lookup 220` rule — this broke the test client
+   (traffic bypassed the tunnel, correctly charged 0); the test harness now
+   re-adds the rule and verifies egress by traffic.
+21. **Very large bulk operations** (thousands of users created/deleted at
+   once): node applies take 7–16 s (strongSwan loads/unloads ~10,000
+   secrets, xray adds/removes thousands of users); collection and leases keep
+   running meanwhile (rc.11 fix), nodes in sync within ~30 s.
