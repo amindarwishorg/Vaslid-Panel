@@ -91,8 +91,9 @@ type Agent struct {
 	// reshapePending: a reshape was skipped because an apply was running
 	reshapePending atomic.Bool
 	collectMu      sync.Mutex
-	watchFull      atomic.Bool  // the lease watch re-decides its close set now
-	collectGen     atomic.Int64 // incremented by every collection
+	wgLive         map[string]*wgLiveState // per interface; used under applyMu
+	watchFull      atomic.Bool             // the lease watch re-decides its close set now
+	collectGen     atomic.Int64            // incremented by every collection
 	// device leases (devicelease.go), under mu
 	devLeases   map[int64]contract.DeviceLease
 	devAt       time.Time
@@ -143,7 +144,7 @@ func New(cfg Config, r Runner, log *slog.Logger) (*Agent, error) {
 		certs:    &CertManager{Dir: filepath.Join(cfg.EtcDir, "certs"), CacheDir: filepath.Join(cfg.DataDir, "acme"), Log: log},
 		hy:       &HysteriaClient{HTTP: &http.Client{Timeout: 5 * time.Second}, Secret: secret},
 		services: map[string]*contract.ServiceStatus{}, reshapeCh: make(chan struct{}, 1), kickedUsers: map[int64]kick{}, kickedXray: map[string]kick{}, kickedHy: map[string]kick{},
-		hyClients: map[int64]map[string]hyClient{}, held: map[int64]bool{}, rates: map[int64]int64{},
+		hyClients: map[int64]map[string]hyClient{}, held: map[int64]bool{}, rates: map[int64]int64{}, wgLive: map[string]*wgLiveState{},
 		wg:   &WGCollector{Runner: r, Base: filterBase(base, "wg:")},
 		swan: &SwanCollector{Runner: r, Base: filterBase(base, "swan:")},
 		ppp:  &PPPCollector{Runner: r, LiveDir: cfg.sys(PPPLiveDir), DoneDir: cfg.sys(PPPDoneDir), SysNet: cfg.sys("/sys/class/net"), Base: filterBase(base, "ppp:")},
@@ -515,6 +516,7 @@ func (a *Agent) applyWireGuard(ctx context.Context, st *contract.NodeState, bloc
 			// cannot write (disk full): remove unwanted peers live so held and
 			// cut-off users still leave the interface
 			a.wgRemoveLive(ctx, iface, w, bk)
+			delete(a.wgLive, iface) // live peers no longer match the last apply
 			errs = append(errs, err.Error())
 			continue
 		}
@@ -526,16 +528,28 @@ func (a *Agent) applyWireGuard(ctx context.Context, st *contract.NodeState, bloc
 			a.systemctl(ctx, "enable", unit)
 			aerr = a.systemctl(ctx, "restart", unit)
 		} else if changed && !a.Cfg.DryRun {
-			// Live peer update without dropping established tunnels.
-			stripped, err := a.Runner.Run(ctx, "wg-quick", "strip", iface)
-			if err == nil {
-				tmp := filepath.Join(a.Cfg.DataDir, iface+".strip")
-				os.WriteFile(tmp, stripped, 0o600)
-				_, aerr = a.Runner.Run(ctx, "wg", "syncconf", iface, tmp)
-				os.Remove(tmp)
-			} else {
-				aerr = err
+			// Live peer update without dropping established tunnels: only the
+			// peer difference when the interface itself is unchanged (one
+			// `wg set`), otherwise the whole file (`wg-quick strip` +
+			// `wg syncconf`). Real load test (rc.14, 5000 users): the full
+			// path took ~4-5 s on every apply, even for one changed user, and
+			// held up leases and revocations.
+			if !a.wgSyncPeers(ctx, iface, w, bk) {
+				stripped, err := a.Runner.Run(ctx, "wg-quick", "strip", iface)
+				if err == nil {
+					tmp := filepath.Join(a.Cfg.DataDir, iface+".strip")
+					os.WriteFile(tmp, stripped, 0o600)
+					_, aerr = a.Runner.Run(ctx, "wg", "syncconf", iface, tmp)
+					os.Remove(tmp)
+				} else {
+					aerr = err
+				}
 			}
+		}
+		if aerr == nil && !a.Cfg.DryRun {
+			a.wgLive[iface] = wgLiveOf(w, bk)
+		} else {
+			delete(a.wgLive, iface) // unknown: the next change takes the full path
 		}
 		if aerr != nil {
 			errs = append(errs, iface+": "+aerr.Error())
@@ -546,6 +560,7 @@ func (a *Agent) applyWireGuard(ctx context.Context, st *contract.NodeState, bloc
 	for _, f := range files {
 		iface := strings.TrimSuffix(filepath.Base(f), ".conf")
 		if !want[iface] {
+			delete(a.wgLive, iface)
 			a.systemctl(ctx, "disable", "--now", "wg-quick@"+iface)
 			os.Remove(f)
 		}
@@ -554,6 +569,63 @@ func (a *Agent) applyWireGuard(ctx context.Context, st *contract.NodeState, bloc
 		return errors.New(strings.Join(errs, "; "))
 	}
 	return nil
+}
+
+// wgLiveState is what the agent last applied to a running WireGuard
+// interface: its interface section and peer -> allowed IP.
+type wgLiveState struct {
+	base  string
+	peers map[string]string
+}
+
+func wgLiveOf(w contract.WireGuardSpec, blocked map[string]bool) *wgLiveState {
+	st := &wgLiveState{base: fmt.Sprintf("%s|%d|%d|%s", w.Address, w.Port, w.MTU, w.PrivateKey), peers: map[string]string{}}
+	for _, p := range w.Peers {
+		if !blocked[p.PublicKey] {
+			st.peers[p.PublicKey] = p.AllowedIP
+		}
+	}
+	return st
+}
+
+// wgPeerBatch bounds the peers per `wg set` call (command line length).
+const wgPeerBatch = 500
+
+// wgSyncPeers applies only the peer difference to a running interface
+// whose interface section is unchanged since the agent's last apply. It
+// reports false when the full path is needed (no known live state, the
+// interface changed, or a `wg set` failed).
+func (a *Agent) wgSyncPeers(ctx context.Context, iface string, w contract.WireGuardSpec, blocked map[string]bool) bool {
+	live := a.wgLive[iface]
+	next := wgLiveOf(w, blocked)
+	if live == nil || live.base != next.base {
+		return false
+	}
+	var ops [][]string
+	for k := range live.peers {
+		if _, ok := next.peers[k]; !ok {
+			ops = append(ops, []string{"peer", k, "remove"})
+		}
+	}
+	for k, ip := range next.peers {
+		if live.peers[k] != ip {
+			ops = append(ops, []string{"peer", k, "allowed-ips", ip})
+		}
+	}
+	sort.Slice(ops, func(i, j int) bool { return ops[i][1] < ops[j][1] })
+	for len(ops) > 0 {
+		n := min(len(ops), wgPeerBatch)
+		args := []string{"set", iface}
+		for _, op := range ops[:n] {
+			args = append(args, op...)
+		}
+		if _, err := a.Runner.Run(ctx, "wg", args...); err != nil {
+			a.Log.Warn("wireguard peer update failed; applying the whole config", "iface", iface, "err", err)
+			return false
+		}
+		ops = ops[n:]
+	}
+	return true
 }
 
 func networkOf(cidr string) string {

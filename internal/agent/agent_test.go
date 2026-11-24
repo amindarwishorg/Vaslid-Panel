@@ -925,3 +925,71 @@ func TestReshapeNeverWaitsForAnApply(t *testing.T) {
 		t.Fatal("retry did not clear the mark")
 	}
 }
+
+// WireGuard peers are changed with one `wg set` for the difference while the
+// interface is unchanged; the whole file (strip + syncconf) only when the
+// interface changed, nothing is known yet, or `wg set` fails.
+func TestWireGuardPeersSyncedIncrementally(t *testing.T) {
+	a, r := testAgent(t)
+	ctx := context.Background()
+	st := sampleState()
+	if len(st.WireGuard) == 0 {
+		t.Skip("no WireGuard in the sample state")
+	}
+	iface := WGIface(st.WireGuard[0].CoreID)
+	a.Apply(ctx, st)
+	full := func(from int) (strip, set int) {
+		for _, c := range r.Calls[from:] {
+			if strings.HasPrefix(c, "wg-quick strip") {
+				strip++
+			}
+			if strings.HasPrefix(c, "wg set "+iface) {
+				set++
+			}
+		}
+		return
+	}
+	// first live change after start: nothing known yet -> full path
+	a.wgLive = map[string]*wgLiveState{}
+	st2 := sampleState()
+	st2.Revision = st.Revision + 1
+	st2.WireGuard[0].Peers = append(st2.WireGuard[0].Peers, contract.WGPeer{UserID: 8, PublicKey: "PK8=", AllowedIP: "10.66.0.9/32"})
+	n := len(r.Calls)
+	a.Apply(ctx, st2)
+	if s, _ := full(n); s != 1 {
+		t.Fatalf("first change must use the full path: %v", r.Calls[n:])
+	}
+	// one peer removed, one added: one wg set with exactly that difference
+	st3 := sampleState()
+	st3.Revision = st2.Revision + 1
+	st3.WireGuard[0].Peers = append(st3.WireGuard[0].Peers, contract.WGPeer{UserID: 9, PublicKey: "PK9=", AllowedIP: "10.66.0.10/32"})
+	n = len(r.Calls)
+	a.Apply(ctx, st3)
+	if s, set := full(n); s != 0 || set != 1 {
+		t.Fatalf("peer change must be one wg set (strip %d, set %d): %v", s, set, r.Calls[n:])
+	}
+	want := "wg set " + iface + " peer PK8= remove peer PK9= allowed-ips 10.66.0.10/32"
+	if !r.Called(want) {
+		t.Fatalf("missing %q in %v", want, r.Calls[n:])
+	}
+	// interface changed (port): full path
+	st4 := sampleState()
+	st4.Revision = st3.Revision + 1
+	st4.WireGuard[0].Port++
+	n = len(r.Calls)
+	a.Apply(ctx, st4)
+	if s, _ := full(n); s != 1 {
+		t.Fatalf("interface change must use the full path: %v", r.Calls[n:])
+	}
+	// wg set fails: falls back to the full path
+	r.Fail = map[string]error{"wg set " + iface: errors.New("boom")}
+	st5 := sampleState()
+	st5.Revision = st4.Revision + 1
+	st5.WireGuard[0].Port = st4.WireGuard[0].Port
+	st5.WireGuard[0].Peers = nil
+	n = len(r.Calls)
+	a.Apply(ctx, st5)
+	if s, _ := full(n); s != 1 {
+		t.Fatalf("a failed wg set must fall back to the full path: %v", r.Calls[n:])
+	}
+}

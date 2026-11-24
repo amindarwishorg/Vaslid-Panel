@@ -66,10 +66,13 @@ for l in sys.stdin:
     m=re.match(r'\s+(\d+)\(bytes\)', l)
     if m and cur: tot+=int(m.group(1))
 print(tot)"; }
+ppp_bytes() { cat /sys/class/net/ppp0/statistics/rx_bytes 2>/dev/null || echo 0; }
 ike_get() {
   ip rule show | grep -q "lookup 220" || { ip rule add pref 220 table 220; echo "  note: charon's client rule (lookup 220) was missing; re-added" >&2; }
-  local x0 x1; x0=$(xfrm_bytes); g=$(get); x1=$(xfrm_bytes)
-  e=$(python3 -c "g=int('${g:-0}' or 0); print('$SIP' if g>0 and $x1-$x0>=0.9*g else 'bypass(%d of %d bytes in the SA)' % ($x1-$x0, g))")
+  # PPP (L2TP/PPTP): the bytes received on ppp0; IPsec tunnel: the SA counters
+  local cnt=xfrm_bytes; ip route get $TIP 2>/dev/null | grep -q "dev ppp0" && cnt=ppp_bytes
+  local x0 x1; x0=$($cnt); g=$(get); x1=$($cnt)
+  e=$(python3 -c "g=int('${g:-0}' or 0); print('$SIP' if g>0 and $x1-$x0>=0.9*g else 'bypass(%d of %d bytes in the tunnel)' % ($x1-$x0, g))")
 }
 if want ikev2; then
   [ -n "$SKIP_CA" ] || curl -fsS "$SUB/file/$(hid ikev2)/mobileconfig" | python3 -c "

@@ -63,6 +63,11 @@ evidence in [docs/test-evidence.md](docs/test-evidence.md).
   ceiling); a cached WireGuard read never outlives a collection.
 
 ### Fixed
+- **WireGuard applies took ~4–5 s with 5000 users** on every change, even
+  one user (real load test, rc.14), which slowed holds and revocations under
+  load. The agent now applies only the peer difference with one `wg set`
+  while the interface itself is unchanged; the whole file (`wg-quick strip` +
+  `wg syncconf`) only after a start, an interface change or a failed update.
 - **Agent crash in rc.13** (real node): the lease watch read the WireGuard
   baselines while a collection started by a policy push moved them
   (`concurrent map read and map write`; systemd restarted the agent). The
