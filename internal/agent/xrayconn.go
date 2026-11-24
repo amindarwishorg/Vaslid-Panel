@@ -30,7 +30,7 @@ import (
 // line lost at truncation) it falls back to the source IP and says so.
 
 // XrayAccessLog is the access log file (tmpfs).
-const XrayAccessLog = "/run/vaslid/xray/access.log"
+var XrayAccessLog = "/run/vaslid/xray/access.log" // a variable for tests
 
 const (
 	xrayConnReadEvery = 200 * time.Millisecond
@@ -299,4 +299,16 @@ func ensureXrayAccessDir(sys func(string) string) {
 	d := sys(filepath.Dir(XrayAccessLog))
 	os.MkdirAll(d, 0o700)
 	os.Chmod(d, 0o700)
+}
+
+// ParseXrayAccessConns returns "ip|port" -> user id of the connections in
+// access log text (for tests against a real xray).
+func ParseXrayAccessConns(b []byte) map[string]int64 {
+	m := map[string]xrayConn{}
+	parseXrayAccess(b, time.Now(), m)
+	out := make(map[string]int64, len(m))
+	for k, c := range m {
+		out[k] = c.uid
+	}
+	return out
 }

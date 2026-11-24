@@ -97,6 +97,10 @@ func setup(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
+	// the access log (client ip:port -> user, xrayconn.go) in the test dir
+	oldLog := agent.XrayAccessLog
+	agent.XrayAccessLog = filepath.Join(dir, "access.log")
+	t.Cleanup(func() { agent.XrayAccessLog = oldLog })
 	return &env{s: s, node: n, user: u, dir: dir, bin: bin, certs: &agent.CertManager{Dir: filepath.Join(dir, "certs"), CacheDir: filepath.Join(dir, "acme")}}
 }
 
@@ -239,6 +243,18 @@ func TestXrayEndToEndAllInboundsAccountingAndQuota(t *testing.T) {
 	again, _ := rt.Collect(ctx)
 	if again.Total(e.user.ID)[1] != 0 {
 		t.Fatal("stats were not reset (would double count)")
+	}
+	// The access log maps every proxied connection to its user with the
+	// client's port (per-connection cut-off), checked against the real xray.
+	logged, _ := os.ReadFile(agent.XrayAccessLog)
+	mine := 0
+	for k, uid := range agent.ParseXrayAccessConns(logged) {
+		if uid == e.user.ID && !strings.HasSuffix(k, "|0") {
+			mine++
+		}
+	}
+	if mine < len(items) {
+		t.Fatalf("access log: %d connections of the user mapped for %d inbounds:\n%s", mine, len(items), logged)
 	}
 	// Ingest exactly once, then exhaust the quota and verify cut-off.
 	batch := contract.UsageBatch{Seq: 1, At: time.Now().Unix(), Entries: []contract.UsageEntry{{UserID: e.user.ID, Protocol: "vless", Up: got[0], Down: got[1]}}}
