@@ -463,3 +463,39 @@ func TestNewCeilingForcesFullRead(t *testing.T) {
 		t.Fatal("a new ceiling did not force a full read")
 	}
 }
+
+// A lowered ceiling below what the node has counted (bytes not collected yet
+// included) is answered with the counted value, on every push of that
+// ceiling, so the panel never hands those bytes to another node.
+func TestLoweredLeaseReportsCounted(t *testing.T) {
+	a, r := testAgent(t)
+	ctx := context.Background()
+	if err := a.Apply(ctx, sampleState()); err != nil {
+		t.Fatal(err)
+	}
+	epoch, _, _ := a.journal.CumSnapshot()
+	if c, err := a.SetPolicyCounted(ctx, contract.Policy{Full: true, Epoch: epoch, ByteLimits: map[int64]int64{7: 1000}}); err != nil || c != nil {
+		t.Fatalf("nothing counted yet: %v %v", c, err)
+	}
+	a.journal.Record([]contract.UsageEntry{{UserID: 7, Protocol: "vless", Down: 300}}, nil, time.Now())
+	// 300 more bytes counted by xray but not collected yet
+	reset := filepath.Join(a.Cfg.BinDir, "xray") + " api statsquery --server=127.0.0.1:" + strconv.Itoa(XrayAPIPort) + " -pattern user>>> -reset"
+	r.Outputs[reset] = []byte(`{"stat":[{"name":"user>>>u7.vless>>>traffic>>>downlink","value":300}]}`)
+	c, err := a.SetPolicyCounted(ctx, contract.Policy{Epoch: epoch, ByteLimits: map[int64]int64{7: 400}})
+	if err != nil || c[7] != 600 {
+		t.Fatalf("lowered to 400 after 600 counted: reported %v %v", c, err)
+	}
+	if !a.isHeld(7) {
+		t.Fatal("user over its lowered ceiling not held")
+	}
+	delete(r.Outputs, reset)
+	if c, _ := a.SetPolicyCounted(ctx, contract.Policy{Epoch: epoch, ByteLimits: map[int64]int64{7: 400}}); c[7] != 600 {
+		t.Fatalf("a repeated push must report the counter again: %v", c)
+	}
+	if c, _ := a.SetPolicyCounted(ctx, contract.Policy{Epoch: epoch, ByteLimits: map[int64]int64{7: 5000}}); c != nil {
+		t.Fatalf("raised above the counter: nothing to report, got %v", c)
+	}
+	if c, _ := a.SetPolicyCounted(ctx, contract.Policy{Epoch: "other", ByteLimits: map[int64]int64{7: 1}}); c != nil {
+		t.Fatalf("another epoch's ceilings are ignored, got %v", c)
+	}
+}

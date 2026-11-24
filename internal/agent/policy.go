@@ -40,6 +40,54 @@ func (a *Agent) SetPolicy(ctx context.Context, p contract.Policy) error {
 	return nil
 }
 
+// SetPolicyCounted applies p like SetPolicy and returns, for every user of p
+// whose counter on this node is above its new ceiling, what this node has
+// counted (its journal counter). When p lowers or sets a ceiling the
+// not-yet-collected bytes are collected first, so they are included.
+//
+// Why: the panel computes a lowered ceiling from the counter it saw at its
+// last poll. At a high rate the node has counted more by the time the push
+// arrives, so the new ceiling can be below what was already spent; if the
+// panel then hands the "freed" bytes to another node they are spent twice
+// (real test, rc.11/rc.12: +110…+148 MiB on a 1000 MiB allowance at
+// 500 Mbit/s per node, a node already 216 MB past its lowered ceiling). With
+// the counted value the panel records max(ceiling, counted) as this node's
+// lease, so those bytes stay accounted to this node.
+func (a *Agent) SetPolicyCounted(ctx context.Context, p contract.Policy) (map[int64]int64, error) {
+	epoch, _, before := a.journal.CumSnapshot()
+	tighter := false
+	if p.Epoch == epoch {
+		for uid, v := range p.ByteLimits {
+			if old, ok := before[uid]; !ok || v < old {
+				tighter = true
+				break
+			}
+		}
+	}
+	if err := a.SetPolicy(ctx, p); err != nil {
+		return nil, err
+	}
+	if tighter {
+		if err := a.CollectOnce(ctx); err != nil {
+			a.Log.Warn("collect for a lowered lease", "err", err) // counters stay in memory
+		}
+	}
+	epoch, cum, _ := a.journal.CumSnapshot()
+	if p.Epoch != epoch {
+		return nil, nil
+	}
+	var out map[int64]int64
+	for uid, v := range p.ByteLimits {
+		if cum[uid] > v {
+			if out == nil {
+				out = map[int64]int64{}
+			}
+			out[uid] = cum[uid]
+		}
+	}
+	return out, nil
+}
+
 // evalHolds compares counters with ceilings and (un)holds users.
 func (a *Agent) evalHolds(ctx context.Context) {
 	_, cum, lim := a.journal.CumSnapshot()

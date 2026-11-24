@@ -90,6 +90,7 @@ type Agent struct {
 	swanSynced   atomic.Bool
 	// reshapePending: a reshape was skipped because an apply was running
 	reshapePending atomic.Bool
+	collectMu      sync.Mutex
 	watchFull      atomic.Bool  // the lease watch re-decides its close set now
 	collectGen     atomic.Int64 // incremented by every collection
 	// device leases (devicelease.go), under mu
@@ -856,6 +857,10 @@ func l2tpOf(st *contract.NodeState) *contract.L2TPSpec {
 
 // CollectOnce gathers deltas from every data plane and records a batch.
 func (a *Agent) CollectOnce(ctx context.Context) error {
+	// the loop and a policy push (SetPolicyCounted) may collect at the same
+	// time; the collectors' baselines are not safe for concurrent use
+	a.collectMu.Lock()
+	defer a.collectMu.Unlock()
 	a.mu.Lock()
 	st := a.state
 	a.mu.Unlock()

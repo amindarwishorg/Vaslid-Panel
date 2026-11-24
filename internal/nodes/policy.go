@@ -417,7 +417,8 @@ func (m *Manager) pushDeviceLeases(ctx context.Context, nodes []polNode, byID ma
 // sendPolicy pushes one node's changes and records what it confirmed.
 func (m *Manager) sendPolicy(ctx context.Context, n *store.Node, p *contract.Policy) {
 	var out struct {
-		Epoch string `json:"epoch"`
+		Epoch   string          `json:"epoch"`
+		Counted map[int64]int64 `json:"counted"` // agent counter above the new ceiling
 	}
 	err := m.call(ctx, n, http.MethodPost, "/v1/policy", p, &out, 10*time.Second)
 	if err != nil {
@@ -432,7 +433,7 @@ func (m *Manager) sendPolicy(ctx context.Context, n *store.Node, p *contract.Pol
 	bytes := map[int64]int64{}
 	if out.Epoch == p.Epoch {
 		for uid, v := range p.ByteLimits {
-			bytes[uid] = v
+			bytes[uid] = effectiveCeiling(v, out.Counted[uid])
 		}
 		for _, uid := range p.Remove {
 			bytes[uid] = -1
@@ -464,4 +465,13 @@ func activeNodesByUser(ctx context.Context, s *store.Store) (map[int64]map[int64
 		out[a.UserID][a.NodeID] = true
 	}
 	return out, nil
+}
+
+// effectiveCeiling is the lease recorded for a node after a push: the
+// ceiling sent, or what the node had already counted when that is more (a
+// ceiling lowered from a stale counter). Recording the counted value keeps
+// bytes the node spent before the push out of the other nodes' grants —
+// otherwise they could be spent a second time elsewhere (real test, rc.12).
+func effectiveCeiling(sent, counted int64) int64 {
+	return max(sent, counted)
 }

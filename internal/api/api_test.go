@@ -358,6 +358,10 @@ func TestEnrollAndSyncWithRealAgent(t *testing.T) {
 	dump := func(rx, tx int64) []byte {
 		return []byte(fmt.Sprintf("p\tq\t51820\toff\n%s\t(none)\t1.2.3.4:5\t10.66.0.%d/32\t%d\t%d\t%d\t0\n", u.WGPublicKey, u.ID+1, time.Now().Unix()-3, rx, tx))
 	}
+	// the interface is known before the peer's first sample (the lease push
+	// of the sync above may already have collected): the peer's first sample
+	// counts from 0, so 5000+9000 bytes in all
+	ag.CollectOnce(ctx)
 	runner.Outputs["wg show "+iface] = dump(1000, 1000)
 	ag.CollectOnce(ctx)
 	runner.Outputs["wg show "+iface] = dump(5000, 9000)
@@ -365,14 +369,14 @@ func TestEnrollAndSyncWithRealAgent(t *testing.T) {
 	h.do("POST", fmt.Sprintf("/api/nodes/%d/sync", nodeID), nil, true)
 	h.do("POST", fmt.Sprintf("/api/nodes/%d/sync", nodeID), nil, true) // retry must not double count
 	got, _ := h.s.GetUser(ctx, u.ID)
-	if got.UsedBytes != 12000 {
+	if got.UsedBytes != 14000 {
 		t.Fatalf("usage via agent: %d", got.UsedBytes)
 	}
 	if !got.Online {
 		t.Fatal("wireguard session must mark the user online")
 	}
 	code, m = h.do("GET", fmt.Sprintf("/api/nodes/%d", nodeID), nil, false)
-	if code != 200 || m["today_bytes"].(float64) != 12000 {
+	if code != 200 || m["today_bytes"].(float64) != 14000 {
 		t.Fatalf("node traffic: %v", m["today_bytes"])
 	}
 	code, m = h.do("GET", "/api/dashboard", nil, false)

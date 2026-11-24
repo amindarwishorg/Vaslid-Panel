@@ -92,12 +92,17 @@ func (a *Agent) Handler() http.Handler {
 		}
 		ctx, cancel := detached(r)
 		defer cancel()
-		if err := a.SetPolicy(ctx, p); err != nil {
+		counted, err := a.SetPolicyCounted(ctx, p)
+		if err != nil {
 			write(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
 		epoch, _, _ := a.journal.CumSnapshot()
-		write(w, 200, map[string]any{"ok": true, "epoch": epoch})
+		resp := map[string]any{"ok": true, "epoch": epoch}
+		if len(counted) > 0 {
+			resp["counted"] = counted // panels without lease accounting ignore it
+		}
+		write(w, 200, resp)
 	})
 	mux.HandleFunc("POST /v1/update", func(w http.ResponseWriter, r *http.Request) {
 		var req UpdateRequest

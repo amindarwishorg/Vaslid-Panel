@@ -63,6 +63,15 @@ evidence in [docs/test-evidence.md](docs/test-evidence.md).
   ceiling); a cached WireGuard read never outlives a collection.
 
 ### Fixed
+- **Quota overshoot at high rates across nodes** (real test rc.11/rc.12:
+  +110…+148 MiB on a 1000 MiB allowance at 500 Mbit/s per node): the panel
+  lowered a node's lease from the counter it saw at its last poll; the node
+  had already counted more (one node was 216 MB past its lowered ceiling) and
+  the "freed" bytes were granted to the other node, i.e. spent twice. The
+  agent now collects at once when a lease is lowered or set and answers with
+  what it has counted; the panel records `max(ceiling, counted)` as that
+  node's lease, so these bytes are never granted again. Old agents/panels
+  ignore the new field.
 - **Usage collection and lease enforcement stopped during long applies**
   (rc.10, real node with 5000 users): every apply ran `swanctl --load-all`
   (~15 s with 10,000 secrets) and the agent loop's reshape waited for it, so

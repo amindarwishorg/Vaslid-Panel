@@ -182,3 +182,42 @@ func TestDeviceLeasesPerNode(t *testing.T) {
 		t.Fatal("lease for a user without a device limit")
 	}
 }
+
+// A node that had spent more than the panel saw when its lease was lowered
+// keeps those bytes as its lease (effectiveCeiling), so the other node's
+// grant never includes them (real test rc.12: +117 MiB on 1000 MiB at
+// 500 Mbit/s per node, a node 216 MB past its lowered ceiling).
+func TestLoweredLeaseKeepsBytesAlreadySpent(t *testing.T) {
+	nodes := twoNodes()
+	u := store.QuotaUser{ID: 7, DataLimit: 1000 * mb, UsedBytes: 100 * mb, Allowed: true}
+	// panel's view: node 1 had a 600 MiB lease and showed 100 MiB used (charged);
+	// node 2 is now the busy node (held, high rate)
+	rows := rowsOf(store.PolicyRow{NodeID: 1, UserID: 7, Cum: 100 * mb, ByteLimit: 600 * mb},
+		store.PolicyRow{NodeID: 2, UserID: 7, Cum: 0, Rate: 60 * mb, ByteLimit: 400 * mb, Held: true})
+	lower := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, false, false)
+	sent, ok := lower[1].ByteLimits[7]
+	if !ok || sent >= 600*mb {
+		t.Fatalf("idle node's lease must shrink: %v", lower[1])
+	}
+	// node 1 had really counted 450 MiB when the push arrived
+	rows[polKey{1, 7}].ByteLimit = effectiveCeiling(sent, 450*mb)
+	raise := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, false, true)
+	grant2 := raise[2].ByteLimits[7]
+	if grant2 == 0 {
+		grant2 = rows[polKey{2, 7}].ByteLimit
+	}
+	// worst case: node 1 spent 450 MiB in all (100 charged + 350 not yet
+	// seen), node 2 spends its whole lease
+	if total := 450*mb + grant2; total > u.DataLimit {
+		t.Fatalf("bytes spent on node 1 granted again to node 2: %d MiB total of %d", total/mb, u.DataLimit/mb)
+	}
+	// without the counted value the same plan double-spends (the bug)
+	rows[polKey{1, 7}].ByteLimit = sent
+	bad := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, false, true)[2].ByteLimits[7]
+	if 450*mb+bad <= u.DataLimit {
+		t.Fatalf("test does not reproduce the double spend (%d MiB)", (450*mb+bad)/mb)
+	}
+	if effectiveCeiling(500, 100) != 500 || effectiveCeiling(100, 0) != 100 {
+		t.Fatal("effectiveCeiling must only ever raise the sent ceiling")
+	}
+}
