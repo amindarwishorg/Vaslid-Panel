@@ -168,7 +168,7 @@ func TestDeviceLeasesPerNode(t *testing.T) {
 	sess := []store.ActiveSession{
 		{UserID: 7, NodeID: 1, Protocol: "vless", DeviceKey: "ip:1.1.1.1", RemoteIP: "1.1.1.1"},
 		{UserID: 7, NodeID: 2, Protocol: "hysteria2", DeviceKey: "hy2ip:2.2.2.2", RemoteIP: "2.2.2.2"},
-		{UserID: 7, NodeID: 2, Protocol: "ikev2", DeviceKey: "ike:4", RemoteIP: "1.1.1.1"}, // same device as on node 1
+		{UserID: 7, NodeID: 2, Protocol: "ikev2", DeviceKey: "ike:4", RemoteIP: "1.1.1.1"},      // same device as on node 1
 		{UserID: 8, NodeID: 1, Protocol: "vless", DeviceKey: "ip:3.3.3.3", RemoteIP: "3.3.3.3"}, // no device limit
 	}
 	p := deviceLeases(nodes, map[int64]int{7: 2}, sess)
