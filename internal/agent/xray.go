@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -10,6 +12,29 @@ import (
 
 	"github.com/amindarwishorg/vaslid-panel/internal/contract"
 )
+
+// XrayUntrustedHeader is a header name no client knows (a node secret, set
+// by the agent from its data directory; random per process until then). WS
+// inbounds list it as the only "trusted" forwarded header, so X-Forwarded-For
+// of ordinary requests is ignored.
+var XrayUntrustedHeader = "X-Vsl-" + randomHex(16)
+
+// xffTrustHeader is the header that marks requests of a trusted proxy: the
+// admin's (explicitly configured) or the node secret (trust nobody).
+func xffTrustHeader(spec *contract.XraySpec) string {
+	if spec != nil && spec.ProxyHeader != "" {
+		return spec.ProxyHeader
+	}
+	return XrayUntrustedHeader
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b)
+}
 
 // XrayAPIPort is the loopback port of the xray gRPC API (stats + handler).
 const XrayAPIPort = 10085
@@ -49,7 +74,7 @@ func RenderXray(spec *contract.XraySpec, limits map[int64]int, certFor func(ib c
 	}
 	inbounds := []any{map[string]any{"tag": "api", "listen": "127.0.0.1", "port": XrayAPIPort, "protocol": "dokodemo-door", "settings": map[string]any{"address": "127.0.0.1"}}}
 	for _, ib := range spec.Inbounds {
-		m, err := xrayInbound(ib, certFor)
+		m, err := xrayInboundTrusting(ib, certFor, xffTrustHeader(spec))
 		if err != nil {
 			return nil, fmt.Errorf("inbound %s: %w", ib.Tag, err)
 		}
@@ -111,7 +136,14 @@ func RenderXray(spec *contract.XraySpec, limits map[int64]int, certFor func(ib c
 // SSPlaceholderEmail is the email of the reserved Shadowsocks-2022 user.
 const SSPlaceholderEmail = "vaslid-reserved"
 
+// xrayInbound renders an inbound trusting no forwarded header (node secret).
 func xrayInbound(ib contract.XrayInbound, certFor func(contract.XrayInbound) (string, string)) (map[string]any, error) {
+	return xrayInboundTrusting(ib, certFor, XrayUntrustedHeader)
+}
+
+// xrayInboundTrusting renders an inbound; WebSocket inbounds trust
+// X-Forwarded-For only on requests carrying trustHeader.
+func xrayInboundTrusting(ib contract.XrayInbound, certFor func(contract.XrayInbound) (string, string), trustHeader string) (map[string]any, error) {
 	clients := []any{}
 	settings := map[string]any{}
 	for _, u := range ib.Users {
@@ -185,6 +217,13 @@ func xrayInbound(ib contract.XrayInbound, certFor func(contract.XrayInbound) (st
 			w["host"] = ib.HostHeader
 		}
 		ss["wsSettings"] = w
+		// X-Forwarded-For only from an explicitly trusted proxy: xray (26.3)
+		// takes the client address from X-Forwarded-For of ANY request unless
+		// trustedXForwardedFor lists headers, and then only when one of them
+		// is present. A forged XFF let a user hide its real address (port 0):
+		// its connections could not be closed on a cut-off and its device
+		// identity was arbitrary.
+		ss["sockopt"] = map[string]any{"trustedXForwardedFor": []string{trustHeader}}
 	case "grpc":
 		ss["grpcSettings"] = map[string]any{"serviceName": ib.ServiceName}
 	}

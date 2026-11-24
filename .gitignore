@@ -22,3 +22,4 @@ coverage.*
 /var/
 /web/test-results/
 .tools/
+/.claude/

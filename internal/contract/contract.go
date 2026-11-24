@@ -80,6 +80,10 @@ type XraySpec struct {
 	Rules     []json.RawMessage `json:"rules,omitempty"`
 	// Extra is a raw xray JSON document (from "import config") merged as base.
 	Extra json.RawMessage `json:"extra,omitempty"`
+	// ProxyHeader: name of the request header that an explicitly trusted
+	// reverse proxy / CDN adds; only requests carrying it may set the client
+	// address through X-Forwarded-For (WebSocket). Empty = trust nobody.
+	ProxyHeader string `json:"proxy_header,omitempty"`
 }
 
 // XrayInbound is one inbound with its authorised users.

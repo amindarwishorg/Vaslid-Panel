@@ -130,10 +130,22 @@ func (e *env) renderServer(t *testing.T) string {
 	return p
 }
 
+const forgedXFF = "203.0.113.77"
+
 func clientConfig(t *testing.T, link string, httpPort int) []byte {
 	po, err := protocols.ParseOutboundLink("proxy", link)
 	if err != nil {
 		t.Fatalf("parse %s: %v", link, err)
+	}
+	// every WebSocket client forges X-Forwarded-For, like an attacker hiding
+	// its address: the server must ignore it (no trusted proxy configured)
+	if ss, ok := po.Config["streamSettings"].(map[string]any); ok && ss["network"] == "ws" {
+		ws, _ := ss["wsSettings"].(map[string]any)
+		if ws == nil {
+			ws = map[string]any{}
+			ss["wsSettings"] = ws
+		}
+		ws["headers"] = map[string]any{"X-Forwarded-For": forgedXFF}
 	}
 	cfg := map[string]any{
 		"log":       map[string]any{"loglevel": "warning"},
@@ -255,6 +267,10 @@ func TestXrayEndToEndAllInboundsAccountingAndQuota(t *testing.T) {
 	}
 	if mine < len(items) {
 		t.Fatalf("access log: %d connections of the user mapped for %d inbounds:\n%s", mine, len(items), logged)
+	}
+	// a forged X-Forwarded-For must not become the client address
+	if strings.Contains(string(logged), forgedXFF) {
+		t.Fatalf("xray took the forged X-Forwarded-For as the client address:\n%s", logged)
 	}
 	// Ingest exactly once, then exhaust the quota and verify cut-off.
 	batch := contract.UsageBatch{Seq: 1, At: time.Now().Unix(), Entries: []contract.UsageEntry{{UserID: e.user.ID, Protocol: "vless", Up: got[0], Down: got[1]}}}

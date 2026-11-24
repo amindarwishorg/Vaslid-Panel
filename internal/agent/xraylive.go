@@ -107,7 +107,7 @@ func xrayClients(spec *contract.XraySpec, certFor func(contract.XrayInbound) (st
 	out := map[string]map[string]any{}
 	inbounds := map[string]map[string]any{}
 	for _, ib := range spec.Inbounds {
-		m, err := xrayInbound(ib, certFor)
+		m, err := xrayInboundTrusting(ib, certFor, xffTrustHeader(spec))
 		if err != nil {
 			return nil, nil, err
 		}

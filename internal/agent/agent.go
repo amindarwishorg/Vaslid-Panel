@@ -93,6 +93,8 @@ type Agent struct {
 	collectMu      sync.Mutex
 	wgLive         map[string]*wgLiveState // per interface; used under applyMu
 	xconn          *xrayConnTracker        // xray client connection -> user
+	lastEff        *contract.NodeState     // effective state of the last apply (applyMu)
+	cutSeen        map[int64]time.Time     // cut users still seen transferring (mu)
 	watchFull      atomic.Bool             // the lease watch re-decides its close set now
 	collectGen     atomic.Int64            // incremented by every collection
 	// device leases (devicelease.go), under mu
@@ -133,6 +135,13 @@ type Agent struct {
 func New(cfg Config, r Runner, log *slog.Logger) (*Agent, error) {
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return nil, err
+	}
+	// the node's secret "untrusted" forwarded-header name (stable across
+	// restarts: a new one would change xray's config and restart it)
+	if b, err := os.ReadFile(filepath.Join(cfg.DataDir, "xff-header")); err == nil && len(strings.TrimSpace(string(b))) >= 16 {
+		XrayUntrustedHeader = strings.TrimSpace(string(b))
+	} else {
+		os.WriteFile(filepath.Join(cfg.DataDir, "xff-header"), []byte(XrayUntrustedHeader+"\n"), 0o600)
 	}
 	j, err := OpenJournal(filepath.Join(cfg.DataDir, "usage.json"))
 	if err != nil {
@@ -339,6 +348,12 @@ func (a *Agent) applyLocked(ctx context.Context, orig *contract.NodeState) error
 	a.applyErr = strings.Join(errs, "\n")
 	a.applyMs = timings
 	a.mu.Unlock()
+	// users this state no longer serves: end their IKEv2/PPP/Hysteria2
+	// sessions now (xray was handled in applyXray)
+	if gone := a.usersGone(a.lastEff, st); len(gone) > 0 {
+		a.endSessions(ctx, a.lastEff, gone)
+	}
+	a.lastEff = st
 	if len(errs) > 0 {
 		return errors.New(strings.Join(errs, "; "))
 	}
@@ -1099,6 +1114,7 @@ func (a *Agent) CollectOnce(ctx context.Context) error {
 	a.evalHolds(ctx)
 	a.sweepHeld(ctx, sessions)
 	a.sweepRevoked(ctx, sessions)
+	a.escalateProxyCut(ctx, st, entries)
 	return err
 }
 

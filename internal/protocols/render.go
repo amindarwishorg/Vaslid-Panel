@@ -109,6 +109,8 @@ type Snapshot struct {
 	// the set of nodes the user currently has sessions on.
 	SpeedShared bool
 	ActiveNodes map[int64]map[int64]bool
+	// ProxyHeader: setting xray_proxy_header (trusted proxy/CDN), empty = none
+	ProxyHeader string
 	Users       []*store.User
 	Hosts       []*store.Host
 	Cores       []*store.Core
@@ -136,7 +138,7 @@ func LoadSnapshot(ctx context.Context, s *store.Store, env Env) (*Snapshot, erro
 			dns = append(dns, d)
 		}
 	}
-	sn := &Snapshot{Users: users, Hosts: hosts, Cores: cores, DNS: dns, Env: env}
+	sn := &Snapshot{Users: users, Hosts: hosts, Cores: cores, DNS: dns, Env: env, ProxyHeader: s.Setting(ctx, store.SetXrayProxyHeader)}
 	if s.Setting(ctx, store.SetSpeedScope) == "total" {
 		sn.SpeedShared = true
 		sn.ActiveNodes, err = SpeedActiveNodes(ctx, s)
@@ -237,7 +239,7 @@ func (sn *Snapshot) BuildNodeState(nodeID, revision int64) *contract.NodeState {
 		switch c.Protocol {
 		case contract.ProtoXray:
 			if xs == nil {
-				xs = &contract.XraySpec{}
+				xs = &contract.XraySpec{ProxyHeader: sn.ProxyHeader}
 			}
 			var xc XrayConfig
 			json.Unmarshal(c.Config, &xc)
