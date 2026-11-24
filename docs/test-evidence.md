@@ -828,6 +828,15 @@ verified, deployed with the published command / through the agents):
 | **Fail-closed, disk full on n4** (ENOSPC for root) | baseline 4/4; tuser3 disabled: attempts 1 and 2 — IKEv2, XAuth, L2TP, PPTP all refused, **0 bytes in the tunnel**, 0 charged; 4 PPP sessions refused before the interface came up; after an agent restart on the full disk: IKEv2/XAuth refused by charon, L2TP/PPTP refused, 0 bytes; disk freed: 4/4 PASS |
 | **Forced rollback** (broken build from the official build script) | panel back on rc.18 after **32.5 s**, database restored, port kept; node after **9.7 s**, units restored, services active, traffic charged right after |
 
+**v1.0.0 (`0a8ca01`, same code as rc.18)** — official stable release
+(provenance verified: `refs/tags/v1.0.0`, commit 0a8ca01 = `main`), installed
+with the published update command on the panel and through the agents on both
+nodes. Check run: matrix **11/11 on n2 and n4**; leases +9.19 MiB at 100 Mbit/s
+and +14.35 MiB unlimited (both higher than the rc.18 runs: spread between
+runs; the documented maxima include them); revocation: Xray 0.38–0.46 s, IKEv2
+SA 4.8 s, re-login refused; shared IP (n4) PASS; loopback (n2) PASS; panel
+health ok; all services active on both nodes, 0 panics, 0 errors.
+
 ## Not executed (see known-gaps.md)
 Physical client devices other than the owner's iPhone (Android, Windows,
 macOS, IKEv2 PSK mode); Ubuntu 26.04; more than 5000 users or 2 nodes; an

@@ -156,9 +156,9 @@ Honest list in [docs/known-gaps.md](docs/known-gaps.md). Highlights:
   demand (measured: 20 + 20 of 40 Mbit/s on two nodes, 37–40 on one); a
   re-split takes 10–20 s.
 - **Quota overshoot:** byte leases enforced on each node; never zero:
-  measured ≤ 0.2 MiB at 20 Mbit/s, ≤ 2.5 MiB at 100, ≤ 25 MiB at 500 Mbit/s
-  per node and ≤ 10 MiB without a speed limit (2 nodes); up to 35 MiB without
-  a limit with 5000 users on the nodes.
+  measured ≤ 0.2 MiB at 20 Mbit/s, ≤ 9.2 MiB at 100, ≤ 25 MiB at 500 Mbit/s
+  per node and ≤ 14.4 MiB without a speed limit (2 nodes); up to 35 MiB
+  without a limit with 5000 users on the nodes.
 - Xray connections are cut per connection (other users behind the same IP
   stay connected); a connection without a known client port (e.g. behind a
   CDN) is cut by IP only when no other user is known on that IP.

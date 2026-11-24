@@ -48,9 +48,10 @@ Supported: Ubuntu 24.04 (amd64/arm64) for panel and nodes; validated with up to
    the remaining quota locally; the overshoot is what passes between the
    counter read (100 ms near a ceiling, 25 ms in the last ~0.5 s) and the cut.
    It is **never zero**. Measured on rc.18 (2 nodes, 4 streams per node, all
-   runs): +0.03–0.17 MiB at 20 Mbit/s per node, +2.0–2.5 MiB at 100, +11.8–25.1
-   MiB at 500 (max 2.5 %), +3.8–10.3 MiB without a speed limit (~1.1 Gbit/s per
-   node, max 2.1 % of 500 MiB). With 5000 extra users: +7.8–19.6 MiB at 500,
+   runs, plus the check on v1.0.0): +0.03–0.17 MiB at 20 Mbit/s per node,
+   +2.0–9.2 MiB at 100 (max 1.8 %), +11.8–25.1 MiB at 500 (max 2.5 %),
+   +3.8–14.4 MiB without a speed limit (~1.1 Gbit/s per node, max 2.9 % of
+   500 MiB). With 5000 extra users: +7.8–19.6 MiB at 500,
    **+26.8–35.2 MiB without a limit (max 7 %)**. It is bounded per lease end
    (a user cannot repeat it: a held user stays out until the panel grants
    bytes that really remain). IKEv2/XAuth/L2TP/PPTP are read at the 1–5 s
