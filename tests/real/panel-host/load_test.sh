@@ -48,3 +48,8 @@ t2=$(date +%s.%N)
 $V POST /api/users/actions '{"all":true,"filter":{"search":"load"},"action":"delete"}' >/dev/null
 for i in $(seq 1 90); do [ "$(synced)" = True ] && [ $i -gt 1 ] && break; sleep 2; done
 echo "load users deleted; nodes in sync after $(echo "$(date +%s.%N) - $t2" | bc | cut -c1-5) s"
+# remove the load users again (they must not leak into later tests)
+t2=$(date +%s.%N)
+$V POST /api/users/actions '{"all":true,"filter":{"search":"load"},"action":"delete"}' >/dev/null
+for i in $(seq 1 90); do [ "$(synced)" = True ] && [ $i -gt 1 ] && break; sleep 2; done
+echo "deleted again, nodes in sync after $(echo "$(date +%s.%N) - $t2" | bc | cut -c1-5) s"
