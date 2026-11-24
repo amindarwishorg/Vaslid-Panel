@@ -603,5 +603,61 @@ share: a single TCP flow from the panel host (Helsinki) through n4
 (Falkenstein) behind the download policer reaches only part of it — a limit
 of policing on that path, not of the allocation (documented in known gaps).
 
+## Session 7, round 2 (rc.7/rc.8): fail-closed, lease precision, device leases, shaping
+
+rc.7 (`0611d1e`) and rc.8 (`96714cd`) from the official workflow; rc.8 adds
+fail-closed strongSwan for users removed from the state (found while
+preparing the rc.7 tests). Release files carry a signed build provenance:
+`gh attestation verify install-node.sh --repo amindarwishorg/Vaslid-Panel`
+→ exit 0, signer `.github/workflows/release.yml@refs/tags/…`; a modified copy
+has no attestation. Panel by the *update panel* command, both nodes through
+their agents.
+
+**Fail-closed with a full disk (n4, all four protocols).** Baseline: tuser3
+over IKEv2, XAuth, L2TP, PPTP — 4/4 PASS. Disk filled until root gets ENOSPC,
+tuser3 **disabled** in the panel: the node could not rewrite its files
+(`chap-secrets` and the swanctl config still listed u3); the agent logged
+`secrets of users that may not log in removed from charon ids=[eap-u3 xauth-u3]`.
+Logins of tuser3: **4/4 refused**, nothing charged —
+| Protocol | Server-side evidence |
+|---|---|
+| IKEv2 (EAP-MSCHAPv2) | server authenticated with its certificate, then `no EAP key found for … 'u3'`, `EAP-MS-CHAPv2 verification failed`, `AUTH_FAILED` |
+| IPsec XAuth | `no XAuth secret found … 'u3'`, `XAuth authentication of 'u3' failed` |
+| L2TP | IPsec up (shared PSK), PPP authenticated from the stale file, then `ppp session refused user=u3` and pppd terminated |
+| PPTP | PPP authenticated from the stale file, `ppp session refused user=u3`, `pppd … Terminating on signal 15` |
+(The first IKEv2 attempt failed on the client — its CA file was overwritten
+by the 404 of the disabled user's profile — and was repeated with a valid
+CA.) After freeing the disk and re-enabling tuser3: 4/4 PASS again.
+
+**Byte leases (rc.8, 100 ms watch, both nodes, reconnecting clients):**
+| Speed / node | Allowance | Overshoot rc.8 | before (rc.5 / dev.9) |
+|---|---|---|---|
+| 20 Mbit/s | 100 MiB | **+0.71 MiB (+0.7 %)** | +3.3 MiB |
+| 100 Mbit/s | 500 MiB | **+7.5 MiB (+1.5 %)** | +12.4 MiB |
+| 500 Mbit/s | 1000 MiB | **+20.2 MiB (+2.0 %)** | +38.4 MiB |
+| unlimited (~1 Gbit/s per node) | 500 MiB | +55.4 MiB (+11 %) | +46…148 MiB |
+Remaining cause found: the hold closed connections before the user left xray
+(full apply), so the reconnecting client got back in → fixed after rc.8
+(live removal first; re-measured on rc.9).
+
+**Shaping (IFB instead of policing for xray download), per-node limit:**
+| Limit | n2 1 conn | n2 4 conns | n4 1 conn | n4 4 conns |
+|---|---|---|---|---|
+| 20 Mbit/s | 19.0 | 19.0 | 19.0 | 19.0 |
+| 100 Mbit/s | 94.4 | 94.7 | 94.8 | 94.7 |
+(policing before: 13 of 20 Mbit/s with one connection through n4.) Shared
+40 Mbit/s: n2 alone 32.3, both **19.1 + 19.1**, n4 alone **36.3** (rc.6: 19 + 13
+and 24.9).
+
+**Device leases (local admission), limit 1:**
+| Case | Result |
+|---|---|
+| device B (xray, IPv6, n4) while A (IPv4, n2) downloads | rejected **by n4 218 ms after B connected**, B's transfer ended after 0.51 s (131 KB); before: 3.9 s / 1.16 MB through the panel; A undisturbed |
+| device B over Hysteria2 | refused **at login** (`authentication error`), no traffic |
+| device B over xray with the **panel stopped** | rejected by n4 itself after 0.66 s (360 KB), using the device leases last pushed |
+| device A (the allowed one) | never cut (28.6 / 47.7 MB over the full test) |
+
+**Protocol matrix rc.8:** 11/11 PASS on both nodes.
+
 ## Not yet executed (see release-readiness.md)
 Real Ubuntu 24.04 panel + 2 nodes, all non-Xray data planes, shaper, installers, ACME, SSH flows, migration, WARP.

@@ -55,10 +55,10 @@ systemctl is-active --quiet strongswan || systemctl start strongswan
 # egress of IPsec/PPP: the test target sees the node's address; check it via the target's own echo is not possible, so the tunnel route is verified instead
 ike_get() { e=$(ip route get $TIP 2>/dev/null | grep -q "dev ppp0\|table 220" && echo $SIP || (ip xfrm policy | grep -q "dst $TIP/32" && echo $SIP || echo none)); g=$(get); }
 if want ikev2; then
-  curl -fsS "$SUB/file/$(hid ikev2)/mobileconfig" | python3 -c "
+  [ -n "$SKIP_CA" ] || curl -fsS "$SUB/file/$(hid ikev2)/mobileconfig" | python3 -c "
 import plistlib,sys,base64; p=plistlib.loads(sys.stdin.buffer.read())
 c=[x for x in p['PayloadContent'] if x.get('PayloadType','').startswith('com.apple.security.')][0]['PayloadContent']
-b=base64.b64encode(c).decode(); print('-----BEGIN CERTIFICATE-----'); print('\n'.join(b[i:i+64] for i in range(0,len(b),64))); print('-----END CERTIFICATE-----')" > /etc/swanctl/x509ca/vt-ca.pem
+b=base64.b64encode(c).decode(); print('-----BEGIN CERTIFICATE-----'); print('\n'.join(b[i:i+64] for i in range(0,len(b),64))); print('-----END CERTIFICATE-----')" > /etc/swanctl/x509ca/vt-ca.pem.new && mv /etc/swanctl/x509ca/vt-ca.pem.new /etc/swanctl/x509ca/vt-ca.pem
   cat > /etc/swanctl/conf.d/vt.conf <<CONF
 connections { vt { version = 2
   remote_addrs = $SRV
