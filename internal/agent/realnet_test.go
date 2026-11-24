@@ -1,11 +1,14 @@
 package agent
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestRealNetfilterAcceptsRenderedRules feeds the rendered iptables document
@@ -78,4 +81,29 @@ func TestRealTCAcceptsRenderedShaper(t *testing.T) {
 	if !strings.Contains(string(show), "flowid 1:") {
 		t.Fatalf("filters missing after apply:\n%s", show)
 	}
+}
+
+// TestRealXrayStatsGRPC compares the in-process stats query with the xray CLI
+// on a real node (VASLID_REAL_XRAY_API=port, run as root on a node).
+func TestRealXrayStatsGRPC(t *testing.T) {
+	port, _ := strconv.Atoi(os.Getenv("VASLID_REAL_XRAY_API"))
+	if port == 0 {
+		t.Skip("set VASLID_REAL_XRAY_API")
+	}
+	ctx := context.Background()
+	t0 := time.Now()
+	got, err := xrayQueryStats(ctx, port, "user>>>", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	took := time.Since(t0)
+	out, err := exec.Command("/usr/local/lib/vaslid/bin/xray", "api", "statsquery", "--server=127.0.0.1:"+strconv.Itoa(port), "-pattern", "user>>>").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli := ParseXrayStats(out)
+	if fromGRPC := ParseXrayStats(statsJSON(got)); len(fromGRPC) != len(cli) {
+		t.Fatalf("grpc %v vs cli %v", fromGRPC, cli)
+	}
+	t.Logf("grpc query: %d counters in %v", len(got), took)
 }

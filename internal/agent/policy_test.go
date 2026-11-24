@@ -141,13 +141,15 @@ func TestLeaseWatchSeesUncollectedBytes(t *testing.T) {
 	xray := filepath.Join(a.Cfg.BinDir, "xray")
 	peek := xray + " api statsquery --server=127.0.0.1:" + strconv.Itoa(XrayAPIPort) + " -pattern user>>>"
 	r.Outputs[peek] = []byte(`{"stat":[{"name":"user>>>u7.vless>>>traffic>>>downlink","value":400}]}`)
-	a.watch.close = true // peek on this tick (else every other tick)
+	a.watch.close = true
+	a.watch.cliAt = time.Time{} // no xray gRPC in tests: the CLI fallback reads
 	if a.leaseWatch(ctx) {
 		t.Fatal("400 of 1000 bytes: no collection needed yet")
 	}
 	r.Outputs[peek] = []byte(`{"stat":[{"name":"user>>>u7.vless>>>traffic>>>downlink","value":1200}]}`)
 	n := len(r.Calls)
 	a.watch.close = true
+	a.watch.cliAt = time.Time{}
 	if !a.leaseWatch(ctx) {
 		t.Fatal("ceiling passed in the uncollected counters but not detected")
 	}
@@ -165,10 +167,12 @@ func TestLeaseWatchSeesUncollectedBytes(t *testing.T) {
 		t.Fatal("collection after the watch did not hold the user")
 	}
 	a.watch.close = true
+	a.watch.cliAt = time.Time{}
 	if a.leaseWatch(ctx) {
 		t.Fatal("held user still watched")
 	}
-	// idle and far from the ceiling: every other tick only
+	// without xray's gRPC the CLI fallback runs at most every 500 ms, not on
+	// every 100 ms tick
 	a.SetPolicy(ctx, contract.Policy{Epoch: epoch, ByteLimits: map[int64]int64{7: 1 << 40}})
 	a.watch = leaseWatcher{}
 	n = len(r.Calls)
@@ -181,7 +185,7 @@ func TestLeaseWatchSeesUncollectedBytes(t *testing.T) {
 		}
 	}
 	if peeks != 1 {
-		t.Fatalf("idle watch should peek every 500 ms, got %d peeks in two ticks", peeks)
+		t.Fatalf("CLI fallback must be rate limited, got %d peeks in two ticks", peeks)
 	}
 }
 
@@ -305,5 +309,34 @@ func TestHeldUserLeavesTheDataPlanesWhenTheDiskIsFull(t *testing.T) {
 	// "not found" on a repeated removal is success, not a reason to restart
 	if err := checkRemoved("remove user: u7.vless\nrpc error: code = Unknown desc = proxy/vless/inbound: User u7.vless not found.\nRemoved 0 user(s) in total.\n", 1); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A cached WireGuard read from before a collection must not be added to the
+// counter that collection already includes (would hold users too early).
+func TestLeaseWatchWGCacheNotDoubleCounted(t *testing.T) {
+	a, r := testAgent(t)
+	ctx := context.Background()
+	st := sampleState()
+	if err := a.Apply(ctx, st); err != nil {
+		t.Fatal(err)
+	}
+	epoch, _, _ := a.journal.CumSnapshot()
+	a.SetPolicy(ctx, contract.Policy{Full: true, Epoch: epoch, ByteLimits: map[int64]int64{7: 1000}})
+	dump := func(rx int64) []byte {
+		return []byte("priv\tpub\t51820\toff\nPUBKEY7xxxxxxxxxxxx\t(none)\t1.2.3.4:5\t10.66.0.8/32\t" + itoa(time.Now().Unix()) + "\t" + itoa(rx) + "\t0\t25\n")
+	}
+	r.Outputs["wg show vsl2 dump"] = dump(0)
+	a.CollectOnce(ctx) // baseline
+	r.Outputs["wg show vsl2 dump"] = dump(600)
+	a.watch.close = true
+	if a.leaseWatch(ctx) { // reads 600 pending (cached)
+		t.Fatal("600 of 1000: no hold yet")
+	}
+	a.CollectOnce(ctx) // 600 now in cum, baseline moved
+	a.watch.close = false
+	a.watch.tick = 1 // a tick that would reuse the cached WireGuard read
+	if a.leaseWatch(ctx) {
+		t.Fatal("cached WireGuard bytes counted again after the collection")
 	}
 }

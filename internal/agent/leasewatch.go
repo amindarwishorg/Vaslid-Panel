@@ -23,12 +23,16 @@ import (
 // carry line-rate traffic. IKEv2/XAuth/L2TP/PPTP are checked by the regular
 // and rate-based collections.
 //
-// The watch runs every 500 ms, and every 250 ms while a user is within
-// leaseCloseWindow of its ceiling at the rate seen between two peeks (each
-// peek costs one `xray api` call, ~20 ms).
+// The watch runs every 100 ms. Xray counters come from xray's StatsService
+// in-process (gRPC, xraystats.go: no process per read), Hysteria2 from its
+// local HTTP API; WireGuard needs a `wg` process and is read every 500 ms, or
+// every 100 ms while a user is within leaseCloseWindow of its ceiling.
 const (
-	leaseWatchEvery  = 250 * time.Millisecond
+	leaseWatchEvery  = 100 * time.Millisecond
 	leaseCloseWindow = 3 * time.Second
+	// xrayCLIEvery bounds the fallback to `xray api statsquery` when the
+	// in-process query fails.
+	xrayCLIEvery = 500 * time.Millisecond
 )
 
 // leaseWatcher is the watch's state; only the agent loop goroutine uses it.
@@ -37,6 +41,9 @@ type leaseWatcher struct {
 	close   bool
 	at      time.Time
 	pending map[int64]int64
+	cliAt   time.Time // last CLI fallback read
+	wgSeen  map[int64]int64
+	wgGen   int64 // collection generation wgSeen belongs to
 }
 
 // leaseWatch reports whether a non-held leased user has reached its ceiling
@@ -65,11 +72,8 @@ func (a *Agent) leaseWatch(ctx context.Context) bool {
 	}
 	w := &a.watch
 	w.tick++
-	if !w.close && w.tick%2 == 1 {
-		return false // 500 ms unless a user is close to its ceiling
-	}
 	now := time.Now()
-	pending := a.pendingUsage(ctx, st)
+	pending := a.pendingUsage(ctx, st, w.close || w.tick%5 == 0)
 	dt := now.Sub(w.at).Seconds()
 	close, hit := false, false
 	for uid, ceiling := range lim {
@@ -96,15 +100,20 @@ func (a *Agent) leaseWatch(ctx context.Context) bool {
 
 // pendingUsage returns, per user, the bytes (up+down) counted by the data
 // planes since the last collection, leaving every counter untouched.
-func (a *Agent) pendingUsage(ctx context.Context, st *contract.NodeState) map[int64]int64 {
+func (a *Agent) pendingUsage(ctx context.Context, st *contract.NodeState, withWG bool) map[int64]int64 {
 	out := map[int64]int64{}
+	w := &a.watch
 	if st.Xray != nil && len(st.Xray.Inbounds) > 0 && a.Cfg.BinDir != "" {
-		raw, err := a.Runner.Run(ctx, filepath.Join(a.Cfg.BinDir, "xray"), "api", "statsquery", fmt.Sprintf("--server=127.0.0.1:%d", XrayAPIPort), "-pattern", "user>>>")
-		if err == nil {
-			for uid, byProto := range ParseXrayStats(raw) {
-				for _, v := range byProto {
-					out[uid] += max(v[0], 0) + max(v[1], 0)
-				}
+		var raw []byte
+		if m, err := xrayQueryStats(ctx, XrayAPIPort, "user>>>", false); err == nil {
+			raw = statsJSON(m)
+		} else if time.Since(w.cliAt) >= xrayCLIEvery {
+			w.cliAt = time.Now()
+			raw, _ = a.Runner.Run(ctx, filepath.Join(a.Cfg.BinDir, "xray"), "api", "statsquery", fmt.Sprintf("--server=127.0.0.1:%d", XrayAPIPort), "-pattern", "user>>>")
+		}
+		for uid, byProto := range ParseXrayStats(raw) {
+			for _, v := range byProto {
+				out[uid] += max(v[0], 0) + max(v[1], 0)
 			}
 		}
 	}
@@ -121,10 +130,20 @@ func (a *Agent) pendingUsage(ctx context.Context, st *contract.NodeState) map[in
 			}
 		}
 	}
-	for _, w := range st.WireGuard {
-		for uid, v := range a.wg.Pending(ctx, w) {
-			out[uid] += v
+	// a collection moves the WireGuard baseline: a cached read from before it
+	// would count those bytes twice
+	gen := a.collectGen.Load()
+	if withWG || w.wgSeen == nil || w.wgGen != gen {
+		w.wgGen = gen
+		w.wgSeen = map[int64]int64{}
+		for _, s := range st.WireGuard {
+			for uid, v := range a.wg.Pending(ctx, s) {
+				w.wgSeen[uid] += v
+			}
 		}
+	}
+	for uid, v := range w.wgSeen { // last WireGuard read (<= 500 ms old)
+		out[uid] += v
 	}
 	return out
 }

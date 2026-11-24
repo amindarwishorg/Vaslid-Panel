@@ -37,6 +37,14 @@ evidence in [docs/test-evidence.md](docs/test-evidence.md).
   expired token) are recorded; the node page shows the last one until the
   node enrols.
 
+### Changed
+- **Byte-lease watch every 100 ms** instead of 250–500 ms: xray's counters are
+  read in-process from its StatsService (gRPC over unencrypted HTTP/2 on the
+  loopback API port, hand-encoded protobuf, no new dependency) instead of
+  spawning `xray api statsquery` (~20 ms CPU per read); the CLI stays as a
+  rate-limited fallback. WireGuard is read every 500 ms (100 ms near a
+  ceiling); a cached WireGuard read never outlives a collection.
+
 ### Fixed
 - **Fail-closed IKEv2/XAuth/L2TP/PPTP** (was: a held user could log in again
   while a node's disk was full, because their credentials live in files that

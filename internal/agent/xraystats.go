@@ -1,0 +1,174 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"time"
+)
+
+// In-process query of xray's StatsService (gRPC over unencrypted HTTP/2 on
+// the loopback API port), without spawning `xray api statsquery` (~20 ms CPU
+// per call). Used by the lease watch, which reads the uncollected counters
+// every 100 ms: the quota overshoot is the user's rate times the time between
+// two reads plus the cut, so cheaper reads mean a smaller overshoot. No
+// third-party gRPC/protobuf code: the two messages are encoded by hand.
+//
+//	QueryStatsRequest  { string pattern = 1; bool reset = 2; }
+//	QueryStatsResponse { repeated Stat stat = 1; }
+//	Stat               { string name = 1; int64 value = 2; }
+
+const xrayStatsMethod = "/xray.app.stats.command.StatsService/QueryStats"
+
+var xrayH2C = func() *http.Client {
+	p := new(http.Protocols)
+	p.SetUnencryptedHTTP2(true)
+	return &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{Protocols: p, Proxy: nil, MaxIdleConns: 2}}
+}()
+
+func pbAppendVarint(b []byte, v uint64) []byte {
+	for v >= 0x80 {
+		b = append(b, byte(v)|0x80)
+		v >>= 7
+	}
+	return append(b, byte(v))
+}
+
+func pbVarint(b []byte) (uint64, int) {
+	var v uint64
+	for i := 0; i < len(b) && i < 10; i++ {
+		v |= uint64(b[i]&0x7f) << (7 * i)
+		if b[i] < 0x80 {
+			return v, i + 1
+		}
+	}
+	return 0, 0
+}
+
+// pbFields walks a protobuf message and calls fn for each field (wire types
+// varint and length-delimited; others are skipped).
+func pbFields(b []byte, fn func(num int, varint uint64, data []byte)) error {
+	for len(b) > 0 {
+		key, n := pbVarint(b)
+		if n == 0 {
+			return errors.New("protobuf: bad key")
+		}
+		b = b[n:]
+		num, wt := int(key>>3), key&7
+		switch wt {
+		case 0:
+			v, n := pbVarint(b)
+			if n == 0 {
+				return errors.New("protobuf: bad varint")
+			}
+			fn(num, v, nil)
+			b = b[n:]
+		case 2:
+			l, n := pbVarint(b)
+			if n == 0 || uint64(len(b)-n) < l {
+				return errors.New("protobuf: bad length")
+			}
+			fn(num, 0, b[n:n+int(l)])
+			b = b[n+int(l):]
+		case 1:
+			if len(b) < 8 {
+				return errors.New("protobuf: short fixed64")
+			}
+			b = b[8:]
+		case 5:
+			if len(b) < 4 {
+				return errors.New("protobuf: short fixed32")
+			}
+			b = b[4:]
+		default:
+			return fmt.Errorf("protobuf: wire type %d", wt)
+		}
+	}
+	return nil
+}
+
+// xrayQueryStats returns name -> value of the counters matching pattern.
+func xrayQueryStats(ctx context.Context, port int, pattern string, reset bool) (map[string]int64, error) {
+	msg := []byte{0x0a}
+	msg = pbAppendVarint(msg, uint64(len(pattern)))
+	msg = append(msg, pattern...)
+	if reset {
+		msg = append(msg, 0x10, 1)
+	}
+	frame := make([]byte, 5, 5+len(msg))
+	binary.BigEndian.PutUint32(frame[1:], uint32(len(msg)))
+	frame = append(frame, msg...)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(port)+xrayStatsMethod, bytes.NewReader(frame))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/grpc")
+	req.Header.Set("TE", "trailers")
+	resp, err := xrayH2C.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if err != nil {
+		return nil, err
+	}
+	if st := resp.Trailer.Get("Grpc-Status"); st != "" && st != "0" {
+		return nil, fmt.Errorf("xray stats: grpc-status %s %s", st, resp.Trailer.Get("Grpc-Message"))
+	}
+	if st := resp.Header.Get("Grpc-Status"); st != "" && st != "0" {
+		return nil, fmt.Errorf("xray stats: grpc-status %s %s", st, resp.Header.Get("Grpc-Message"))
+	}
+	out := map[string]int64{}
+	for len(body) >= 5 {
+		l := int(binary.BigEndian.Uint32(body[1:5]))
+		if body[0] != 0 || len(body) < 5+l {
+			return nil, errors.New("xray stats: bad grpc frame")
+		}
+		err := pbFields(body[5:5+l], func(num int, _ uint64, data []byte) {
+			if num != 1 {
+				return
+			}
+			var name string
+			var value int64
+			pbFields(data, func(n int, v uint64, d []byte) {
+				switch n {
+				case 1:
+					name = string(d)
+				case 2:
+					value = int64(v)
+				}
+			})
+			if name != "" {
+				out[name] = value
+			}
+		})
+		if err != nil {
+			return nil, err
+		}
+		body = body[5+l:]
+	}
+	return out, nil
+}
+
+// statsJSON renders counters in the CLI's JSON form for ParseXrayStats.
+func statsJSON(m map[string]int64) []byte {
+	type stat struct {
+		Name  string `json:"name"`
+		Value int64  `json:"value"`
+	}
+	var doc struct {
+		Stat []stat `json:"stat"`
+	}
+	for k, v := range m {
+		doc.Stat = append(doc.Stat, stat{k, v})
+	}
+	b, _ := json.Marshal(doc)
+	return b
+}

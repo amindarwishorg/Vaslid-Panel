@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/amindarwishorg/vaslid-panel/internal/auth"
@@ -83,6 +84,7 @@ type Agent struct {
 	// restarted from the file on disk.
 	xrayConfigStale bool
 	reshapeCh       chan struct{} // immediate reshape requests (loop)
+	collectGen      atomic.Int64  // incremented by every collection
 	watch           leaseWatcher
 	services        map[string]*contract.ServiceStatus
 	kickedUsers     map[int64]kick  // device-limit kicks: user blocked on protocols that cannot drop one device
@@ -868,6 +870,7 @@ func (a *Agent) CollectOnce(ctx context.Context) error {
 	// fails (disk full, measured on a real node) the bytes are kept and sent
 	// once stored, and the leases must still be enforced from memory.
 	err := a.journal.Record(entries, base, now)
+	a.collectGen.Add(1)
 	a.mu.Lock()
 	if err != nil {
 		a.collectErr = "usage journal not saved (usage is kept and sent later; free disk space): " + err.Error()
