@@ -678,5 +678,18 @@ pins consistent):**
 | `update-panel.sh --bundle` on the panel (rc.9 → dev.99) | health check failed → "rolled back to v0.1.0-rc.9; database restored from …pre-update-v0.1.0-rc.9-….tar.gz" in 32 s; panel healthy, users and nodes intact |
 | `update-node.sh --bundle` on n4 (rc.9 → dev.99) | "the new agent is not healthy, rolling back" → still rc.9 after 9 s, all services active, node online |
 
+**rc.9 regression run:** matrix 11/11 PASS on both nodes; shared 40 Mbit/s
+19.1 + 19.0, 36.2 alone; leases +0.82 MiB at 20, **+4.75 MiB (+0.95 %) at 100**,
+but **+124 MiB at 500 Mbit/s and +115 MiB unlimited (worse than rc.8)**;
+5000-user load: panel **5.2 %** of one core (rc.8: 30 %), API 36–80 ms,
+nodes in sync 43 s. Cause of the regression (agent logs): the 500 ms read
+interval far from the ceiling, and holds that removed the user with one
+`xray api rmu` process per inbound before closing connections (cut
+131–215 ms instead of 34–59 ms). Fixed in rc.10: every 500 ms a full read
+decides which users are close (small lease or close at their rate), and
+those are read every 100 ms with one QueryStats pattern per user; holds
+remove the user through HandlerService.AlterInbound in-process (both checked
+against real xray 26.3.27).
+
 ## Not yet executed (see release-readiness.md)
 Real Ubuntu 24.04 panel + 2 nodes, all non-Xray data planes, shaper, installers, ACME, SSH flows, migration, WARP.
