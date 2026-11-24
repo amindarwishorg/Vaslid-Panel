@@ -580,5 +580,14 @@ charged** (rc.4: 51.8 MiB through n4, 46.2 MiB charged). The node was healthy
 without a stale error afterwards. The journal error appears only after the
 filesystem stops accepting small writes (~20–25 s after filling, seen on rc.4).
 
+rc.5 regression run (client = panel host; downloads now from a Hetzner test
+server over a real path instead of a file server on the panel host, which no
+longer exists after the rebuild):
+| Test | Result |
+|---|---|
+| Protocol matrix, both nodes, 10 MB each | **22/22 PASS** (Xray ×5, Hysteria2, WireGuard, IKEv2, XAuth, L2TP, PPTP; charged 10.02–10.81 MB; Hysteria2 on n4 left over the node's IPv6) |
+| Byte lease, 100 Mbit/s per node, +500 MiB, reconnecting clients | 512.4 MiB charged, **+12.4 MiB (+2.5 %)**, cut 21–35 ms (dev.9 on the short path: +4.7 MiB) |
+| Shared speed 40 Mbit/s total | **FAIL**: both nodes stayed at the 2 Mbit/s floor (1.3 Mbit/s on one node, 1.3 + 1.2 on two). TCP behind the floor share reached ~65 % of it, below the 85 % "saturated" threshold (dev.10 passed only because of the very short path to the local file server). Fixed after rc.5 (`TestSharedSpeedLeavesTheFloor`) |
+
 ## Not yet executed (see release-readiness.md)
 Real Ubuntu 24.04 panel + 2 nodes, all non-Xray data planes, shaper, installers, ACME, SSH flows, migration, WARP.
