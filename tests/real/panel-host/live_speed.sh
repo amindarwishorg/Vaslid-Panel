@@ -1,7 +1,7 @@
 #!/bin/bash
 # Speed limit added/changed/removed while xray keeps running (run on h-n1).
 # Prints the per-step throughput through node n2; PIDs are compared by the caller.
-T=/root/vaslid-tests; X=/root/.vaslid-build/repo/out/node-amd64/xray; V=/root/.vt/vapi.py; U=2
+T=/root/vaslid-tests; X=/root/vaslid-tests/bin/xray; V=/root/.vt/vapi.py; U=2
 URL=http://65.109.212.75:18998/big2g.bin
 setspeed() { $V GET /api/users/$U | python3 -c "
 import json,sys; d=json.load(sys.stdin); u=d.get('user',d)

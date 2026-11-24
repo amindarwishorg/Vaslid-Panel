@@ -1,13 +1,14 @@
 # Next actions (in order)
 
-1. Owner review of PR #1; on approval merge into `main` and tag the base
-   version (proposed `v0.1.0-beta.1`) from `main`.
-2. With the owner's approval, update the three main servers to the latest
-   release (they run alpha.4 and lack the alpha.5–alpha.8 fixes).
-3. Real devices: Android (v2rayNG/Hiddify, WireGuard, strongSwan), Windows
-   (L2TP/PPTP/IKEv2), IKEv2 PSK mode.
-4. After the merge, new features and the UI redesign on separate branches.
-5. Demand-based cross-node speed limit; live shaped-outbound add (no xray
-   restart when a speed limit is added); immediate PPP shaping.
-6. Ubuntu 26.04 support; in-panel SSH migration on real servers; Clash /
-   sing-box subscription formats; IPv6 client pools; load test.
+1. Owner review of PR #1 (latest release candidate: v0.1.0-rc.5); on approval
+   merge into `main` and tag the base version from `main` (proposed
+   `v0.1.0-beta.1`, still a pre-release).
+2. Real devices: Android (v2rayNG/Hiddify, WireGuard, strongSwan), Windows
+   (L2TP/PPTP/IKEv2), macOS, IKEv2 PSK mode — only the owner's iPhone was
+   tested (earlier environment).
+3. Open limits (docs/known-gaps.md): overshoot without a speed limit is
+   ~0.3–0.5 s of line rate per node; device limit reacts within one poll
+   cycle (~4 s); IKEv2/XAuth/L2TP/PPTP re-login of a held user while a node's
+   disk is full; Ubuntu 26.04; scale beyond 1000 users / 2 nodes.
+4. External penetration test; per-key scopes for API keys.
+5. After the merge, new features and UI changes on separate branches.

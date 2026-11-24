@@ -1,7 +1,7 @@
 #!/bin/bash
 # Demand-based shared speed limit on two nodes (scope "total").
 # usage: speed_share.sh L_MBPS   — tuser1 downloads via n2, then n2+n4, then n4
-L=$1; T=/root/vaslid-tests; X=/root/.vaslid-build/repo/out/node-amd64/xray; V=/root/.vt/vapi.py
+L=$1; T=/root/vaslid-tests; X=/root/vaslid-tests/bin/xray; V=/root/.vt/vapi.py
 URL=http://65.109.212.75:18998/big2g.bin; U=1; D=$T/share; rm -rf $D; mkdir -p $D $T/xray
 xstart() { curl -fsS -A v2rayNG/1.9 "$(cat $T/.sub$U)/json" | python3 -c "
 import json,sys; cs=json.load(sys.stdin); c=[c for c in cs if c['remarks']=='tuser$U $1'][0]

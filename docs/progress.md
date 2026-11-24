@@ -98,13 +98,19 @@ interruption):
 - [x] Dev builds on h-n1 + h-n3 + h-n4 (h-n4 rebuilt via hcloud 17:09 UTC),
       real 2-node tests of leases, shared speed, live speed, expiry, mTLS
       rotation/revocation, panel SSH identity. Build: `/root/.vaslid-build/build-dev.sh VERSION` on h-n1.
-- [ ] Next: CI green → tag v0.1.0-rc.1 → rebuild h-n1 (backup first) → panel
-      install from the release command → rebuild h-n3 → node by command →
-      rebuild h-n4 → node by panel SSH (Playwright, panel key) → test matrix
-      (protocols incl. PPP shaping, quota, device, speed, reboot, backup/
-      restore, migration, update/rollback via agent, failures).
-- [ ] RC from the official workflow; rebuild all three; clean installs
-      (panel, node by command, node by panel SSH), backup/restore, migration,
-      update/rollback, reboot, failure scenarios.
-- [ ] Docs, CHANGELOG, evidence, main-server... (all servers are test now),
-      PR ready → owner approval → merge → base release from main.
+- [x] RC phase: rc.1 … rc.5 from the official workflow; all three servers
+      rebuilt via hcloud (backups first, host keys verified from three paths);
+      panel by the published command, node 1 by command, node 2 from the panel
+      UI over SSH (panel key); protocol matrix, leases (also with the panel
+      stopped and with a full disk), shared speed, device limit, expiry,
+      reboot, agent crash, backup/restore, migration over SSH, updates by
+      command and through the agent, installer re-run, external security
+      checks, load (1000 users). Bugs found on each rc fixed in the next one.
+- [ ] Owner review → approval → merge PR #1 into `main` → base release from `main`.
+
+Current state of the test servers (2026-11-24): panel 177074415
+(p.vaslid.com) and nodes 177246014 (n2-nbg, n2.vaslid.com) and 177263580
+(n4-fsn, p2.vaslid.com) all on **v0.1.0-rc.5**; test users tuser1–3. The
+admin password is only in root-only files on the panel host
+(`/root/.vt/`); recovery: `vaslid-panel admin reset-password admin`.
+Test harness: `tests/real/panel-host/` (client = panel host).

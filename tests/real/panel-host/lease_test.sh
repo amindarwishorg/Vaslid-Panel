@@ -4,7 +4,7 @@
 # node n2 and node n4 for at most DUR s. Reports the overshoot.
 # usage: lease_test.sh SPEED LIMIT_MB [STREAMS] [DUR]
 SPEED=$1; LIMIT_MB=$2; STREAMS=${3:-4}; DUR=${4:-120}
-T=/root/vaslid-tests; X=/root/.vaslid-build/repo/out/node-amd64/xray; V=/root/.vt/vapi.py
+T=/root/vaslid-tests; X=/root/vaslid-tests/bin/xray; V=/root/.vt/vapi.py
 URL=http://65.109.212.75:18998/big2g.bin; U=2; mkdir -p $T/xray $T/lease
 xstart() { # REMARK PORT
   curl -fsS -A v2rayNG/1.9 "$(cat $T/.sub$U)/json" | python3 -c "
