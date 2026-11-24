@@ -63,6 +63,19 @@ evidence in [docs/test-evidence.md](docs/test-evidence.md).
   ceiling); a cached WireGuard read never outlives a collection.
 
 ### Fixed
+- **Agent crash in rc.13** (real node): the lease watch read the WireGuard
+  baselines while a collection started by a policy push moved them
+  (`concurrent map read and map write`; systemd restarted the agent). The
+  reads are now serialised with collections (race test added).
+- **Revocation ends open sessions without relying on the panel's kick**:
+  users leaving xray have their open connections closed at the apply, and
+  every collection ends remaining sessions (IKEv2/XAuth, L2TP/PPTP,
+  Hysteria2, Xray) of users the node no longer serves — also sessions newer
+  than the panel's last poll.
+- **Bulk deletes no longer flood the nodes with kicks**: deleting 5000 users
+  made 10,000 sequential kick calls (~11 min per node, each spawning
+  processes on the node). The panel now kicks only users with a known
+  session, nodes in parallel.
 - **A cut-off left a fresh Xray connection running** (real test dev.102:
   +760 MiB on 500 MiB): the sockets to close were taken from the last
   collection's sessions, so a connection newer than that collection was
