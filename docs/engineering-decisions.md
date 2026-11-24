@@ -187,3 +187,31 @@ Xray users' download is shaped on an IFB device (ingress redirect, HTB +
 fq_codel) instead of policed: a policer drops bursts and TCP backs off far
 below the limit on long paths; a queue keeps the rate. Policing remains the
 fallback without the ifb module and for client uploads.
+
+## Lease accounting across nodes and cut-off order (rc.13/rc.14)
+
+- **A lowered lease never frees bytes already spent.** The panel computes a
+  node's lease from the counter of its last poll; at high rates the node has
+  counted more by the time the push arrives. The agent therefore collects at
+  once when a ceiling is lowered or set and answers with its counter when
+  that is above the new ceiling; the panel records `max(ceiling, counted)`.
+  The alternative (a two-phase "revoke, then grant" with an extra round trip
+  per user) was rejected: one more round trip per cycle and no gain over an
+  answer the agent can give in the same call.
+- **Cut first, collect after.** A hit of the 100 ms watch holds the user at
+  once from the uncollected counters (pre-hold, valid until the next
+  collection, which then decides); the full collection takes 100–200 ms at
+  line rate on a loaded node.
+- **The sockets to close come from xray itself**, read before the user leaves
+  the inbound (`GetAllOnlineUsers` once, `GetStatsOnlineIpList` only for
+  online users), not from the last collection's sessions: a connection newer
+  than that collection was otherwise left running.
+- **Revocation does not depend on the panel's kick.** The agent closes open
+  xray connections of users removed by a new state at the apply, and every
+  collection ends remaining sessions of users the node no longer serves. The
+  panel kicks only users it saw connected (parallel per node); a bulk delete
+  of thousands of users no longer means thousands of calls per node.
+- **No early hold.** Holding before the ceiling (cum + pending + rate × read
+  interval) would remove most of the remaining overshoot at the cost of
+  denying bytes the user paid for; it was not adopted. The overshoot is
+  reported as measured instead (known-gaps item 4).
