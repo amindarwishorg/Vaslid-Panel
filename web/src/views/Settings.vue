@@ -102,8 +102,8 @@ const certInfo = computed(() => Object.values(st.value?.tls || {}))
 <template>
   <div class="grid" style="grid-template-columns:minmax(200px,240px) 1fr;align-items:start">
     <div class="card stack" style="gap:4px">
-      <button v-for="s in sections" :key="s.id" class="ghost" :class="{ primary: sec === s.id }" style="justify-content:flex-start" @click="sec = s.id">{{ t(s.label) }}</button>
-      <div class="muted small" style="margin-top:8px" v-if="st">{{ st.version.startsWith("v") ? st.version : "v" + st.version }}</div>
+      <button v-for="s in sections" :key="s.id" class="ghost" :data-testid="'settings-sec-' + s.id" :class="{ primary: sec === s.id }" style="justify-content:flex-start" @click="sec = s.id">{{ t(s.label) }}</button>
+      <div class="muted small" style="margin-top:8px" data-testid="settings-version" v-if="st">{{ st.version.startsWith("v") ? st.version : "v" + st.version }}</div>
     </div>
     <div class="stack" style="gap:14px">
       <template v-if="sec === 'security'">
@@ -172,17 +172,17 @@ const certInfo = computed(() => Object.values(st.value?.tls || {}))
             <label class="f">{{ t('مسیر مدیریت پنل') }}<input v-model.trim="st.settings.panel_path" class="ltr" placeholder="/secret-path/"><span class="hint">{{ t('آدرس ورود: https://دامنه + این مسیر') }}</span></label>
             <label class="f">{{ t('دامنه لینک اشتراک (اختیاری)') }}<input v-model.trim="st.settings.sub_domain" class="ltr" placeholder="sub.example.com"><span class="hint">{{ t('می‌تواند دامنه دیگری باشد ولی باید به IP همین سرور پنل اشاره کند') }} ({{ st.panel_public_ip || '?' }})</span></label>
             <label class="f">{{ t('مسیر لینک اشتراک') }}<input v-model.trim="st.settings.sub_path" class="ltr" placeholder="/sub"></label>
-            <label class="f">{{ t('نام سرور (متغیر نام نمایشی)') }}<input v-model="st.settings.server_name"></label>
+            <label class="f">{{ t('نام سرور (متغیر نام نمایشی)') }}<input data-testid="set-server-name" v-model="st.settings.server_name"></label>
             <label class="f">{{ t('DNS کاربران VPN') }}<input v-model.trim="st.settings.vpn_dns" class="ltr" placeholder="1.1.1.1,8.8.8.8"></label>
             <label class="f">{{ t('محدودیت سرعت کاربر در چند نود') }}
-              <select v-model="st.settings.speed_limit_scope">
+              <select data-testid="set-speed-scope" v-model="st.settings.speed_limit_scope">
                 <option value="node">{{ t('مستقل در هر نود') }}</option>
                 <option value="total">{{ t('مجموع مشترک بین نودها') }}</option>
               </select>
               <span class="hint">{{ t('«مجموع مشترک»: سقف سرعت بین نودهایی که کاربر هم‌زمان به آن‌ها وصل است تقسیم می‌شود.') }}</span></label>
             <label class="f">{{ t('ایمیل Let\'s Encrypt (اختیاری)') }}<input v-model.trim="st.settings.acme_email" class="ltr"></label>
             <label class="f">{{ t('شناسایی کشور و ارائه‌دهنده IP نودها') }}<select v-model="st.settings.geoip_enabled"><option value="1">{{ t('فعال') }} (ipwho.is)</option><option value="0">{{ t('غیرفعال') }}</option></select></label>
-            <div class="full row" style="justify-content:flex-end"><button class="primary" @click="saveAddress">{{ t('ذخیره') }}</button></div>
+            <div class="full row" style="justify-content:flex-end"><button class="primary" data-testid="set-address-save" @click="saveAddress">{{ t('ذخیره') }}</button></div>
           </div>
         </div>
         <div class="card">

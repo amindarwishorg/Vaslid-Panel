@@ -47,8 +47,8 @@ async function save() {
 </script>
 <template>
   <form class="form" @submit.prevent="save">
-    <label class="f">{{ t('نام هسته') }}<input v-model.trim="f.name" required></label>
-    <label class="f">{{ t('یادداشت') }}<input v-model="f.note"></label>
+    <label class="f">{{ t('نام هسته') }}<input data-testid="cf-name" v-model.trim="f.name" required></label>
+    <label class="f">{{ t('یادداشت') }}<input data-testid="cf-note" v-model="f.note"></label>
     <template v-if="p === 'ikev2'">
       <div class="full">
         <div class="small" style="margin-bottom:6px">{{ t('روش احراز هویت پروتکل') }}</div>
@@ -75,10 +75,10 @@ async function save() {
       </div>
     </template>
     <label class="f full" v-if="p === 'l2tp' || p === 'ipsec'">{{ t('کلید مشترک IPsec (PSK)') }}
-      <div class="row" style="flex-wrap:nowrap"><input v-model="f.psk" class="ltr" required><button type="button" class="sm" @click="f.psk = rnd()">🎲</button></div></label>
+      <div class="row" style="flex-wrap:nowrap"><input data-testid="cf-psk" v-model="f.psk" class="ltr" required><button type="button" class="sm" @click="f.psk = rnd()">🎲</button></div></label>
     <div class="full alert bad" v-if="p === 'pptp'">⚠ {{ t('PPTP منسوخ و ناامن است (MS-CHAPv2 قابل شکستن است). فقط برای دستگاه‌های قدیمی که پروتکل دیگری پشتیبانی نمی‌کنند فعال کنید.') }}</div>
     <template v-if="p === 'hysteria2'">
-      <label class="f">{{ t('پورت UDP') }}<input v-model="f.port" type="number" min="1" max="65535" class="ltr" required></label>
+      <label class="f">{{ t('پورت UDP') }}<input data-testid="cf-port" v-model="f.port" type="number" min="1" max="65535" class="ltr" required></label>
       <label class="f">{{ t('رمز استتار (obfs)') }}<div class="row" style="flex-wrap:nowrap"><input v-model="f.obfs" class="ltr"><button type="button" class="sm" @click="f.obfs = rnd()">🎲</button></div></label>
       <label class="f">{{ t('سقف نرخ (Mbps)') }}<input v-model="f.bw" type="number" min="0" class="ltr" :placeholder="t('بدون سقف')"><span class="hint">{{ t('خالی = بدون سقف؛ این سقف برای هر کلاینت اعمال می‌شود') }}</span></label>
       <div class="full">
@@ -93,13 +93,13 @@ async function save() {
       <label class="f" v-if="f.tls_mode === 'self'">SNI<input v-model.trim="f.sni" class="ltr" placeholder="www.bing.com"></label>
     </template>
     <template v-if="p === 'wireguard'">
-      <label class="f">{{ t('پورت UDP') }}<input v-model="f.port" type="number" min="1" max="65535" class="ltr" required></label>
+      <label class="f">{{ t('پورت UDP') }}<input data-testid="cf-port" v-model="f.port" type="number" min="1" max="65535" class="ltr" required></label>
       <label class="f">MTU<input v-model="f.mtu" type="number" min="1280" max="1500" class="ltr"></label>
     </template>
-    <div class="alert bad full" v-if="err">{{ err }}</div>
+    <div class="alert bad full" data-testid="cf-error" v-if="err">{{ err }}</div>
     <div class="full row" style="justify-content:flex-end">
-      <button type="button" @click="emit('cancel')">{{ t('انصراف') }}</button>
-      <button class="primary" :disabled="busy">{{ c ? t('ذخیره') : t('ساخت هسته') }}</button>
+      <button type="button" data-testid="cf-cancel" @click="emit('cancel')">{{ t('انصراف') }}</button>
+      <button class="primary" data-testid="cf-save" :disabled="busy">{{ c ? t('ذخیره') : t('ساخت هسته') }}</button>
     </div>
   </form>
 </template>

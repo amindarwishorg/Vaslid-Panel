@@ -32,36 +32,36 @@ const flag = (cc) => (cc && cc.length === 2 ? String.fromCodePoint(...[...cc.toU
   <div v-if="!d" class="empty">…</div>
   <div v-else class="stack" style="gap:14px">
     <div class="grid g4">
-      <div class="card stat"><div class="label">{{ t('تعداد کل کاربران') }}</div><div class="value">{{ toFa(d.users.total) }}</div><div class="sub">{{ t('آنلاین') }}: {{ toFa(d.users.online) }}</div></div>
+      <div class="card stat" data-testid="dash-users"><div class="label">{{ t('تعداد کل کاربران') }}</div><div class="value" data-testid="dash-users-total">{{ toFa(d.users.total) }}</div><div class="sub" data-testid="dash-users-online">{{ t('آنلاین') }}: {{ toFa(d.users.online) }}</div></div>
       <div class="card stat"><div class="label">{{ t('کاربران فعال') }}</div><div class="value">{{ toFa(d.users.by_status.active) }}</div><div class="sub">{{ toFa(pct(d.users.by_status.active, d.users.total)) }}٪</div></div>
       <div class="card stat"><div class="label">{{ t('مصرف امروز') }}</div><div class="value ltr">{{ formatBytes(d.today_bytes) }}</div></div>
       <div class="card stat"><div class="label">{{ t('نودهای متصل') }}</div><div class="value">{{ toFa(d.nodes_online) }} / {{ toFa(d.nodes_total) }}</div></div>
     </div>
     <div class="grid g4">
       <div class="card stat">
-        <div class="label">{{ t('پردازنده') }}</div><div class="value">{{ toFa(sys.cpu_percent ?? 0) }}٪</div>
-        <div class="sub">{{ toFa(sys.cpu_cores) }} {{ t('هسته') }}</div>
-        <div class="bar" :class="{ warn: sys.cpu_percent > 70, bad: sys.cpu_percent > 90 }"><i :style="{ width: (sys.cpu_percent || 0) + '%' }"></i></div>
+        <div class="label">{{ t('پردازنده') }}</div><div class="value" data-testid="dash-cpu-percent">{{ toFa(sys.cpu_percent ?? 0) }}٪</div>
+        <div class="sub" data-testid="dash-cpu-cores">{{ toFa(sys.cpu_cores) }} {{ t('هسته') }}</div>
+        <div class="bar" data-testid="dash-cpu-bar" :class="{ warn: sys.cpu_percent > 70, bad: sys.cpu_percent > 90 }"><i :style="{ width: (sys.cpu_percent || 0) + '%' }"></i></div>
       </div>
       <div class="card stat">
-        <div class="label">{{ t('حافظه') }}</div><div class="value">{{ toFa(pct(sys.mem_used, sys.mem_total)) }}٪</div>
-        <div class="sub ltr">{{ formatBytes(sys.mem_used) }} / {{ formatBytes(sys.mem_total) }}</div>
-        <div class="bar" :class="{ warn: pct(sys.mem_used, sys.mem_total) > 75 }"><i :style="{ width: pct(sys.mem_used, sys.mem_total) + '%' }"></i></div>
+        <div class="label">{{ t('حافظه') }}</div><div class="value" data-testid="dash-mem-percent">{{ toFa(pct(sys.mem_used, sys.mem_total)) }}٪</div>
+        <div class="sub ltr" data-testid="dash-mem-size">{{ formatBytes(sys.mem_used) }} / {{ formatBytes(sys.mem_total) }}</div>
+        <div class="bar" data-testid="dash-mem-bar" :class="{ warn: pct(sys.mem_used, sys.mem_total) > 75 }"><i :style="{ width: pct(sys.mem_used, sys.mem_total) + '%' }"></i></div>
       </div>
       <div class="card stat">
-        <div class="label">{{ t('هارد') }}</div><div class="value">{{ toFa(pct(sys.disk_used, sys.disk_total)) }}٪</div>
-        <div class="sub ltr">{{ formatBytes(sys.disk_used) }} / {{ formatBytes(sys.disk_total) }}</div>
-        <div class="bar" :class="{ warn: pct(sys.disk_used, sys.disk_total) > 80 }"><i :style="{ width: pct(sys.disk_used, sys.disk_total) + '%' }"></i></div>
+        <div class="label">{{ t('هارد') }}</div><div class="value" data-testid="dash-disk-percent">{{ toFa(pct(sys.disk_used, sys.disk_total)) }}٪</div>
+        <div class="sub ltr" data-testid="dash-disk-size">{{ formatBytes(sys.disk_used) }} / {{ formatBytes(sys.disk_total) }}</div>
+        <div class="bar" data-testid="dash-disk-bar" :class="{ warn: pct(sys.disk_used, sys.disk_total) > 80 }"><i :style="{ width: pct(sys.disk_used, sys.disk_total) + '%' }"></i></div>
       </div>
       <div class="card stat">
         <div class="label">{{ t('ترافیک لحظه‌ای') }}</div>
-        <div class="value ltr" style="font-size:17px">↓ {{ formatRate(sys.net_rx_rate) }}</div>
-        <div class="value ltr" style="font-size:17px">↑ {{ formatRate(sys.net_tx_rate) }}</div>
+        <div class="value ltr" style="font-size:17px" data-testid="dash-net-down">↓ {{ formatRate(sys.net_rx_rate) }}</div>
+        <div class="value ltr" style="font-size:17px" data-testid="dash-net-up">↑ {{ formatRate(sys.net_tx_rate) }}</div>
       </div>
     </div>
     <div class="card stat">
       <div class="label">{{ t('زمان روشن بودن سرور') }} <span class="small">(۵s)</span></div>
-      <div class="value" style="font-size:18px">{{ duration(sys.uptime_sec) }}</div>
+      <div class="value" style="font-size:18px" data-testid="dash-uptime">{{ duration(sys.uptime_sec) }}</div>
     </div>
 
     <div class="card">
@@ -93,7 +93,7 @@ const flag = (cc) => (cc && cc.length === 2 ? String.fromCodePoint(...[...cc.toU
         <table class="t resp" v-else>
           <thead><tr><th></th><th>{{ t('نام نود') }}</th><th>IP</th><th>{{ t('کشور') }}</th><th>{{ t('ارائه‌دهنده') }}</th></tr></thead>
           <tbody>
-            <tr v-for="n in d.nodes" :key="n.id">
+            <tr v-for="n in d.nodes" :key="n.id" data-testid="dash-node-row">
               <td><span class="dot" :class="n.status === 'online' ? 'on' : n.status === 'error' ? 'warn' : 'off'"></span></td>
               <td><b>{{ n.name }}</b> <span class="badge" :class="'b-' + n.status">{{ n.status === 'online' ? t('آنلاین') : n.status === 'error' ? t('خطا') : t('آفلاین') }}</span></td>
               <td class="ltr">{{ n.public_ip || n.address }}</td>

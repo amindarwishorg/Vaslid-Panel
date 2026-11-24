@@ -24,12 +24,12 @@ async function save() {
 }
 </script>
 <template>
-  <Modal :title="t('ساخت گروهی کاربر')" @close="emit('close')">
+  <Modal data-testid="bulk-form" :title="t('ساخت گروهی کاربر')" @close="emit('close')">
     <form class="form" @submit.prevent="save">
-      <label class="f">{{ t('پیشوند نام کاربری') }}<input v-model.trim="f.prefix" class="ltr" required pattern="[A-Za-z0-9_]{1,24}"></label>
-      <label class="f">{{ t('تعداد') }}<input v-model="f.count" type="number" min="1" max="1000" class="ltr" required></label>
-      <label class="f">{{ t('شروع از') }}<input v-model="f.start" type="number" min="0" class="ltr" required><span class="hint">{{ t('شماره جلوی پیشوند از این عدد شروع می‌شود') }}</span></label>
-      <label class="f">{{ t('حجم (گیگابایت)') }}<input v-model="f.gb" inputmode="decimal" class="ltr" :placeholder="t('نامحدود')"><span class="hint">{{ t('خالی = نامحدود') }}</span></label>
+      <label class="f">{{ t('پیشوند نام کاربری') }}<input data-testid="bf-prefix" v-model.trim="f.prefix" class="ltr" required pattern="[A-Za-z0-9_]{1,24}"></label>
+      <label class="f">{{ t('تعداد') }}<input data-testid="bf-count" v-model="f.count" type="number" min="1" max="1000" class="ltr" required></label>
+      <label class="f">{{ t('شروع از') }}<input data-testid="bf-start" v-model="f.start" type="number" min="0" class="ltr" required><span class="hint">{{ t('شماره جلوی پیشوند از این عدد شروع می‌شود') }}</span></label>
+      <label class="f">{{ t('حجم (گیگابایت)') }}<input data-testid="bf-gb" v-model="f.gb" inputmode="decimal" class="ltr" :placeholder="t('نامحدود')"><span class="hint">{{ t('خالی = نامحدود') }}</span></label>
       <label class="f full">{{ t('تاریخ انقضا') }}<JalaliDate v-model="f.expire" /><span class="hint">{{ t('خالی = بدون انقضا') }}</span></label>
       <div class="full">
         <div class="small" style="margin-bottom:6px">{{ t('گروه‌ها ') }}</div>
@@ -38,11 +38,11 @@ async function save() {
       </div>
       <div class="full muted small ltr" v-if="preview">{{ preview }}</div>
       <div class="alert bad full" v-if="err">{{ err }}</div>
-      <div class="alert ok full" v-if="ok">{{ ok }}</div>
+      <div class="alert ok full" data-testid="bf-result" v-if="ok">{{ ok }}</div>
     </form>
     <template #footer>
       <button @click="emit('close')">{{ t('بستن') }}</button>
-      <button class="primary" :disabled="busy" @click="save">{{ t('ساخت کاربران گروهی') }}</button>
+      <button class="primary" data-testid="bf-save" :disabled="busy" @click="save">{{ t('ساخت کاربران گروهی') }}</button>
     </template>
   </Modal>
 </template>
