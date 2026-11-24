@@ -722,5 +722,18 @@ secrets change), but no longer block collection. Remaining overshoot at
 read decided the 100 ms set → fixed in rc.12 (a new ceiling forces a full
 read at once; leases below 128 MiB are always read every 100 ms).
 
+**rc.12 (`5b29819`):** leases +9.15 MiB at 20, +4.67 at 100, **+117.5 MiB at
+500 Mbit/s**, +52.2 MiB unlimited; matrix 11/11 on both nodes. The forced
+full read on a new ceiling did not remove the 500 Mbit/s overshoot, so the
+agent got diagnostics (dev builds of the branch, made with the official
+build script and installed with `update-node.sh --bundle`, sha256-checked):
+
+| Build | Finding (agent logs + lease tests, 2 nodes, 4 streams per node) | Fix |
+|---|---|---|
+| dev.100 | a hold was decided **216 MB past** the node's ceiling although the user's total ended only +24 MiB over: the ceiling had been *lowered* under the node. The panel lowers a lease from the counter it saw at its last poll; at 500 Mbit/s the node had already counted more, and pass 2 granted those already spent bytes to the other node (spent twice). | The agent collects at once when a lease is lowered or set and answers with its counter when that is above the new ceiling; the panel records `max(ceiling, counted)` as the node's lease (`TestLoweredLeaseKeepsBytesAlreadySpent` reproduces the double spend without the fix). |
+| dev.101 | 500 Mbit/s ×3: +19.9 / +34.1 / +0.2 MiB (was +110…+148); unlimited ×3: +56 / +61 / +76 MiB — per node +17…20 MB counted at the hold and +14…27 MB after it: the full collection (every data plane, journal fsync) ran *before* the cut. | A watch hit holds and cuts at once; the collection follows (the pre-hold lasts until that collection; `TestLeaseWatchHoldsBeforeCollecting`). |
+| dev.102 | **regression**: unlimited +63 / +472 / +760 MiB, 500 Mbit/s up to +560 MiB. The cut closed the sockets of the IPs in the *last collection's* sessions; a client connected 2 s earlier was not in them, so it was removed from the inbound but its open connections ran on at line rate until the panel's kick ~2.5 s later. dev.101 hid this only because it collected right before the cut. A latent bug since the kick was introduced. | The cut reads the user's live source IPs from xray (`GetStatsOnlineIpList`, before removing the user) and closes those sockets too; panel kicks use the same source (`TestHoldClosesConnectionsNewerThanTheLastCollection`). |
+| dev.103 | 20: +0.29 MiB; 100: +1.85 MiB; **500 ×3: +16.7 / +14.8 / +20.1 MiB (max 2.0 %)**; **unlimited ×3: +11.6 / +23.0 / +46.2 MiB (max 9.2 % of 500 MiB)**; live IPs found in 85 of 86 holds; no errors. | — |
+
 ## Not yet executed (see release-readiness.md)
 Real Ubuntu 24.04 panel + 2 nodes, all non-Xray data planes, shaper, installers, ACME, SSH flows, migration, WARP.
