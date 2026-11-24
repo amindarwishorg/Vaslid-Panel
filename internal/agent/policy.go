@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -283,11 +284,16 @@ func (a *Agent) fastRemove(ctx context.Context, uids []int64) {
 			if len(emails) == 0 {
 				continue
 			}
-			wg.Add(1)
-			go func(tag string, emails []string) {
-				defer wg.Done()
-				a.xrayAPI(ctx, rt, append([]string{"rmu", "-tag=" + tag}, emails...)...)
-			}(ib.Tag, emails)
+			for _, e := range emails {
+				wg.Add(1)
+				go func(tag, email string) {
+					defer wg.Done()
+					// in-process (~1 ms); "not found" = already gone
+					if err := xrayRemoveUser(ctx, XrayAPIPort, tag, email); err != nil && !strings.Contains(err.Error(), "not found") {
+						a.xrayAPI(ctx, rt, "rmu", "-tag="+tag, email)
+					}
+				}(ib.Tag, e)
+			}
 		}
 	}
 	if st != nil {

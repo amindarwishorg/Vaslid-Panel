@@ -44,6 +44,9 @@ type leaseWatcher struct {
 	cliAt   time.Time // last CLI fallback read
 	wgSeen  map[int64]int64
 	wgGen   int64 // collection generation wgSeen belongs to
+	// closeSet: users read every 100 ms (small lease left, or close to the
+	// ceiling at their rate); decided at every full read (500 ms)
+	closeSet map[int64]bool
 }
 
 // leaseWatch reports whether a non-held leased user has reached its ceiling
@@ -72,36 +75,101 @@ func (a *Agent) leaseWatch(ctx context.Context) bool {
 	}
 	w := &a.watch
 	w.tick++
-	// every 100 ms only while a user is close to its ceiling (or has a small
-	// lease left); otherwise every 500 ms. Real load test (5000 users): reading
-	// every counter every 100 ms cost the agent up to 14 % of a core.
-	if !w.close && w.tick%5 != 0 && !smallLease(cum, lim, held) {
+	// Every 500 ms all counters are read; in between (every 100 ms) only the
+	// counters of the users in closeSet. Real tests: reading every counter
+	// every 100 ms cost the agent up to 14 % of a core with 5000 users, and
+	// reading only every 500 ms far from the ceiling let a user at 500 Mbit/s
+	// overshoot by +124 MiB on 1000 MiB (rc.9).
+	full := w.tick%5 == 0 || w.pending == nil
+	if !full && !w.close && len(w.closeSet) == 0 {
 		return false
 	}
 	now := time.Now()
-	pending := a.pendingUsage(ctx, st, w.close || w.tick%5 == 0)
-	dt := now.Sub(w.at).Seconds()
-	close, hit := false, false
+	var pending map[int64]int64
+	if !full {
+		pending = a.pendingFor(ctx, st, w.closeSet)
+	}
+	if pending == nil { // full read (or targeted read unavailable)
+		full = true
+		pending = a.pendingUsage(ctx, st, true)
+	}
+	hit := false
 	for uid, ceiling := range lim {
-		if held[uid] {
-			continue
-		}
-		p := pending[uid]
-		if p > 0 && cum[uid]+p >= ceiling {
+		if !held[uid] && pending[uid] > 0 && cum[uid]+pending[uid] >= ceiling {
 			hit = true
 		}
-		if dt > 0 && dt < 5 {
-			grown := p - w.pending[uid]
-			if grown < 0 {
-				grown = p // counters were collected (reset) in between
+	}
+	if full {
+		dt := now.Sub(w.at).Seconds()
+		next := map[int64]bool{}
+		for uid, ceiling := range lim {
+			if held[uid] {
+				continue
 			}
-			if float64(ceiling-cum[uid]-p) < float64(grown)/dt*leaseCloseWindow.Seconds() {
-				close = true
+			p := pending[uid]
+			left := ceiling - cum[uid] - p
+			if left < leaseSmall {
+				next[uid] = true
+				continue
+			}
+			if dt > 0 && dt < 5 {
+				grown := p - w.pending[uid]
+				if grown < 0 {
+					grown = p // counters were collected (reset) in between
+				}
+				if float64(left) < float64(grown)/dt*leaseCloseWindow.Seconds() {
+					next[uid] = true
+				}
+			}
+		}
+		w.closeSet, w.close, w.at, w.pending = next, len(next) > 0, now, pending
+	}
+	return hit
+}
+
+// pendingFor reads the uncollected counters of the given users only (xray
+// QueryStats with one pattern per user, Hysteria2 in full — one local HTTP
+// call — and the last WireGuard read). nil when the targeted read failed.
+func (a *Agent) pendingFor(ctx context.Context, st *contract.NodeState, users map[int64]bool) map[int64]int64 {
+	out := map[int64]int64{}
+	if st.Xray != nil && len(st.Xray.Inbounds) > 0 {
+		if len(users) == 0 {
+			return nil
+		}
+		pats := make([]string, 0, len(users))
+		for uid := range users {
+			pats = append(pats, "user>>>"+contract.UserEmail(uid)+".")
+		}
+		m, err := xrayQueryPatterns(ctx, XrayAPIPort, pats)
+		if err != nil {
+			return nil
+		}
+		for uid, byProto := range ParseXrayStats(statsJSON(m)) {
+			for _, v := range byProto {
+				out[uid] += max(v[0], 0) + max(v[1], 0)
 			}
 		}
 	}
-	w.close, w.at, w.pending = close, now, pending
-	return hit
+	for _, h := range st.Hysteria2 {
+		var traffic map[string]struct {
+			TX int64 `json:"tx"`
+			RX int64 `json:"rx"`
+		}
+		if a.hy.get(ctx, h.CoreID, "/traffic", &traffic) == nil {
+			for name, t := range traffic {
+				if uid, ok := contract.ParseUserEmail(name); ok {
+					out[uid] += max(t.TX, 0) + max(t.RX, 0)
+				}
+			}
+		}
+	}
+	w := &a.watch
+	if w.wgGen == a.collectGen.Load() {
+		for uid, v := range w.wgSeen {
+			out[uid] += v
+		}
+	}
+	return out
 }
 
 // pendingUsage returns, per user, the bytes (up+down) counted by the data
@@ -188,12 +256,3 @@ func (w *WGCollector) Pending(ctx context.Context, s contract.WireGuardSpec) map
 // leaseSmall: a lease with less than this left is watched every 100 ms (a
 // burst from idle can use it up before two 500 ms reads).
 const leaseSmall = 64 << 20
-
-func smallLease(cum, lim map[int64]int64, held map[int64]bool) bool {
-	for uid, ceiling := range lim {
-		if !held[uid] && ceiling-cum[uid] < leaseSmall {
-			return true
-		}
-	}
-	return false
-}

@@ -243,3 +243,59 @@ func statsJSON(m map[string]int64) []byte {
 	b, _ := json.Marshal(doc)
 	return b
 }
+
+// xrayQueryPatterns is xrayQueryStats for several substrings at once
+// (QueryStatsRequest.patterns = 3): the lease watch reads only the counters
+// of users close to their ceiling every 100 ms.
+func xrayQueryPatterns(ctx context.Context, port int, patterns []string) (map[string]int64, error) {
+	var msg []byte
+	for _, p := range patterns {
+		msg = append(msg, pbString(3, p)...)
+	}
+	msgs, err := xrayGRPC(ctx, port, xrayStatsMethod, msg)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]int64{}
+	for _, m := range msgs {
+		pbFields(m, func(num int, _ uint64, data []byte) {
+			if num != 1 {
+				return
+			}
+			var name string
+			var value int64
+			pbFields(data, func(n int, v uint64, d []byte) {
+				switch n {
+				case 1:
+					name = string(d)
+				case 2:
+					value = int64(v)
+				}
+			})
+			if name != "" {
+				out[name] = value
+			}
+		})
+	}
+	return out, nil
+}
+
+// xrayRemoveUser removes one client from an inbound through
+// HandlerService.AlterInbound(RemoveUserOperation) — ~1 ms, no process.
+//
+//	AlterInboundRequest { string tag = 1; TypedMessage operation = 2; }
+//	TypedMessage        { string type = 1; bytes value = 2; }
+//	RemoveUserOperation { string email = 1; }
+func xrayRemoveUser(ctx context.Context, port int, tag, email string) error {
+	op := pbString(1, email)
+	tm := pbString(1, "xray.app.proxyman.command.RemoveUserOperation")
+	tm = append(tm, pbAppendVarint(nil, 2<<3|2)...)
+	tm = pbAppendVarint(tm, uint64(len(op)))
+	tm = append(tm, op...)
+	msg := pbString(1, tag)
+	msg = append(msg, pbAppendVarint(nil, 2<<3|2)...)
+	msg = pbAppendVarint(msg, uint64(len(tm)))
+	msg = append(msg, tm...)
+	_, err := xrayGRPC(ctx, port, "/xray.app.proxyman.command.HandlerService/AlterInbound", msg)
+	return err
+}

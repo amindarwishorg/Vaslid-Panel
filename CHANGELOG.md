@@ -51,7 +51,11 @@ evidence in [docs/test-evidence.md](docs/test-evidence.md).
   speed-limited Xray users is redirected to an IFB device and shaped there
   (HTB + fq_codel), so TCP keeps the limit on long paths instead of backing
   off after policer drops; falls back to policing when the kernel has no ifb.
-- **Byte-lease watch every 100 ms** instead of 250–500 ms: xray's counters are
+- **Byte-lease watch:** every 500 ms all counters, every 100 ms only the
+  users close to their ceiling (QueryStats with one pattern per user), so the
+  precision no longer costs CPU with thousands of users; held users leave
+  xray through HandlerService.AlterInbound (in-process, ~1 ms) before their
+  connections are closed. Earlier in this round: every 100 ms for all counters instead of 250–500 ms: xray's counters are
   read in-process from its StatsService (gRPC over unencrypted HTTP/2 on the
   loopback API port, hand-encoded protobuf, no new dependency) instead of
   spawning `xray api statsquery` (~20 ms CPU per read); the CLI stays as a

@@ -153,3 +153,41 @@ func TestRealXrayOnlineGRPC(t *testing.T) {
 	}
 	t.Logf("online %v, ips of %s: %v", users, users[0], ips)
 }
+
+// TestRealXrayPatternsAndRemove checks QueryStats patterns and AlterInbound
+// RemoveUser against a throw-away xray (VASLID_REAL_XRAY_BIN=path).
+func TestRealXrayPatternsAndRemove(t *testing.T) {
+	bin := os.Getenv("VASLID_REAL_XRAY_BIN")
+	if bin == "" {
+		t.Skip("set VASLID_REAL_XRAY_BIN")
+	}
+	dir := t.TempDir()
+	cfg := `{"log":{"loglevel":"warning"},"api":{"tag":"api","services":["HandlerService","StatsService"]},"stats":{},
+"policy":{"levels":{"0":{"statsUserUplink":true,"statsUserDownlink":true}}},
+"inbounds":[{"tag":"api","listen":"127.0.0.1","port":19185,"protocol":"dokodemo-door","settings":{"address":"127.0.0.1"}},
+{"tag":"vm","listen":"127.0.0.1","port":19186,"protocol":"vmess","settings":{"clients":[{"id":"11111111-1111-1111-1111-111111111111","email":"u7.vmess"},{"id":"22222222-2222-2222-2222-222222222222","email":"u8.vmess"}]}}],
+"outbounds":[{"protocol":"freedom"}],"routing":{"rules":[{"type":"field","inboundTag":["api"],"outboundTag":"api"}]}}`
+	os.WriteFile(filepath.Join(dir, "c.json"), []byte(cfg), 0o600)
+	cmd := exec.Command(bin, "run", "-c", filepath.Join(dir, "c.json"))
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer cmd.Process.Kill()
+	time.Sleep(1500 * time.Millisecond)
+	ctx := context.Background()
+	if _, err := xrayQueryPatterns(ctx, 19185, []string{"user>>>u7.", "user>>>u8."}); err != nil {
+		t.Fatalf("patterns: %v", err)
+	}
+	if err := xrayRemoveUser(ctx, 19185, "vm", "u7.vmess"); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	out, _ := exec.Command(bin, "api", "inboundusercount", "--server=127.0.0.1:19185", "-tag=vm").CombinedOutput()
+	if !strings.Contains(string(out), `"count": 1`) && !strings.Contains(string(out), `"count":1`) {
+		t.Fatalf("after removal: %s", out)
+	}
+	if err := xrayRemoveUser(ctx, 19185, "vm", "u7.vmess"); err == nil {
+		t.Log("removing a missing user returns no error")
+	} else {
+		t.Logf("removing a missing user: %v", err)
+	}
+}

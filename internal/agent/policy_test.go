@@ -404,8 +404,8 @@ func TestLeaseWatchAdaptiveInterval(t *testing.T) {
 		}
 		return c
 	}
-	if n := peeks(1<<40, 10); n != 2 {
-		t.Fatalf("far from the ceiling: %d reads in 10 ticks (want 2, every 500 ms)", n)
+	if n := peeks(1<<40, 10); n != 3 {
+		t.Fatalf("far from the ceiling: %d reads in 10 ticks (want 3: the first, then every 500 ms)", n)
 	}
 	if n := peeks(1<<20, 10); n != 10 {
 		t.Fatalf("small lease: %d reads in 10 ticks (want 10, every 100 ms)", n)
