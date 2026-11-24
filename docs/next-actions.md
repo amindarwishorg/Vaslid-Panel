@@ -1,6 +1,6 @@
 # Next actions (in order)
 
-1. Owner review of PR #1 (latest release candidate: v0.1.0-rc.5); on approval
+1. Owner review of PR #1 (latest release candidate: v0.1.0-rc.6); on approval
    merge into `main` and tag the base version from `main` (proposed
    `v0.1.0-beta.1`, still a pre-release).
 2. Real devices: Android (v2rayNG/Hiddify, WireGuard, strongSwan), Windows

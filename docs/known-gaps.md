@@ -2,11 +2,14 @@
 
 Updated after session 4 (docs/test-evidence.md).
 
-1. **Cross-node (aggregate) speed limit** (*shared total*, session 7): split
-   by demand — a saturated node gets more, an idle one keeps a 5 % floor.
-   Measured with 40 Mbit/s on 2 nodes: ~20 + ~20 when both download, 37–40
-   on one node alone. A re-split takes ~2 poll cycles (10–20 s); during it the
-   total stays at or below the limit. Default scope is still *per node*.
+1. **Cross-node (aggregate) speed limit** (*shared total*): split by demand —
+   the only active node gets the cap at once, several active nodes share it
+   by demand (max-min fair), an idle node keeps a 5 % floor. Measured on rc.6
+   over a real path with 40 Mbit/s: 38 on one node, 20 + 20 on two; a re-split
+   takes ~2 poll cycles (10–20 s) and the total stays at or below the cap.
+   Download limits are enforced by policing: a single TCP flow reaches only
+   part of its share on long paths (measured 13 of 20 and 25 of 38 Mbit/s
+   through one node). Default scope is still *per node*.
 1b. **Device limit reacts within one poll cycle**, not instantly: measured on
    2 nodes (rc.2) the extra device was cut 3.9 s after it connected (panel
    decision ~4–5 s after the first packet, agent kick ~0.3 s). At line rate an

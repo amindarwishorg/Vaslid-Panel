@@ -7,10 +7,10 @@ carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
 
 ## [Unreleased]
 
-## [0.1.0-rc.1 … 0.1.0-rc.5] — 2026-11-23/24 (release candidates)
+## [0.1.0-rc.1 … 0.1.0-rc.6] — 2026-11-23/24 (release candidates)
 
 Published by the release workflow as pre-releases: rc.1 (`78dcf34`), rc.2
-(`9f81e7a`), rc.3 (`468e72f`), rc.4 (`b85971d`), rc.5 (`92d138d`). Each rc
+(`9f81e7a`), rc.3 (`468e72f`), rc.4 (`b85971d`), rc.5 (`92d138d`), rc.6 (`670e56a`). Each rc
 fixes what the real tests of the previous one found (listed under *Fixed*);
 evidence in [docs/test-evidence.md](docs/test-evidence.md).
 

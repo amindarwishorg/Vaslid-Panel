@@ -98,7 +98,7 @@ interruption):
 - [x] Dev builds on h-n1 + h-n3 + h-n4 (h-n4 rebuilt via hcloud 17:09 UTC),
       real 2-node tests of leases, shared speed, live speed, expiry, mTLS
       rotation/revocation, panel SSH identity. Build: `/root/.vaslid-build/build-dev.sh VERSION` on h-n1.
-- [x] RC phase: rc.1 … rc.5 from the official workflow; all three servers
+- [x] RC phase: rc.1 … rc.6 from the official workflow; all three servers
       rebuilt via hcloud (backups first, host keys verified from three paths);
       panel by the published command, node 1 by command, node 2 from the panel
       UI over SSH (panel key); protocol matrix, leases (also with the panel
@@ -110,7 +110,7 @@ interruption):
 
 Current state of the test servers (2026-11-24): panel 177074415
 (p.vaslid.com) and nodes 177246014 (n2-nbg, n2.vaslid.com) and 177263580
-(n4-fsn, p2.vaslid.com) all on **v0.1.0-rc.5**; test users tuser1–3. The
+(n4-fsn, p2.vaslid.com) all on **v0.1.0-rc.6**; test users tuser1–3. The
 admin password is only in root-only files on the panel host
 (`/root/.vt/`); recovery: `vaslid-panel admin reset-password admin`.
 Test harness: `tests/real/panel-host/` (client = panel host).

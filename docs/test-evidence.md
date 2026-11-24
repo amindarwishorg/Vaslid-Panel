@@ -589,5 +589,19 @@ longer exists after the rebuild):
 | Byte lease, 100 Mbit/s per node, +500 MiB, reconnecting clients | 512.4 MiB charged, **+12.4 MiB (+2.5 %)**, cut 21–35 ms (dev.9 on the short path: +4.7 MiB) |
 | Shared speed 40 Mbit/s total | **FAIL**: both nodes stayed at the 2 Mbit/s floor (1.3 Mbit/s on one node, 1.3 + 1.2 on two). TCP behind the floor share reached ~65 % of it, below the 85 % "saturated" threshold (dev.10 passed only because of the very short path to the local file server). Fixed after rc.5 (`TestSharedSpeedLeavesTheFloor`) |
 
+### Session 7 (rc.6): shared speed over a real path — PASS
+
+rc.6 (`670e56a`, official workflow): panel by command, both nodes through
+their agents. Shared total 40 Mbit/s, downloads from a Hetzner test server:
+| Phase | Shares (panel) | Throughput |
+|---|---|---|
+| n2 only | 2 → **38** after ~10 s | 33–40 Mbit/s |
+| both nodes | **20 + 20** | n2 ~19, n4 ~13 (total 30–34) |
+| n4 only | 2/38 after ~10 s | ~25 Mbit/s |
+The shares follow demand and never exceed the cap. n4 does not fill its
+share: a single TCP flow from the panel host (Helsinki) through n4
+(Falkenstein) behind the download policer reaches only part of it — a limit
+of policing on that path, not of the allocation (documented in known gaps).
+
 ## Not yet executed (see release-readiness.md)
 Real Ubuntu 24.04 panel + 2 nodes, all non-Xray data planes, shaper, installers, ACME, SSH flows, migration, WARP.
