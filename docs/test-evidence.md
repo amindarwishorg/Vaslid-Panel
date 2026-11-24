@@ -659,5 +659,24 @@ and 24.9).
 
 **Protocol matrix rc.8:** 11/11 PASS on both nodes.
 
+**Load, 5000 extra users (rc.8; each with a 5 GB quota → a lease on both
+nodes, device limit 2):** bulk creation 1.44 s; both nodes in sync 53.8 s
+after the last bulk call (1000 users: ~9 s); API latency over 20 requests
+(median / max): user list 38 / 62 ms, search 45 / 80 ms, dashboard 46 / 65 ms,
+nodes 37 / 67 ms; steady: panel 30 % of one core, agent 7.7–13.9 %, xray
+0.7–1.1 % (RSS ~70 MB, agent ~31 MB); DB ~7 MB; 3.4 GB RAM free on the panel
+host; bulk delete → nodes in sync after 7.3 s. Found: the agent read every
+counter of every user every 100 ms, and the panel rewrote 10,000 policy rows
+per poll → fixed in rc.9 (watch every 500 ms far from every ceiling, changed
+counters only, no no-op idle writes); re-measured below.
+
+**Forced rollbacks (rc.9, build `v0.1.0-dev.99` made by the official build
+script with the panel's and the agent's `run` deliberately failing, sha256
+pins consistent):**
+| Updater | Result |
+|---|---|
+| `update-panel.sh --bundle` on the panel (rc.9 → dev.99) | health check failed → "rolled back to v0.1.0-rc.9; database restored from …pre-update-v0.1.0-rc.9-….tar.gz" in 32 s; panel healthy, users and nodes intact |
+| `update-node.sh --bundle` on n4 (rc.9 → dev.99) | "the new agent is not healthy, rolling back" → still rc.9 after 9 s, all services active, node online |
+
 ## Not yet executed (see release-readiness.md)
 Real Ubuntu 24.04 panel + 2 nodes, all non-Xray data planes, shaper, installers, ACME, SSH flows, migration, WARP.
