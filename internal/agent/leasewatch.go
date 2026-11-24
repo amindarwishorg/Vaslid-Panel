@@ -80,7 +80,10 @@ func (a *Agent) leaseWatch(ctx context.Context) bool {
 	// every 100 ms cost the agent up to 14 % of a core with 5000 users, and
 	// reading only every 500 ms far from the ceiling let a user at 500 Mbit/s
 	// overshoot by +124 MiB on 1000 MiB (rc.9).
-	full := w.tick%5 == 0 || w.pending == nil
+	// a new ceiling from the panel decides the close set at once (real test,
+	// rc.11: a small raise was used up at 500 Mbit/s before the next full read)
+	forced := a.watchFull.Swap(false)
+	full := w.tick%5 == 0 || w.pending == nil || forced
 	if !full && !w.close && len(w.closeSet) == 0 {
 		return false
 	}
@@ -255,4 +258,4 @@ func (w *WGCollector) Pending(ctx context.Context, s contract.WireGuardSpec) map
 
 // leaseSmall: a lease with less than this left is watched every 100 ms (a
 // burst from idle can use it up before two 500 ms reads).
-const leaseSmall = 64 << 20
+const leaseSmall = 128 << 20 // > 0.5 s at ~2 Gbit/s

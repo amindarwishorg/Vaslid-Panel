@@ -31,6 +31,7 @@ func (a *Agent) SetPolicy(ctx context.Context, p contract.Policy) error {
 		return err
 	}
 	if bytesChanged {
+		a.watchFull.Store(true)
 		a.evalHolds(ctx)
 	}
 	if speedChanged {

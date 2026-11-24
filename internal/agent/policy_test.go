@@ -391,6 +391,7 @@ func TestLeaseWatchAdaptiveInterval(t *testing.T) {
 	peeks := func(limit int64, ticks int) int {
 		a.SetPolicy(ctx, contract.Policy{Full: true, Epoch: epoch, ByteLimits: map[int64]int64{7: limit}})
 		a.watch = leaseWatcher{}
+		a.watchFull.Store(false)
 		n := len(r.Calls)
 		for i := 0; i < ticks; i++ {
 			a.watch.cliAt = time.Time{}
@@ -430,5 +431,35 @@ func TestCountersReportOnlyChangedUsers(t *testing.T) {
 	}
 	if !c[8].Held || c[9].Cum != 10 {
 		t.Fatalf("held or changed user missing: %+v", c)
+	}
+}
+
+// A new ceiling forces a full read on the next tick, so a user given a small
+// raise is watched every 100 ms at once (not after up to 500 ms).
+func TestNewCeilingForcesFullRead(t *testing.T) {
+	a, r := testAgent(t)
+	ctx := context.Background()
+	a.Apply(ctx, sampleState())
+	epoch, _, _ := a.journal.CumSnapshot()
+	a.SetPolicy(ctx, contract.Policy{Full: true, Epoch: epoch, ByteLimits: map[int64]int64{7: 1 << 40}})
+	a.watch = leaseWatcher{}
+	a.watch.cliAt = time.Time{}
+	a.leaseWatch(ctx) // first full read
+	a.watch.cliAt = time.Time{}
+	n := len(r.Calls)
+	a.leaseWatch(ctx) // tick 2: far from the ceiling, no read
+	if len(r.Calls) != n {
+		t.Fatal("read although far from every ceiling")
+	}
+	a.SetPolicy(ctx, contract.Policy{Epoch: epoch, ByteLimits: map[int64]int64{7: 1 << 41}})
+	a.watch.cliAt = time.Time{}
+	n = len(r.Calls)
+	a.leaseWatch(ctx)
+	read := false
+	for _, c := range r.Calls[n:] {
+		read = read || strings.Contains(c, " api statsquery ")
+	}
+	if !read {
+		t.Fatal("a new ceiling did not force a full read")
 	}
 }

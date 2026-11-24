@@ -90,6 +90,7 @@ type Agent struct {
 	swanSynced   atomic.Bool
 	// reshapePending: a reshape was skipped because an apply was running
 	reshapePending atomic.Bool
+	watchFull      atomic.Bool  // the lease watch re-decides its close set now
 	collectGen     atomic.Int64 // incremented by every collection
 	// device leases (devicelease.go), under mu
 	devLeases   map[int64]contract.DeviceLease
