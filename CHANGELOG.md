@@ -5,7 +5,16 @@ All notable changes of Vaslid Panel. Versions follow [semver](https://semver.org
 [docs/release-readiness.md](docs/release-readiness.md)). Every release on GitHub
 carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
 
-## [Unreleased]
+## [1.0.0] — 2026-11-24
+
+First stable release, built from the code of release candidate
+v0.1.0-rc.18 after the real-server runs of rc.1–rc.18 (docs/test-evidence.md).
+Supported: Ubuntu 24.04 for panel and nodes. Highlights over 0.1.0-rc.6:
+node-side enforcement that holds while the panel is down (byte leases with a
+25–100 ms watch, device leases, fail-closed on every protocol also with a
+full disk), per-connection Xray cut-off, revocation in the agent, proxied
+users isolated from the node itself, incremental applies for 5000+ users,
+credential-free release builds with signed provenance. Details below.
 
 ## [0.1.0-rc.1 … 0.1.0-rc.6] — 2026-11-23/24 (release candidates)
 

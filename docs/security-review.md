@@ -77,9 +77,30 @@ directories with a trap, and report failures without secrets; the public-IP
 probe uses HTTPS; agent loopback endpoints decide from memory only; the
 xray stats client talks to 127.0.0.1 only.
 
+## Third round (pre-release review for v1.0.0)
+
+Four read-only reviews (backend, agent, installers/CI/frontend, requirements)
+by separate review agents of the project — still the project's own review,
+not an independent external audit. Fixed with regression tests:
+
+| # | Severity | Finding | Fix | Test |
+|---|---|---|---|---|
+| 16 | High | **Proxied users could reach the node itself**: xray's API on 127.0.0.1:10085 (reset own counters = quota bypass, add/remove users), the agent's hook endpoint, the cloud metadata service | every xray user outbound carries a socket mark; the kernel rejects loopback, link-local and private destinations for it (also for domains resolving there); hysteria2 ACL; VPN clients cannot reach link-local | `TestProxyCannotReachTheNodeItself`; real: `loopback_test.sh` PASS on both nodes |
+| 17 | High | Backup download (master key, CA key) allowed with the settings permission | owner only | `TestAuthCSRFAndRBAC` |
+| 18 | High | Internal re-applies copied the state before taking the apply lock and could roll back a newer state (a disabled user back) | `reapply` reads the state under the lock | full suite (`-race`) |
+| 19 | Medium | User ids reused: batches of a deleted user charged to the next new user | monotonic ids (migration 0006) | `TestUserIDsNeverReused` |
+| 20 | Medium | Sessions closed by a failed poll stayed invisible to the device limit; failed kicks marked rejected | reopen; mark only after a delivered kick | `TestSessionReopenedAfterAFailedPoll` |
+| 21 | Medium | Agent device memory unbounded and fillable through the local PPP hook | pruned; PPP hook accepts only `ppp[0-9]+` | agent tests |
+| 22 | Medium | Release job ran npm/go dependencies with write and OIDC (provenance) rights | build job read-only without credentials; publish job runs no third-party code | real: rc.16–rc.18 releases |
+| 23 | Medium | Panel rollback moved a non-443 panel to 443; node rollback kept new units; no rollback on a failed install step | port kept, units restored, ERR trap | real: forced rollbacks rc.18 |
+| 24 | Low | 2FA could be replaced with a session alone; rate-limiter map unbounded; re-enrolment double charge; status refresh overwrote edits; jobs race and stalled stream; API key → API key 500; one slow node delayed expiry; kill of a reused PPP pid; pptpd enabled after updates; install token on curl's command line; geo data unpinned | each fixed | tests per item |
+
 ## Accepted / open (documented in known gaps)
 
 - PPTP is insecure by design (test only, warned in the UI).
 - The SSH terminal is root on the node for anyone with the nodes permission.
+- Xray WS behind a CDN / with X-Forwarded-For: the per-connection cut has no
+  client port (xray logs port 0); such connections are cut by IP when no other
+  user is known on it.
 - An API key is an owner-level credential (no per-key scopes yet).
 - No external penetration test yet (this review is the project's own).

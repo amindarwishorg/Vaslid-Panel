@@ -1,6 +1,9 @@
 # Known gaps and risks (honest list)
 
-Updated after session 7, round 2 (rc.15; docs/test-evidence.md).
+Updated for v1.0.0 (measured on rc.18, the code of v1.0.0; docs/test-evidence.md).
+Supported: Ubuntu 24.04 (amd64/arm64) for panel and nodes; validated with up to
+5000 extra users and 2 nodes. Out of scope of v1.0.0: Ubuntu 26.04, more than
+5000 users or 2 nodes (not measured).
 
 1. **Cross-node (aggregate) speed limit** (*shared total*): split by demand —
    the only active node gets the cap at once, several active nodes share it
@@ -25,30 +28,34 @@ Updated after session 7, round 2 (rc.15; docs/test-evidence.md).
    all four refused for a disabled user while the stale files still listed
    it). Usage is kept in memory and charged once the disk has space; the
    node shows the journal error. While the agent restarts, new Hysteria2 and
-   L2TP/PPTP logins are refused (fail-closed). Re-verified on rc.15: 4/4
-   refused, 0 charged. **PPP window:** L2TP/PPTP are refused in pppd's
-   `ip-up` hook, i.e. after the interface is up; in the PPTP test ~0.16 MB
-   reached the client in those milliseconds (not charged). Deciding in
-   `ip-pre-up` (interface not yet up) would close it — next step.
+   L2TP/PPTP logins are refused (fail-closed). Re-verified on rc.18: 4/4
+   refused on a full disk, also after an agent restart, 0 bytes in the tunnel,
+   0 charged. The PPP decision is taken in `ip-pre-up`, before the interface
+   comes up, and a refused interface drops all traffic (fixed in v1.0.0; on
+   rc.15 ~0.16 MB passed). If an admin adds `/etc/ppp/ip-pre-up.local`,
+   Ubuntu skips the `.d` scripts; the `ip-up` check still refuses then.
 2. **Hysteria2 depends on the agent for logins** (auth type http on
    127.0.0.1:10086): while the agent is restarting, new Hysteria2 connections
    are refused (established ones continue). Per-user limits are per client
    flow for upload (policing) and per user for download.
-3. **Kicks by IP affect other users behind the same IP**: closing the sockets
-   of a kicked/cut-off Xray user (`ss -K`) also resets connections of other
-   users sharing that public IP (they reconnect immediately). Before this, a
-   restart dropped every user of the node.
+3. ~~Kicks by IP affect other users behind the same IP~~ — fixed in v1.0.0:
+   Xray connections are closed per client ip:port (xray's access log in
+   tmpfs); measured: the other user behind the same address keeps its
+   download. Remaining: a connection without a known client port (log line
+   lost, or WS behind a CDN / X-Forwarded-For: xray logs port 0) is closed by
+   IP — but never when another user is known on that IP.
 4. **Quota overshoot** (byte leases): each node enforces its own share of
    the remaining quota locally; the overshoot is what passes between the
-   100 ms counter read and the cut. It is **never zero**. Measured on rc.15
-   (2 nodes, 4 streams per node, maximum of the runs): **+0.64 MiB** at
-   20 Mbit/s per node, **+3.5 MiB** at 100, **+14.4 MiB (1.4 %)** at 500,
-   **+23 MiB (4.6 % of 500 MiB)** without a speed limit (~1.1 Gbit/s per
-   node). With 5000 extra users on the nodes: +17.3 MiB at 500 Mbit/s and
-   **+72 MiB (14 %) without a speed limit** (the cut takes 125–212 ms on a
-   loaded node). IKEv2/XAuth/L2TP/PPTP are read at the 1–5 s collections
-   (lower rates). An early hold (before the ceiling) would remove most of it
-   but deny bytes the user paid for; not adopted.
+   counter read (100 ms near a ceiling, 25 ms in the last ~0.5 s) and the cut.
+   It is **never zero**. Measured on rc.18 (2 nodes, 4 streams per node, all
+   runs): +0.03–0.17 MiB at 20 Mbit/s per node, +2.0–2.5 MiB at 100, +11.8–25.1
+   MiB at 500 (max 2.5 %), +3.8–10.3 MiB without a speed limit (~1.1 Gbit/s per
+   node, max 2.1 % of 500 MiB). With 5000 extra users: +7.8–19.6 MiB at 500,
+   **+26.8–35.2 MiB without a limit (max 7 %)**. It is bounded per lease end
+   (a user cannot repeat it: a held user stays out until the panel grants
+   bytes that really remain). IKEv2/XAuth/L2TP/PPTP are read at the 1–5 s
+   collections (lower rates). An early hold would deny bytes the user paid
+   for; not adopted.
 11. **Per-node TLS domains** come from the host SNI: a TLS (ACME) inbound
    used on several nodes needs a host per node whose SNI is that node's
    domain; otherwise the node requests the inbound SNI (node 1's domain).
@@ -85,12 +92,12 @@ Updated after session 7, round 2 (rc.15; docs/test-evidence.md).
 18. ~~The three main servers still run alpha.4~~ — obsolete: the earlier
    environment's servers were replaced; the three current test servers run
    rc.15.
-19. **Revocation of open sessions** (disable, delete, expiry, quota): the
-   node removes the user and closes its open connections itself (Xray at the
-   apply, every other protocol at the next collection); measured on rc.15:
-   Xray 0.36–0.38 s, IKEv2 0.8–1.8 s after the admin's action; with 5000
-   extra users 2.0 s and 2.6 s. Closing Xray sockets is per source IP: other
-   users behind the same IP reconnect (item 3).
+19. **Revocation of open sessions** (disable, delete, expiry): the node
+   removes the user and closes its open connections itself — Xray at the
+   apply (rc.18: 0.37–0.50 s, 1.9–2.1 s with 5000 extra users); IKEv2/XAuth,
+   L2TP/PPTP and Hysteria2 sessions the panel has already seen are kicked at
+   once, newer ones at the node's next collection (rc.18: IKEv2 SA ended
+   4.4–6.3 s after the disable). New logins are refused immediately.
 20. **Automatic OS upgrades restart systemd-networkd** (seen on all three
    servers). Nodes are unaffected (the agent's interfaces are not managed by
    networkd; checked after the restarts), but a host that is also an IPsec

@@ -119,11 +119,20 @@ interruption):
       actions pinned to SHAs; PPTP warning. Real-server finds per RC and their
       fixes: docs/test-evidence.md (rc.7–rc.15); final run on rc.15 incl.
       fail-closed and forced rollbacks.
-- [ ] Owner review → approval → merge PR #1 into `main` → base release from `main`.
+- [x] Final phase (v1.0.0): four read-only reviews (backend, agent,
+      installers/CI/frontend, requirements) → round-3 security fixes
+      (proxy isolation from the node, owner-only backup, stale re-apply,
+      user ids, sessions, release job without credentials, installers);
+      per-connection Xray cut-off; PPP admission in ip-pre-up with a dropping
+      interface; lease landing (25 ms); rc.16–rc.18 on the three servers
+      (rc.17 found the dual-stack address bug of the new tracker, fixed in
+      rc.18); traceability reconciled; developer guide for v1.x.
+- [x] Owner approval given for the final phase → PR #1 fast-forwarded into
+      `main`; v1.0.0 released from `main` (same code as rc.18).
 
 Current state of the test servers (2026-11-24, end of round 2): panel 177074415
 (p.vaslid.com) and nodes 177246014 (n2-nbg, n2.vaslid.com) and 177263580
-(n4-fsn, p2.vaslid.com) all on **v0.1.0-rc.15**; test users tuser1–3
+(n4-fsn, p2.vaslid.com) all on **v1.0.0**; test users tuser1–3
 (no load users left; speed scope "node", tuser1 restored to its baseline). The
 admin password is only in root-only files on the panel host
 (`/root/.vt/`); recovery: `vaslid-panel admin reset-password admin`.

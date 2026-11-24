@@ -788,5 +788,47 @@ panel updated with the published command, nodes through their agents (mTLS).
 | **Forced rollback, panel** (broken build from the official build script, sha256-consistent) | "update failed, rolling back … database restored" — back on rc.15 after **32.5 s**, panel active, users and nodes intact |
 | **Forced rollback, node n4** | "the new agent is not healthy, rolling back" — rc.15 after **11.7 s**, agent/xray/strongSwan active, node online, traffic charged correctly right after |
 
-## Not yet executed (see release-readiness.md)
-Real Ubuntu 24.04 panel + 2 nodes, all non-Xray data planes, shaper, installers, ACME, SSH flows, migration, WARP.
+### Final phase: pre-release review, rc.16 – rc.18 (v1.0.0 is built from the rc.18 code)
+
+**Review:** four independent read-only reviews of the code (backend, agent,
+installers/CI/frontend, requirements); ~25 findings, the real ones fixed with
+regression tests (docs/security-review.md, round 3).
+
+**rc.16 (`bde1e69`)** — new real tests:
+| Test | Result |
+|---|---|
+| `loopback_test.sh` (through xray and hysteria2: xray API 127.0.0.1:10085, agent hook :10086, cloud metadata 169.254.169.254, `[::1]`, a domain resolving to 127.0.0.1) | first run: metadata "reachable" — the **test client's** config routes `geoip:private` directly (client default), so it answered locally; with the client routing removed **PASS on both nodes**: every target refused, internet works; kernel counters on the node: 20 packets to loopback, 5 to 169.254/16 rejected |
+| `shared_ip_test.sh` (tuser1 and tuser3 from the same address, tuser3 disabled) | **PASS on both nodes**: tuser3's connection closed 0.40–0.50 s after the disable, tuser1 finished its 20 MB (exit 0) |
+| PPP admission in `ip-pre-up`, disk full | 3/3 refused before the interface came up — but pppd handles the kill only after the script and still raised the interface ~40 ms (ip-up ran) → rc.17: a refused interface gets drop qdiscs (root `pfifo limit 0`, ingress `matchall drop`) before it comes up |
+
+**rc.17 (`02a4a9d`)** — full regression: matrix 11/11 on both nodes and under
+load, IFB 18.9–19.0/20 and 94.4–94.8/100, shared 19.1 + 19.1, device admission
+(panel stopped: refused after 0.67 s), revocation 0.37 s, loopback PASS, load
+(5000 users: sync 23.7 s, API ≤ 78 ms, panel 4.7 % CPU), bulk delete 26 s. **Found:
+leases +13.6 MiB at 20 and +34 MiB at 100 Mbit/s** (rc.15: +0.6 / +3.5): `ss`
+reports dual-stack sockets as `::ffff:a.b.c.d`, the xray log `a.b.c.d`; the
+tracker's prune dropped the mapping of connections older than 10 s and long
+downloads survived the hold until the panel's kick (logs: 4.8 + 1.2 MB counted
+after the hold). The shared-IP test also failed there — its control download got
+a 162-byte error page from the external speed server (busy after hours of
+tests); re-run PASS; the test now checks HTTP 206 and reports INVALID instead.
+
+**rc.18 (`326718b`)** — the candidate for v1.0.0 (official release, provenance
+verified, deployed with the published command / through the agents):
+| Test | Result |
+|---|---|
+| Byte leases, 2 nodes, 4 streams per node, no load | 20 Mbit/s **+0.17 / +0.03 MiB**; 100 **+2.51 / +1.95**; 500 ×3 **+25.1 / +11.8 / +13.1 MiB** (max 2.5 %); unlimited ×3 **+10.3 / +9.6 / +3.8 MiB** (max 2.1 % of 500 MiB) |
+| Byte leases with 5000 extra users | 20 Mbit/s +0.26; 500 ×2 **+7.8 / +19.6 MiB**; unlimited ×2 **+35.2 / +26.8 MiB** (max 7 %; rc.15: +72) |
+| Matrix, 11 paths × 2 nodes (egress proven by traffic) | **11/11 on n2 and n4**, 11/11 on n2 with 5000 extra users |
+| Shared IP (two users behind one address) | **PASS** on both nodes and under load: the disabled user cut in 0.38–0.42 s (1.93 s under load), the other user's download complete (HTTP 206, exit 0) |
+| Revocation | Xray 0.37–0.50 s (1.9–2.1 s under load); IKEv2 SA 4.4–5.4 s (6.3 s under load) — ended by the agent's sweep at its next collection (the panel had not seen the 3 s old session yet); re-login refused at once |
+| Device limit (panel stopped) | Xray device B refused after 0.41 s; device A never cut |
+| Load | 5000 users created in 1.8 s; nodes in sync 21.6 s; API median 37–49 ms (max 68); panel 4.6 % CPU, 31 MB RSS; bulk delete: in sync after 29 s |
+| Agent | 0 panics, 0 errors; RSS 18–19 MB; access log (tmpfs) ≤ 0.8 MB; 4 IP-fallback cuts on n2 (user still online after the precise cut), 0 cuts on a shared IP |
+| **Fail-closed, disk full on n4** (ENOSPC for root) | baseline 4/4; tuser3 disabled: attempts 1 and 2 — IKEv2, XAuth, L2TP, PPTP all refused, **0 bytes in the tunnel**, 0 charged; 4 PPP sessions refused before the interface came up; after an agent restart on the full disk: IKEv2/XAuth refused by charon, L2TP/PPTP refused, 0 bytes; disk freed: 4/4 PASS |
+| **Forced rollback** (broken build from the official build script) | panel back on rc.18 after **32.5 s**, database restored, port kept; node after **9.7 s**, units restored, services active, traffic charged right after |
+
+## Not executed (see known-gaps.md)
+Physical client devices other than the owner's iPhone (Android, Windows,
+macOS, IKEv2 PSK mode); Ubuntu 26.04; more than 5000 users or 2 nodes; an
+external penetration test.

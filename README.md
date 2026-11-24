@@ -11,12 +11,12 @@ limits, per-user speed limits (per node or shared), a Persian-first (RTL)
 responsive admin UI with Jalali dates, subscription pages and checksum-pinned
 one-command installers.
 
-> **Status: pre-release — base version under review, not production-ready.**
-> Validated on real Ubuntu 24.04 servers: one-command panel install on a
-> brand-new server, node install by command and from the panel over SSH,
-> all 7 protocol families with real traffic, shared quota/device/speed limits
-> across nodes, backup/restore, updates and forced rollbacks. Still open:
-> real-device matrix, Ubuntu 26.04
+> **Status: v1.0.0 — stable.** Supported platform: **Ubuntu 24.04** (amd64,
+> arm64) for panel and nodes. Validated on real servers: one-command panel
+> install, node install by command and from the panel over SSH, all 7
+> protocol families with real traffic, shared quota/device/speed limits
+> across nodes, fail-closed enforcement (also with a full disk), revocation,
+> 5000-user load, backup/restore, updates and forced rollbacks
 > (see [release readiness](docs/release-readiness.md) and
 > [known gaps](docs/known-gaps.md)).
 
@@ -129,7 +129,7 @@ Lost password: `vaslid-panel admin reset-password admin` on the panel server
 `vaslid-panel admin delete USER` (the last owner is protected).
 
 ## Versions
-Semantic versions; `-alpha.N` are pre-releases. See [CHANGELOG.md](CHANGELOG.md).
+Semantic versions (v1.x keeps the API, the agent contract and the install commands compatible); tags with a suffix (`-rc.N`) are pre-releases. See [CHANGELOG.md](CHANGELOG.md).
 Pinned data planes: Xray-core v26.3.27 (built from source), Hysteria v2.14.0,
 strongSwan/xl2tpd/WireGuard from Ubuntu 24.04, pptpd 1.4.0 (Debian 12 package
 with sha256 pin).
@@ -155,12 +155,17 @@ Honest list in [docs/known-gaps.md](docs/known-gaps.md). Highlights:
   get twice the limit); the optional *shared total* splits the limit by
   demand (measured: 20 + 20 of 40 Mbit/s on two nodes, 37–40 on one); a
   re-split takes 10–20 s.
-- **Quota overshoot:** byte leases enforced on each node: a few MB at
-  typical speeds (+4.7 MiB at 100 Mbit/s per node on 2 nodes), ~0.3–0.5 s
-  of line rate per node without a speed limit.
-- Kicking by IP also resets other users behind the same IP; PPTP is
-  insecure by design.
-- Ubuntu 26.04 is not supported yet; real-device coverage is partial.
+- **Quota overshoot:** byte leases enforced on each node; never zero:
+  measured ≤ 0.2 MiB at 20 Mbit/s, ≤ 2.5 MiB at 100, ≤ 25 MiB at 500 Mbit/s
+  per node and ≤ 10 MiB without a speed limit (2 nodes); up to 35 MiB without
+  a limit with 5000 users on the nodes.
+- Xray connections are cut per connection (other users behind the same IP
+  stay connected); a connection without a known client port (e.g. behind a
+  CDN) is cut by IP only when no other user is known on that IP.
+- PPTP is insecure by design (MS-CHAPv2/MPPE): off by default, shown with a
+  warning, only for legacy devices.
+- Not covered by v1.0.0: Ubuntu 26.04, more than 5000 users or 2 nodes
+  (not measured), physical client devices other than iPhone.
 
 ## Development
 ```bash
@@ -182,4 +187,4 @@ adding endpoints/protocols, migrations, replacing the UI) and
 
 - نصب: دستورهای نسخه‌دار و دارای checksum در صفحه [Releases](https://github.com/amindarwishorg/Vaslid-Panel/releases).
 - راهنمای کامل مدیر: [docs/admin-guide-fa.md](docs/admin-guide-fa.md)
-- وضعیت: نسخه آزمایشی (alpha)؛ هنوز برای استفاده عملیاتی اعلام نشده است.
+- وضعیت: نسخه پایدار v1.0.0؛ سیستم‌عامل پشتیبانی‌شده: Ubuntu 24.04 برای پنل و نودها. محدودیت‌های اندازه‌گیری‌شده در [docs/known-gaps.md](docs/known-gaps.md).
