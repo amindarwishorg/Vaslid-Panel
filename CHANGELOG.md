@@ -63,6 +63,26 @@ evidence in [docs/test-evidence.md](docs/test-evidence.md).
   ceiling); a cached WireGuard read never outlives a collection.
 
 ### Fixed
+- **Security (pre-release review):** proxied users could reach the node
+  itself — xray's API on 127.0.0.1 (reset own counters, change users), the
+  agent's hook endpoint, the cloud metadata service — now refused in the
+  kernel for every xray user connection (socket mark) and in Hysteria2's ACL;
+  backup download is owner-only (master key, CA key); internal re-applies can
+  no longer roll back a newer state; user ids are never reused; 2FA cannot be
+  replaced with a session alone; release build runs without credentials.
+- **Integrity:** sessions closed by a failed poll are reopened (device limit);
+  re-enrolment no longer double-charges; status refresh does not overwrite a
+  concurrent edit; one slow node no longer delays expiry for all nodes.
+- **Xray cut per user:** connections are closed by client ip:port (access log
+  in tmpfs, truncated continuously), so other users behind the same IP stay
+  connected.
+- **L2TP/PPTP admission before the interface comes up** (`ip-pre-up`): a
+  refused session never carries traffic.
+- **Lease landing:** users whose lease ends within ~0.5 s are read every
+  25 ms; xray connections are closed before the slower per-protocol kicks.
+- **Installers:** rollback keeps the panel's port and restores node units;
+  any failed step rolls back; pptpd stays off after updates; the one-time
+  token no longer appears on curl's command line.
 - **WireGuard applies took ~4–5 s with 5000 users** on every change, even
   one user (real load test, rc.14), which slowed holds and revocations under
   load. The agent now applies only the peer difference with one `wg set`
