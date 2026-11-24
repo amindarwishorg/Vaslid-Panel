@@ -57,6 +57,10 @@ func (s *Server) subCSRF(tok string) string {
 // subscription serves /sub/<token>[/json|/reset|/file/<host>/<kind>].
 func (s *Server) subscription(w http.ResponseWriter, r *http.Request, prefix string) {
 	rest := strings.TrimPrefix(r.URL.Path, prefix+"/")
+	if strings.HasPrefix(rest, subscription.BrandAssetsDir+"/") {
+		serveBrandAsset(w, r, strings.TrimPrefix(rest, subscription.BrandAssetsDir+"/"))
+		return
+	}
 	parts := strings.Split(rest, "/")
 	tok := parts[0]
 	if !subTokenRe.MatchString(tok) {
@@ -93,7 +97,8 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request, prefix str
 		}
 		s.S.Audit(ctx, u.Username, "user_self_reset", u.Username, "", clientIP(r))
 		s.Nodes.Revoke(u.ID)
-		http.Redirect(w, r, s.subURL(r, nu), http.StatusSeeOther)
+		// Same host as the form (a relative target keeps form-action 'self' satisfied).
+		http.Redirect(w, r, prefix+"/"+nu.SubToken, http.StatusSeeOther)
 		return
 	}
 	if len(parts) >= 4 && parts[1] == "file" {
@@ -170,14 +175,21 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request, prefix str
 	s.S.LogSubAccess(ctx, u.ID, clientIP(r), r.UserAgent(), client, platform, result)
 	if browser && (len(parts) < 2 || parts[1] == "") {
 		n := nonce()
-		page, err := sc.RenderPage(subURL, n, s.subCSRF(tok))
+		page, err := sc.RenderPage(subURL, n, s.subCSRF(tok), subscription.PageOptions{
+			Lang: pageLang(r.Header.Get("Accept-Language")), Platform: platform,
+			AssetBase: prefix + "/" + subscription.BrandAssetsDir + "/" + subscription.BrandVersion()})
 		if err != nil {
 			http.Error(w, "error", 500)
 			return
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+n+"'; style-src 'nonce-"+n+"' 'unsafe-inline'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
-		w.Write(page)
+		h := w.Header()
+		h.Set("Content-Type", "text/html; charset=utf-8")
+		h.Set("Content-Security-Policy", subPageCSP(n))
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Vary", "Accept-Encoding, Accept-Language, User-Agent")
+		writeMaybeGzip(w, r, page)
 		return
 	}
 	w.Header().Set("Subscription-Userinfo", subscription.UserInfoHeader(u))
