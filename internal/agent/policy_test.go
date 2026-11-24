@@ -340,3 +340,41 @@ func TestLeaseWatchWGCacheNotDoubleCounted(t *testing.T) {
 		t.Fatal("cached WireGuard bytes counted again after the collection")
 	}
 }
+
+// Regression (rc.8, real nodes): on a hold the connections were closed
+// before the user left xray (full apply, hundreds of ms), so a reconnecting
+// client got back in. The user is removed live first, then kicked.
+func TestHoldRemovesLiveBeforeKick(t *testing.T) {
+	a, r := testAgent(t)
+	ctx := context.Background()
+	if err := a.Apply(ctx, sampleState()); err != nil {
+		t.Fatal(err)
+	}
+	epoch, _, _ := a.journal.CumSnapshot()
+	a.SetPolicy(ctx, contract.Policy{Full: true, Epoch: epoch, ByteLimits: map[int64]int64{7: 10}})
+	a.journal.Record([]contract.UsageEntry{{UserID: 7, Protocol: "vless", Down: 20}}, nil, time.Now())
+	n := len(r.Calls)
+	a.evalHolds(ctx)
+	rmu, wg, kill := -1, -1, -1
+	for i, c := range r.Calls[n:] {
+		switch {
+		case rmu < 0 && strings.Contains(c, " api rmu ") && strings.Contains(c, "u7."):
+			rmu = i
+		case wg < 0 && strings.HasPrefix(c, "wg set vsl2 peer PUBKEY7xxxxxxxxxxxx remove"):
+			wg = i
+		case kill < 0 && strings.HasPrefix(c, "ss -K"):
+			kill = i
+		}
+	}
+	if rmu < 0 || wg < 0 {
+		t.Fatalf("held user not removed live (rmu %d, wg %d):\n%s", rmu, wg, strings.Join(r.Calls[n:], "\n"))
+	}
+	if kill >= 0 && (kill < rmu || kill < wg) {
+		t.Fatal("connections closed before the user left xray/WireGuard")
+	}
+	for _, c := range r.Calls[n:] {
+		if c == "systemctl restart vaslid-xray" {
+			t.Fatal("the repeated removal in the full apply restarted xray")
+		}
+	}
+}

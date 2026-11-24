@@ -139,3 +139,51 @@ water-filling gives the shares; increases are capped by L − Σ confirmed
 shares of the other nodes, so the confirmed total never exceeds L. A node
 without a share (new session) uses the floor until the next cycle (≤ 5 s);
 a node that loses the panel keeps its last share.
+
+## Fail-closed enforcement without a writable disk (session 7, round 2)
+
+A user that may not connect (held by its byte lease, kicked, disabled,
+expired, deleted) must stay out even when the node cannot write files —
+the state of a full disk, of a charon restart that reloads a stale file, or
+of a self-heal. Every data plane has an enforcement path that needs no file:
+
+| Plane | Admission / removal without disk |
+|---|---|
+| Xray | live API `rmu` of clients the desired state no longer has; the drift heal never restarts xray from a config that could not be written; a repeated removal ("not found") is success |
+| WireGuard | `wg set <iface> peer <key> remove` |
+| Hysteria2 | login through the agent (in-memory decision) |
+| IKEv2 / XAuth | the agent removes from charon's memory (VICI `unload-shared`) every `eap-u<id>` / `xauth-u<id>` secret not allowed by the state being applied — after every credential load and whenever the VICI connection comes back (charon restart); EAP and XAuth secrets are one type in charon, so both go; SAs of held users or devices over the limit are terminated on the up event |
+| L2TP / PPTP | the `ip-up` hook asks the agent and ends the session unless the answer is "ok"; no answer (agent down) is a refusal |
+| all of the above | every collection ends any remaining session of a held user |
+
+The price of fail-closed: while the agent restarts, new Hysteria2 and
+L2TP/PPTP logins are refused (established sessions continue).
+
+## Device leases (session 7, round 2)
+
+The panel pushes per node, for every user with a device limit, the limit and
+the device identities active on the other nodes. The node admits a new
+device only while the union of its own devices (live sessions plus
+admissions not yet collected), the other nodes' devices and the new one
+stays within the limit. One identity everywhere (`contract.DeviceIdentity`):
+a client's source IP, a PPP session (only while live, so a reconnect is not a
+second device). Enforcement points: Hysteria2 login, PPP `ip-up`, IKE up
+event, Xray online IPs read in-process every 0.5 s. The panel's
+`DevicePlan` stays as the fallback for two new devices on two nodes within
+one poll cycle. Without the panel: the limit stays, the other nodes'
+devices are trusted for 2 minutes, then only local devices count.
+
+## Byte-lease watch latency and shaping (session 7, round 2)
+
+The overshoot of a lease is the user's rate times the time between two
+counter reads plus the cut. The watch reads every 100 ms; xray's counters
+come from its StatsService over gRPC (unencrypted HTTP/2 on loopback, two
+hand-encoded protobuf messages, no dependency) instead of a process per
+read; WireGuard every 500 ms (100 ms near a ceiling). A "soft landing"
+(throttling the user near its ceiling) was rejected for xray: routing is
+per connection, so a new throttle would not apply to an ongoing download.
+
+Xray users' download is shaped on an IFB device (ingress redirect, HTB +
+fq_codel) instead of policed: a policer drops bursts and TCP backs off far
+below the limit on long paths; a queue keeps the rate. Policing remains the
+fallback without the ifb module and for client uploads.

@@ -3,7 +3,7 @@
 # connect, egress IP, MB download, bytes charged by the panel for it.
 # Tunnels never carry the management SSH: socks (xray/hy2), a netns (wg) or
 # a /32 route to the test target (IPsec/PPP).
-T=/root/vaslid-tests; X=$T/bin/xray; H=$T/bin/hysteria; U=1; MB=${MB:-10}; V=/root/.vt/vapi.py
+T=/root/vaslid-tests; X=$T/bin/xray; H=$T/bin/hysteria; U=${U:-1}; MB=${MB:-10}; V=/root/.vt/vapi.py
 case $1 in n2) NID=1; SRV=n2.vaslid.com; SIP=91.107.240.43; SIP6=2a01:4f8:1c1b:759::1;; n4) NID=2; SRV=p2.vaslid.com; SIP=91.107.174.89; SIP6=2a01:4f8:c010:32b6::1;; *) echo "usage: $0 n2|n4"; exit 1;; esac
 N=$1; shift; ONLY="$*"
 TIP=78.46.170.2; TH=fsn1-speed.hetzner.com; SUB=$(cat $T/.sub$U); C=$T/.creds$U.json

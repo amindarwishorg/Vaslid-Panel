@@ -2,7 +2,9 @@ package agent
 
 import (
 	"context"
+	"path/filepath"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/amindarwishorg/vaslid-panel/internal/contract"
@@ -62,9 +64,12 @@ func (a *Agent) evalHolds(ctx context.Context) {
 	}
 	sort.Slice(added, func(i, j int) bool { return added[i] < added[j] })
 	t0 := time.Now()
-	// Close the user's connections first (stops line-rate transfers at once;
-	// the full Apply takes hundreds of ms), then remove the user everywhere
-	// and close again whatever reconnected in between.
+	// Take the user out of xray and WireGuard at once (live API, in
+	// parallel, tens of ms), then close its connections, then apply the
+	// whole state (hundreds of ms) and close again. Real test (rc.8): with
+	// only the kick first, a reconnecting client got back in during the full
+	// apply.
+	a.fastRemove(ctx, added)
 	for _, uid := range added {
 		a.Kick(ctx, contract.KickRequest{UserID: uid})
 	}
@@ -239,3 +244,52 @@ func (a *Agent) LeaseState() (string, map[int64]int64, map[int64]int64) {
 
 // IsHeld reports whether a user is held by its byte lease on this node.
 func (a *Agent) IsHeld(uid int64) bool { return a.isHeld(uid) }
+
+// fastRemove removes users from the running xray (rmu per inbound, in
+// parallel) and from WireGuard (wg set … remove) without an apply.
+func (a *Agent) fastRemove(ctx context.Context, uids []int64) {
+	if a.Cfg.DryRun || len(uids) == 0 {
+		return
+	}
+	want := map[int64]bool{}
+	for _, uid := range uids {
+		want[uid] = true
+	}
+	a.mu.Lock()
+	st := a.state
+	a.mu.Unlock()
+	var wg sync.WaitGroup
+	if prev := a.loadXrayApplied(); prev != nil {
+		rt := &XrayRuntime{Bin: filepath.Join(a.Cfg.BinDir, "xray"), Runner: a.Runner}
+		for _, ib := range prev.Spec.Inbounds {
+			var emails []string
+			for _, u := range ib.Users {
+				if want[u.UserID] {
+					emails = append(emails, contract.XrayEmail(u.UserID, ib.Protocol))
+				}
+			}
+			if len(emails) == 0 {
+				continue
+			}
+			wg.Add(1)
+			go func(tag string, emails []string) {
+				defer wg.Done()
+				a.xrayAPI(ctx, rt, append([]string{"rmu", "-tag=" + tag}, emails...)...)
+			}(ib.Tag, emails)
+		}
+	}
+	if st != nil {
+		for _, w := range st.WireGuard {
+			for _, p := range w.Peers {
+				if want[p.UserID] {
+					wg.Add(1)
+					go func(iface, key string) {
+						defer wg.Done()
+						a.Runner.Run(ctx, "wg", "set", iface, "peer", key, "remove")
+					}(WGIface(w.CoreID), p.PublicKey)
+				}
+			}
+		}
+	}
+	wg.Wait()
+}
