@@ -971,6 +971,13 @@ func (a *Agent) CollectOnce(ctx context.Context) error {
 	// Record updates the counters in memory before writing; when the write
 	// fails (disk full, measured on a real node) the bytes are kept and sent
 	// once stored, and the leases must still be enforced from memory.
+	// bytes counted for a user that is already held: traffic that got through
+	// after the hold (diagnostics for the lease precision)
+	for _, e := range entries {
+		if a.isHeld(e.UserID) && e.Up+e.Down > 0 {
+			a.Log.Info("bytes counted for a held user", "user", e.UserID, "protocol", e.Protocol, "bytes", e.Up+e.Down)
+		}
+	}
 	err := a.journal.Record(entries, base, now)
 	a.collectGen.Add(1)
 	a.mu.Lock()

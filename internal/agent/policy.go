@@ -86,7 +86,12 @@ func (a *Agent) evalHolds(ctx context.Context) {
 		a.mu.Lock()
 		steps := a.applyMs
 		a.mu.Unlock()
-		a.Log.Info("byte lease exhausted: user held on this node", "users", added, "cut_ms", cutMs, "hold_ms", time.Since(t0).Milliseconds(), "apply_ms", steps)
+		_, cumNow, limNow := a.journal.CumSnapshot()
+		over := map[int64]int64{}
+		for _, uid := range added {
+			over[uid] = cumNow[uid] - limNow[uid] // counted past the ceiling when the hold was decided
+		}
+		a.Log.Info("byte lease exhausted: user held on this node", "users", added, "over_bytes", over, "cut_ms", cutMs, "hold_ms", time.Since(t0).Milliseconds(), "apply_ms", steps)
 	}
 }
 
