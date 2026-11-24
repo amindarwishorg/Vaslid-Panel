@@ -9,6 +9,7 @@ import (
 	"net"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -269,4 +270,93 @@ func viciWatch(conn net.Conn, fn func([]IKESA)) error {
 			fn(sas)
 		}
 	}
+}
+
+// viciCommand sends one command request with key=value arguments and returns
+// the decoded response.
+func viciCommand(conn net.Conn, cmd string, args map[string]string) (viciMsg, error) {
+	conn.SetDeadline(time.Now().Add(5 * time.Second))
+	defer conn.SetDeadline(time.Time{})
+	pkt := []byte{viciCmdRequest, byte(len(cmd))}
+	pkt = append(pkt, cmd...)
+	keys := make([]string, 0, len(args))
+	for k := range args {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		v := args[k]
+		pkt = append(pkt, viciKeyValue, byte(len(k)))
+		pkt = append(pkt, k...)
+		pkt = append(pkt, byte(len(v)>>8), byte(len(v)))
+		pkt = append(pkt, v...)
+	}
+	var hdr [4]byte
+	binary.BigEndian.PutUint32(hdr[:], uint32(len(pkt)))
+	if _, err := conn.Write(append(hdr[:], pkt...)); err != nil {
+		return nil, err
+	}
+	r := bufio.NewReader(conn)
+	for {
+		typ, _, body, err := viciRead(r)
+		if err != nil {
+			return nil, err
+		}
+		switch typ {
+		case viciCmdResponse:
+			return viciDecode(body)
+		case viciCmdUnknown:
+			return nil, fmt.Errorf("vici: command %s unknown", cmd)
+		}
+	}
+}
+
+// UnloadShared removes shared secrets (EAP/XAuth passwords) from charon's
+// memory by their unique ids. A secret that is not loaded is not an error.
+// No file is involved, so this works when the disk is full.
+func (s *SwanCollector) UnloadShared(ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	conn, err := s.dial()
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	var errs []string
+	for _, id := range ids {
+		m, err := viciCommand(conn, "unload-shared", map[string]string{"id": id})
+		if err != nil {
+			return err
+		}
+		if m.str("success") != "yes" && !strings.Contains(m.str("errmsg"), "not found") {
+			errs = append(errs, id+": "+m.str("errmsg"))
+		}
+	}
+	if len(errs) > 0 {
+		return errors.New("vici unload-shared: " + strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+// SharedIDs lists the unique ids of the shared secrets loaded in charon.
+func (s *SwanCollector) SharedIDs() ([]string, error) {
+	conn, err := s.dial()
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	m, err := viciCommand(conn, "get-shared", nil)
+	if err != nil {
+		return nil, err
+	}
+	ids, _ := m["keys"].([]string)
+	return ids, nil
+}
+
+func (s *SwanCollector) dial() (net.Conn, error) {
+	if s.Dial != nil {
+		return s.Dial()
+	}
+	return net.DialTimeout("unix", ViciSocket, 5*time.Second)
 }

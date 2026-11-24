@@ -157,7 +157,10 @@ func RenderSwanctl(s *contract.StrongSwanSpec, blocked map[int64]bool) string {
 				continue
 			}
 			n++
-			fmt.Fprintf(&b, "  eap-%d {\n    id = %s\n    secret = %s\n  }\n", n, swanStr(u.Name), swanStr(u.Password))
+			// The section name is the secret's unique id in charon: per user,
+			// so a held user's secret can be unloaded from memory (VICI
+			// unload-shared) even when this file cannot be rewritten.
+			fmt.Fprintf(&b, "  %s {\n    id = %s\n    secret = %s\n  }\n", SwanSecretID("eap", u.UserID), swanStr(u.Name), swanStr(u.Password))
 		}
 	}
 	psks := map[string]bool{}
@@ -168,7 +171,7 @@ func RenderSwanctl(s *contract.StrongSwanSpec, blocked map[int64]bool) string {
 				continue
 			}
 			n++
-			fmt.Fprintf(&b, "  xauth-%d {\n    id = %s\n    secret = %s\n  }\n", n, swanStr(u.Name), swanStr(u.Password))
+			fmt.Fprintf(&b, "  %s {\n    id = %s\n    secret = %s\n  }\n", SwanSecretID("xauth", u.UserID), swanStr(u.Name), swanStr(u.Password))
 		}
 	}
 	if s.L2TP != nil {
@@ -185,6 +188,10 @@ func RenderSwanctl(s *contract.StrongSwanSpec, blocked map[int64]bool) string {
 	b.WriteString("}\n")
 	return b.String()
 }
+
+// SwanSecretID is the swanctl section name (= charon's unique id) of a
+// user's EAP or XAuth secret.
+func SwanSecretID(kind string, uid int64) string { return kind + "-u" + strconv.FormatInt(uid, 10) }
 
 func sortedUsers(us []contract.PassUser) []contract.PassUser {
 	out := append([]contract.PassUser(nil), us...)
@@ -348,6 +355,12 @@ type SwanCollector struct {
 	// session downloaded 40 MB in 0.5 s at a 5 Mbit/s limit before it was
 	// shaped.
 	OnUp func()
+	// OnEstablished gets every established IKE SA from an event (the agent
+	// terminates SAs of held users at once); OnConnect runs whenever the
+	// event connection to charon is (re)established, e.g. after a charon
+	// restart reloaded its credentials from disk.
+	OnEstablished func([]IKESA)
+	OnConnect     func()
 
 	mu     sync.Mutex
 	finals map[string]swanFinal
@@ -364,6 +377,17 @@ func (s *SwanCollector) Observe(sas []IKESA) {
 	}
 	if up && s.OnUp != nil {
 		s.OnUp()
+	}
+	if s.OnEstablished != nil {
+		var est []IKESA
+		for _, sa := range sas {
+			if sa.State == "ESTABLISHED" && swanProto(sa.Conn) != "" {
+				est = append(est, sa)
+			}
+		}
+		if len(est) > 0 {
+			s.OnEstablished(est)
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -397,15 +421,20 @@ func (s *SwanCollector) Monitor(ctx context.Context, enabled func() bool) {
 	for ctx.Err() == nil {
 		if enabled() {
 			if conn, err := dial(); err == nil {
+				if s.OnConnect != nil {
+					go s.OnConnect()
+				}
 				stop := context.AfterFunc(ctx, func() { conn.Close() })
 				viciWatch(conn, s.Observe)
 				stop()
 				conn.Close()
 			}
 		}
+		// short: after a charon restart the held users' secrets are unloaded
+		// again as soon as the connection is back
 		select {
 		case <-ctx.Done():
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Second):
 		}
 	}
 }

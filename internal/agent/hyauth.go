@@ -128,8 +128,16 @@ func (a *Agent) hyAuthHandler() http.Handler {
 	// returns. Found on a real node: sessions ran unshaped until the next
 	// collection. The call only triggers an idempotent reshape.
 	mux.HandleFunc("POST /ppp/up", func(w http.ResponseWriter, r *http.Request) {
-		a.reshape(r.Context())
-		w.WriteHeader(http.StatusNoContent)
+		// decide from memory first (fast, no lock held by an apply), then
+		// shape in the background
+		ok := a.pppAdmit(r.URL.Query().Get("user"))
+		a.triggerReshape()
+		if !ok {
+			a.Log.Info("ppp session refused", "user", r.URL.Query().Get("user"), "iface", r.URL.Query().Get("iface"))
+			w.Write([]byte("deny"))
+			return
+		}
+		w.Write([]byte("ok"))
 	})
 	mux.HandleFunc("POST /hysteria/auth/{core}", func(w http.ResponseWriter, r *http.Request) {
 		core, err := strconv.ParseInt(r.PathValue("core"), 10, 64)
@@ -223,4 +231,46 @@ func (a *Agent) hyShape(limits map[int64]int) map[int64]HyShaped {
 		out[uid] = HyShaped{Mbps: m, Addrs: addrs}
 	}
 	return out
+}
+
+// pppAdmit decides whether a new L2TP/PPTP session of peer name user (u7)
+// may stay up: the user must be in the current L2TP or PPTP state, not held
+// by its byte lease and not blocked by a kick.
+func (a *Agent) pppAdmit(user string) bool {
+	uid, ok := contract.ParseUserEmail(user)
+	if !ok {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.held[uid] {
+		return false
+	}
+	if k, blocked := a.kickedUsers[uid]; blocked && time.Now().Before(k.until) {
+		return false
+	}
+	st := a.state
+	if st == nil {
+		return false
+	}
+	known := false
+	if l := l2tpOf(st); l != nil {
+		for _, u := range l.Users {
+			known = known || u.UserID == uid
+		}
+	}
+	if st.PPTP != nil {
+		for _, u := range st.PPTP.Users {
+			known = known || u.UserID == uid
+		}
+	}
+	return known
+}
+
+// triggerReshape asks the agent loop for an immediate reshape (non-blocking).
+func (a *Agent) triggerReshape() {
+	select {
+	case a.reshapeCh <- struct{}{}:
+	default:
+	}
 }

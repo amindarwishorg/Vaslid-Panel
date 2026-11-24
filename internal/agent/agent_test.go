@@ -754,24 +754,57 @@ func TestPPPUpReshapesImmediately(t *testing.T) {
 	if !strings.Contains(pppIPUp, "http://127.0.0.1:10086/ppp/up") {
 		t.Fatal("ip-up hook does not notify the agent")
 	}
-	a, r := testAgent(t)
+	a, _ := testAgent(t)
 	ctx := context.Background()
 	st := sampleState()
 	a.Apply(ctx, st)
-	n := len(r.Calls)
-	rec := httptest.NewRecorder()
-	a.hyAuthHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/ppp/up", nil))
-	if rec.Code != http.StatusNoContent {
-		t.Fatalf("status %d", rec.Code)
+	ask := func(user string) string {
+		rec := httptest.NewRecorder()
+		a.hyAuthHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/ppp/up?iface=ppp3&user="+user, nil))
+		return rec.Body.String()
 	}
-	reshaped := false
-	for _, c := range r.Calls[n:] {
-		if strings.HasPrefix(c, "swanctl --list-sas") || strings.HasPrefix(c, "tc ") || strings.HasPrefix(c, "iptables-restore") {
-			reshaped = true
+	if got := ask("u7"); got != "ok" {
+		t.Fatalf("known user refused: %q", got)
+	}
+	select {
+	case <-a.reshapeCh: // the session is shaped at once by the loop
+	default:
+		t.Fatal("no reshape requested after ppp up")
+	}
+}
+
+// Fail-closed PPP admission (L2TP/PPTP): pppd authenticates against
+// chap-secrets, which cannot be rewritten when the node's disk is full, so
+// the ip-up hook asks the agent and ends the session unless the answer is
+// "ok" — held, kicked and unknown users are refused, and so is everyone when
+// the agent does not answer.
+func TestPPPAdmissionFailClosed(t *testing.T) {
+	for _, want := range []string{`[ "$ans" != "ok" ]`, `kill "$pid"`, "user=$user"} {
+		if !strings.Contains(pppIPUp, want) {
+			t.Fatalf("ip-up hook is not fail-closed (missing %q)", want)
 		}
 	}
-	if !reshaped {
-		t.Fatalf("no reshape after ppp up: %v", r.Calls[n:])
+	a, _ := testAgent(t)
+	ctx := context.Background()
+	a.Apply(ctx, sampleState())
+	if !a.pppAdmit("u7") {
+		t.Fatal("allowed user refused")
+	}
+	for _, bad := range []string{"u99", "x", "", "u7;rm"} {
+		if a.pppAdmit(bad) {
+			t.Fatalf("unknown peer %q admitted", bad)
+		}
+	}
+	epoch, _, _ := a.journal.CumSnapshot()
+	a.SetPolicy(ctx, contract.Policy{Full: true, Epoch: epoch, ByteLimits: map[int64]int64{7: 10}})
+	a.journal.Record([]contract.UsageEntry{{UserID: 7, Protocol: "l2tp", Down: 20}}, nil, time.Now())
+	a.evalHolds(ctx)
+	if a.pppAdmit("u7") {
+		t.Fatal("held user admitted")
+	}
+	b, _ := testAgent(t) // no state yet (fresh start): refuse
+	if b.pppAdmit("u7") {
+		t.Fatal("admitted without a state")
 	}
 }
 

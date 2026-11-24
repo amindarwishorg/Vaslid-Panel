@@ -82,6 +82,7 @@ type Agent struct {
 	// full); the running xray was changed live only, so it must not be
 	// restarted from the file on disk.
 	xrayConfigStale bool
+	reshapeCh       chan struct{} // immediate reshape requests (loop)
 	watch           leaseWatcher
 	services        map[string]*contract.ServiceStatus
 	kickedUsers     map[int64]kick  // device-limit kicks: user blocked on protocols that cannot drop one device
@@ -125,7 +126,7 @@ func New(cfg Config, r Runner, log *slog.Logger) (*Agent, error) {
 		net:      &Netfilter{Runner: r, TmpDir: cfg.DataDir},
 		certs:    &CertManager{Dir: filepath.Join(cfg.EtcDir, "certs"), CacheDir: filepath.Join(cfg.DataDir, "acme"), Log: log},
 		hy:       &HysteriaClient{HTTP: &http.Client{Timeout: 5 * time.Second}, Secret: secret},
-		services: map[string]*contract.ServiceStatus{}, kickedUsers: map[int64]kick{}, kickedXray: map[string]kick{}, kickedHy: map[string]kick{},
+		services: map[string]*contract.ServiceStatus{}, reshapeCh: make(chan struct{}, 1), kickedUsers: map[int64]kick{}, kickedXray: map[string]kick{}, kickedHy: map[string]kick{},
 		hyClients: map[int64]map[string]hyClient{}, held: map[int64]bool{}, rates: map[int64]int64{},
 		wg:   &WGCollector{Runner: r, Base: filterBase(base, "wg:")},
 		swan: &SwanCollector{Runner: r, Base: filterBase(base, "swan:")},
@@ -601,6 +602,9 @@ func (a *Agent) applyStrongSwan(ctx context.Context, st *contract.NodeState, blo
 		}
 	}
 	if _, err := writeFileAtomic(confPath, []byte(RenderSwanctl(ss, blocked)), 0o600); err != nil {
+		// cannot rewrite the credentials (disk full): charon still has the
+		// old ones loaded, so take the held users' secrets out of its memory
+		a.swanFailClosed(ctx)
 		return err
 	}
 	cores := []int64{}
@@ -625,8 +629,56 @@ func (a *Agent) applyStrongSwan(ctx context.Context, st *contract.NodeState, blo
 	if err == nil && !a.Cfg.DryRun {
 		_, err = a.Runner.Run(ctx, "swanctl", "--load-all", "--clear")
 	}
+	a.swanFailClosed(ctx) // also after a load that read a stale file
 	a.setService("strongswan", cores, a.active(ctx, "strongswan"), err, []string{"500/udp", "4500/udp"})
 	return err
+}
+
+// swanFailClosed removes the EAP and XAuth secrets of every held or kicked
+// user from charon's memory (VICI, no file involved) and terminates their
+// SAs. With a writable disk their secrets are not in the file anyway; when
+// the file cannot be rewritten (disk full) or charon reloaded a stale one,
+// this keeps them out — fail-closed. EAP and XAuth secrets are the same type
+// in charon, so both are removed (real node: removing only the EAP secret
+// still let the user log in with the identical XAuth one).
+func (a *Agent) swanFailClosed(ctx context.Context) {
+	if a.Cfg.DryRun {
+		return
+	}
+	a.mu.Lock()
+	var uids []int64
+	for uid := range a.held {
+		uids = append(uids, uid)
+	}
+	for uid, k := range a.kickedUsers {
+		if time.Now().Before(k.until) {
+			uids = append(uids, uid)
+		}
+	}
+	a.mu.Unlock()
+	if len(uids) == 0 {
+		return
+	}
+	sort.Slice(uids, func(i, j int) bool { return uids[i] < uids[j] })
+	ids := make([]string, 0, 2*len(uids))
+	for _, uid := range uids {
+		ids = append(ids, SwanSecretID("eap", uid), SwanSecretID("xauth", uid))
+	}
+	if err := a.swan.UnloadShared(ids); err != nil {
+		a.Log.Warn("unload held users' secrets", "err", err)
+	}
+}
+
+// swanTerminateHeld ends the IKE SAs of held users (event monitor, sweep).
+func (a *Agent) swanTerminateHeld(ctx context.Context, sas []IKESA) {
+	for _, sa := range sas {
+		uid, ok := contract.ParseUserEmail(sa.Identity)
+		if !ok || !a.isHeld(uid) {
+			continue
+		}
+		a.Log.Info("held user connected over IPsec: terminating", "user", uid, "ike", sa.ID)
+		a.Runner.Run(ctx, "swanctl", "--terminate", "--ike-id", strconv.Itoa(sa.ID), "--force")
+	}
 }
 
 func (a *Agent) applyPPP(ctx context.Context, st *contract.NodeState, blocked map[int64]bool, plan *NetPlan) error {
@@ -824,7 +876,28 @@ func (a *Agent) CollectOnce(ctx context.Context) error {
 	}
 	a.mu.Unlock()
 	a.evalHolds(ctx)
+	a.sweepHeld(ctx, sessions)
 	return err
+}
+
+// sweepHeld ends every remaining session of a held user on the protocols
+// whose credentials live in files (IKEv2, XAuth, L2TP, PPTP) and on
+// Hysteria2. The admission gates (VICI secrets, ip-up hook, hysteria auth)
+// normally refuse such sessions; this safety net closes any gap within one
+// collection — e.g. a session made right after a charon restart, before the
+// event connection was back.
+func (a *Agent) sweepHeld(ctx context.Context, sessions []contract.Session) {
+	for _, s := range sessions {
+		switch s.Protocol {
+		case contract.ProtoIKEv2, contract.ProtoIPsec, contract.ProtoL2TP, contract.ProtoPPTP, contract.ProtoHysteria2:
+		default:
+			continue
+		}
+		if a.isHeld(s.UserID) {
+			a.Log.Info("held user still connected: ending the session", "user", s.UserID, "protocol", s.Protocol)
+			a.Kick(ctx, contract.KickRequest{UserID: s.UserID, Protocol: s.Protocol, DeviceKey: s.DeviceKey})
+		}
+	}
 }
 
 // fileDigest is the hex sha256 of a file ("" when unreadable).
@@ -966,13 +1039,15 @@ func (a *Agent) Loop(ctx context.Context) {
 		}
 	}
 	go a.discoverPublicIP(ctx)
-	reshapeNow := make(chan struct{}, 1)
+	reshapeNow := a.reshapeCh
 	a.swan.OnUp = func() {
 		select {
 		case reshapeNow <- struct{}{}:
 		default:
 		}
 	}
+	a.swan.OnEstablished = func(sas []IKESA) { a.swanTerminateHeld(context.Background(), sas) }
+	a.swan.OnConnect = func() { a.swanFailClosed(context.Background()) }
 	if !a.Cfg.DryRun {
 		go a.swan.Monitor(ctx, func() bool {
 			a.mu.Lock()

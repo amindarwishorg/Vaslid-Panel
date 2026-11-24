@@ -3,10 +3,14 @@ package agent
 import (
 	"bufio"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"net"
+	"os"
 	"sort"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -233,5 +237,98 @@ func TestSwanUpEventTriggersReshape(t *testing.T) {
 	sc.Observe(viciSAs(noVIP))
 	if n != 1 {
 		t.Fatalf("deleting SA / SA without virtual IP must not reshape: %d", n)
+	}
+}
+
+// fakeViciShared is a VICI peer that keeps shared secrets by id and answers
+// get-shared / unload-shared like charon.
+func fakeViciShared(t *testing.T, ids map[string]bool, mu *sync.Mutex) func() (net.Conn, error) {
+	return func() (net.Conn, error) {
+		server, client := net.Pipe()
+		go func() {
+			defer server.Close()
+			r := bufio.NewReader(server)
+			for {
+				typ, name, body, err := viciRead(r)
+				if err != nil || typ != viciCmdRequest {
+					return
+				}
+				m, _ := viciDecode(body)
+				mu.Lock()
+				var resp viciMsg
+				switch name {
+				case "get-shared":
+					var keys []string
+					for k := range ids {
+						keys = append(keys, k)
+					}
+					sort.Strings(keys)
+					resp = viciMsg{"keys": keys}
+				case "unload-shared":
+					if ids[m.str("id")] {
+						delete(ids, m.str("id"))
+						resp = viciMsg{"success": "yes"}
+					} else {
+						resp = viciMsg{"success": "no", "errmsg": "credential '" + m.str("id") + "' not found"}
+					}
+				}
+				mu.Unlock()
+				b := append([]byte{viciCmdResponse}, viciEnc(resp)...)
+				var hdr [4]byte
+				binary.BigEndian.PutUint32(hdr[:], uint32(len(b)))
+				server.Write(append(hdr[:], b...))
+			}
+		}()
+		return client, nil
+	}
+}
+
+// Fail-closed IKEv2/XAuth (disk full, real node): charon keeps the
+// credentials it loaded; when the file cannot be rewritten a held user could
+// log in again. The agent removes the held user's EAP and XAuth secrets from
+// charon's memory (EAP and XAuth secrets are the same type: removing only
+// one still let the user in on a real node), also when the write fails.
+func TestSwanFailClosedUnloadsHeldSecrets(t *testing.T) {
+	a, _ := testAgent(t)
+	ctx := context.Background()
+	if err := a.Apply(ctx, sampleState()); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	loaded := map[string]bool{"eap-u7": true, "xauth-u7": true, "eap-u8": true, "ike-v1psk-0": true}
+	a.swan.Dial = fakeViciShared(t, loaded, &mu)
+	a.Cfg.DryRun = false
+	if out := RenderSwanctl(sampleState().StrongSwan, nil); !strings.Contains(out, "  eap-u7 {") || !strings.Contains(out, "  xauth-u7 {") {
+		t.Fatalf("secrets must be named per user:\n%s", out)
+	}
+	epoch, _, _ := a.journal.CumSnapshot()
+	a.SetPolicy(ctx, contract.Policy{Full: true, Epoch: epoch, ByteLimits: map[int64]int64{7: 10}})
+	a.journal.Record([]contract.UsageEntry{{UserID: 7, Protocol: "ikev2", Down: 20}}, nil, time.Now())
+	if !t.Run("write fails", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores permissions")
+		}
+		d := a.Cfg.sys("/etc/swanctl/conf.d")
+		os.Chmod(d, 0o500)
+		defer os.Chmod(d, 0o700)
+		a.evalHolds(ctx)
+		mu.Lock()
+		defer mu.Unlock()
+		if loaded["eap-u7"] || loaded["xauth-u7"] {
+			t.Fatalf("held user's secrets still loaded in charon: %v", loaded)
+		}
+		if !loaded["eap-u8"] || !loaded["ike-v1psk-0"] {
+			t.Fatalf("other secrets removed: %v", loaded)
+		}
+	}) {
+		return
+	}
+	// charon restarted and reloaded the stale file: the reconnect hook unloads again
+	mu.Lock()
+	loaded["eap-u7"], loaded["xauth-u7"] = true, true
+	mu.Unlock()
+	a.swanFailClosed(ctx)
+	if ids, _ := a.swan.SharedIDs(); strings.Contains(strings.Join(ids, ","), "u7") {
+		t.Fatalf("after a charon reload: %v", ids)
 	}
 }

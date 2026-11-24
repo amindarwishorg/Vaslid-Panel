@@ -28,8 +28,18 @@ iface=$(printf '%s' "$1" | tr -cd 'A-Za-z0-9')
 mkdir -p /run/vaslid/ppp
 printf '{"iface":"%s","user":"%s","remote":"%s","param":"%s","start":%s,"pid":"%s"}\n' "$iface" "$user" "$(printf '%s' "$5" | tr -cd '0-9.')" "$6" "$(date +%s)" "$(printf '%s' "$PPPD_PID" | tr -cd '0-9')" > "/run/vaslid/ppp/$iface.json.tmp"
 mv "/run/vaslid/ppp/$iface.json.tmp" "/run/vaslid/ppp/$iface.json"
-# shape the session now, not at the next collection (agent loopback, <= 3 s)
-command -v curl >/dev/null 2>&1 && curl -s -m 3 -X POST http://127.0.0.1:10086/ppp/up >/dev/null 2>&1
+# Admission (fail-closed): the agent answers "ok" only for a user it may
+# serve right now (not held by its byte lease, not blocked, known). No answer
+# - agent down, curl missing - ends the session too: a stale chap-secrets
+# file (disk full) must never let a held user in. The agent also shapes the
+# session at once.
+ans=""
+command -v curl >/dev/null 2>&1 && ans=$(curl -s -m 3 -X POST "http://127.0.0.1:10086/ppp/up?iface=$iface&user=$user" 2>/dev/null)
+if [ "$ans" != "ok" ]; then
+  rm -f "/run/vaslid/ppp/$iface.json"
+  pid=$(printf '%s' "$PPPD_PID" | tr -cd '0-9')
+  [ -n "$pid" ] && kill "$pid" 2>/dev/null
+fi
 exit 0
 `
 

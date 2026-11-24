@@ -38,6 +38,13 @@ evidence in [docs/test-evidence.md](docs/test-evidence.md).
   node enrols.
 
 ### Fixed
+- **Fail-closed IKEv2/XAuth/L2TP/PPTP** (was: a held user could log in again
+  while a node's disk was full, because their credentials live in files that
+  cannot be rewritten): the agent removes held users' EAP and XAuth secrets
+  from charon's memory (VICI `unload-shared`, after every load and after a
+  charon restart) and terminates their SAs on the up event; the PPP `ip-up`
+  hook asks the agent and ends the session unless it answers "ok" (no answer
+  = refused); every collection ends any remaining session of a held user.
 - **Shared speed limit stuck at the 5 % floor** (rc.5, real test with a
   realistic path): TCP behind the floor share reached only ~65 % of it, below
   the 85 % "saturated" threshold, so the shares never grew (1.3 of 40 Mbit/s).
