@@ -135,7 +135,7 @@ unless the field name says `_gb` / `_mbps`.
 | GET | /api/settings | settings | |
 | PUT | /api/settings | settings | any of `panel_domain, panel_path, sub_domain, sub_path, acme_email, geoip_enabled, server_name, vpn_dns, speed_limit_scope (node\|total)` |
 | POST | /api/settings/ssl | settings | obtain the panel certificate now |
-| GET | /api/settings/backup | settings | downloads a `.tar.gz` (DB snapshot + keys) |
+| GET | /api/settings/backup | owner | downloads a `.tar.gz` (DB snapshot + master key + CA key: owner only since v1.0.0) |
 | POST | /api/settings/restore | owner | multipart upload of a backup |
 | POST | /api/settings/restart | owner | |
 | POST | /api/settings/migrate | owner | `{host, username, port, auth_method, password? \| private_key?, passphrase?, host_key_fingerprint?}` → job |

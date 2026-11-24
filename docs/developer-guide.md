@@ -137,10 +137,50 @@ only when stderr is a terminal (`CURL_PROGRESS`).
 ## 11. Releases
 1. Update `CHANGELOG.md` (the section of the version becomes part of the
    release notes).
-2. Tag `vX.Y.Z[-alpha.N]` on the release commit and push the tag with the
-   owner account. The release workflow builds with
-   `scripts/release/build.sh`, refuses an existing version, and publishes
-   bundles, pinned installers, `SHA256SUMS` and the four commands.
-3. Update a test panel and node with the published commands before announcing.
-Pre-releases stay `-alpha`/`-beta` until every gate in
-[release-readiness.md](release-readiness.md) is green.
+2. Tag `vX.Y.Z` (stable) or `vX.Y.Z-rc.N` (pre-release: any tag with a
+   hyphen) on the release commit and push the tag with the owner account.
+   The workflow's build job (read-only, no credentials) runs every test and
+   `scripts/release/build.sh`; the publish job attests every file (signed
+   build provenance) and creates the release; an existing version is refused.
+3. Test a candidate (`-rc.N`) on the test servers with the published commands;
+   tag the stable version on the same commit (only CHANGELOG/docs may differ).
+4. Verify: `sha256sum -c SHA256SUMS`, `gh attestation verify FILE --repo …`.
+See [release-readiness.md](release-readiness.md) for the gates.
+
+## 12. Coding standards
+- Go: `gofmt`, `go vet`, `go test -race ./...` must pass; no new third-party
+  dependency without a reason in engineering-decisions.md (the agent talks to
+  xray's gRPC and charon's VICI with small hand-written encoders on purpose).
+- Every fix comes with a regression test that fails without it; real-server
+  findings are recorded in test-evidence.md with the version.
+- Errors: wrap with context, never log secrets (keys, PSKs, tokens, links);
+  user-facing messages Persian first.
+- Concurrency in the agent: `applyMu` (applies, `reapply` reads the state
+  under it), `collectMu` (collectors' baselines), `mu` (small fields). The
+  agent loop must never block on an apply (use TryLock or a goroutine).
+- Shell: `set -Eeuo pipefail`, quote every expansion, `mktemp -d` + trap
+  cleanup, HTTPS only (`--proto '=https' --tlsv1.2`), sha256 check before
+  extracting, secrets via stdin/environment, never on a command line.
+- Commands on nodes only through `agent.Runner` (no shell); every value
+  rendered into a daemon config is validated by the panel and encoded by the
+  renderer.
+
+## 13. Compatibility rules for v1.x
+- **Panel ⇄ agent contract** (`internal/contract`, `version.ContractVersion`):
+  additive JSON fields only; a breaking change bumps the contract version and
+  the panel must keep talking to the previous one until nodes are updated
+  (nodes are updated after the panel).
+- **HTTP API** ([api.md](api.md)): additive within v1; removing or changing a
+  field/route needs v2. The SPA is just one client of it.
+- **Database:** append-only migrations; ids of users and nodes are never
+  reused (monotonic counters); a binary refuses a newer schema (rollback
+  restores the backup).
+- **Installers/updaters:** the four published commands keep their form; every
+  release pins the sha256 of its bundles.
+- **Supported platform:** Ubuntu 24.04 (amd64, arm64) for panel and nodes.
+
+## 14. Changing the look of the panel
+Only `web/` changes: views, components, `style.css`, `lib/i18n.js` (both
+languages). Keep `lib/api.js` as the only place that talks to the server, keep
+the 390 px layout working (`tests/ui/mobile.js`) and run `tests/ui/smoke.js`
+against a local binary (`make build`). No Go change is needed for a redesign.

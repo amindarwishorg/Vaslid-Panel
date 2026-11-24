@@ -619,3 +619,37 @@ func TestRateLimiterForgetsInertKeys(t *testing.T) {
 		t.Fatalf("inert keys kept: %d", len(l.hits))
 	}
 }
+
+// Audit log (SEC-07) and password change (SET-01): actions are recorded
+// with their actor and shown in the notifications; a changed password
+// replaces the old one.
+func TestAuditAndPasswordChange(t *testing.T) {
+	h := newHarness(t)
+	h.login("owner", "owner-password-1", "")
+	if code, _ := h.do("POST", "/api/users", map[string]any{"username": "audited"}, true); code != 200 {
+		t.Fatal("create user", code)
+	}
+	if code, m := h.do("GET", "/api/notifications", nil, false); code != 200 || !strings.Contains(fmt.Sprint(m), "user_created") {
+		t.Fatalf("notifications: %d %v", code, m)
+	}
+	// a password change also ends every session of the admin
+	if code, m := h.do("POST", "/api/auth/password", map[string]string{"current": "owner-password-1", "new": "owner-password-2"}, true); code != 200 {
+		t.Fatalf("change password: %d %v", code, m)
+	}
+	for _, action := range []string{"user_created", "password_changed"} {
+		var n int
+		h.s.DB.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE action=? AND actor='owner'`, action).Scan(&n)
+		if n != 1 {
+			t.Fatalf("audit %s: %d rows", action, n)
+		}
+	}
+	if code, _ := h.do("GET", "/api/users", nil, false); code != 401 {
+		t.Fatalf("session survived the password change: %d", code)
+	}
+	if h.login("owner", "owner-password-1", "") == 200 {
+		t.Fatal("old password still accepted")
+	}
+	if h.login("owner", "owner-password-2", "") != 200 {
+		t.Fatal("new password rejected")
+	}
+}

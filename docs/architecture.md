@@ -41,24 +41,47 @@
    `NodeState`. The agent renders daemon configs and reloads only what changed.
 
 ## Accounting (shared quota)
-- Agents read counters every 10 s (Xray stats with reset, WireGuard peer
-  counters, Hysteria `/traffic?clear=1`, strongSwan child-SA bytes, PPP
-  interface counters + ip-down totals) and append a batch `{seq, entries}` to a
-  durable journal before acknowledging anything.
+- Agents read counters every 5 s (Xray stats with reset over gRPC, WireGuard
+  peer counters, Hysteria `/traffic?clear=1`, strongSwan child-SA bytes and
+  VICI events, PPP interface counters + ip-down totals) and append a batch
+  `{seq, entries}` to a durable journal before acknowledging anything.
 - The panel pulls `POST /v1/usage {ack_seq, ack_epoch}` every 5 s. Each batch is
   applied in one SQLite transaction guarded by the unique `(node, seq)` ledger
   and `last_usage_seq`; redelivery never double counts. A new journal epoch
-  resets the sequence safely.
+  resets the sequence safely; re-enrolment keeps the cursor.
 - All protocols and nodes add to the same `users.used_bytes` (× node usage
   ratio). Crossing the limit flips the status to `limited`, re-renders every
-  node without the user and kicks live sessions.
+  node without the user and ends live sessions.
+
+## Enforcement on the nodes (works while the panel is down)
+- **Byte leases:** the panel splits each user's remaining quota into per-node
+  ceilings (`/v1/policy`); a node holds the user locally when its counter
+  reaches its ceiling. A 100 ms watch reads uncollected counters of users near
+  a ceiling (25 ms in the last ~0.5 s), holds first and collects after. A
+  lowered lease is answered with the node's counter, so bytes already spent
+  are never granted to another node.
+- **Device leases:** each node admits/refuses devices locally (Hysteria2 at
+  login, PPP in `ip-pre-up`, IKEv2 on the up event, Xray from its online
+  list) with the other nodes' devices from the panel.
+- **Fail-closed:** a user that may not connect is removed live from xray and
+  WireGuard, its IKEv2/XAuth secrets are unloaded from charon over VICI, PPP
+  and Hysteria2 logins ask the agent (no answer = refused) — also when the
+  disk is full and the config files cannot be rewritten.
+- **Revocation:** a user removed from a node's state has its open
+  connections closed (Xray per client ip:port from the access log in tmpfs;
+  other protocols at the next collection).
+- **Isolation:** proxied users cannot reach the node itself (loopback),
+  link-local (cloud metadata) or private ranges (kernel rule on the xray
+  socket mark, Hysteria2 ACL).
+Details and measured limits: engineering-decisions.md, known-gaps.md.
 
 ## Device limit
 Two layers: (1) subscription devices — each client fetching the subscription is
 registered (HWID header or UA+IP fingerprint); beyond the cap new devices get
-HTTP 403. (2) data-plane sessions — agents report live sessions; the panel
-groups them into devices across protocols and nodes and kicks the newest ones
-beyond the cap (see engineering-decisions.md for per-protocol identity limits).
+HTTP 403. (2) data-plane sessions — nodes admit devices locally (device
+leases, above); the panel also groups reported sessions into devices across
+protocols and nodes and rejects the newest ones beyond the cap (see
+engineering-decisions.md for per-protocol identity limits).
 
 ## Address pools
 WireGuard core subnet default 10.66.0.0/16 (user IP = base + 1 + user id),
