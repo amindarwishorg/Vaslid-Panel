@@ -221,3 +221,19 @@ func TestLoweredLeaseKeepsBytesAlreadySpent(t *testing.T) {
 		t.Fatal("effectiveCeiling must only ever raise the sent ceiling")
 	}
 }
+
+// Revoked users are kicked only where they have an open session; without
+// session data every revoked user is kicked everywhere (node key 0).
+func TestRevokeKicksOnlyConnectedUsers(t *testing.T) {
+	sess := []store.ActiveSession{{UserID: 5, NodeID: 1}, {UserID: 5, NodeID: 1}, {UserID: 6, NodeID: 2}, {UserID: 9, NodeID: 1}}
+	got := revokeKicks([]int64{5, 6, 7}, sess)
+	if len(got[1]) != 1 || got[1][0] != 5 || len(got[2]) != 1 || got[2][0] != 6 || len(got[0]) != 0 {
+		t.Fatalf("kicks: %v", got)
+	}
+	if fb := revokeKicks([]int64{5, 7}, nil); len(fb[0]) != 2 {
+		t.Fatalf("no session data: all revoked users everywhere, got %v", fb)
+	}
+	if empty := revokeKicks([]int64{5}, []store.ActiveSession{}); len(empty) != 0 {
+		t.Fatalf("known: nobody connected, got %v", empty)
+	}
+}

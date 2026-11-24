@@ -52,8 +52,25 @@ if want wg; then
   row "wireguard" wireguard "$e" "$g" "$B"
 fi
 systemctl is-active --quiet strongswan || systemctl start strongswan
-# egress of IPsec/PPP: the test target sees the node's address; check it via the target's own echo is not possible, so the tunnel route is verified instead
-ike_get() { e=$(ip route get $TIP 2>/dev/null | grep -q "dev ppp0\|table 220" && echo $SIP || (ip xfrm policy | grep -q "dst $TIP/32" && echo $SIP || echo none)); g=$(get); }
+# egress of IPsec: the target cannot echo our address, so the client's IPsec
+# SA counters must grow by >= 90 % of the download (a policy alone proved
+# nothing: with charon's "lookup 220" rule gone — removed by a
+# systemd-networkd restart during an unattended upgrade — the traffic left
+# outside the tunnel and the node rightly charged nothing; rc.13 run)
+xfrm_bytes() { ip -s xfrm state 2>/dev/null | python3 -c "
+import sys,re
+tot=0; cur=False
+for l in sys.stdin:
+    m=re.match(r'src (\S+) dst (\S+)', l)
+    if m: cur='$SIP' in (m.group(1), m.group(2)); continue
+    m=re.match(r'\s+(\d+)\(bytes\)', l)
+    if m and cur: tot+=int(m.group(1))
+print(tot)"; }
+ike_get() {
+  ip rule show | grep -q "lookup 220" || { ip rule add pref 220 table 220; echo "  note: charon's client rule (lookup 220) was missing; re-added" >&2; }
+  local x0 x1; x0=$(xfrm_bytes); g=$(get); x1=$(xfrm_bytes)
+  e=$(python3 -c "g=int('${g:-0}' or 0); print('$SIP' if g>0 and $x1-$x0>=0.9*g else 'bypass(%d of %d bytes in the SA)' % ($x1-$x0, g))")
+}
 if want ikev2; then
   [ -n "$SKIP_CA" ] || curl -fsS "$SUB/file/$(hid ikev2)/mobileconfig" | python3 -c "
 import plistlib,sys,base64; p=plistlib.loads(sys.stdin.buffer.read())

@@ -583,3 +583,120 @@ func TestHoldClosesConnectionsNewerThanTheLastCollection(t *testing.T) {
 		}
 	}
 }
+
+// The lease watch (agent loop) and a collection started by a policy push
+// (HTTP handler) run concurrently on a real node; the WireGuard baselines
+// they share must not race (rc.13: concurrent map read and map write).
+// Run with -race.
+func TestLeaseWatchAndPolicyCollectionDoNotRace(t *testing.T) {
+	a, r := testAgent(t)
+	ctx := context.Background()
+	if err := a.Apply(ctx, sampleState()); err != nil {
+		t.Fatal(err)
+	}
+	st := sampleState()
+	if len(st.WireGuard) == 0 {
+		t.Skip("sample state has no WireGuard")
+	}
+	iface := WGIface(st.WireGuard[0].CoreID)
+	r.Outputs["wg show "+iface] = []byte("p\tq\t51820\toff\n")
+	epoch, _, _ := a.journal.CumSnapshot()
+	a.SetPolicy(ctx, contract.Policy{Full: true, Epoch: epoch, ByteLimits: map[int64]int64{7: 1 << 40}})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 50; i++ {
+			// lowered each time: the push collects
+			a.SetPolicyCounted(ctx, contract.Policy{Epoch: epoch, ByteLimits: map[int64]int64{7: int64(1<<40) - int64(i)}})
+		}
+	}()
+	for i := 0; i < 200; i++ {
+		a.watch.pending = nil // force full reads (WireGuard included)
+		a.leaseWatch(ctx)
+	}
+	<-done
+}
+
+// A user removed from xray by a new state (deleted, disabled, expired) has
+// its open connections closed at the apply: removing it from the inbound
+// alone leaves them running. Only users that are online are asked for IPs.
+func TestXrayRemovalClosesOpenConnections(t *testing.T) {
+	a, r := testAgent(t)
+	ctx := context.Background()
+	st := sampleState()
+	st.Xray.Inbounds[0].Users = append(st.Xray.Inbounds[0].Users, contract.XrayUser{UserID: 8, UUID: "uuid-8"}, contract.XrayUser{UserID: 9, UUID: "uuid-9"})
+	if err := a.Apply(ctx, st); err != nil && !strings.Contains(err.Error(), "certificate") {
+		t.Fatal(err)
+	}
+	proto := st.Xray.Inbounds[0].Protocol
+	oldU, oldI := xrayOnlineUsers, xrayOnlineIPs
+	t.Cleanup(func() { xrayOnlineUsers, xrayOnlineIPs = oldU, oldI })
+	xrayOnlineUsers = func(context.Context, int) ([]string, error) {
+		return []string{contract.XrayEmail(7, proto), contract.XrayEmail(8, proto)}, nil
+	}
+	var asked []string
+	xrayOnlineIPs = func(_ context.Context, _ int, email string) (map[string]int64, error) {
+		asked = append(asked, email)
+		if email == contract.XrayEmail(7, proto) {
+			return map[string]int64{"203.0.113.7": 1}, nil
+		}
+		return map[string]int64{"203.0.113.8": 1}, nil
+	}
+	st2 := sampleState() // users 8 and 9 removed; 7 stays
+	st2.Revision = st.Revision + 1
+	n := len(r.Calls)
+	if err := a.Apply(ctx, st2); err != nil && !strings.Contains(err.Error(), "certificate") {
+		t.Fatal(err)
+	}
+	var killed8, killed7, restarted bool
+	for _, c := range r.Calls[n:] {
+		killed8 = killed8 || strings.HasPrefix(c, "ss -K -t dst 203.0.113.8 ")
+		killed7 = killed7 || strings.HasPrefix(c, "ss -K -t dst 203.0.113.7 ")
+		restarted = restarted || c == "systemctl restart vaslid-xray"
+	}
+	if restarted {
+		t.Skip("apply restarted xray (closes every connection anyway)")
+	}
+	if !killed8 {
+		t.Fatalf("open connection of removed user 8 not closed: %v", r.Calls[n:])
+	}
+	if killed7 {
+		t.Fatal("a user that stays was cut")
+	}
+	for _, e := range asked {
+		if e != contract.XrayEmail(8, proto) {
+			t.Fatalf("asked for IPs of %s (offline user 9 or a user that stays)", e)
+		}
+	}
+}
+
+// Sessions of users the node no longer serves at all are ended at the next
+// collection; sessions of served (also held) users are left alone here.
+func TestSweepRevokedEndsSessionsOfUnservedUsers(t *testing.T) {
+	a, r := testAgent(t)
+	ctx := context.Background()
+	if err := a.Apply(ctx, sampleState()); err != nil && !strings.Contains(err.Error(), "certificate") {
+		t.Fatal(err)
+	}
+	n := len(r.Calls)
+	a.sweepRevoked(ctx, []contract.Session{
+		{UserID: 7, Protocol: contract.ProtoIKEv2, DeviceKey: "ike:1"},
+		{UserID: 7, Protocol: contract.ProtoL2TP, DeviceKey: "ppp:x"},
+	})
+	if len(r.Calls) != n {
+		t.Fatalf("served user kicked: %v", r.Calls[n:])
+	}
+	a.sweepRevoked(ctx, []contract.Session{
+		{UserID: 42, Protocol: contract.ProtoIKEv2, DeviceKey: "ike:2"},
+		{UserID: 42, Protocol: contract.ProtoPPTP, DeviceKey: "ppp:y"},
+	})
+	lists := 0
+	for _, c := range r.Calls[n:] {
+		if c == "swanctl --list-sas" {
+			lists++
+		}
+	}
+	if lists != 1 {
+		t.Fatalf("unserved user 42 must be kicked once (got %d kicks): %v", lists, r.Calls[n:])
+	}
+}

@@ -8,6 +8,10 @@ import json,sys; cs=json.load(sys.stdin); c=[c for c in cs if c['remarks']=='tus
 c['inbounds']=[{'listen':'127.0.0.1','port':$2,'protocol':'socks'}]
 json.dump(c,open('$T/xray/x$2.json','w'))"
   $X run -c $T/xray/x$2.json >/dev/null 2>&1 & echo $! > $T/xray/x$2.pid; }
+SCOPE0=$($V GET /api/settings | python3 -c "import json,sys; d=json.load(sys.stdin); print(d.get('settings',d).get('speed_limit_scope') or 'node')")
+# restore the user and the scope whatever happens (a leftover 40 Mbit/s limit
+# throttled every later test of the rc.13 run)
+trap '$V PUT /api/users/$U "$(cat /root/.vt/u1.json)" >/dev/null; $V PUT /api/settings "{\"speed_limit_scope\":\"$SCOPE0\"}" >/dev/null' EXIT
 $V PUT /api/settings '{"speed_limit_scope":"total"}' >/dev/null
 $V GET /api/users/$U | python3 -c "
 import json,sys; d=json.load(sys.stdin); u=d.get('user',d)

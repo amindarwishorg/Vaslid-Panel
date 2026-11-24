@@ -89,6 +89,10 @@ func (a *Agent) leaseWatch(ctx context.Context) bool {
 		return false
 	}
 	now := time.Now()
+	// the reads use the collectors' baselines (WireGuard), which a collection
+	// started by a policy push (SetPolicyCounted) may be moving right now
+	// (real node, rc.13: "concurrent map read and map write", agent crash)
+	a.collectMu.Lock()
 	var pending map[int64]int64
 	if !full {
 		pending = a.pendingFor(ctx, st, w.closeSet)
@@ -97,6 +101,7 @@ func (a *Agent) leaseWatch(ctx context.Context) bool {
 		full = true
 		pending = a.pendingUsage(ctx, st, true)
 	}
+	a.collectMu.Unlock()
 	hit := false
 	for uid, ceiling := range lim {
 		if !held[uid] && pending[uid] > 0 && cum[uid]+pending[uid] >= ceiling {

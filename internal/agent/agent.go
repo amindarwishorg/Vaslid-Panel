@@ -455,6 +455,11 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 	case prev != nil && prev.Skeleton == skeleton && a.active(ctx, "vaslid-xray"):
 		// Only users and/or kick rules changed: apply them through the API so
 		// established sessions of every other user stay up (known gap 4).
+		// users leaving xray (deleted, disabled, expired, held): removing
+		// them from the inbound does not end their open connections, so
+		// read their live source IPs first and close those sockets after
+		gone := xrayUsersGone(&prev.Spec, &spec)
+		live := a.xrayLiveIPs(ctx, &contract.NodeState{Xray: &prev.Spec}, gone)
 		if err := a.xrayLive(ctx, rt, prev, &spec, kicks, shaped, cfg, certFor); err != nil {
 			a.Log.Warn("xray live update failed, restarting", "err", err)
 			runErr = a.systemctl(ctx, "restart", "vaslid-xray")
@@ -462,6 +467,7 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 			a.mu.Lock()
 			a.xrayLiveUpdates++
 			a.mu.Unlock()
+			a.KillXraySockets(ctx, &prev.Spec, live)
 		}
 	default:
 		a.systemctl(ctx, "enable", "vaslid-xray")
@@ -995,7 +1001,100 @@ func (a *Agent) CollectOnce(ctx context.Context) error {
 	a.mu.Unlock()
 	a.evalHolds(ctx)
 	a.sweepHeld(ctx, sessions)
+	a.sweepRevoked(ctx, sessions)
 	return err
+}
+
+// xrayUsersGone returns the users present in before and absent from after.
+func xrayUsersGone(before, after *contract.XraySpec) []int64 {
+	keep := map[int64]bool{}
+	for _, ib := range after.Inbounds {
+		for _, u := range ib.Users {
+			keep[u.UserID] = true
+		}
+	}
+	seen := map[int64]bool{}
+	var out []int64
+	for _, ib := range before.Inbounds {
+		for _, u := range ib.Users {
+			if !keep[u.UserID] && !seen[u.UserID] {
+				seen[u.UserID] = true
+				out = append(out, u.UserID)
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+// servedUsers returns every user the state gives access to on any protocol.
+func servedUsers(st *contract.NodeState) map[int64]bool {
+	out := map[int64]bool{}
+	if st == nil {
+		return out
+	}
+	if st.Xray != nil {
+		for _, ib := range st.Xray.Inbounds {
+			for _, u := range ib.Users {
+				out[u.UserID] = true
+			}
+		}
+	}
+	for _, w := range st.WireGuard {
+		for _, p := range w.Peers {
+			out[p.UserID] = true
+		}
+	}
+	for _, h := range st.Hysteria2 {
+		for _, u := range h.Users {
+			out[u.UserID] = true
+		}
+	}
+	pass := func(us []contract.PassUser) {
+		for _, u := range us {
+			out[u.UserID] = true
+		}
+	}
+	if ss := st.StrongSwan; ss != nil {
+		if ss.IKEv2 != nil {
+			pass(ss.IKEv2.Users)
+		}
+		if ss.XAuth != nil {
+			pass(ss.XAuth.Users)
+		}
+		if ss.L2TP != nil {
+			pass(ss.L2TP.Users)
+		}
+	}
+	if st.PPTP != nil {
+		pass(st.PPTP.Users)
+	}
+	return out
+}
+
+// sweepRevoked ends the remaining sessions of users this node no longer
+// serves at all (deleted, disabled, expired, over quota): the new state
+// removes their credentials, but IKE SAs, PPP links, Hysteria2 and Xray
+// connections that are already open stay up until something closes them.
+// The panel kicks the users it saw connected; this also covers sessions
+// newer than the panel's last poll, within one collection.
+func (a *Agent) sweepRevoked(ctx context.Context, sessions []contract.Session) {
+	a.mu.Lock()
+	served := servedUsers(a.state)
+	have := a.state != nil
+	a.mu.Unlock()
+	if !have {
+		return
+	}
+	done := map[int64]bool{}
+	for _, s := range sessions {
+		if served[s.UserID] || done[s.UserID] {
+			continue
+		}
+		done[s.UserID] = true
+		a.Log.Info("session of a user this node no longer serves: ending it", "user", s.UserID, "protocol", s.Protocol)
+		a.Kick(ctx, contract.KickRequest{UserID: s.UserID})
+	}
 }
 
 // sweepHeld ends every remaining session of a held user on the protocols

@@ -179,8 +179,11 @@ func xrayQueryStats(ctx context.Context, port int, pattern string, reset bool) (
 }
 
 // xrayOnlineUsers returns the emails of users with live connections
-// (GetAllOnlineUsers: "user>>>u7.vless>>>online" -> "u7.vless").
-func xrayOnlineUsers(ctx context.Context, port int) ([]string, error) {
+// (GetAllOnlineUsers: "user>>>u7.vless>>>online" -> "u7.vless"). A variable
+// for tests.
+var xrayOnlineUsers = xrayOnlineUsersGRPC
+
+func xrayOnlineUsersGRPC(ctx context.Context, port int) ([]string, error) {
 	msgs, err := xrayGRPC(ctx, port, "/xray.app.stats.command.StatsService/GetAllOnlineUsers", nil)
 	if err != nil {
 		return nil, err
@@ -320,13 +323,22 @@ func (a *Agent) xrayLiveIPs(ctx context.Context, st *contract.NodeState, uids []
 	for _, uid := range uids {
 		want[uid] = true
 	}
+	// one call for who is online at all; IPs only for those (a bulk removal
+	// of thousands of users costs one call, not one per user and inbound)
+	var online map[string]bool
+	if emails, err := xrayOnlineUsers(ctx, XrayAPIPort); err == nil {
+		online = map[string]bool{}
+		for _, e := range emails {
+			online[e] = true
+		}
+	}
 	seen := map[string]bool{}
 	var out []string
 	asked := map[string]bool{}
 	for _, ib := range st.Xray.Inbounds {
 		for _, u := range ib.Users {
 			email := contract.XrayEmail(u.UserID, ib.Protocol)
-			if !want[u.UserID] || asked[email] {
+			if !want[u.UserID] || asked[email] || (online != nil && !online[email]) {
 				continue
 			}
 			asked[email] = true

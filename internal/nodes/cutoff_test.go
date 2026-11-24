@@ -79,9 +79,15 @@ func TestCutOffPushesStateBeforeKick(t *testing.T) {
 	s.SetCoreNodes(ctx, wc.ID, ids)
 	s.SaveHost(ctx, &store.Host{Remark: "wg", Address: "1.1.1.1", Protocol: "wireguard", CoreID: wc.ID})
 	u, _ := s.CreateUser(ctx, store.UserInput{Username: "quota_user"}, 0)
-	s.SetForcedStatus(ctx, []int64{u.ID}, store.StatusDisabled)
+	// connected on both nodes (users without a known session are not kicked:
+	// the agents end those sessions themselves)
+	for _, id := range ids {
+		s.SyncSessions(ctx, id, []contract.Session{{UserID: u.ID, Protocol: contract.ProtoWireGuard, DeviceKey: "wg:k", RemoteIP: "198.51.100.7", StartedAt: time.Now().Unix()}})
+	}
+	idle, _ := s.CreateUser(ctx, store.UserInput{Username: "idle_user"}, 0)
+	s.SetForcedStatus(ctx, []int64{u.ID, idle.ID}, store.StatusDisabled)
 
-	m.cutOff(ctx, []int64{u.ID})
+	m.cutOff(ctx, []int64{u.ID, idle.ID})
 	for id, fa := range agents {
 		state, kick := -1, -1
 		for i, c := range fa.calls {
@@ -97,6 +103,15 @@ func TestCutOffPushesStateBeforeKick(t *testing.T) {
 		}
 		if fa.users[u.ID] {
 			t.Fatalf("node %d: pushed state still contains the cut-off user", id)
+		}
+		kicks := 0
+		for _, c := range fa.calls {
+			if c == "POST /v1/kick" {
+				kicks++
+			}
+		}
+		if kicks != 1 {
+			t.Fatalf("node %d: only the connected user is kicked, got %d kicks", id, kicks)
 		}
 	}
 }
@@ -121,6 +136,7 @@ func TestRevokeOutlivesRequestAndOrdersStateBeforeKick(t *testing.T) {
 	s.SetNodeCert(ctx, n.ID, "CERT", "")
 	s.UpdateNodeHealth(ctx, n.ID, store.NodeHealthUpdate{Status: "online", Seen: true})
 	u, _ := s.CreateUser(ctx, store.UserInput{Username: "admin_disabled"}, 0)
+	s.SyncSessions(ctx, n.ID, []contract.Session{{UserID: u.ID, Protocol: contract.ProtoWireGuard, DeviceKey: "wg:k", RemoteIP: "198.51.100.7", StartedAt: time.Now().Unix()}})
 	s.SetForcedStatus(ctx, []int64{u.ID}, store.StatusDisabled)
 	m.Revoke(u.ID)
 	cancel() // the request is over

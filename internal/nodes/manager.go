@@ -488,11 +488,62 @@ func (m *Manager) revoke(ctx context.Context, gone []int64) {
 		}
 	}
 	wg.Wait()
+	// Kick the users seen connected (per node, nodes in parallel). The state
+	// push already removed every revoked user's credentials; the agent ends
+	// open connections of users leaving xray at the apply and any remaining
+	// session of a user it no longer serves at its next collection, so users
+	// without a known session need no call. Real test (rc.13): deleting 5000
+	// users made 10,000 sequential kick calls (~130 ms each, ~11 min per node).
+	kick := revokeKicks(gone, m.activeSessions(ctx))
+	for _, n := range live {
+		uids := append(kick[n.ID], kick[0]...)
+		if len(uids) == 0 {
+			continue
+		}
+		wg.Add(1)
+		go func(n *store.Node, uids []int64) {
+			defer wg.Done()
+			for _, uid := range uids {
+				m.call(ctx, n, http.MethodPost, "/v1/kick", contract.KickRequest{UserID: uid}, nil, 10*time.Second)
+			}
+		}(n, uids)
+	}
+	wg.Wait()
+}
+
+// activeSessions returns the open sessions, nil when they cannot be read.
+func (m *Manager) activeSessions(ctx context.Context) []store.ActiveSession {
+	ss, err := m.S.ActiveSessions(ctx, 0)
+	if err != nil {
+		return nil
+	}
+	return ss
+}
+
+// revokeKicks returns, per node, the revoked users with an open session
+// there. Without session data (nil) every revoked user is kicked everywhere
+// (the safe fallback), keyed by node 0.
+func revokeKicks(gone []int64, sessions []store.ActiveSession) map[int64][]int64 {
+	out := map[int64][]int64{}
+	want := map[int64]bool{}
 	for _, uid := range gone {
-		for _, n := range live {
-			m.call(ctx, n, http.MethodPost, "/v1/kick", contract.KickRequest{UserID: uid}, nil, 10*time.Second)
+		want[uid] = true
+	}
+	seen := map[[2]int64]bool{}
+	for _, s := range sessions {
+		k := [2]int64{s.NodeID, s.UserID}
+		if want[s.UserID] && !seen[k] {
+			seen[k] = true
+			out[s.NodeID] = append(out[s.NodeID], s.UserID)
 		}
 	}
+	for _, uids := range out {
+		sort.Slice(uids, func(i, j int) bool { return uids[i] < uids[j] })
+	}
+	if sessions == nil {
+		out[0] = append([]int64(nil), gone...)
+	}
+	return out
 }
 
 // pushState renders the node's desired state and applies it (no status
