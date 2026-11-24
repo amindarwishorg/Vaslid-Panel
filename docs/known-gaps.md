@@ -7,20 +7,25 @@ Updated after session 4 (docs/test-evidence.md).
    by demand (max-min fair), an idle node keeps a 5 % floor. Measured on rc.6
    over a real path with 40 Mbit/s: 38 on one node, 20 + 20 on two; a re-split
    takes ~2 poll cycles (10–20 s) and the total stays at or below the cap.
-   Download limits are enforced by policing: a single TCP flow reaches only
-   part of its share on long paths (measured 13 of 20 and 25 of 38 Mbit/s
-   through one node). Default scope is still *per node*.
-1b. **Device limit reacts within one poll cycle**, not instantly: measured on
-   2 nodes (rc.2) the extra device was cut 3.9 s after it connected (panel
-   decision ~4–5 s after the first packet, agent kick ~0.3 s). At line rate an
-   extra device can therefore move data for those seconds (measured: 20 MB at
-   ~1 Gbit/s before the cut); with a 4 Mbit/s limit, 1.16 MB.
-1c. **Disk full on a node**: usage is kept in memory and charged once the
-   disk has space; Xray, WireGuard and Hysteria2 still enforce leases and
-   cut-offs (live API / `wg set` / agent auth). IKEv2/XAuth/L2TP/PPTP sessions
-   are cut, but a held user can log in again until the disk has space, because
-   their credentials are config files that cannot be rewritten. The node shows
-   the journal error in the panel.
+   Xray downloads are shaped on an IFB device (round 2): one TCP connection
+   reaches ~95 % of the limit also on a long path (19.0 of 20, 94.8 of 100
+   Mbit/s). Client uploads are still policed. Default scope is *per node*.
+1b. **Device limit** (device leases, round 2): the node itself refuses a
+   device beyond the limit — at login for Hysteria2, at `ip-up` for
+   L2TP/PPTP, on the up event for IKEv2/XAuth (ms after the handshake),
+   within ~0.2–0.7 s for Xray (no login hook in xray; measured: 0.51 s,
+   131 KB through before the cut). Two new devices on two nodes within one
+   poll cycle can both get in; the panel then rejects the newer one (~4 s).
+   One device = one source IP (several phones behind one NAT address count
+   as one device); a device that changes its address while its old session
+   is still open is refused until the old one ends.
+1c. **Disk full on a node** (round 2): fail-closed on every protocol — Xray
+   and WireGuard remove users live, Hysteria2 and L2TP/PPTP decide in the
+   agent, IKEv2/XAuth secrets are removed from charon's memory (measured:
+   all four refused for a disabled user while the stale files still listed
+   it). Usage is kept in memory and charged once the disk has space; the
+   node shows the journal error. While the agent restarts, new Hysteria2 and
+   L2TP/PPTP logins are refused (fail-closed).
 2. **Hysteria2 depends on the agent for logins** (auth type http on
    127.0.0.1:10086): while the agent is restarting, new Hysteria2 connections
    are refused (established ones continue). Per-user limits are per client
@@ -29,14 +34,13 @@ Updated after session 4 (docs/test-evidence.md).
    of a kicked/cut-off Xray user (`ss -K`) also resets connections of other
    users sharing that public IP (they reconnect immediately). Before this, a
    restart dropped every user of the node.
-4. **Quota overshoot** (byte leases, session 7): each node enforces its own
-   share of the remaining quota locally, so the overshoot is only what passes
-   between the watch read (every 0.25–0.5 s) and the cut (~50 ms), per node:
-   measured on 2 nodes +0.24 MiB at 5 Mbit/s, +3.3 MiB at 20, +4.7 MiB at 100,
-   +38 MiB at 500 Mbit/s per node, +46…148 MiB with no speed limit
-   (~1 Gbit/s+ per node). IKEv2/XAuth/L2TP/PPTP are watched at the 1–5 s
-   collection (their rates are lower). When one node is exhausted first, a
-   client may be cut there and must reconnect to use its new share.
+4. **Quota overshoot** (byte leases): each node enforces its own share of
+   the remaining quota locally; the overshoot is what passes between two
+   counter reads (100 ms near a ceiling, 500 ms otherwise) and the cut. It is
+   never zero: measured on 2 nodes (rc.8) +0.71 MiB at 20 Mbit/s, +7.5 MiB at
+   100, +20.2 MiB at 500 Mbit/s per node, +55 MiB with no speed limit
+   (~1 Gbit/s per node) — see test-evidence for the latest release.
+   IKEv2/XAuth/L2TP/PPTP are read at the 1–5 s collections (lower rates).
 11. **Per-node TLS domains** come from the host SNI: a TLS (ACME) inbound
    used on several nodes needs a host per node whose SNI is that node's
    domain; otherwise the node requests the inbound SNI (node 1's domain).

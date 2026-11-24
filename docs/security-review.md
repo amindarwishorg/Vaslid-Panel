@@ -80,4 +80,4 @@ xray stats client talks to 127.0.0.1 only.
 - PPTP is insecure by design (test only, warned in the UI).
 - The SSH terminal is root on the node for anyone with the nodes permission.
 - An API key is an owner-level credential (no per-key scopes yet).
-- No external penetration test yet.
+- No external penetration test yet (this review is the project's own).
