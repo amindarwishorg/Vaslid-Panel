@@ -5,7 +5,7 @@
 # usage: lease_test.sh SPEED LIMIT_MB [STREAMS] [DUR]
 SPEED=$1; LIMIT_MB=$2; STREAMS=${3:-4}; DUR=${4:-120}
 T=/root/vaslid-tests; X=/root/vaslid-tests/bin/xray; V=/root/.vt/vapi.py
-URL=http://65.109.212.75:18998/big2g.bin; U=2; mkdir -p $T/xray $T/lease
+URL=https://fsn1-speed.hetzner.com/1GB.bin; RES="--resolve fsn1-speed.hetzner.com:443:78.46.170.2"; U=2; mkdir -p $T/xray $T/lease
 xstart() { # REMARK PORT
   curl -fsS -A v2rayNG/1.9 "$(cat $T/.sub$U)/json" | python3 -c "
 import json,sys; cs=json.load(sys.stdin); c=[c for c in cs if c['remarks']=='tuser$U $1'][0]
@@ -26,7 +26,7 @@ t0=$(date +%s.%N); rm -f $T/lease/stop
 # each stream reconnects like a real client until the panel marks the user
 # limited (or DUR passes); bytes per attempt are appended
 stream() { while [ ! -f $T/lease/stop ]; do
-  curl -s -x socks5h://127.0.0.1:$1 --max-time $DUR -o /dev/null -w "$1 %{size_download}\n" $URL >> $T/lease/c$1.$2; sleep 0.5; done; }
+  curl -s $RES -x socks5h://127.0.0.1:$1 --max-time $DUR -o /dev/null -w "$1 %{size_download}\n" $URL >> $T/lease/c$1.$2; sleep 0.5; done; }
 for p in 15021 15022; do for i in $(seq 1 $STREAMS); do stream $p $i & done; done
 end=$(( $(date +%s) + DUR )); LIMAT=""
 while [ $(date +%s) -lt $end ]; do

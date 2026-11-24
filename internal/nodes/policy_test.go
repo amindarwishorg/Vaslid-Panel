@@ -134,6 +134,27 @@ func TestSharedSpeedByDemand(t *testing.T) {
 	}
 }
 
+// Regression (rc.5, real nodes): behind a 2 Mbit/s floor share TCP over a
+// real path reached only ~65 % of the share, below the old 85 % saturation
+// threshold, so the shares never grew (1.3 Mbit/s of a 40 Mbit/s cap on one
+// node, 2.5 on two).
+func TestSharedSpeedLeavesTheFloor(t *testing.T) {
+	nodes := twoNodes()
+	u := store.QuotaUser{ID: 7, SpeedLimit: 40, Allowed: true}
+	mbit := func(m float64) int64 { return int64(m * 1e6 / 8) }
+	// active on node 1 only, stuck at the floor at 65 %: node 1 gets the cap minus node 2's floor
+	rows := rowsOf(store.PolicyRow{NodeID: 1, UserID: 7, Rate: mbit(1.3), Speed: 2}, store.PolicyRow{NodeID: 2, UserID: 7, Speed: 2})
+	if v := speedIn(computePolicy(nodes, []store.QuotaUser{u}, rows, nil, true, true), 1, 7); v != 38 {
+		t.Fatalf("single active node must get 38 of 40, got %d", v)
+	}
+	// active on both, each at 65 % of its floor share: both ask for more (20 + 20)
+	rows = rowsOf(store.PolicyRow{NodeID: 1, UserID: 7, Rate: mbit(1.3), Speed: 2}, store.PolicyRow{NodeID: 2, UserID: 7, Rate: mbit(1.2), Speed: 2})
+	raise := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, true, true)
+	if a, b := speedIn(raise, 1, 7), speedIn(raise, 2, 7); a+b > 40 || a < 18 || b < 18 {
+		t.Fatalf("both active nodes must leave the floor fairly within the cap: %d + %d", a, b)
+	}
+}
+
 func speedIn(p policyPlan, node, uid int64) int {
 	if p[node] == nil {
 		return 0

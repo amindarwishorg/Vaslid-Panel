@@ -38,6 +38,11 @@ evidence in [docs/test-evidence.md](docs/test-evidence.md).
   node enrols.
 
 ### Fixed
+- **Shared speed limit stuck at the 5 % floor** (rc.5, real test with a
+  realistic path): TCP behind the floor share reached only ~65 % of it, below
+  the 85 % "saturated" threshold, so the shares never grew (1.3 of 40 Mbit/s).
+  The only node where the user is active now gets the cap at once, and with
+  several active nodes a node at ≥ 60 % of its share asks for more.
 - **Quota not enforced on a node with a full disk** (rc.3/rc.4, real tests):
   a failed usage-journal write returned before the leases were evaluated, and
   the panel showed the node as healthy (fixed in rc.4); then, on rc.4, the

@@ -24,8 +24,11 @@ const (
 	// leaseRefresh: a node's ceiling is refreshed when less than this share
 	// of its lease is left (avoids a push every cycle for busy users).
 	leaseRefresh = 0.5
-	// speedSaturated: a node using this share of its speed allocation wants more.
-	speedSaturated = 0.85
+	// speedSaturated: a node using this share of its speed allocation wants
+	// more. Real test (rc.5): TCP behind a 2 Mbit/s policer over a real path
+	// reached only ~65 % of the share, so with 85 % the shares never grew and
+	// the user stayed at the floor (1.3 of 40 Mbit/s).
+	speedSaturated = 0.6
 )
 
 // polNode is a node as the policy computation sees it.
@@ -186,13 +189,24 @@ func speedFloor(limit int) int {
 }
 
 // planSpeed distributes a shared cap by demand (max-min fair water-filling):
-// a node using ≥ 85 % of its share asks for the whole cap, another asks for
-// 1.25× its rate; nodes without traffic keep the floor.
+// the only node where the user is active asks for the whole cap; with
+// several active nodes, a node using ≥ 60 % of its share asks for the whole
+// cap and another asks for 1.25× its rate; nodes without traffic keep the
+// floor.
 func planSpeed(plan policyPlan, nodes []polNode, u store.QuotaUser, row func(n, u int64) *store.PolicyRow, sessions map[int64]bool, raise bool) {
 	L := u.SpeedLimit
 	floor := speedFloor(L)
 	demand := map[int64]int{}
 	var ids []int64
+	// nodes where the user is active (traffic or a live session)
+	activeN := 0
+	for _, n := range nodes {
+		if n.Online {
+			if r := row(n.ID, u.ID); r.Rate > 0 || sessions[n.ID] {
+				activeN++
+			}
+		}
+	}
 	for _, n := range nodes {
 		if !n.Online {
 			continue
@@ -205,6 +219,8 @@ func planSpeed(plan policyPlan, nodes []polNode, u store.QuotaUser, row func(n, 
 		}
 		d := floor
 		switch {
+		case activeN == 1 && (rateMbps > 0 || sessions[n.ID]):
+			d = L // active on this node only: it gets the cap (minus the other floors)
 		case rateMbps >= speedSaturated*float64(cur) && rateMbps > 0:
 			d = L
 		case rateMbps > 0 || sessions[n.ID]:

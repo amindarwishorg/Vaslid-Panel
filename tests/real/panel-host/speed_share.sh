@@ -2,7 +2,7 @@
 # Demand-based shared speed limit on two nodes (scope "total").
 # usage: speed_share.sh L_MBPS   — tuser1 downloads via n2, then n2+n4, then n4
 L=$1; T=/root/vaslid-tests; X=/root/vaslid-tests/bin/xray; V=/root/.vt/vapi.py
-URL=http://65.109.212.75:18998/big2g.bin; U=1; D=$T/share; rm -rf $D; mkdir -p $D $T/xray
+URL=https://fsn1-speed.hetzner.com/1GB.bin; RES="--resolve fsn1-speed.hetzner.com:443:78.46.170.2"; U=1; D=$T/share; rm -rf $D; mkdir -p $D $T/xray
 xstart() { curl -fsS -A v2rayNG/1.9 "$(cat $T/.sub$U)/json" | python3 -c "
 import json,sys; cs=json.load(sys.stdin); c=[c for c in cs if c['remarks']=='tuser$U $1'][0]
 c['inbounds']=[{'listen':'127.0.0.1','port':$2,'protocol':'socks'}]
@@ -17,7 +17,7 @@ sleep 12
 xstart "vmess-ws n2" 15031; xstart "vmess-ws n4" 15032; sleep 2
 T0=$(date +%s)
 dl() { # PORT SECONDS
-  timeout $2 bash -c "while :; do curl -s -x socks5h://127.0.0.1:$1 $URL; done" | pv -n -b -i 2 2>&1 >/dev/null | while read b; do echo "$(( $(date +%s) - T0 )) $1 $b"; done >> $D/pv.log; }
+  timeout $2 bash -c "while :; do curl -s $RES -x socks5h://127.0.0.1:$1 $URL; done" | pv -n -b -i 2 2>&1 >/dev/null | while read b; do echo "$(( $(date +%s) - T0 )) $1 $b"; done >> $D/pv.log; }
 pol() { while [ -f $D/run ]; do python3 -c "
 import sqlite3,time; c=sqlite3.connect('file:/var/lib/vaslid/vaslid.db?mode=ro',uri=True)
 print(int(time.time())-$T0, ' '.join('n%d=%d(rate %.1f)'%(n,s,r*8/1e6) for n,s,r in c.execute('select node_id,speed,rate from node_user_policy where user_id=$U order by node_id')))" >> $D/pol.log; sleep 5; done; }
