@@ -12,6 +12,12 @@ Updated after session 4 (docs/test-evidence.md).
    decision ~4–5 s after the first packet, agent kick ~0.3 s). At line rate an
    extra device can therefore move data for those seconds (measured: 20 MB at
    ~1 Gbit/s before the cut); with a 4 Mbit/s limit, 1.16 MB.
+1c. **Disk full on a node**: usage is kept in memory and charged once the
+   disk has space; Xray, WireGuard and Hysteria2 still enforce leases and
+   cut-offs (live API / `wg set` / agent auth). IKEv2/XAuth/L2TP/PPTP sessions
+   are cut, but a held user can log in again until the disk has space, because
+   their credentials are config files that cannot be rewritten. The node shows
+   the journal error in the panel.
 2. **Hysteria2 depends on the agent for logins** (auth type http on
    127.0.0.1:10086): while the agent is restarting, new Hysteria2 connections
    are refused (established ones continue). Per-user limits are per client
