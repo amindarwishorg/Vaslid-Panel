@@ -40,6 +40,8 @@ type Config struct {
 	DryRun bool `json:"dry_run,omitempty"`
 	// SysRoot prefixes system paths (/etc/swanctl, /etc/ppp...) in tests.
 	SysRoot string `json:"sys_root,omitempty"`
+	// IMDSBase overrides the EC2 metadata URL (tests).
+	IMDSBase string `json:"-"`
 }
 
 // DefaultConfig returns production paths.
@@ -117,6 +119,11 @@ type Agent struct {
 	publicIP        string
 	warnings        []string
 	applyMu         sync.Mutex
+	// IP pool (ippool.go), under mu
+	pool       poolInfo
+	poolObs    []contract.IPObservation
+	poolWarn   []string
+	pppPending map[string]pppPendingEntry
 
 	wg   *WGCollector
 	swan *SwanCollector
@@ -306,6 +313,8 @@ func (a *Agent) applyLocked(ctx context.Context, orig *contract.NodeState) error
 	var errs []string
 	plan := NetPlan{MainIface: DetectMainIface(ctx, a.Runner), XrayShape: map[int64]int{}, VIPShape: map[string]int{}, WGShape: map[string]map[string]int{}, PPPShape: map[string]int{},
 		AgentPort: a.Cfg.ListenPort, AgentAllow: a.panelSources(ctx)}
+	// IP pool first: xray renders its owners' egress outbounds from it
+	a.applyPool(ctx, st, &plan)
 	timings := map[string]int64{}
 	t0 := time.Now()
 	note := func(svc string, err error) {
@@ -362,6 +371,19 @@ func (a *Agent) applyLocked(ctx context.Context, orig *contract.NodeState) error
 
 // shapeDynamic adds limits for sessions whose addresses are only known at runtime.
 func (a *Agent) shapeDynamic(st *contract.NodeState, plan *NetPlan) {
+	poolOn := a.poolActive()
+	if len(st.SpeedLimits) == 0 && !poolOn {
+		return
+	}
+	var sas []IKESA
+	if st.StrongSwan != nil {
+		if out, err := a.Runner.Run(context.Background(), "swanctl", "--list-sas"); err == nil {
+			sas = ParseListSAs(out)
+		}
+	}
+	if poolOn {
+		a.poolDynamic(context.Background(), sas, plan)
+	}
 	if len(st.SpeedLimits) == 0 {
 		return
 	}
@@ -391,13 +413,33 @@ func (a *Agent) shapeDynamic(st *contract.NodeState, plan *NetPlan) {
 		}
 	}
 	plan.HyShape = a.hyShape(st.SpeedLimits)
-	if out, err := a.Runner.Run(context.Background(), "swanctl", "--list-sas"); err == nil {
-		for _, sa := range ParseListSAs(out) {
-			if uid, ok := contract.ParseUserEmail(sa.Identity); ok && sa.VirtualIP != "" && st.SpeedLimits[uid] > 0 {
-				plan.VIPShape[sa.VirtualIP] = st.SpeedLimits[uid]
-			}
+	for _, sa := range sas {
+		if uid, ok := contract.ParseUserEmail(sa.Identity); ok && sa.VirtualIP != "" && st.SpeedLimits[uid] > 0 {
+			plan.VIPShape[sa.VirtualIP] = st.SpeedLimits[uid]
 		}
 	}
+}
+
+func (a *Agent) poolActive() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.pool.active
+}
+
+// reshapeForce applies the dynamic plan now, waiting briefly for a running
+// apply (PPP admission must map the session's address before its interface
+// comes up; until then the strict pool drops it anyway).
+func (a *Agent) reshapeForce(ctx context.Context) {
+	deadline := time.Now().Add(1500 * time.Millisecond)
+	for !a.applyMu.TryLock() {
+		if time.Now().After(deadline) {
+			a.reshapePending.Store(true)
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	a.applyMu.Unlock()
+	a.reshape(ctx)
 }
 
 func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []string, plan *NetPlan) error {
@@ -410,6 +452,7 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 	}
 	ensureXrayAccessDir(a.Cfg.sys)
 	spec := a.withSSPlaceholder(st.Xray)
+	spec.Egress = a.poolXrayEgress()
 	// Device-limit kicks: block that user+source IP at the top of routing.
 	// They are written to the config (survive restarts) and applied live.
 	kicks := map[string]json.RawMessage{}
@@ -442,6 +485,7 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 	// of restarting xray and dropping every user's sessions.
 	skeleton, err := XraySkeleton(&spec, nil, certFor)
 	shaped := shapedIDs(st.SpeedLimits)
+	userOut := XrayUserOutbounds(cfg)
 	if err != nil {
 		return err
 	}
@@ -500,7 +544,7 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 		gone := xrayUsersGone(&prev.Spec, &spec)
 		a.xconn.read() // connections accepted since the last read
 		live := a.xrayLiveIPs(ctx, &contract.NodeState{Xray: &prev.Spec}, gone)
-		if err := a.xrayLive(ctx, rt, prev, &spec, kicks, shaped, cfg, certFor); err != nil {
+		if err := a.xrayLive(ctx, rt, prev, &spec, kicks, userOut, cfg, certFor); err != nil {
 			a.Log.Warn("xray live update failed, restarting", "err", err)
 			runErr = a.systemctl(ctx, "restart", "vaslid-xray")
 		} else {
@@ -517,7 +561,7 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 		a.mu.Unlock()
 	}
 	if runErr == nil {
-		a.saveXrayApplied(&xrayApplied{Skeleton: skeleton, Spec: spec, Kicks: kicks, Shaped: shaped})
+		a.saveXrayApplied(&xrayApplied{Skeleton: skeleton, Spec: spec, Kicks: kicks, Shaped: shaped, UserOut: userOut})
 	} else {
 		os.Remove(a.xrayAppliedPath())
 	}
@@ -1266,7 +1310,8 @@ func (a *Agent) Status() *contract.Status {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	st := &contract.Status{AgentVersion: version.Version, ContractVersion: version.ContractVersion, AppliedRevision: a.applied, ApplyError: joinErr(a.applyErr, a.collectErr),
-		XrayVersion: a.xrayVersion, PublicIP: a.publicIP, System: a.sampler.Last(), Services: []contract.ServiceStatus{}, Warnings: a.warnings}
+		XrayVersion: a.xrayVersion, PublicIP: a.publicIP, System: a.sampler.Last(), Services: []contract.ServiceStatus{}, Warnings: append(append([]string(nil), a.warnings...), a.poolWarn...),
+		Features: []string{FeatureIPPool}, IPs: append([]contract.IPObservation(nil), a.poolObs...)}
 	names := make([]string, 0, len(a.services))
 	for n := range a.services {
 		names = append(names, n)
@@ -1379,7 +1424,10 @@ func (a *Agent) Loop(ctx context.Context) {
 		default:
 		}
 	}
-	a.swan.OnEstablished = func(sas []IKESA) { a.swanTerminateHeld(context.Background(), sas) }
+	a.swan.OnEstablished = func(sas []IKESA) {
+		a.swanTerminateHeld(context.Background(), sas)
+		a.poolTerminateForeign(context.Background(), sas)
+	}
 	a.swan.OnConnect = func() {
 		// under applyMu: an apply that restarted charon finishes first, so
 		// fail-closed compares with the state it applied (not an older one
@@ -1543,7 +1591,7 @@ func (a *Agent) reshape(ctx context.Context) {
 	st, base := a.state, a.basePlan
 	a.mu.Unlock()
 	st = a.effectiveState(st)
-	if st == nil || base == nil || len(st.SpeedLimits) == 0 {
+	if st == nil || base == nil || (len(st.SpeedLimits) == 0 && !a.poolActive()) {
 		return
 	}
 	plan := base.clone()

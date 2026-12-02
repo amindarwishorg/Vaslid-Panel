@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -26,7 +27,11 @@ func yamlQuote(s string) string {
 // (hyauth.go), so user changes never restart hysteria.
 func RenderHysteria(s contract.Hysteria2Spec, certFile, keyFile, statsSecret string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Managed by vaslid-agent. Do not edit.\nlisten: :%d\n\ntls:\n  cert: %s\n  key: %s\n", s.Port, yamlQuote(certFile), yamlQuote(keyFile))
+	listen := ""
+	if ip := net.ParseIP(s.Listen); ip != nil && ip.To4() != nil {
+		listen = ip.String() // core bound to a dedicated IP
+	}
+	fmt.Fprintf(&b, "# Managed by vaslid-agent. Do not edit.\nlisten: %s:%d\n\ntls:\n  cert: %s\n  key: %s\n", listen, s.Port, yamlQuote(certFile), yamlQuote(keyFile))
 	if s.TLS.Mode != "acme" {
 		// Self-signed (pinned) certificate: the link SNI is camouflage and the
 		// pin is what clients verify, so hysteria must not refuse an SNI that
@@ -48,6 +53,11 @@ func RenderHysteria(s contract.Hysteria2Spec, certFile, keyFile, statsSecret str
 	b.WriteString("\nacl:\n  inline:\n    - reject(localhost)\n")
 	for _, n := range append(append([]string{}, proxyBlocked4...), proxyBlocked6...) {
 		fmt.Fprintf(&b, "    - reject(%s)\n", n)
+	}
+	if listen != "" {
+		// the owner's traffic leaves from its own address, IPv4 only (no
+		// dedicated IPv6: never out of the node's shared IPv6)
+		fmt.Fprintf(&b, "\noutbounds:\n  - name: dedicated\n    type: direct\n    direct:\n      mode: 4\n      bindIPv4: %s\n", listen)
 	}
 	fmt.Fprintf(&b, "\ntrafficStats:\n  listen: 127.0.0.1:%d\n  secret: %s\n\nmasquerade:\n  type: string\n  string:\n    content: \"not found\"\n    statusCode: 404\n", HysteriaStatsPort(s.CoreID), yamlQuote(statsSecret))
 	return b.String()

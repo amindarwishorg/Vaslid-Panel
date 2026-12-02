@@ -1,0 +1,219 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/amindarwishorg/vaslid-panel/internal/contract"
+)
+
+func TestComputePool(t *testing.T) {
+	spec := &contract.IPPoolSpec{IPs: []contract.PoolIP{
+		{ID: 1, LocalIP: "172.31.0.10", Owner: 7, Active: true},
+		{ID: 2, LocalIP: "172.31.0.11", Owner: 8, Active: false}, // disabled/error
+		{ID: 3, LocalIP: "172.31.0.5", Owner: 9, Active: true},   // the main address
+		{ID: 4, LocalIP: "172.31.0.12"},                          // free
+	}}
+	p, warns := computePool(spec, "172.31.0.5")
+	if !p.active || p.ownerLocal[7] != "172.31.0.10" || len(p.ownerLocal) != 1 {
+		t.Fatalf("owners: %+v", p.ownerLocal)
+	}
+	if !p.blocked[8] || !p.blocked[9] || p.blocked[7] {
+		t.Fatalf("blocked: %+v", p.blocked)
+	}
+	if len(warns) != 1 {
+		t.Fatalf("main-address warning: %v", warns)
+	}
+	if !poolIngressOK(p, "172.31.0.10", 7) || poolIngressOK(p, "172.31.0.10", 8) || !poolIngressOK(p, "172.31.0.12", 8) || !poolIngressOK(p, "", 8) {
+		t.Fatal("ingress rule")
+	}
+	if q, _ := computePool(nil, ""); q.active {
+		t.Fatal("no pool must be inactive")
+	}
+}
+
+func TestRenderPoolIPTables(t *testing.T) {
+	p := NetPlan{MainIface: "ens5", Pools: []string{"10.73.0.0/16"},
+		Egress:      map[string]string{"10.66.0.8": "172.31.0.10", "10.73.0.5": EgressShared, "10.73.0.9": EgressDrop, "bad": "1.1.1.1"},
+		StrictPools: []string{"10.73.0.0/16"},
+		PoolIngress: []PoolIngress{{LocalIP: "172.31.0.10", Ports: []string{"443/tcp", "51820/udp", "gre", "x/tcp", "99999/udp"}, IPsec: true}},
+		WGBind:      []WGBind{{Port: 51820, BindIP: "172.31.0.10"}}}
+	r := RenderIPTables(p)
+	must := []string{
+		"-A VASLID-EGRESS -s 10.66.0.8/32 -o ens5 -j SNAT --to-source 172.31.0.10",
+		"-A VASLID-POOL -s 10.73.0.9/32 -j DROP", "-A VASLID-POOL -d 10.73.0.9/32 -j DROP",
+		"-A VASLID-POOL -s 10.73.0.5/32 -j RETURN", "-A VASLID-POOL -s 10.66.0.8/32 -j RETURN",
+		"-A VASLID-POOL -s 10.73.0.0/16 -o ens5 -j DROP",
+		"-A VASLID-IPIN -d 172.31.0.10/32 -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN",
+		"-A VASLID-IPIN -d 172.31.0.10/32 -p tcp --dport 443 -j RETURN",
+		"-A VASLID-IPIN -d 172.31.0.10/32 -p udp --dport 51820 -j RETURN",
+		"-A VASLID-IPIN -d 172.31.0.10/32 -p gre -j RETURN",
+		"-A VASLID-IPIN -d 172.31.0.10/32 -p esp -j RETURN",
+		"-A VASLID-IPIN -d 172.31.0.10/32 -j DROP",
+		"-A VASLID-IPIN -p udp --dport 51820 ! -d 172.31.0.10/32 -j DROP",
+	}
+	for _, m := range must {
+		if !strings.Contains(r, m+"\n") {
+			t.Errorf("missing %q", m)
+		}
+	}
+	for _, bad := range []string{"SNAT --to-source *", "SNAT --to-source -", "-s bad", "x/tcp", "99999", "10.73.0.5/32 -o ens5 -j SNAT"} {
+		if strings.Contains(r, bad) {
+			t.Errorf("must not render %q", bad)
+		}
+	}
+	// the drop of blocked addresses precedes the strict-pool returns
+	if strings.Index(r, "-s 10.73.0.9/32 -j DROP") > strings.Index(r, "-s 10.73.0.5/32 -j RETURN") {
+		t.Error("blocked address must be dropped before the returns")
+	}
+	// without a pool: empty pool chains, no SNAT
+	r0 := RenderIPTables(NetPlan{MainIface: "eth0", Pools: []string{"10.73.0.0/16"}})
+	if strings.Contains(r0, "-A VASLID-POOL") || strings.Contains(r0, "-A VASLID-EGRESS") || strings.Contains(r0, "-A VASLID-IPIN") {
+		t.Fatalf("no pool must render no pool rules:\n%s", r0)
+	}
+}
+
+func TestRenderXrayDedicatedEgress(t *testing.T) {
+	spec := &contract.XraySpec{
+		Inbounds: []contract.XrayInbound{{Tag: "a", Protocol: "vless", Port: 443, Transport: "tcp", Security: "none", Listen: "172.31.0.10",
+			Users: []contract.XrayUser{{UserID: 7, UUID: "11111111-1111-1111-1111-111111111111"}}},
+			{Tag: "s", Protocol: "vless", Port: 8443, Transport: "tcp", Security: "none",
+				Users: []contract.XrayUser{{UserID: 7, UUID: "11111111-1111-1111-1111-111111111111"}, {UserID: 8, UUID: "22222222-2222-2222-2222-222222222222"}}}},
+		Outbounds: []json.RawMessage{json.RawMessage(`{"tag":"warp","protocol":"wireguard"}`)},
+		Rules:     []json.RawMessage{json.RawMessage(`{"outboundTag":"warp","domain":["geosite:openai"]}`), json.RawMessage(`{"outboundTag":"block","ip":["geoip:private"]}`)},
+		Egress:    map[int64]string{7: "172.31.0.10"},
+	}
+	b, err := RenderXray(spec, map[int64]int{7: 10, 8: 5}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Inbounds  []map[string]any `json:"inbounds"`
+		Outbounds []map[string]any `json:"outbounds"`
+		Routing   struct {
+			Rules []map[string]any `json:"rules"`
+		} `json:"routing"`
+	}
+	json.Unmarshal(b, &cfg)
+	listen := map[string]any{}
+	for _, ib := range cfg.Inbounds {
+		listen[ib["tag"].(string)] = ib["listen"]
+	}
+	if listen["a"] != "172.31.0.10" || listen["s"] != "0.0.0.0" {
+		t.Fatalf("listen: %v", listen)
+	}
+	var eg map[string]any
+	for _, o := range cfg.Outbounds {
+		if o["tag"] == XrayEgressTag(7, "172.31.0.10") {
+			eg = o
+		}
+		if o["tag"] == "shaped-"+contract.UserEmail(7) {
+			// fine to exist (unused), but the user's rule must be the egress one
+		}
+	}
+	if eg == nil || eg["sendThrough"] != "172.31.0.10" || eg["settings"].(map[string]any)["domainStrategy"] != "UseIPv4" {
+		t.Fatalf("egress outbound: %v", eg)
+	}
+	if mark := eg["streamSettings"].(map[string]any)["sockopt"].(map[string]any)["mark"].(float64); uint32(mark) != ShapedMark(7) {
+		t.Fatalf("shaped owner must keep its shaper mark: %v", mark)
+	}
+	order := []string{}
+	for _, r := range cfg.Routing.Rules {
+		order = append(order, r["outboundTag"].(string))
+	}
+	// api, admin block, owner egress, admin warp, shaped user 8
+	want := []string{"api", "block", XrayEgressTag(7, "172.31.0.10"), "warp", "shaped-" + contract.UserEmail(8)}
+	if strings.Join(order, ",") != strings.Join(want, ",") {
+		t.Fatalf("rule order %v want %v", order, want)
+	}
+	// skeleton ignores egress (applied live), user outbounds listed
+	s1, _ := XraySkeleton(spec, nil, nil)
+	spec2 := *spec
+	spec2.Egress = map[int64]string{7: "172.31.0.11"}
+	s2, _ := XraySkeleton(&spec2, nil, nil)
+	if s1 != s2 {
+		t.Fatal("egress change must not change the skeleton (no restart)")
+	}
+	if uo := XrayUserOutbounds(b); len(uo) != 3 {
+		t.Fatalf("user outbounds: %v", uo)
+	}
+}
+
+func TestRenderHysteriaBound(t *testing.T) {
+	c := RenderHysteria(contract.Hysteria2Spec{CoreID: 1, Port: 8444, Listen: "172.31.0.10"}, "/c", "/k", "s")
+	if !strings.Contains(c, "listen: 172.31.0.10:8444\n") || !strings.Contains(c, "bindIPv4: 172.31.0.10\n") || !strings.Contains(c, "mode: 4\n") {
+		t.Fatalf("bound hysteria:\n%s", c)
+	}
+	c = RenderHysteria(contract.Hysteria2Spec{CoreID: 1, Port: 8444, Listen: "x;rm"}, "/c", "/k", "s")
+	if !strings.Contains(c, "listen: :8444\n") || strings.Contains(c, "outbounds") {
+		t.Fatalf("invalid listen must fall back to shared:\n%s", c)
+	}
+}
+
+func TestParseIPAddr(t *testing.T) {
+	out := `1: lo    inet 127.0.0.1/8 scope host lo\       valid_lft forever preferred_lft forever
+2: ens5    inet 172.31.0.5/20 metric 100 brd 172.31.15.255 scope global dynamic ens5\       valid_lft 3000sec
+2: ens5    inet 172.31.0.10/20 scope global secondary ens5\       valid_lft forever
+5: wg1    inet 10.66.0.1/16 scope global wg1`
+	a := parseIPAddr(out)
+	if len(a) != 3 || a[0].ip != "172.31.0.5" || a[0].prefix != 20 || a[0].secondary || !a[1].secondary || a[2].iface != "wg1" {
+		t.Fatalf("%+v", a)
+	}
+}
+
+func TestDiscoverIPsIMDS(t *testing.T) {
+	const tok = "tok123"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/latest/api/token" {
+			if r.Method != http.MethodPut || r.Header.Get("X-aws-ec2-metadata-token-ttl-seconds") == "" {
+				w.WriteHeader(400)
+				return
+			}
+			w.Write([]byte(tok))
+			return
+		}
+		if r.Header.Get("X-aws-ec2-metadata-token") != tok { // IMDSv2 only
+			w.WriteHeader(401)
+			return
+		}
+		m := map[string]string{
+			"instance-id": "i-0123456789abcdef0", "placement/region": "eu-north-1", "instance-type": "t3.medium",
+			"network/interfaces/macs/":                                                  "0a:00:00:00:00:01/",
+			"network/interfaces/macs/0a:00:00:00:00:01/interface-id":                    "eni-0123456789abcdef0",
+			"network/interfaces/macs/0a:00:00:00:00:01/local-ipv4s":                     "172.31.0.5\n172.31.0.10\n172.31.0.11",
+			"network/interfaces/macs/0a:00:00:00:00:01/ipv4-associations/":              "198.51.100.1\n198.51.100.10",
+			"network/interfaces/macs/0a:00:00:00:00:01/ipv4-associations/198.51.100.1":  "172.31.0.5",
+			"network/interfaces/macs/0a:00:00:00:00:01/ipv4-associations/198.51.100.10": "172.31.0.10",
+		}
+		v, ok := m[strings.TrimPrefix(r.URL.Path, "/latest/meta-data/")]
+		if !ok {
+			w.WriteHeader(404)
+			return
+		}
+		w.Write([]byte(v))
+	}))
+	defer srv.Close()
+	r := &FakeRunner{Outputs: map[string][]byte{
+		"ip -o route get 1.1.1.1": []byte("1.1.1.1 via 172.31.0.1 dev ens5 src 172.31.0.5 uid 0"),
+		"ip -o -4 addr show":      []byte("2: ens5    inet 172.31.0.5/20 scope global ens5\n2: ens5    inet 172.31.0.10/20 scope global secondary ens5"),
+	}}
+	a := &Agent{Cfg: Config{IMDSBase: srv.URL}, Runner: r}
+	res := a.DiscoverIPs(context.Background())
+	if res.InstanceType != "t3.medium" || len(res.Addrs) != 3 {
+		t.Fatalf("%+v", res)
+	}
+	by := map[string]contract.LocalAddr{}
+	for _, x := range res.Addrs {
+		by[x.LocalIP] = x
+	}
+	if by["172.31.0.5"].PublicIP != "198.51.100.1" || !by["172.31.0.5"].Primary || by["172.31.0.10"].PublicIP != "198.51.100.10" || by["172.31.0.10"].ENI != "eni-0123456789abcdef0" {
+		t.Fatalf("mapping: %+v", by)
+	}
+	if x := by["172.31.0.11"]; x.Iface != "(not configured)" || x.PublicIP != "" {
+		t.Fatalf("ENI address not on the OS: %+v", x)
+	}
+}

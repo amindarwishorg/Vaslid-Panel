@@ -32,10 +32,53 @@ type NetPlan struct {
 	// locked the panel out would orphan the node.
 	AgentPort  int
 	AgentAllow []string
+
+	// IP pool (dedicated user IPs; empty on nodes without a pool).
+	// Egress: tunnel source address (WireGuard peer, IKEv2/XAuth virtual IP,
+	// PPP address) -> local address its traffic must leave from. EgressShared
+	// marks a shared user's address (normal masquerade), EgressDrop an
+	// address whose traffic must not leave at all (owner of an inactive IP).
+	Egress map[string]string
+	// StrictPools: client pools whose unknown addresses are dropped (while a
+	// pool is active a new IPsec/PPP session carries no traffic until the
+	// agent has mapped its address: never out of the shared address by
+	// accident).
+	StrictPools []string
+	// PoolIngress: per dedicated local address, what may be received on it.
+	PoolIngress []PoolIngress
+	// WGBind: WireGuard ports accepted only on one address (bound cores).
+	WGBind []WGBind
+}
+
+// Egress values besides a local address.
+const (
+	EgressShared = "*"
+	EgressDrop   = "-"
+)
+
+// PoolIngress restricts what a dedicated address accepts: established
+// traffic, ICMP, the listed "port/proto" (and "gre"), ESP when IPsec.
+type PoolIngress struct {
+	LocalIP string
+	Ports   []string
+	IPsec   bool
+}
+
+// WGBind: a WireGuard core bound to one dedicated address.
+type WGBind struct {
+	Port   int
+	BindIP string
 }
 
 func (p NetPlan) clone() *NetPlan {
 	c := p
+	c.StrictPools = append([]string(nil), p.StrictPools...)
+	c.PoolIngress = append([]PoolIngress(nil), p.PoolIngress...)
+	c.WGBind = append([]WGBind(nil), p.WGBind...)
+	c.Egress = map[string]string{}
+	for k, v := range p.Egress {
+		c.Egress[k] = v
+	}
 	c.Pools = append([]string(nil), p.Pools...)
 	c.Ports = append([]string(nil), p.Ports...)
 	c.AgentAllow = append([]string(nil), p.AgentAllow...)
@@ -103,11 +146,66 @@ const proxyMarkMatch = "0x10000000/0xf0000000"
 // VASLID-* chains only, so admin rules are never touched.
 func RenderIPTables(p NetPlan) string {
 	var b strings.Builder
-	b.WriteString("*nat\n:VASLID-NAT - [0:0]\n-F VASLID-NAT\n")
+	b.WriteString("*nat\n:VASLID-NAT - [0:0]\n-F VASLID-NAT\n:VASLID-EGRESS - [0:0]\n-F VASLID-EGRESS\n")
+	// dedicated egress first (VASLID-EGRESS is inserted at the top of
+	// POSTROUTING): SNAT ends nat processing, so a mapped address never
+	// reaches the masquerade below (or another POSTROUTING rule)
+	for _, src := range sortedKeys(p.Egress) {
+		if to := p.Egress[src]; net.ParseIP(to) != nil && net.ParseIP(src) != nil {
+			fmt.Fprintf(&b, "-A VASLID-EGRESS -s %s/32 -o %s -j SNAT --to-source %s\n", src, p.MainIface, to)
+		}
+	}
 	for _, pool := range p.Pools {
 		fmt.Fprintf(&b, "-A VASLID-NAT -s %s -o %s -j MASQUERADE\n", pool, p.MainIface)
 	}
 	b.WriteString("COMMIT\n*filter\n:VASLID-FWD - [0:0]\n:VASLID-IN - [0:0]\n:VASLID-OUT - [0:0]\n-F VASLID-FWD\n-F VASLID-IN\n-F VASLID-OUT\n")
+	b.WriteString(":VASLID-POOL - [0:0]\n-F VASLID-POOL\n:VASLID-IPIN - [0:0]\n-F VASLID-IPIN\n")
+	// VASLID-POOL (top of FORWARD, before any ESTABLISHED accept): blocked
+	// addresses first, then mapped/shared addresses, then the strict pools'
+	// unknown addresses
+	for _, src := range sortedKeys(p.Egress) {
+		if p.Egress[src] == EgressDrop && net.ParseIP(src) != nil {
+			fmt.Fprintf(&b, "-A VASLID-POOL -s %s/32 -j DROP\n-A VASLID-POOL -d %s/32 -j DROP\n", src, src)
+		}
+	}
+	if len(p.StrictPools) > 0 {
+		for _, src := range sortedKeys(p.Egress) {
+			if p.Egress[src] != EgressDrop && net.ParseIP(src) != nil {
+				fmt.Fprintf(&b, "-A VASLID-POOL -s %s/32 -j RETURN\n", src)
+			}
+		}
+		for _, pool := range p.StrictPools {
+			fmt.Fprintf(&b, "-A VASLID-POOL -s %s -o %s -j DROP\n", pool, p.MainIface)
+		}
+	}
+	// VASLID-IPIN (top of INPUT): a dedicated address accepts only what its
+	// owner's cores need; others cannot dial in on it
+	for _, in := range p.PoolIngress {
+		if net.ParseIP(in.LocalIP) == nil {
+			continue
+		}
+		fmt.Fprintf(&b, "-A VASLID-IPIN -d %s/32 -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN\n-A VASLID-IPIN -d %s/32 -p icmp -j RETURN\n", in.LocalIP, in.LocalIP)
+		for _, port := range in.Ports {
+			if port == "gre" {
+				fmt.Fprintf(&b, "-A VASLID-IPIN -d %s/32 -p gre -j RETURN\n", in.LocalIP)
+				continue
+			}
+			num, proto, ok := strings.Cut(port, "/")
+			if !ok || (proto != "tcp" && proto != "udp") || !validPort(num) {
+				continue
+			}
+			fmt.Fprintf(&b, "-A VASLID-IPIN -d %s/32 -p %s --dport %s -j RETURN\n", in.LocalIP, proto, num)
+		}
+		if in.IPsec {
+			fmt.Fprintf(&b, "-A VASLID-IPIN -d %s/32 -p esp -j RETURN\n", in.LocalIP)
+		}
+		fmt.Fprintf(&b, "-A VASLID-IPIN -d %s/32 -j DROP\n", in.LocalIP)
+	}
+	for _, w := range p.WGBind {
+		if net.ParseIP(w.BindIP) != nil && w.Port > 0 && w.Port < 65536 {
+			fmt.Fprintf(&b, "-A VASLID-IPIN -p udp --dport %d ! -d %s/32 -j DROP\n", w.Port, w.BindIP)
+		}
+	}
 	for _, n := range proxyBlocked4 {
 		fmt.Fprintf(&b, "-A VASLID-OUT -m mark --mark %s -d %s -j REJECT\n", proxyMarkMatch, n)
 	}
@@ -164,6 +262,11 @@ func RenderIPTables(p NetPlan) string {
 }
 
 func vipMark(i int) uint32 { return 0x20000000 | uint32(i+1) }
+
+func validPort(s string) bool {
+	n, err := strconv.Atoi(s)
+	return err == nil && n > 0 && n < 65536 && strconv.Itoa(n) == s
+}
 
 func sortedKeys[V any](m map[string]V) []string {
 	out := make([]string, 0, len(m))
@@ -303,6 +406,8 @@ type Netfilter struct {
 	ifbTried time.Time
 	lastIPT  string
 	lastIP6  string
+	// last applied IP pool egress map (conntrack flush on change)
+	lastEgress map[string]string
 }
 
 func (n *Netfilter) hook(ctx context.Context, table, chain, target string, pos string) {
@@ -313,6 +418,30 @@ func (n *Netfilter) hook(ctx context.Context, table, chain, target string, pos s
 			n.Runner.Run(ctx, "iptables", "-t", table, "-A", chain, "-j", target)
 		}
 	}
+}
+
+// hookFirst makes sure chain target is the first rule of chain: the pool
+// chains must run before any accept (ESTABLISHED, ufw, admin rules).
+func (n *Netfilter) hookFirst(ctx context.Context, table, chain, target string) {
+	out, err := n.Runner.Run(ctx, "iptables", "-t", table, "-S", chain)
+	if err == nil {
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		// "-P CHAIN POLICY" (built-in) then the rules
+		for _, l := range lines {
+			if strings.HasPrefix(l, "-A ") {
+				if l == "-A "+chain+" -j "+target {
+					return
+				}
+				break
+			}
+		}
+	}
+	for i := 0; i < 4; i++ { // remove stale positions
+		if _, err := n.Runner.Run(ctx, "iptables", "-t", table, "-D", chain, "-j", target); err != nil {
+			break
+		}
+	}
+	n.Runner.Run(ctx, "iptables", "-t", table, "-I", chain, "1", "-j", target)
 }
 
 // RenderIP6Tables renders the IPv6 side of the agent port guard (empty when
@@ -355,9 +484,26 @@ func (n *Netfilter) Apply(ctx context.Context, p NetPlan) error {
 			errs = append(errs, err.Error())
 		} else {
 			n.lastIPT = ipt
+			// a tunnel address whose egress changed (owner released, IP
+			// reassigned, session ended): its open flows keep the NAT of the
+			// connection's start, so forget them (they restart through the
+			// new rules: never a previous owner's address)
+			for src, old := range n.lastEgress {
+				if p.Egress[src] != old {
+					n.Runner.Run(ctx, "conntrack", "-D", "-s", src)
+				}
+			}
+			n.lastEgress = map[string]string{}
+			for k, v := range p.Egress {
+				n.lastEgress[k] = v
+			}
 		}
 		n.hook(ctx, "nat", "POSTROUTING", "VASLID-NAT", "A")
 		n.hook(ctx, "filter", "FORWARD", "VASLID-FWD", "I")
+		// pool chains go above VASLID-FWD / every other rule (inserted last)
+		n.hookFirst(ctx, "nat", "POSTROUTING", "VASLID-EGRESS")
+		n.hookFirst(ctx, "filter", "FORWARD", "VASLID-POOL")
+		n.hookFirst(ctx, "filter", "INPUT", "VASLID-IPIN")
 		n.hook(ctx, "filter", "INPUT", "VASLID-IN", "I")
 		n.hook(ctx, "filter", "OUTPUT", "VASLID-OUT", "I")
 		n.hook(ctx, "mangle", "FORWARD", "VASLID-MARK", "A")

@@ -1,0 +1,540 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/amindarwishorg/vaslid-panel/internal/contract"
+)
+
+// IP pool on the node (docs/ip-pool.md).
+//
+// The panel sends the node's dedicated IPs (contract.IPPoolSpec): local
+// address, owner, active. The agent guarantees, per protocol:
+//   - egress: an owner's traffic leaves from its own address and nobody
+//     else's does — xray: per-user outbound with sendThrough; WireGuard:
+//     SNAT of the peer's fixed tunnel address; IKEv2/XAuth/L2TP/PPTP: SNAT of
+//     the session's address, installed when the session comes up;
+//     Hysteria2: only cores bound to the owner's address serve it (listen
+//     and outbound on that address).
+//   - fail-closed: while a pool is active, IPsec/PPP addresses the agent has
+//     not mapped yet are dropped, and owners of inactive IPs are dropped;
+//     an address the agent cannot configure is reported (the panel then
+//     holds the owner off the node).
+//   - ingress: a dedicated address accepts only its owner's cores (and the
+//     IPsec/PPP daemons, where the agent checks the user against the dialed
+//     address at login).
+
+// FeatureIPPool is announced in the status (panel: protocols.FeatureIPPool).
+const FeatureIPPool = "ippool"
+
+// Client pools of the shared IPsec/PPP daemons (protocols/render.go).
+var strictPools = []string{"10.73.0.0/16", "10.72.0.0/16", "10.71.0.0/22", "10.74.0.0/22"}
+
+// poolInfo is the pool of the applied state, derived once per apply.
+type poolInfo struct {
+	active     bool             // at least one IP has an owner
+	ownerLocal map[int64]string // owner -> local address (IP active)
+	blocked    map[int64]bool   // owners of inactive IPs: no traffic at all
+	ownerOf    map[string]int64 // local address -> owner (any state)
+	ips        []contract.PoolIP
+}
+
+func (a *Agent) mainSource(ctx context.Context) string {
+	out, err := a.Runner.Run(ctx, "ip", "-o", "route", "get", "1.1.1.1")
+	if err != nil {
+		return ""
+	}
+	f := strings.Fields(string(out))
+	for i := 0; i+1 < len(f); i++ {
+		if f[i] == "src" {
+			return f[i+1]
+		}
+	}
+	return ""
+}
+
+// computePool derives the pool of a state. An IP whose local address is the
+// node's main source address cannot be dedicated (every shared user leaves
+// from it): its owner is held off (warning), never served from it.
+func computePool(spec *contract.IPPoolSpec, mainSrc string) (poolInfo, []string) {
+	p := poolInfo{ownerLocal: map[int64]string{}, blocked: map[int64]bool{}, ownerOf: map[string]int64{}}
+	var warns []string
+	if spec == nil {
+		return p, nil
+	}
+	p.ips = spec.IPs
+	for _, ip := range spec.IPs {
+		if ip.Owner == 0 {
+			continue
+		}
+		p.active = true
+		p.ownerOf[ip.LocalIP] = ip.Owner
+		switch {
+		case net.ParseIP(ip.LocalIP) == nil:
+			p.blocked[ip.Owner] = true
+		case ip.LocalIP == mainSrc && mainSrc != "":
+			p.blocked[ip.Owner] = true
+			warns = append(warns, "IP pool: "+ip.LocalIP+" is the node's main address (shared by every user) and cannot be dedicated")
+		case ip.Active:
+			p.ownerLocal[ip.Owner] = ip.LocalIP
+		default:
+			p.blocked[ip.Owner] = true
+		}
+	}
+	for uid := range p.blocked {
+		delete(p.ownerLocal, uid)
+	}
+	return p, warns
+}
+
+// poolXrayEgress: owner -> local address for xray (copy).
+func (a *Agent) poolXrayEgress() map[int64]string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.pool.ownerLocal) == 0 {
+		return nil
+	}
+	out := make(map[int64]string, len(a.pool.ownerLocal))
+	for k, v := range a.pool.ownerLocal {
+		out[k] = v
+	}
+	return out
+}
+
+// ---- local addresses ----
+
+type ifAddr struct {
+	iface, ip string
+	prefix    int
+	secondary bool
+}
+
+func (a *Agent) localAddrs(ctx context.Context) []ifAddr {
+	out, err := a.Runner.Run(ctx, "ip", "-o", "-4", "addr", "show")
+	if err != nil {
+		return nil
+	}
+	return parseIPAddr(string(out))
+}
+
+// parseIPAddr reads `ip -o -4 addr show`.
+func parseIPAddr(out string) []ifAddr {
+	var res []ifAddr
+	for _, l := range strings.Split(out, "\n") {
+		f := strings.Fields(l)
+		if len(f) < 4 || f[2] != "inet" {
+			continue
+		}
+		ip, ipn, err := net.ParseCIDR(f[3])
+		if err != nil || ip.IsLoopback() {
+			continue
+		}
+		ones, _ := ipn.Mask.Size()
+		res = append(res, ifAddr{iface: f[1], ip: ip.String(), prefix: ones, secondary: strings.Contains(l, " secondary")})
+	}
+	return res
+}
+
+func (a *Agent) poolAddedPath() string { return filepath.Join(a.Cfg.DataDir, "ippool-addrs.json") }
+
+// ensurePoolAddrs configures the pool's local addresses that are not on an
+// interface yet (AWS secondary private IPs after boot, a floating IP) and
+// removes the ones the agent added for IPs that left the pool. Returns what
+// the node sees for each pool address.
+func (a *Agent) ensurePoolAddrs(ctx context.Context, spec *contract.IPPoolSpec, mainIface string) []contract.IPObservation {
+	added := map[string]string{} // local ip -> "ip/prefix dev"
+	if b, err := os.ReadFile(a.poolAddedPath()); err == nil {
+		json.Unmarshal(b, &added)
+	}
+	want := map[string]bool{}
+	if spec != nil {
+		for _, ip := range spec.IPs {
+			want[ip.LocalIP] = true
+		}
+	}
+	addrs := a.localAddrs(ctx)
+	present := map[string]bool{}
+	for _, x := range addrs {
+		present[x.ip] = true
+	}
+	changed := false
+	for ip, cidrDev := range added {
+		if want[ip] {
+			continue
+		}
+		cidr, dev, _ := strings.Cut(cidrDev, " ")
+		if present[ip] && !a.Cfg.DryRun {
+			a.Runner.Run(ctx, "ip", "addr", "del", cidr, "dev", dev)
+		}
+		delete(added, ip)
+		changed = true
+	}
+	var obs []contract.IPObservation
+	if spec != nil {
+		for _, ip := range spec.IPs {
+			o := contract.IPObservation{LocalIP: ip.LocalIP, Present: present[ip.LocalIP]}
+			l := net.ParseIP(ip.LocalIP)
+			if !o.Present && l != nil && l.To4() != nil && !a.Cfg.DryRun {
+				prefix := 32
+				for _, x := range addrs {
+					if x.iface != mainIface {
+						continue
+					}
+					if _, n, err := net.ParseCIDR(x.ip + "/" + strconv.Itoa(x.prefix)); err == nil && n.Contains(l) {
+						prefix = x.prefix // same subnet (AWS secondary private IP)
+						break
+					}
+				}
+				cidr := ip.LocalIP + "/" + strconv.Itoa(prefix)
+				if _, err := a.Runner.Run(ctx, "ip", "addr", "add", cidr, "dev", mainIface); err == nil {
+					o.Present = true
+					added[ip.LocalIP] = cidr + " " + mainIface
+					changed = true
+				} else {
+					o.Error = "could not add " + cidr + " to " + mainIface + ": " + lastLines(err.Error(), 1)
+				}
+			}
+			obs = append(obs, o)
+		}
+	}
+	if changed {
+		b, _ := json.Marshal(added)
+		writeFileAtomic(a.poolAddedPath(), b, 0o600)
+	}
+	return obs
+}
+
+// applyPool runs at every apply: addresses, the pool view, the static plan
+// (ingress rules, WireGuard egress and bindings).
+func (a *Agent) applyPool(ctx context.Context, st *contract.NodeState, plan *NetPlan) {
+	obs := a.ensurePoolAddrs(ctx, st.IPPool, plan.MainIface)
+	p, warns := computePool(st.IPPool, a.mainSource(ctx))
+	presentOK := map[string]bool{}
+	for _, o := range obs {
+		presentOK[o.LocalIP] = o.Present
+	}
+	for uid, local := range p.ownerLocal {
+		if !presentOK[local] {
+			// the address is not on the node: never fall back to the
+			// shared one; the panel moves the IP to "error" from the status
+			p.blocked[uid] = true
+			delete(p.ownerLocal, uid)
+		}
+	}
+	a.mu.Lock()
+	a.pool = p
+	a.poolObs = obs
+	a.poolWarn = warns
+	a.mu.Unlock()
+	if st.IPPool == nil {
+		return
+	}
+	mainSrc := a.mainSource(ctx)
+	for _, ip := range st.IPPool.IPs {
+		if ip.LocalIP == mainSrc || net.ParseIP(ip.LocalIP) == nil {
+			continue // never restrict the node's own management address
+		}
+		plan.PoolIngress = append(plan.PoolIngress, PoolIngress{LocalIP: ip.LocalIP, Ports: ip.Ingress, IPsec: ip.IPsec})
+	}
+	for _, w := range st.WireGuard {
+		if w.BindIP != "" {
+			plan.WGBind = append(plan.WGBind, WGBind{Port: w.Port, BindIP: w.BindIP})
+		}
+	}
+	if !p.active {
+		return
+	}
+	plan.StrictPools = append([]string(nil), strictPools...)
+	if plan.Egress == nil {
+		plan.Egress = map[string]string{}
+	}
+	for _, w := range st.WireGuard {
+		for _, peer := range w.Peers {
+			src := strings.TrimSuffix(peer.AllowedIP, "/32")
+			if l, ok := p.ownerLocal[peer.UserID]; ok {
+				plan.Egress[src] = l
+			} else if p.blocked[peer.UserID] {
+				plan.Egress[src] = EgressDrop
+			}
+		}
+	}
+}
+
+// poolDynamic maps the addresses of live IPsec and PPP sessions (called at
+// every apply and reshape, and at once when a session comes up). Sessions of
+// users not in the pool are allowed out of the shared address; an owner's
+// session leaves from its own address; a session on another owner's address
+// is not mapped (dropped) and terminated.
+func (a *Agent) poolDynamic(ctx context.Context, sas []IKESA, plan *NetPlan) {
+	a.mu.Lock()
+	p := a.pool
+	pending := make(map[string]int64, len(a.pppPending))
+	for ip, pp := range a.pppPending {
+		if time.Since(pp.at) < time.Minute {
+			pending[ip] = pp.uid
+		} else {
+			delete(a.pppPending, ip)
+		}
+	}
+	a.mu.Unlock()
+	if !p.active {
+		return
+	}
+	if plan.Egress == nil {
+		plan.Egress = map[string]string{}
+	}
+	mapUser := func(src string, uid int64) {
+		if net.ParseIP(src) == nil {
+			return
+		}
+		switch {
+		case p.blocked[uid]:
+			plan.Egress[src] = EgressDrop
+		case p.ownerLocal[uid] != "":
+			plan.Egress[src] = p.ownerLocal[uid]
+		default:
+			plan.Egress[src] = EgressShared
+		}
+	}
+	for _, sa := range sas {
+		uid, ok := contract.ParseUserEmail(sa.Identity)
+		if !ok || sa.VirtualIP == "" || sa.State != "ESTABLISHED" {
+			continue
+		}
+		if !poolIngressOK(p, sa.LocalIP, uid) {
+			plan.Egress[sa.VirtualIP] = EgressDrop
+			continue
+		}
+		mapUser(sa.VirtualIP, uid)
+	}
+	for _, s := range a.ppp.Live() {
+		if uid, ok := contract.ParseUserEmail(s.User); ok {
+			mapUser(s.Remote, uid)
+		}
+	}
+	for ip, uid := range pending {
+		if _, done := plan.Egress[ip]; !done {
+			mapUser(ip, uid)
+		}
+	}
+}
+
+// poolIngressOK: a session that dialed a dedicated address must belong to
+// that address's owner. Unknown local address ("" or not a pool address):
+// allowed (egress is enforced per user anyway).
+func poolIngressOK(p poolInfo, local string, uid int64) bool {
+	owner, dedicated := p.ownerOf[local]
+	return !dedicated || owner == uid
+}
+
+// pppPendingEntry: a PPP session admitted in ip-pre-up whose address must be
+// mapped before its interface comes up (ip-up writes the live record later).
+type pppPendingEntry struct {
+	uid int64
+	at  time.Time
+}
+
+// pppPoolAdmit is the IP pool part of the PPP admission (ip-pre-up): the
+// session's address is mapped before the interface carries traffic. A
+// session that dialed another owner's dedicated address is refused.
+func (a *Agent) pppPoolAdmit(ctx context.Context, uid int64, tunnelIP, dialed string) bool {
+	a.mu.Lock()
+	p := a.pool
+	a.mu.Unlock()
+	if !p.active {
+		return true
+	}
+	if p.blocked[uid] || !poolIngressOK(p, dialed, uid) {
+		return false
+	}
+	if net.ParseIP(tunnelIP) != nil {
+		a.mu.Lock()
+		if a.pppPending == nil {
+			a.pppPending = map[string]pppPendingEntry{}
+		}
+		a.pppPending[tunnelIP] = pppPendingEntry{uid: uid, at: time.Now()}
+		a.mu.Unlock()
+		// map it now (until then the strict pool drops the address)
+		a.reshapeForce(ctx)
+	}
+	return true
+}
+
+// pppDialedAddr finds the node address a PPP client dialed: PPTP from the
+// control connection (TCP 1723) of its outer address, L2TP from the IPsec
+// transport SA of its outer address. "" when unknown.
+func (a *Agent) pppDialedAddr(ctx context.Context, proto, outer string) string {
+	if net.ParseIP(outer) == nil {
+		return ""
+	}
+	if proto == "vaslid-pptp" {
+		out, err := a.Runner.Run(ctx, "ss", "-Htn", "state", "established", "( sport = :1723 )")
+		if err != nil {
+			return ""
+		}
+		for _, l := range strings.Split(string(out), "\n") {
+			f := strings.Fields(l)
+			if len(f) < 4 {
+				continue
+			}
+			lh, _, _ := net.SplitHostPort(f[len(f)-2])
+			ph, _, _ := net.SplitHostPort(f[len(f)-1])
+			if ph == outer {
+				return lh
+			}
+		}
+		return ""
+	}
+	out, err := a.Runner.Run(ctx, "swanctl", "--list-sas")
+	if err != nil {
+		return ""
+	}
+	for _, sa := range ParseListSAs(out) {
+		if sa.RemoteIP == outer && strings.Contains(sa.Conn, "l2tp") {
+			return sa.LocalIP
+		}
+	}
+	return ""
+}
+
+// poolTerminateForeign ends IKE SAs that dialed another owner's dedicated
+// address (their traffic is already dropped: not mapped).
+func (a *Agent) poolTerminateForeign(ctx context.Context, sas []IKESA) {
+	a.mu.Lock()
+	p := a.pool
+	a.mu.Unlock()
+	if !p.active {
+		return
+	}
+	for _, sa := range sas {
+		uid, ok := contract.ParseUserEmail(sa.Identity)
+		if !ok || poolIngressOK(p, sa.LocalIP, uid) {
+			continue
+		}
+		a.Log.Info("ip pool: session on another user's dedicated address refused", "user", uid, "local", sa.LocalIP)
+		a.Runner.Run(ctx, "swanctl", "--terminate", "--ike-id", strconv.Itoa(sa.ID), "--force", "--timeout", "2")
+	}
+}
+
+// ---- discovery ----
+
+// imds reads the EC2 instance metadata service (IMDSv2: session token, hop
+// limit 1 on the instance keeps VPN clients out; the agent also drops
+// forwarded traffic to 169.254.0.0/16). No credentials are read.
+type imds struct {
+	base  string
+	http  *http.Client
+	token string
+}
+
+func (m *imds) get(ctx context.Context, path string) (string, error) {
+	if m.token == "" {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPut, m.base+"/latest/api/token", nil)
+		req.Header.Set("X-aws-ec2-metadata-token-ttl-seconds", "60")
+		resp, err := m.http.Do(req)
+		if err != nil {
+			return "", err
+		}
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			return "", errStatus(resp.StatusCode)
+		}
+		m.token = strings.TrimSpace(string(b))
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, m.base+"/latest/meta-data/"+path, nil)
+	req.Header.Set("X-aws-ec2-metadata-token", m.token)
+	resp, err := m.http.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if resp.StatusCode != 200 {
+		return "", errStatus(resp.StatusCode)
+	}
+	return strings.TrimSpace(string(b)), nil
+}
+
+type errStatus int
+
+func (e errStatus) Error() string { return "HTTP " + strconv.Itoa(int(e)) }
+
+// DiscoverIPs lists the node's IPv4 addresses and, on EC2, the public IP
+// associated with each private address.
+func (a *Agent) DiscoverIPs(ctx context.Context) contract.DiscoverResponse {
+	res := contract.DiscoverResponse{Addrs: []contract.LocalAddr{}}
+	mainSrc := a.mainSource(ctx)
+	for _, x := range a.localAddrs(ctx) {
+		if strings.HasPrefix(x.iface, "wg") || strings.HasPrefix(x.iface, "vsl") || strings.HasPrefix(x.iface, "ppp") || strings.HasPrefix(x.iface, "docker") {
+			continue
+		}
+		res.Addrs = append(res.Addrs, contract.LocalAddr{Iface: x.iface, LocalIP: x.ip, Prefix: x.prefix, Primary: x.ip == mainSrc})
+	}
+	base := a.Cfg.IMDSBase
+	if base == "" {
+		base = "http://169.254.169.254"
+	}
+	m := &imds{base: base, http: &http.Client{Timeout: 2 * time.Second}}
+	cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	inst, err := m.get(cctx, "instance-id")
+	if err != nil {
+		res.Note = "no EC2 instance metadata (not AWS, or IMDS disabled): public addresses must be entered by hand"
+		return res
+	}
+	region, _ := m.get(cctx, "placement/region")
+	res.InstanceType, _ = m.get(cctx, "instance-type")
+	macs, _ := m.get(cctx, "network/interfaces/macs/")
+	byLocal := map[string]contract.LocalAddr{}
+	for _, mac := range strings.Fields(macs) {
+		mac = strings.TrimSuffix(mac, "/")
+		eni, _ := m.get(cctx, "network/interfaces/macs/"+mac+"/interface-id")
+		locals, _ := m.get(cctx, "network/interfaces/macs/"+mac+"/local-ipv4s")
+		for _, l := range strings.Fields(locals) {
+			byLocal[l] = contract.LocalAddr{LocalIP: l, ENI: eni, Instance: inst, Region: region, Provider: "aws"}
+		}
+		pubs, _ := m.get(cctx, "network/interfaces/macs/"+mac+"/ipv4-associations/")
+		for _, pub := range strings.Fields(pubs) {
+			pub = strings.TrimSuffix(pub, "/")
+			l, err := m.get(cctx, "network/interfaces/macs/"+mac+"/ipv4-associations/"+pub)
+			if err != nil || net.ParseIP(l) == nil || net.ParseIP(pub) == nil {
+				continue
+			}
+			e := byLocal[l]
+			e.PublicIP = pub
+			byLocal[l] = e
+		}
+	}
+	seen := map[string]bool{}
+	for i, x := range res.Addrs {
+		if e, ok := byLocal[x.LocalIP]; ok {
+			res.Addrs[i].PublicIP, res.Addrs[i].Provider, res.Addrs[i].ENI, res.Addrs[i].Instance, res.Addrs[i].Region = e.PublicIP, "aws", e.ENI, e.Instance, e.Region
+		}
+		seen[x.LocalIP] = true
+	}
+	// private addresses assigned to the ENI but not configured on the OS yet
+	locals := make([]string, 0, len(byLocal))
+	for l := range byLocal {
+		locals = append(locals, l)
+	}
+	sort.Strings(locals)
+	for _, l := range locals {
+		if !seen[l] {
+			e := byLocal[l]
+			e.Iface = "(not configured)"
+			res.Addrs = append(res.Addrs, e)
+		}
+	}
+	return res
+}

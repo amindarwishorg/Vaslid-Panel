@@ -87,6 +87,10 @@ type XraySpec struct {
 	// reverse proxy / CDN adds; only requests carrying it may set the client
 	// address through X-Forwarded-For (WebSocket). Empty = trust nobody.
 	ProxyHeader string `json:"proxy_header,omitempty"`
+	// Egress is filled in by the agent (never sent by the panel): user ->
+	// local address of the user's dedicated IP; the user's traffic leaves
+	// through an outbound bound to it (IP pool).
+	Egress map[int64]string `json:"-"`
 }
 
 // XrayInbound is one inbound with its authorised users.

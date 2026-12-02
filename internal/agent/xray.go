@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -114,6 +115,41 @@ func RenderXray(spec *contract.XraySpec, limits map[int64]int, certFor func(ib c
 			"streamSettings": map[string]any{"sockopt": map[string]any{"mark": ShapedMark(uid)}}})
 		shaped = append(shaped, uid)
 	}
+	// Dedicated IPs: the owner's traffic leaves through an outbound bound to
+	// its own address (sendThrough), IPv4 only (no dedicated IPv6: never out
+	// of the node's shared IPv6), marked like the other proxied traffic (the
+	// kernel still refuses the node, link-local and private ranges) and with
+	// the user's shaper mark when it has a speed limit.
+	egressUIDs := make([]int64, 0, len(spec.Egress))
+	for uid, local := range spec.Egress {
+		if net.ParseIP(local) != nil {
+			egressUIDs = append(egressUIDs, uid)
+		}
+	}
+	sort.Slice(egressUIDs, func(i, j int) bool { return egressUIDs[i] < egressUIDs[j] })
+	isShaped := map[int64]bool{}
+	for _, uid := range shaped {
+		isShaped[uid] = true
+	}
+	for _, uid := range egressUIDs {
+		mark := uint32(XrayProxyMark)
+		if isShaped[uid] {
+			mark = ShapedMark(uid)
+		}
+		outbounds = append(outbounds, map[string]any{"tag": XrayEgressTag(uid, spec.Egress[uid]), "protocol": "freedom", "sendThrough": spec.Egress[uid],
+			"settings": map[string]any{"domainStrategy": "UseIPv4"}, "streamSettings": map[string]any{"sockopt": map[string]any{"mark": mark}}})
+	}
+	blackholes := map[string]bool{"block": true}
+	for _, o := range spec.Outbounds {
+		var t struct {
+			Tag      string `json:"tag"`
+			Protocol string `json:"protocol"`
+		}
+		if json.Unmarshal(o, &t) == nil && t.Protocol == "blackhole" {
+			blackholes[t.Tag] = true
+		}
+	}
+	var admin, blocking []any
 	for _, r := range spec.Rules {
 		var m map[string]any
 		if err := json.Unmarshal(r, &m); err != nil {
@@ -122,15 +158,35 @@ func RenderXray(spec *contract.XraySpec, limits map[int64]int, certFor func(ib c
 		if _, ok := m["type"]; !ok {
 			m["type"] = "field"
 		}
-		rules = append(rules, m)
+		if tag, _ := m["outboundTag"].(string); len(egressUIDs) > 0 && blackholes[tag] {
+			blocking = append(blocking, m) // kicks and admin blocks still apply to owners
+			continue
+		}
+		admin = append(admin, m)
 	}
+	rules = append(rules, blocking...)
+	// owners before the admin's other rules: a route to WARP or another
+	// outbound would send an owner's traffic out of a different address
+	for _, uid := range egressUIDs {
+		rules = append(rules, map[string]any{"type": "field", "user": XrayUserEmails(spec, uid), "outboundTag": XrayEgressTag(uid, spec.Egress[uid])})
+	}
+	rules = append(rules, admin...)
 	// Catch-all for shaped users comes after admin rules (admin routing wins).
 	for _, uid := range shaped {
+		if _, dedicated := spec.Egress[uid]; dedicated && net.ParseIP(spec.Egress[uid]) != nil {
+			continue // its egress outbound carries the shaper mark
+		}
 		rules = append(rules, map[string]any{"type": "field", "user": XrayUserEmails(spec, uid), "outboundTag": "shaped-" + contract.UserEmail(uid)})
 	}
 	base["outbounds"] = outbounds
 	base["routing"] = map[string]any{"domainStrategy": "AsIs", "rules": rules}
 	return json.MarshalIndent(base, "", "  ")
+}
+
+// XrayEgressTag is the outbound tag of a user's dedicated-IP egress; it
+// names the address, so a new address is a new outbound (live swap).
+func XrayEgressTag(uid int64, local string) string {
+	return "egress-" + contract.UserEmail(uid) + "-" + strings.NewReplacer(".", "_", ":", "_").Replace(local)
 }
 
 // SSPlaceholderEmail is the email of the reserved Shadowsocks-2022 user.
@@ -183,7 +239,11 @@ func xrayInboundTrusting(ib contract.XrayInbound, certFor func(contract.XrayInbo
 			settings["password"] = ib.SSServerKey
 		}
 	}
-	m := map[string]any{"tag": ib.Tag, "listen": "0.0.0.0", "port": ib.Port, "protocol": ib.Protocol, "settings": settings,
+	listen := "0.0.0.0"
+	if ib.Listen != "" && net.ParseIP(ib.Listen) != nil {
+		listen = ib.Listen // core bound to a dedicated IP
+	}
+	m := map[string]any{"tag": ib.Tag, "listen": listen, "port": ib.Port, "protocol": ib.Protocol, "settings": settings,
 		"sniffing": map[string]any{"enabled": true, "destOverride": []string{"http", "tls", "quic"}}}
 	if ib.Protocol == "shadowsocks" {
 		return m, nil

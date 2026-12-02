@@ -34,6 +34,58 @@ type xrayApplied struct {
 	Spec     contract.XraySpec          `json:"spec"`
 	Kicks    map[string]json.RawMessage `json:"kicks"`
 	Shaped   []int64                    `json:"shaped,omitempty"` // users with a shaped outbound
+	// UserOut: per-user outbounds of the running xray (shaped-*, egress-*)
+	UserOut []string `json:"user_out,omitempty"`
+}
+
+// isUserOutbound: per-user outbounds (speed limit, dedicated IP egress)
+// are added/removed live; everything else is in the skeleton.
+func isUserOutbound(tag string) bool {
+	return strings.HasPrefix(tag, "shaped-") || strings.HasPrefix(tag, "egress-")
+}
+
+// XrayUserOutbounds lists the per-user outbound tags of a rendered config.
+func XrayUserOutbounds(rendered []byte) []string {
+	var cfg struct {
+		Outbounds []struct {
+			Tag string `json:"tag"`
+		} `json:"outbounds"`
+	}
+	json.Unmarshal(rendered, &cfg)
+	out := []string{}
+	for _, o := range cfg.Outbounds {
+		if isUserOutbound(o.Tag) {
+			out = append(out, o.Tag)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// userOut is the per-user outbound set of an applied config (older agents
+// recorded only the shaped user ids).
+func (x *xrayApplied) userOut() []string {
+	if x.UserOut != nil {
+		return x.UserOut
+	}
+	out := []string{}
+	for _, uid := range x.Shaped {
+		out = append(out, "shaped-"+contract.UserEmail(uid))
+	}
+	sort.Strings(out)
+	return out
+}
+
+func sameStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // shapedIDs returns the sorted users with a speed limit (one shaped outbound each).
@@ -67,6 +119,7 @@ func XrayKickTag(uid int64, ip string) string {
 // rules. Equal skeletons mean only users/kicks differ.
 func XraySkeleton(spec *contract.XraySpec, limits map[int64]int, certFor func(contract.XrayInbound) (string, string)) (string, error) {
 	sk := *spec
+	sk.Egress = nil // per-user outbounds are applied live
 	sk.Inbounds = make([]contract.XrayInbound, len(spec.Inbounds))
 	for i, ib := range spec.Inbounds {
 		ib.Users = nil
@@ -204,7 +257,7 @@ func (a *Agent) xrayRemoveLive(ctx context.Context, rt *XrayRuntime, prev *xrayA
 }
 
 // xrayLive moves the running xray from prev to next without a restart.
-func (a *Agent) xrayLive(ctx context.Context, rt *XrayRuntime, prev *xrayApplied, next *contract.XraySpec, kicks map[string]json.RawMessage, shaped []int64, rendered []byte, certFor func(contract.XrayInbound) (string, string)) error {
+func (a *Agent) xrayLive(ctx context.Context, rt *XrayRuntime, prev *xrayApplied, next *contract.XraySpec, kicks map[string]json.RawMessage, userOut []string, rendered []byte, certFor func(contract.XrayInbound) (string, string)) error {
 	if a.Cfg.DryRun {
 		return nil
 	}
@@ -286,18 +339,19 @@ func (a *Agent) xrayLive(ctx context.Context, rt *XrayRuntime, prev *xrayApplied
 	if err := json.Unmarshal(rendered, &cfg); err != nil || len(cfg.Routing) == 0 {
 		return fmt.Errorf("routing section missing")
 	}
-	shapedChanged := !sameIDs(prev.Shaped, shaped)
-	if shapedChanged {
-		// new shaped outbounds first, so the new rules never point to a
+	prevOut := prev.userOut()
+	outChanged := !sameStrings(prevOut, userOut)
+	if outChanged {
+		// new per-user outbounds first, so the new rules never point to a
 		// missing outbound
-		had := map[int64]bool{}
-		for _, uid := range prev.Shaped {
-			had[uid] = true
+		had := map[string]bool{}
+		for _, t := range prevOut {
+			had[t] = true
 		}
 		want := map[string]bool{}
-		for _, uid := range shaped {
-			if !had[uid] {
-				want["shaped-"+contract.UserEmail(uid)] = true
+		for _, t := range userOut {
+			if !had[t] {
+				want[t] = true
 			}
 		}
 		var add []json.RawMessage
@@ -323,11 +377,11 @@ func (a *Agent) xrayLive(ctx context.Context, rt *XrayRuntime, prev *xrayApplied
 			}
 		}
 	}
-	// Kick rules must precede admin and shaped rules, so a change of the kick
-	// set (or of the shaped users) replaces the whole routing rule list (in
-	// rendered order) instead of appending: `adrules` without -append swaps
-	// the router's rules.
-	if !sameKeys(prev.Kicks, kicks) || shapedChanged {
+	// Kick rules must precede admin and per-user rules, so a change of the
+	// kick set (or of the per-user outbounds) replaces the whole routing rule
+	// list (in rendered order) instead of appending: `adrules` without
+	// -append swaps the router's rules.
+	if !sameKeys(prev.Kicks, kicks) || outChanged {
 		doc, _ := json.Marshal(map[string]json.RawMessage{"routing": cfg.Routing})
 		f := filepath.Join(a.Cfg.DataDir, "xray-rules.json")
 		if _, err := writeFileAtomic(f, doc, 0o600); err != nil {
@@ -339,15 +393,15 @@ func (a *Agent) xrayLive(ctx context.Context, rt *XrayRuntime, prev *xrayApplied
 			return fmt.Errorf("adrules: %w", err)
 		}
 	}
-	if shapedChanged {
-		keep := map[int64]bool{}
-		for _, uid := range shaped {
-			keep[uid] = true
+	if outChanged {
+		keep := map[string]bool{}
+		for _, t := range userOut {
+			keep[t] = true
 		}
 		var gone []string
-		for _, uid := range prev.Shaped {
-			if !keep[uid] {
-				gone = append(gone, "shaped-"+contract.UserEmail(uid))
+		for _, t := range prevOut {
+			if !keep[t] {
+				gone = append(gone, t)
 			}
 		}
 		if len(gone) > 0 {

@@ -193,7 +193,7 @@ func viciSAs(m viciMsg) []IKESA {
 			continue
 		}
 		id, _ := strconv.Atoi(ike.str("uniqueid"))
-		sa := IKESA{Conn: conn, ID: id, State: ike.str("state"), RemoteIP: ike.str("remote-host")}
+		sa := IKESA{Conn: conn, ID: id, State: ike.str("state"), RemoteIP: ike.str("remote-host"), LocalIP: ike.str("local-host")}
 		sa.Identity = ike.str("remote-eap-id")
 		if sa.Identity == "" {
 			sa.Identity = ike.str("remote-xauth-id")
