@@ -308,6 +308,9 @@ func (m *Manager) SyncNode(ctx context.Context, n *store.Node) *SyncResult {
 		if fresh, err := m.S.GetNode(ctx, n.ID); err == nil {
 			n = fresh
 		}
+		if protocols.NodeHasFeature(n, protocols.FeatureL2TPPool) {
+			m.syncL2TPHosts(ctx, n.ID)
+		}
 	}
 	if st.ContractVersion != version.ContractVersion {
 		msg := fmt.Sprintf("نسخه ایجنت (%s، قرارداد v%d) با پنل (قرارداد v%d) سازگار نیست؛ نود را آپدیت کنید", st.AgentVersion, st.ContractVersion, version.ContractVersion)
@@ -874,4 +877,32 @@ func (m *Manager) DiscoverIPs(ctx context.Context, n *store.Node) (*contract.Dis
 		return nil, err
 	}
 	return &out, nil
+}
+
+// syncL2TPHosts creates the per-IP L2TP hosts of a node whose agent now
+// serves L2TP on dedicated addresses (upgrade from v1.0.1, where owners
+// dialed L2TP on the main address). Like every automatic host they are
+// Ungrouped until the admin grants them.
+func (m *Manager) syncL2TPHosts(ctx context.Context, nodeID int64) {
+	ips, err := m.S.ListNodeIPs(ctx, nodeID)
+	if err != nil || len(ips) == 0 {
+		return
+	}
+	cores, err := m.S.ListCores(ctx, contract.ProtoL2TP)
+	if err != nil {
+		return
+	}
+	var ids []int64
+	for _, c := range cores {
+		for _, cn := range c.Nodes {
+			if cn.NodeID == nodeID {
+				ids = append(ids, c.ID)
+			}
+		}
+	}
+	if len(ids) > 0 {
+		if res, err := protocols.SyncAutoHosts(ctx, m.S, ids, true); err == nil && res.Created > 0 {
+			m.Log.Info("automatic L2TP hosts for dedicated IPs", "node", nodeID, "created", res.Created)
+		}
+	}
 }

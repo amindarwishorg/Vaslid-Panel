@@ -152,8 +152,16 @@ func (a *Agent) hyAuthHandler() http.Handler {
 			// IP pool: refuse a session on another owner's dedicated address,
 			// map the session's address before the interface carries traffic
 			if uid, isUser := contract.ParseUserEmail(q.Get("user")); isUser {
-				dialed := a.pppDialedAddr(r.Context(), q.Get("proto"), q.Get("outer"), q.Get("pid"))
-				ok = a.pppPoolAdmit(r.Context(), uid, q.Get("ip"), dialed)
+				if l2tpParamSlot(q.Get("proto")) > 0 {
+					// a dedicated L2TP instance: it listens only on its
+					// address, so that is the address dialed; an unknown
+					// slot (stale instance) is refused
+					dialed, known := a.l2tpSlotAddr(q.Get("proto"))
+					ok = known && a.pppPoolAdmitDedicated(r.Context(), uid, q.Get("ip"), dialed)
+				} else {
+					dialed := a.pppDialedAddr(r.Context(), q.Get("proto"), q.Get("outer"), q.Get("pid"))
+					ok = a.pppPoolAdmit(r.Context(), uid, q.Get("ip"), dialed)
+				}
 			}
 		}
 		if !pre {

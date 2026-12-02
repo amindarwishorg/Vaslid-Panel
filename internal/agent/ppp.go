@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -22,7 +23,7 @@ const (
 // Hook scripts installed by the agent (static: no state is templated in).
 const pppIPUp = `#!/bin/sh
 # Managed by vaslid-agent: record PPP session for accounting.
-case "$6" in vaslid-l2tp|vaslid-pptp) ;; *) exit 0 ;; esac
+case "$6" in vaslid-l2tp|vaslid-l2tp-[0-9]*|vaslid-pptp) ;; *) exit 0 ;; esac
 user=$(printf '%s' "$PEERNAME" | tr -cd 'A-Za-z0-9_')
 iface=$(printf '%s' "$1" | tr -cd 'A-Za-z0-9')
 mkdir -p /run/vaslid/ppp
@@ -51,7 +52,7 @@ exit 0
 // (second line, e.g. when an admin's ip-pre-up.local skips the .d scripts).
 const pppIPPreUp = `#!/bin/sh
 # Managed by vaslid-agent: admission before the PPP interface comes up.
-case "$6" in vaslid-l2tp|vaslid-pptp) ;; *) exit 0 ;; esac
+case "$6" in vaslid-l2tp|vaslid-l2tp-[0-9]*|vaslid-pptp) ;; *) exit 0 ;; esac
 user=$(printf '%s' "$PEERNAME" | tr -cd 'A-Za-z0-9_')
 iface=$(printf '%s' "$1" | tr -cd 'A-Za-z0-9')
 ans=""
@@ -75,7 +76,7 @@ exit 0
 
 const pppIPDown = `#!/bin/sh
 # Managed by vaslid-agent: final byte counters of a PPP session.
-case "$6" in vaslid-l2tp|vaslid-pptp) ;; *) exit 0 ;; esac
+case "$6" in vaslid-l2tp|vaslid-l2tp-[0-9]*|vaslid-pptp) ;; *) exit 0 ;; esac
 iface=$(printf '%s' "$1" | tr -cd 'A-Za-z0-9')
 mkdir -p /run/vaslid/ppp-done
 if [ -f "/run/vaslid/ppp/$iface.json" ]; then
@@ -122,11 +123,92 @@ func RenderChapSecrets(l2tp *contract.L2TPSpec, pptp *contract.PPTPSpec, blocked
 	return b.String()
 }
 
-// RenderXL2TPD renders xl2tpd.conf and options.xl2tpd.
-func RenderXL2TPD(s *contract.L2TPSpec) (conf, options string) {
-	conf = fmt.Sprintf(`; Managed by vaslid-agent. Do not edit.
+// RenderXL2TPD renders xl2tpd.conf and options.xl2tpd of the node's shared
+// L2TP daemon. listen = "" binds every address (no dedicated L2TP
+// instances); otherwise the node's main address only, so the dedicated
+// instances (RenderXL2TPDInstance) own their addresses' port 1701.
+func RenderXL2TPD(s *contract.L2TPSpec, listen string) (conf, options string) {
+	return renderXL2TPD(s.Range, s.LocalIP, listen, "/etc/ppp/options.xl2tpd"), renderL2TPOptions(s, "vaslid-l2tp")
+}
+
+// L2TP on a dedicated IP (IP pool). xl2tpd's kernel data path (PPPoL2TP)
+// opens one UDP socket per tunnel bound to the daemon's listen address and
+// connected to the client; with the default 0.0.0.0 the kernel sends the
+// data from the main address, outside the IPsec transport SA the client
+// negotiated with the dedicated address, so the session never came up
+// (real EC2 test, v1.0.1). One xl2tpd per dedicated address, bound to it
+// ("listen-addr"), sends everything from that address. Each instance hands
+// out addresses from its own /26 of 10.71.0.0/16 (the shared daemon keeps
+// 10.71.0.0/22), so instances never collide; slot n (1..1008) is
+// 10.71.4.0 + 64*(n-1). Its ipparam "vaslid-l2tp-<n>" tells the admission
+// hook which address the client dialed.
+const L2TPInstanceMax = 1008
+
+// L2TPSlotNet returns the server address and client range of slot n.
+func L2TPSlotNet(n int) (local, rng string, ok bool) {
+	if n < 1 || n > L2TPInstanceMax {
+		return "", "", false
+	}
+	base := 4*256 + 64*(n-1) // offset in 10.71.0.0/16
+	ip := func(off int) string { return fmt.Sprintf("10.71.%d.%d", off/256, off%256) }
+	return ip(base + 1), ip(base+2) + "-" + ip(base+62), true
+}
+
+// L2TPInstanceParam is the pppd ipparam of slot n.
+func L2TPInstanceParam(n int) string { return "vaslid-l2tp-" + strconv.Itoa(n) }
+
+// l2tpParamSlot parses "vaslid-l2tp-<n>" (0 = the shared daemon / not L2TP).
+func l2tpParamSlot(param string) int {
+	v, ok := strings.CutPrefix(param, "vaslid-l2tp-")
+	if !ok {
+		return 0
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 || n > L2TPInstanceMax || strconv.Itoa(n) != v {
+		return 0
+	}
+	return n
+}
+
+// RenderXL2TPDInstance renders the config of the dedicated instance of slot
+// n listening on local (a dedicated address).
+func RenderXL2TPDInstance(s *contract.L2TPSpec, n int, listen string) (conf, options string, ok bool) {
+	local, rng, ok := L2TPSlotNet(n)
+	if !ok || net.ParseIP(listen) == nil || net.ParseIP(listen).To4() == nil {
+		return "", "", false
+	}
+	return renderXL2TPD(rng, local, listen, l2tpInstanceOpts(n)), renderL2TPOptions(s, L2TPInstanceParam(n)), true
+}
+
+func l2tpInstanceConf(n int) string { return "/etc/xl2tpd/vaslid-" + strconv.Itoa(n) + ".conf" }
+func l2tpInstanceOpts(n int) string { return "/etc/ppp/options.xl2tpd-vaslid-" + strconv.Itoa(n) }
+func l2tpInstanceUnit(n int) string { return "vaslid-xl2tpd@" + strconv.Itoa(n) + ".service" }
+
+// l2tpInstanceTemplate runs one dedicated xl2tpd (systemd template, the
+// instance name is the slot number).
+const l2tpInstanceTemplate = `# Managed by vaslid-agent. Do not edit.
+[Unit]
+Description=Vaslid L2TP daemon of a dedicated IP (slot %i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/sbin/xl2tpd -D -c /etc/xl2tpd/vaslid-%i.conf -p /run/xl2tpd-vaslid-%i.pid -C /run/xl2tpd-vaslid-%i.control
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+`
+
+func renderXL2TPD(rng, local, listen, optFile string) string {
+	l := ""
+	if listen != "" {
+		l = "listen-addr = " + listen + "\n"
+	}
+	return fmt.Sprintf(`; Managed by vaslid-agent. Do not edit.
 [global]
-port = 1701
+%sport = 1701
 access control = no
 
 [lns default]
@@ -136,15 +218,18 @@ require chap = yes
 refuse pap = yes
 require authentication = yes
 name = vaslid-l2tp
-pppoptfile = /etc/ppp/options.xl2tpd
+pppoptfile = %s
 length bit = yes
-`, s.Range, s.LocalIP)
+`, l, rng, local, optFile)
+}
+
+func renderL2TPOptions(s *contract.L2TPSpec, param string) string {
 	var b strings.Builder
-	b.WriteString("# Managed by vaslid-agent. Do not edit.\nname vaslid-l2tp\nipparam vaslid-l2tp\n+mschap-v2\nrefuse-pap\nrefuse-chap\nrefuse-mschap\nrequire-mschap-v2\nipcp-accept-local\nipcp-accept-remote\nnoccp\nauth\nmtu 1280\nmru 1280\nproxyarp\nnodefaultroute\nlcp-echo-failure 4\nlcp-echo-interval 30\nconnect-delay 5000\n")
+	b.WriteString("# Managed by vaslid-agent. Do not edit.\nname vaslid-l2tp\nipparam " + param + "\n+mschap-v2\nrefuse-pap\nrefuse-chap\nrefuse-mschap\nrequire-mschap-v2\nipcp-accept-local\nipcp-accept-remote\nnoccp\nauth\nmtu 1280\nmru 1280\nproxyarp\nnodefaultroute\nlcp-echo-failure 4\nlcp-echo-interval 30\nconnect-delay 5000\n")
 	for _, d := range s.DNS {
 		fmt.Fprintf(&b, "ms-dns %s\n", d)
 	}
-	return conf, b.String()
+	return b.String()
 }
 
 // pptpRemoteRange converts a-b dotted range into pptpd syntax per /24 block.

@@ -125,6 +125,7 @@ type Agent struct {
 	poolObs    []contract.IPObservation
 	poolWarn   []string
 	pppPending map[string]pppPendingEntry
+	l2tpSlots  map[string]int // dedicated L2TP instances: local address -> slot
 
 	wg   *WGCollector
 	swan *SwanCollector
@@ -970,10 +971,15 @@ func (a *Agent) applyPPP(ctx context.Context, st *contract.NodeState, blocked ma
 	writeFileAtomic(a.Cfg.sys("/etc/ppp/ip-up.d/vaslid"), []byte(pppIPUp), 0o755)
 	writeFileAtomic(a.Cfg.sys("/etc/ppp/ip-down.d/vaslid"), []byte(pppIPDown), 0o755)
 	if l := l2tpOf(st); l != nil {
-		conf, opts := RenderXL2TPD(l)
+		slots := a.l2tpWantSlots(ctx)
+		listen := ""
+		if len(slots) > 0 {
+			listen = a.poolSharedSrc() // the main address: dedicated instances own theirs
+		}
+		conf, opts := RenderXL2TPD(l, listen)
 		c1, _ := writeFileAtomic(a.Cfg.sys("/etc/xl2tpd/xl2tpd.conf"), []byte(conf), 0o644)
 		c2, _ := writeFileAtomic(a.Cfg.sys("/etc/ppp/options.xl2tpd"), []byte(opts), 0o644)
-		plan.Pools = append(plan.Pools, "10.71.0.0/22")
+		plan.Pools = append(plan.Pools, "10.71.0.0/16") // shared /22 + dedicated slots
 		plan.Ports = append(plan.Ports, "1701/udp")
 		plan.L2TP = true
 		var err error
@@ -991,9 +997,15 @@ func (a *Agent) applyPPP(ctx context.Context, st *contract.NodeState, blocked ma
 		if err != nil {
 			errs = append(errs, "xl2tpd: "+err.Error())
 		}
+		// a failing dedicated instance is a warning of its IP (its owner
+		// cannot use L2TP there: fail-closed), not an apply error of the node
+		a.applyL2TPInstances(ctx, l, slots)
 		a.setService("xl2tpd", []int64{l.CoreID}, a.active(ctx, "xl2tpd"), err, []string{"1701/udp"})
-	} else if a.active(ctx, "xl2tpd") && !a.Cfg.DryRun {
-		a.systemctl(ctx, "disable", "--now", "xl2tpd")
+	} else {
+		if a.active(ctx, "xl2tpd") && !a.Cfg.DryRun {
+			a.systemctl(ctx, "disable", "--now", "xl2tpd")
+		}
+		a.applyL2TPInstances(ctx, nil, nil)
 	}
 	if p := st.PPTP; p != nil {
 		conf, opts := RenderPPTPD(p)
@@ -1324,7 +1336,7 @@ func (a *Agent) Status() *contract.Status {
 	defer a.mu.Unlock()
 	st := &contract.Status{AgentVersion: version.Version, ContractVersion: version.ContractVersion, AppliedRevision: a.applied, ApplyError: joinErr(a.applyErr, a.collectErr),
 		XrayVersion: a.xrayVersion, PublicIP: a.publicIP, System: a.sampler.Last(), Services: []contract.ServiceStatus{}, Warnings: append(append([]string(nil), a.warnings...), a.poolWarn...),
-		Features: []string{FeatureIPPool}, IPs: append([]contract.IPObservation(nil), a.poolObs...)}
+		Features: []string{FeatureIPPool, FeatureL2TPPool}, IPs: append([]contract.IPObservation(nil), a.poolObs...)}
 	names := make([]string, 0, len(a.services))
 	for n := range a.services {
 		names = append(names, n)

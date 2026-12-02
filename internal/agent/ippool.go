@@ -37,8 +37,12 @@ import (
 // FeatureIPPool is announced in the status (panel: protocols.FeatureIPPool).
 const FeatureIPPool = "ippool"
 
+// FeatureL2TPPool: one xl2tpd per dedicated address (panel:
+// protocols.FeatureL2TPPool).
+const FeatureL2TPPool = "l2tp-pool"
+
 // Client pools of the shared IPsec/PPP daemons (protocols/render.go).
-var strictPools = []string{"10.73.0.0/16", "10.72.0.0/16", "10.71.0.0/22", "10.74.0.0/22"}
+var strictPools = []string{"10.73.0.0/16", "10.72.0.0/16", "10.71.0.0/16", "10.74.0.0/22"}
 
 // poolInfo is the pool of the applied state, derived once per apply.
 type poolInfo struct {
@@ -393,6 +397,19 @@ func (a *Agent) pppPoolAdmit(ctx context.Context, uid int64, tunnelIP, dialed st
 	return true
 }
 
+// pppPoolAdmitDedicated admits a session of a dedicated L2TP instance:
+// only the owner of its address (whatever the pool state otherwise says).
+func (a *Agent) pppPoolAdmitDedicated(ctx context.Context, uid int64, tunnelIP, dialed string) bool {
+	a.mu.Lock()
+	owner, ok := a.pool.ownerOf[dialed]
+	_, served := a.pool.ownerLocal[uid]
+	a.mu.Unlock()
+	if !ok || owner != uid || !served {
+		return false
+	}
+	return a.pppPoolAdmit(ctx, uid, tunnelIP, dialed)
+}
+
 // pppDialedAddr finds the node address a PPP client dialed: PPTP from the
 // control connection (TCP 1723) of its outer address, L2TP from the IPsec
 // transport SA of its outer address. "" when unknown.
@@ -614,4 +631,127 @@ func pptpLocalFor(out, pid string) string {
 		}
 	}
 	return ""
+}
+
+// ---- L2TP on dedicated IPs (ppp.go: RenderXL2TPDInstance) ----
+
+func (a *Agent) l2tpSlotsPath() string { return filepath.Join(a.Cfg.DataDir, "l2tp-slots.json") }
+
+func (a *Agent) loadL2TPSlots() map[string]int {
+	m := map[string]int{}
+	if b, err := os.ReadFile(a.l2tpSlotsPath()); err == nil {
+		json.Unmarshal(b, &m)
+	}
+	return m
+}
+
+// l2tpWantSlots assigns a stable slot to every dedicated address whose owner
+// is served on this node now (IP active, address present): local -> slot.
+// Slots of addresses that left are freed by applyL2TPInstances.
+func (a *Agent) l2tpWantSlots(ctx context.Context) map[string]int {
+	a.mu.Lock()
+	locals := make([]string, 0, len(a.pool.ownerLocal))
+	for _, l := range a.pool.ownerLocal {
+		locals = append(locals, l)
+	}
+	shared := a.poolShared
+	a.mu.Unlock()
+	if shared == "" || len(locals) == 0 {
+		return nil // no main address to move the shared daemon to
+	}
+	sort.Strings(locals)
+	old := a.loadL2TPSlots()
+	used := map[int]bool{}
+	want := map[string]int{}
+	for _, l := range locals {
+		if n := old[l]; n >= 1 && n <= L2TPInstanceMax && !used[n] {
+			want[l], used[n] = n, true
+		}
+	}
+	next := 1
+	for _, l := range locals {
+		if _, ok := want[l]; ok {
+			continue
+		}
+		for next <= L2TPInstanceMax && used[next] {
+			next++
+		}
+		if next > L2TPInstanceMax {
+			break
+		}
+		want[l], used[next] = next, true
+	}
+	return want
+}
+
+// applyL2TPInstances runs one xl2tpd per wanted slot and stops the others
+// (spec nil: stop all).
+func (a *Agent) applyL2TPInstances(ctx context.Context, spec *contract.L2TPSpec, want map[string]int) {
+	old := a.loadL2TPSlots()
+	if spec == nil {
+		want = nil
+	}
+	var warns []string
+	if len(want) > 0 {
+		if c, _ := writeFileAtomic(a.Cfg.sys("/etc/systemd/system/vaslid-xl2tpd@.service"), []byte(l2tpInstanceTemplate), 0o644); c {
+			a.systemctl(ctx, "daemon-reload")
+		}
+	}
+	for local, n := range want {
+		conf, opts, ok := RenderXL2TPDInstance(spec, n, local)
+		if !ok {
+			continue
+		}
+		c1, _ := writeFileAtomic(a.Cfg.sys(l2tpInstanceConf(n)), []byte(conf), 0o644)
+		c2, _ := writeFileAtomic(a.Cfg.sys(l2tpInstanceOpts(n)), []byte(opts), 0o644)
+		unit := l2tpInstanceUnit(n)
+		if a.restartNeeded(ctx, unit, c1 || c2, a.Cfg.sys(l2tpInstanceConf(n)), a.Cfg.sys(l2tpInstanceOpts(n))) {
+			a.systemctl(ctx, "enable", unit)
+			if err := a.systemctl(ctx, "restart", unit); err != nil {
+				warns = append(warns, "L2TP on "+local+": "+lastLines(err.Error(), 1))
+			}
+		}
+	}
+	running := map[int]bool{}
+	for _, n := range want {
+		running[n] = true
+	}
+	for _, n := range old {
+		if running[n] || n < 1 || n > L2TPInstanceMax {
+			continue
+		}
+		unit := l2tpInstanceUnit(n)
+		if !a.Cfg.DryRun {
+			// ends the instance's sessions: its address left the pool or
+			// its owner is no longer served here (fail-closed)
+			a.systemctl(ctx, "disable", "--now", unit)
+		}
+		os.Remove(a.Cfg.sys(l2tpInstanceConf(n)))
+		os.Remove(a.Cfg.sys(l2tpInstanceOpts(n)))
+	}
+	b, _ := json.Marshal(want)
+	if want == nil {
+		b = []byte("{}")
+	}
+	writeFileAtomic(a.l2tpSlotsPath(), b, 0o600)
+	a.mu.Lock()
+	a.l2tpSlots = want
+	a.poolWarn = append(a.poolWarn, warns...)
+	a.mu.Unlock()
+}
+
+// l2tpSlotAddr: the dedicated address of an L2TP instance's ipparam.
+func (a *Agent) l2tpSlotAddr(param string) (string, bool) {
+	n := l2tpParamSlot(param)
+	if n == 0 {
+		return "", false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for l, s := range a.l2tpSlots {
+		if s == n {
+			return l, true
+		}
+	}
+	return "", false
 }

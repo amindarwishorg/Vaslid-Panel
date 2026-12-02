@@ -271,3 +271,104 @@ func TestPPTPDialedAddr(t *testing.T) {
 		t.Fatalf("pid prefix matched: %q", l)
 	}
 }
+
+func TestL2TPSlotNet(t *testing.T) {
+	l, r, ok := L2TPSlotNet(1)
+	if !ok || l != "10.71.4.1" || r != "10.71.4.2-10.71.4.62" {
+		t.Fatalf("slot 1: %s %s", l, r)
+	}
+	l, r, ok = L2TPSlotNet(5)
+	if !ok || l != "10.71.5.1" || r != "10.71.5.2-10.71.5.62" {
+		t.Fatalf("slot 5: %s %s", l, r)
+	}
+	l, r, ok = L2TPSlotNet(L2TPInstanceMax)
+	if !ok || l != "10.71.255.193" || r != "10.71.255.194-10.71.255.254" {
+		t.Fatalf("last slot: %s %s", l, r)
+	}
+	if _, _, ok := L2TPSlotNet(0); ok {
+		t.Fatal("slot 0")
+	}
+	if _, _, ok := L2TPSlotNet(L2TPInstanceMax + 1); ok {
+		t.Fatal("slot past the /16")
+	}
+	for _, p := range []string{"vaslid-l2tp", "vaslid-l2tp-0", "vaslid-l2tp-01", "vaslid-l2tp-x", "vaslid-pptp", "vaslid-l2tp-1009"} {
+		if l2tpParamSlot(p) != 0 {
+			t.Fatalf("param %q must not be a slot", p)
+		}
+	}
+	if l2tpParamSlot("vaslid-l2tp-12") != 12 {
+		t.Fatal("param slot 12")
+	}
+}
+
+// One xl2tpd per dedicated address: bound to it, own client range, ipparam
+// naming its slot; the shared daemon moves to the main address; only the
+// owner is admitted on the instance; an owner no longer served stops it.
+func TestL2TPDedicatedInstances(t *testing.T) {
+	a, r := testAgent(t)
+	r.Outputs["ip -o -4 addr show"] = []byte("2: ens3    inet 10.0.0.5/24 brd 10.0.0.255 scope global ens3\n2: ens3    inet 10.0.0.20/24 brd 10.0.0.255 scope global secondary ens3\n")
+	st := sampleState()
+	st.IPPool = &contract.IPPoolSpec{IPs: []contract.PoolIP{{ID: 1, LocalIP: "10.0.0.20", PublicIP: "198.51.100.20", Owner: 7, Active: true, IPsec: true, Ingress: []string{"1701/udp", "500/udp", "4500/udp"}}}}
+	st.StrongSwan.L2TP.Users = append(st.StrongSwan.L2TP.Users, contract.PassUser{UserID: 8, Name: "u8", Password: "pw8"})
+	if err := a.Apply(context.Background(), st); err != nil {
+		t.Fatal(err)
+	}
+	read := func(p string) string {
+		b, _ := os.ReadFile(a.Cfg.sys(p))
+		return string(b)
+	}
+	if c := read("/etc/xl2tpd/vaslid-1.conf"); !strings.Contains(c, "listen-addr = 10.0.0.20\n") || !strings.Contains(c, "ip range = 10.71.4.2-10.71.4.62\n") || !strings.Contains(c, "local ip = 10.71.4.1\n") || !strings.Contains(c, "pppoptfile = /etc/ppp/options.xl2tpd-vaslid-1\n") {
+		t.Fatalf("instance conf:\n%s", c)
+	}
+	if o := read("/etc/ppp/options.xl2tpd-vaslid-1"); !strings.Contains(o, "ipparam vaslid-l2tp-1\n") || !strings.Contains(o, "name vaslid-l2tp\n") {
+		t.Fatalf("instance options:\n%s", o)
+	}
+	if c := read("/etc/xl2tpd/xl2tpd.conf"); !strings.Contains(c, "listen-addr = 10.0.0.5\n") || !strings.Contains(c, "ip range = 10.71.0.10-10.71.3.250\n") {
+		t.Fatalf("shared daemon must bind the main address:\n%s", c)
+	}
+	if u := read("/etc/systemd/system/vaslid-xl2tpd@.service"); !strings.Contains(u, "-c /etc/xl2tpd/vaslid-%i.conf") {
+		t.Fatalf("template unit:\n%s", u)
+	}
+	if !strings.Contains(strings.Join(r.Calls, "\n"), "systemctl restart vaslid-xl2tpd@1.service") {
+		t.Fatal("instance not started")
+	}
+	for _, h := range []string{"/etc/ppp/ip-pre-up.d/vaslid", "/etc/ppp/ip-up.d/vaslid", "/etc/ppp/ip-down.d/vaslid"} {
+		if !strings.Contains(read(h), "vaslid-l2tp-[0-9]*") {
+			t.Fatalf("hook %s ignores dedicated instances", h)
+		}
+	}
+	admit := func(user, proto string) string {
+		rec := httptest.NewRecorder()
+		a.hyAuthHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/ppp/up?stage=pre&iface=ppp4&user="+user+"&proto="+proto+"&ip=10.71.4.2", nil))
+		return rec.Body.String()
+	}
+	if got := admit("u7", "vaslid-l2tp-1"); got != "ok" {
+		t.Fatalf("owner on its instance: %s", got)
+	}
+	if got := admit("u8", "vaslid-l2tp-1"); got != "deny" {
+		t.Fatalf("another user on the owner's instance: %s", got)
+	}
+	if got := admit("u7", "vaslid-l2tp-2"); got != "deny" {
+		t.Fatalf("unknown slot: %s", got)
+	}
+	// the IP is released: the instance stops, the shared daemon listens everywhere again
+	st2 := sampleState()
+	st2.Revision = 4
+	st2.IPPool = &contract.IPPoolSpec{IPs: []contract.PoolIP{{ID: 1, LocalIP: "10.0.0.20", PublicIP: "198.51.100.20"}}}
+	r.Calls = nil
+	if err := a.Apply(context.Background(), st2); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(r.Calls, "\n"), "systemctl disable --now vaslid-xl2tpd@1.service") {
+		t.Fatalf("released IP's instance still running: %v", r.Calls)
+	}
+	if c := read("/etc/xl2tpd/xl2tpd.conf"); strings.Contains(c, "listen-addr") {
+		t.Fatalf("shared daemon without instances binds every address:\n%s", c)
+	}
+	if _, err := os.Stat(a.Cfg.sys("/etc/xl2tpd/vaslid-1.conf")); err == nil {
+		t.Fatal("instance config left behind")
+	}
+	if got := admit("u7", "vaslid-l2tp-1"); got != "deny" {
+		t.Fatalf("stopped slot still admits: %s", got)
+	}
+}
