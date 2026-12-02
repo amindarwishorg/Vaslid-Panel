@@ -1,5 +1,106 @@
 # Test evidence
 
+## Session 9 — v1.0.2 (2026-12-02/03): L2TP per IP, second ENI, rollback guard, fencing, restore, accounting, security
+
+Environment (test only; the production panel 91.107.182.86 and its nodes
+were never accessed): panel `paneltest.vaslid.com` and node
+`nodetest.vaslid.com` (Hetzner CX23, Ubuntu 24.04) with one Hetzner
+**floating IPv4** 167.233.177.86 (`fip1.hztest`); AWS node in eu-north-1,
+**t4g.small (arm64)**, main address = automatic public IPv4
+13.63.157.39 on ens5, 4 Elastic IPs: ip1-3 on ens5 secondaries, **ip4 on a
+second ENI (ens6)**; a temporary Hetzner CX23 (`Vaslid-Test-Temp`) as
+independent egress observer (`tests/real/echo`, with `/bytes` and `/sink`)
+and as migration / v1.0.0 upgrade target. Client: the panel host (Hiddify
+core 5.9.15, Xray 26.3.27, strongSwan, xl2tpd, pptp-linux, WireGuard in a
+namespace) and the **official Hiddify Android app 5.9.15** in an Android 15
+emulator. Builds: v1.0.2-rc.1 … rc.6 from the release workflow.
+
+**Protocol matrix (TCP and UDP egress seen by the observer on a third host):**
+
+| Environment | Xray (VLESS/VMess/Trojan × TCP/WS/gRPC × TLS/REALITY/none, 22 combinations) + SS (4 ciphers) + Hysteria2 | WireGuard | IKEv2 | XAuth | L2TP | PPTP |
+|---|---|---|---|---|---|---|
+| Hetzner, shared (shared1) | 29/29 from 91.107.244.174 | ✔ | ✔ (cert mode) | ✔ | ✔ | ✔ |
+| Hetzner, dedicated floating IP (own1) | 31/31 from 167.233.177.86 (bound and shared cores) | ✔ | ✔ dialed on fip1 | ✔ fip1 | ✔ **fip1 (slot 1)** | ✔ fip1 |
+| AWS, 1 dedicated IP (ded1) | 10/10 from 86.112.0.33 | ✔ | ✔ ip1 | ✔ ip1 | ✔ ip1 | ✔ ip1 |
+| AWS, mixed 4 dedicated + shared | ded1..ded4 10/10 each from own EIP; shared1 8/8 from 13.63.157.39 | ✔ | ded4: ✔ ip4 (2nd ENI) | ✔ ip4 | ✔ **ip4 (slot 4)** | ✔ ip4 |
+
+Tamper (Hetzner): the shared user on the owner's address with valid own
+credentials: IKEv2 SA terminated (no traffic), L2TP refused (per-IP
+instance), XAuth no traffic, PPTP refused, shared UUID on the bound Xray
+inbound refused. WireGuard tunnels cannot reach the metadata service.
+
+**Same port** (rc.2): shared and bound Xray on 443 and Hysteria2 on 8444
+on both addresses: owner from the dedicated IP, shared user from the main.
+
+**Rollback with an active pool** (Hetzner, with traffic at every step):
+rc.1 → v1.0.1 (per-IP L2TP stopped, isolation kept, L2TP on the dedicated
+IP refused, L2TP via the main address from the owner's IP) → v1.0.0 (guard:
+pool chains removed, every pool SNAT to the main address, dedicated address
+closed, owner held off by the panel, shared users from the main) → reboot on
+v1.0.0 (guard re-applied before the agent) → rc.1 (guard removed, pool and
+owner's L2TP on its IP restored).
+
+**Hiddify Android app** (official APK 5.9.15, sha256 = GitHub digest): import
+by `hiddify://import/` deep link, connect: shared1 exit 91.\*.\*.174, all 30
+configs working; own1 exit 167.\*.\*.86 (dedicated), 31/33 working (failing:
+a stale link of the deleted AWS node and one not identified; WireGuard
+verified through the Hiddify core); TLS configs not marked insecure, plain
+configs marked "Not secure" (screenshots `docs/screenshots/hiddify-android-*`).
+Not tested: a physical phone, iOS.
+
+**Accounting** (payload = bytes the observer sent/received; Hiddify core's
+own start traffic, 1.785 MiB, measured and subtracted):
+
+| Case | Error |
+|---|---|
+| Xray REALITY/WS-TLS/gRPC-TLS, SS-2022, Hysteria2 (bound), Trojan-TLS (bound), 60 MiB | −7.5 KB … +6.5 KB (≤ 0.013 %) |
+| REALITY 200 MiB | −394 B |
+| 5 users concurrently, 220 MiB each (plain Xray clients) | +792 … +794 B per user (0.0003 %) |
+| agent restarted during 400 MiB | −1.3 KB |
+| panel stopped 45 s during 300 MiB | +5,031 B |
+| WireGuard / IKEv2 / XAuth / L2TP / PPTP 60 MiB (IP-level bytes vs payload) | +7.06 % / +4.28 % / +4.26 % / +4.79 % / +5.25 % |
+| quota 200 MiB near the end, 2 nodes (rc.4) | one cut at ~half (user idle > 15 min), then to the quota; overshoot +1.99 MB; further attempts 0 B |
+
+Bugs found by these tests and fixed: near-quota downloads cut at half on
+every reconnect (rc.1 … rc.3, three iterations: idle rebalance, recency,
+held-idle boost); reverse usage reconciliation double-charged 300 MiB
+(reference changed to the counter through charged batches).
+
+**Revocation** (disable while downloading): node kick ~2–3 s after the
+admin's action (node log); clients notice after 4.6–8.0 s (Xray, Hysteria2,
+WireGuard, IKEv2).
+
+**Load** (AWS t4g.small): 5 concurrent users, 200 MiB down + 20 MiB up each,
+19 s wall, 11.5–40.5 MB/s per user, both vCPUs at 100 %; every egress correct.
+
+**Backup / migration / fencing** (rc.5): built-in migration to the temporary
+server, same domain; usage generated on the old panel after the backup;
+DNS switched: both nodes accepted generation 2 (old panel shows them as
+managed by another instance); every user's usage identical on both panels
+(gap charged once, *usage_reconciled*); traffic through the new panel
+(Hetzner, AWS ip4 on the second ENI, WireGuard); DNS back + *Take over
+nodes* on the original → generation 3. Restore of a tampered archive
+(checksum) and of a truncated one refused, files unchanged; a v1.0.1-era
+backup restored and migrated to schema 8.
+
+**Upgrade / rollback of the panel** (temporary server): fresh v1.0.0 with
+seeded data (7 users, 11 hosts, a group) → v1.0.2-rc.5: links identical
+apart from `fp=chrome` on TLS links (v1.0.1 default) → back to v1.0.0 with
+the pre-update backup: byte-identical subscriptions. Hetzner and AWS:
+v1.0.1 → rc.1 with byte-identical subscriptions; nodes updated by script,
+by *Update via agent* (AWS) and installed through the panel's SSH install
+(AWS, arm64).
+
+**Private repository path** (node): invalid token → "GitHub rejected the
+token", nothing changed; token file mode 644 → refused. A full install from
+a private repository was not tested (no fine-grained token; see known-gaps 38).
+
+Harness defects found and fixed while testing (not product bugs): IKEv2
+test assumed PSK mode; XAuth test used two traffic selectors; observer on
+the client host; 30 s client lifetime; subscription fetched while the panel
+was down; a shell `read` without `-r` changed host remarks; re-enable with
+an empty status; tunnels timed by `curl` exit instead of stall.
+
 ## Session 8 — v1.0.1 (2026-12-01/02): upgrade, IP Pool, TLS, XFF, UI
 
 Environment (test only; the production panel was never accessed): panel
