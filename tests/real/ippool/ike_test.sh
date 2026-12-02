@@ -1,5 +1,17 @@
 #!/usr/bin/env bash
 # ike_test.sh NAME SUB HOSTID ADDR : IKEv2 (PSK + EAP) to ADDR, only the echo test ports through the tunnel
+
+# XFER="DOWN UP" (bytes): after the probes, download DOWN and upload UP
+# bytes through the same path (observer GET /bytes, POST /sink) and print
+# what the observer saw: used by the accounting tests.
+xfer() { # curl options for the path...
+  [ -n "${XFER:-}" ] || return 0
+  set -- "$@"; local d=${XFER% *} u=${XFER#* } got sent
+  got=$(curl -s --max-time 300 "$@" -o /dev/null -w '%{size_download}' "http://$ECHO:18080/bytes?n=$d")
+  head -c "$u" /dev/urandom > /tmp/vt-up.bin
+  sent=$(curl -s --max-time 300 "$@" -X POST --data-binary @/tmp/vt-up.bin "http://$ECHO:18080/sink" | tr -d '\n'); rm -f /tmp/vt-up.bin
+  printf '   XFER down=%s up=%s\n' "${got:-0}" "${sent:-0}"
+}
 n=$1 sub=$2 hid=$3 addr=$4; ECHO=${ECHO:-91.107.244.174}; umask 077
 prof=$(curl -fsS "$sub/file/$hid/mobileconfig" 2>/dev/null)
 read -r user pw psk rid < <(printf '%s' "$prof" | python3 -c "
@@ -38,4 +50,5 @@ if [ -n "$v" ]; then
   udp=$(python3 -c "import socket; u=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); u.bind(('$v',0)); u.settimeout(5); u.sendto(b'x',('$ECHO',18054)); print(u.recvfrom(64)[0].decode().strip())" 2>/dev/null)
 fi
 printf '%-8s IKEv2 -> %-24s %s vip=%s TCP=%-15s UDP=%s\n' "$n" "$addr" "$(echo "$up" | grep -q successfully && echo up || echo DOWN)" "$vip" "${tcp:-FAIL}" "${udp:-FAIL}"
+[ -n "$v" ] && xfer --interface "$v"
 swanctl --terminate --ike vtike --timeout 5 >/dev/null 2>&1; rm -f /etc/swanctl/conf.d/vt-ike.conf /etc/swanctl/x509ca/vt-ike-ca.der; swanctl --load-all >/dev/null 2>&1

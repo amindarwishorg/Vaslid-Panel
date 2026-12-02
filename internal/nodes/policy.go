@@ -99,11 +99,37 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 					sumW += w[n.ID]
 				}
 			}
+			// Lowering a lease takes bytes away from where the user may be
+			// about to use them: a node whose lease runs out holds the user
+			// and closes the connections. A lease is therefore lowered only
+			// when the leases together exceed the remaining quota (the
+			// limit was lowered, bytes were used elsewhere) or when another
+			// node needs bytes now (held there, or traffic there). Found on
+			// a real node (v1.0.2): with the user idle on both of two nodes
+			// every pass split the rest 50/50 again, so near the end of the
+			// quota each new download was cut at half of what was left (five
+			// reconnects for the last 200 MiB).
+			var outstanding float64
+			demand := map[int64]bool{}
+			for _, m := range nodes {
+				o := row(m.ID, u.ID)
+				if o.ByteLimit >= 0 && m.Ratio > 0 {
+					outstanding += math.Max(0, float64(o.ByteLimit-o.Cum)) * m.Ratio
+				}
+				if m.Online && (o.Held || o.Rate > 0) {
+					demand[m.ID] = true
+				}
+			}
+			overcommitted := outstanding > remaining
 			for _, n := range nodes {
 				if !n.Online || n.Epoch == "" {
 					continue
 				}
 				r := row(n.ID, u.ID)
+				otherDemand := false
+				for id := range demand {
+					otherDemand = otherDemand || id != n.ID
+				}
 				if n.Ratio <= 0 { // usage not charged on this node: no lease
 					if r.ByteLimit >= 0 && !raise {
 						plan.node(n).Remove = append(plan.node(n).Remove, u.ID)
@@ -130,7 +156,7 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 				switch {
 				case r.ByteLimit < 0 && raise:
 					plan.node(n).ByteLimits[u.ID] = desired
-				case r.ByteLimit >= 0 && desired < r.ByteLimit && !raise:
+				case r.ByteLimit >= 0 && desired < r.ByteLimit && !raise && (overcommitted || otherDemand || remaining <= 0):
 					plan.node(n).ByteLimits[u.ID] = desired
 				case r.ByteLimit >= 0 && desired > r.ByteLimit && raise:
 					left := float64(r.ByteLimit - r.Cum)

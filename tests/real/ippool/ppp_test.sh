@@ -1,5 +1,17 @@
 #!/usr/bin/env bash
 # ppp_test.sh NAME PROTO(xauth|l2tp|pptp) ADDR ; reads "USER PW PSK" from stdin. Egress of the echo test ports only.
+
+# XFER="DOWN UP" (bytes): after the probes, download DOWN and upload UP
+# bytes through the same path (observer GET /bytes, POST /sink) and print
+# what the observer saw: used by the accounting tests.
+xfer() { # curl options for the path...
+  [ -n "${XFER:-}" ] || return 0
+  set -- "$@"; local d=${XFER% *} u=${XFER#* } got sent
+  got=$(curl -s --max-time 300 "$@" -o /dev/null -w '%{size_download}' "http://$ECHO:18080/bytes?n=$d")
+  head -c "$u" /dev/urandom > /tmp/vt-up.bin
+  sent=$(curl -s --max-time 300 "$@" -X POST --data-binary @/tmp/vt-up.bin "http://$ECHO:18080/sink" | tr -d '\n'); rm -f /tmp/vt-up.bin
+  printf '   XFER down=%s up=%s\n' "${got:-0}" "${sent:-0}"
+}
 n=$1 P=$2 addr=$3; read -r USER PW PSK; ECHO=${ECHO:-91.107.244.174}; umask 077
 srvip=$(getent ahostsv4 "$addr" | awk 'NR==1{print $1}')
 probe() { # SRC -> "TCP=.. UDP=.."
@@ -28,6 +40,7 @@ CONF
   swanctl --load-all >/dev/null 2>&1; swanctl --initiate --child vtx --timeout 15 >/dev/null 2>&1
   v=$(swanctl --list-sas 2>/dev/null | grep -oE '\[10\.[0-9.]+\]' | head -1 | tr -d '[]')
   printf '%-8s XAuth -> %-24s vip=%-11s %s\n' "$n" "$addr" "${v:-none}" "$( [ -n "$v" ] && probe $v || echo refused)"
+  [ -n "$v" ] && xfer --interface "$v"
   swanctl --terminate --ike vtx --timeout 5 >/dev/null 2>&1; rm -f /etc/swanctl/conf.d/vt-x.conf; swanctl --load-all >/dev/null 2>&1 ;;
 l2tp|pptp)
   command -v xl2tpd >/dev/null && command -v pptp >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq xl2tpd pptp-linux ppp >/dev/null 2>&1
@@ -60,6 +73,7 @@ CONF
   # only the echo test ports leave through ppp: policy route for packets sourced from the ppp address
   [ -n "$v" ] && { ip rule add from $v table 1777 priority 1777 2>/dev/null; ip route replace $ECHO/32 dev $ifc table 1777; }
   printf '%-8s %-5s -> %-24s ip=%-11s %s\n' "$n" "$P" "$addr" "${v:-none}" "$( [ -n "$v" ] && probe $v || echo refused)"
+  [ -n "$v" ] && xfer --interface "$v"
   [ -n "$v" ] && { ip rule del from $v table 1777 2>/dev/null; ip route flush table 1777 2>/dev/null; }
   if [ $P = l2tp ]; then echo "d vt" > /var/run/xl2tpd/vt-control; sleep 1; kill $XP 2>/dev/null; swanctl --terminate --ike vtl --timeout 5 >/dev/null 2>&1; rm -f /etc/swanctl/conf.d/vt-l.conf /etc/xl2tpd/xl2tpd.vt.conf /etc/ppp/options.vt; swanctl --load-all >/dev/null 2>&1
   else kill $PP 2>/dev/null; rm -f /etc/ppp/peers/vt-pptp; fi
