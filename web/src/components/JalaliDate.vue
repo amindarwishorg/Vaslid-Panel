@@ -36,7 +36,7 @@ function quick(days) { model.value = Math.floor(Date.now() / 1000) + days * 8640
 <template>
   <div class="picker">
     <div class="row" style="flex-wrap:nowrap">
-      <input class="ltr" v-model="text" @input="onInput" :placeholder="t('خالی = بدون انقضا') + ' — 1405/09/30'" :style="bad ? 'border-color:var(--bad)' : ''">
+      <input class="ltr" data-testid="date-input" v-model="text" @input="onInput" :placeholder="t('خالی = بدون انقضا') + ' — 1405/09/30'" :style="bad ? 'border-color:var(--bad)' : ''">
       <button type="button" class="icon" @click="open = !open" aria-label="calendar">📅</button>
       <button type="button" class="icon" v-if="model" @click="model = null; text = ''" aria-label="clear">✕</button>
     </div>

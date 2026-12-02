@@ -72,54 +72,54 @@ const pingClass = (ms) => (ms == null ? 'b-offline' : ms < 150 ? 'b-online' : ms
     <div class="card">
       <div class="card-h">
         <h2>{{ t('هاست‌ها') }}</h2>
-        <button class="primary" @click="open()">＋ {{ t('افزودن هاست جدید') }}</button>
+        <button class="primary" data-testid="host-add" @click="open()">＋ {{ t('افزودن هاست جدید') }}</button>
       </div>
       <div class="tabs">
-        <button :class="{ on: tab === '' }" @click="tab = ''">{{ t('همه') }} <span class="n">{{ toFa(total) }}</span></button>
-        <button v-for="p in protos" :key="p" :class="{ on: tab === p }" @click="tab = p">{{ p.toUpperCase() }} <span class="n">{{ toFa(data.counts[p] || 0) }}</span></button>
+        <button data-testid="host-tab-all" :class="{ on: tab === '' }" @click="tab = ''">{{ t('همه') }} <span class="n" data-testid="tab-count">{{ toFa(total) }}</span></button>
+        <button v-for="p in protos" :key="p" :data-testid="'host-tab-' + p" :class="{ on: tab === p }" @click="tab = p">{{ p.toUpperCase() }} <span class="n" data-testid="tab-count">{{ toFa(data.counts[p] || 0) }}</span></button>
       </div>
-      <div v-if="!shown.length" class="empty">{{ t('هاستی وجود ندارد. ابتدا نود و هسته بسازید، سپس هاست اضافه کنید.') }}</div>
+      <div v-if="!shown.length" class="empty" data-testid="hosts-empty">{{ t('هاستی وجود ندارد. ابتدا نود و هسته بسازید، سپس هاست اضافه کنید.') }}</div>
       <div class="grid auto">
-        <div class="card host-card" v-for="h in shown" :key="h.id">
+        <div class="card host-card" v-for="h in shown" :key="h.id" data-testid="host-card">
           <div class="row between">
-            <span class="badge">{{ h.protocol.toUpperCase() }}</span>
-            <span class="badge" :class="pingClass(h.last_ping_ms)">{{ h.last_ping_ms == null ? '—' : toFa(h.last_ping_ms) + ' ms' }}</span>
+            <span class="badge" data-testid="host-protocol">{{ h.protocol.toUpperCase() }}</span>
+            <span class="badge" data-testid="host-ping" :class="pingClass(h.last_ping_ms)">{{ h.last_ping_ms == null ? '—' : toFa(h.last_ping_ms) + ' ms' }}</span>
           </div>
-          <div style="margin:8px 0 2px"><b>{{ h.remark }}</b></div>
-          <div class="addr ltr" style="text-align:start">{{ h.address }}:{{ hostPort(h) }}</div>
-          <div class="small muted">{{ t('نود') }}: {{ h.node_id ? nodeById(h.node_id)?.name : t('همه نودهای هسته') }} — {{ t('هسته') }}: {{ coreById(h.core_id)?.name }}</div>
+          <div style="margin:8px 0 2px"><b data-testid="host-remark">{{ h.remark }}</b></div>
+          <div class="addr ltr" style="text-align:start" data-testid="host-address">{{ h.address }}:{{ hostPort(h) }}</div>
+          <div class="small muted" data-testid="host-node">{{ t('نود') }}: {{ h.node_id ? nodeById(h.node_id)?.name : t('همه نودهای هسته') }} — {{ t('هسته') }}: {{ coreById(h.core_id)?.name }}</div>
           <div class="small muted" v-if="h.group_ids.length">{{ t('اختصاص به') }} {{ toFa(h.group_ids.length) }} {{ t('گروه') }}</div>
           <div class="small muted" v-else>{{ t('عمومی (همه کاربران)') }}</div>
           <div class="row" style="margin-top:8px">
-            <button class="sm" @click="copyText(h.address)" :title="t('کپی آدرس')">⧉ {{ t('کپی آدرس') }}</button>
-            <button class="sm" @click="open(h)">✎ {{ t('ویرایش') }}</button>
-            <button class="sm danger" @click="remove(h)">🗑 {{ t('حذف') }}</button>
+            <button class="sm" data-testid="host-copy" @click="copyText(h.address)" :title="t('کپی آدرس')">⧉ {{ t('کپی آدرس') }}</button>
+            <button class="sm" data-testid="host-edit" @click="open(h)">✎ {{ t('ویرایش') }}</button>
+            <button class="sm danger" data-testid="host-delete" @click="remove(h)">🗑 {{ t('حذف') }}</button>
           </div>
         </div>
       </div>
     </div>
 
-    <Modal v-if="form" :title="form.id ? t('ویرایش هاست') : t('افزودن هاست جدید')" size="wide" @close="form = null">
+    <Modal v-if="form" data-testid="host-form" :title="form.id ? t('ویرایش هاست') : t('افزودن هاست جدید')" size="wide" @close="form = null">
       <form class="form" @submit.prevent="save">
-        <label class="f full">{{ t('نام نمایشی') }}<input v-model="form.remark" required>
+        <label class="f full">{{ t('نام نمایشی') }}<input data-testid="hf-remark" v-model="form.remark" required>
           <span class="row" style="gap:4px"><span class="chip small" v-for="v in meta.remark_variables" :key="v" @click="insertVar(v)">{{ v }}</span></span>
           <span class="hint">{{ t('متغیرها: نام کاربری، پروتکل، تاریخ انقضای شمسی، روزهای باقی‌مانده، حجم مصرف‌شده/باقی‌مانده/کل، نام سرور، نام نود، وضعیت') }}</span></label>
-        <label class="f">{{ t('آدرس (دامنه یا IP)') }}<input v-model.trim="form.address" class="ltr" required></label>
+        <label class="f">{{ t('آدرس (دامنه یا IP)') }}<input data-testid="hf-address" v-model.trim="form.address" class="ltr" required></label>
         <label class="f">{{ t('پروتکل') }}
-          <select v-model="form.protocol" @change="form.core_id = null; form.inbound_id = null; form.node_id = null"><option v-for="p in protos" :key="p" :value="p">{{ p.toUpperCase() }}</option></select></label>
+          <select data-testid="hf-protocol" v-model="form.protocol" @change="form.core_id = null; form.inbound_id = null; form.node_id = null"><option v-for="p in protos" :key="p" :value="p">{{ p.toUpperCase() }}</option></select></label>
         <template v-if="isXray">
           <label class="f full">{{ t('اینباند') }}
-            <select :value="form.inbound_id" @change="pickInbound(Number($event.target.value))" required>
+            <select data-testid="hf-inbound" :value="form.inbound_id" @change="pickInbound(Number($event.target.value))" required>
               <option :value="null" disabled>{{ t('انتخاب اینباند ساخته‌شده در هسته‌ها') }}</option>
               <option v-for="ib in xrayInbounds" :key="ib.id" :value="ib.id">{{ ib.core.name }} / {{ ib.tag }} — {{ ib.transport }} {{ ib.security }} :{{ ib.port }}</option>
             </select>
             <span class="hint" v-if="!xrayInbounds.length">{{ t('ابتدا در «هسته‌ها» یک اینباند با این پروتکل بسازید') }}</span></label>
         </template>
         <label class="f" :class="{ full: !isXray }" v-else>{{ t('هسته') }}
-          <select v-model="form.core_id" required><option :value="null" disabled>—</option><option v-for="c in protoCores" :key="c.id" :value="c.id">{{ c.name }}</option></select>
+          <select data-testid="hf-core" v-model="form.core_id" required><option :value="null" disabled>—</option><option v-for="c in protoCores" :key="c.id" :value="c.id">{{ c.name }}</option></select>
           <span class="hint" v-if="!protoCores.length">{{ t('ابتدا در «هسته‌ها» یک هسته از این پروتکل بسازید') }}</span></label>
         <label class="f full">{{ t('نود') }}
-          <select v-model="form.node_id"><option :value="null">{{ t('همه نودهایی که هسته روی آن‌ها فعال است') }}</option><option v-for="n in coreNodes" :key="n.id" :value="n.id">{{ n.name }} ({{ n.address }})</option></select></label>
+          <select data-testid="hf-node" v-model="form.node_id"><option :value="null">{{ t('همه نودهایی که هسته روی آن‌ها فعال است') }}</option><option v-for="n in coreNodes" :key="n.id" :value="n.id">{{ n.name }} ({{ n.address }})</option></select></label>
         <label class="f full" v-if="form.protocol === 'hysteria2'">{{ t('دامنه گواهی (SNI)') }}<input v-model.trim="form.sni" class="ltr" :placeholder="t('خالی = آدرس هاست اگر دامنه باشد')">
           <span class="hint">{{ t('در حالت گواهی معتبر (ACME)، نود برای این دامنه گواهی Let’s Encrypt می‌گیرد؛ DNS آن باید به همین نود اشاره کند.') }}</span></label>
         <template v-if="isXray && selectedInbound">
@@ -142,11 +142,11 @@ const pingClass = (ms) => (ms == null ? 'b-offline' : ms < 150 ? 'b-online' : ms
             </div>
           </div>
         </template>
-        <div class="alert bad full" v-if="err">{{ err }}</div>
+        <div class="alert bad full" data-testid="hf-error" v-if="err">{{ err }}</div>
       </form>
       <template #footer>
         <button @click="form = null">{{ t('انصراف') }}</button>
-        <button class="primary" @click="save">{{ form.id ? t('ذخیره') : t('ساخت هاست') }}</button>
+        <button class="primary" data-testid="hf-save" @click="save">{{ form.id ? t('ذخیره') : t('ساخت هاست') }}</button>
       </template>
     </Modal>
   </div>
