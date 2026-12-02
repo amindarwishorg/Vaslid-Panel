@@ -92,7 +92,7 @@ func plural(n int64, one, many string) string {
 // stay in Persian in both languages.
 var noteEn = map[string]string{
 	"گواهی سرور خودامضا است و با pinSHA256 در لینک تأیید می‌شود؛ کلاینت‌هایی مثل V2Box که «اتصال ناامن» را حذف کرده‌اند به حالت گواهی معتبر (ACME) نیاز دارند.": "The server certificate is self-signed and is verified with the pinSHA256 in the link. Clients that removed \"allow insecure\" (such as V2Box) need the trusted-certificate (ACME) mode.",
-	"هشدار: PPTP منسوخ و ناامن است و فقط برای سازگاری با دستگاه‌های قدیمی ارائه می‌شود.": "Warning: PPTP is obsolete and insecure; it is offered only for old devices.",
+	"هشدار: PPTP منسوخ و ناامن است و فقط برای سازگاری با دستگاه‌های قدیمی ارائه می‌شود.":                                                                        "Warning: PPTP is obsolete and insecure; it is offered only for old devices.",
 }
 
 // textEn translates the Persian labels of the credential texts Build renders
