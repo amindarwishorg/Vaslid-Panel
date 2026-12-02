@@ -396,7 +396,18 @@ func (a *Agent) pppPoolAdmit(ctx context.Context, uid int64, tunnelIP, dialed st
 // pppDialedAddr finds the node address a PPP client dialed: PPTP from the
 // control connection (TCP 1723) of its outer address, L2TP from the IPsec
 // transport SA of its outer address. "" when unknown.
-func (a *Agent) pppDialedAddr(ctx context.Context, proto, outer string) string {
+func (a *Agent) pppDialedAddr(ctx context.Context, proto, outer, pppdPID string) string {
+	if proto == "vaslid-pptp" {
+		// pppd's parent is pptpctrl, which holds the client's TCP 1723
+		// control connection: its local address is the one dialed
+		if ppid := parentPID(a.Cfg.sys("/proc"), pppdPID); ppid != "" {
+			if out, err := a.Runner.Run(ctx, "ss", "-Htnp", "state", "established", "( sport = :1723 )"); err == nil {
+				if l := pptpLocalFor(string(out), ppid); l != "" {
+					return l
+				}
+			}
+		}
+	}
 	if net.ParseIP(outer) == nil {
 		return ""
 	}
@@ -560,4 +571,47 @@ func (a *Agent) DiscoverIPs(ctx context.Context) contract.DiscoverResponse {
 		}
 	}
 	return res
+}
+
+// parentPID reads the parent of pid from /proc (digits only).
+func parentPID(proc, pid string) string {
+	if pid == "" || strings.Trim(pid, "0123456789") != "" {
+		return ""
+	}
+	b, err := os.ReadFile(filepath.Join(proc, pid, "stat"))
+	if err != nil {
+		return ""
+	}
+	// pid (comm) state ppid ...; comm may contain spaces: split after ')'
+	s := string(b)
+	i := strings.LastIndexByte(s, ')')
+	if i < 0 {
+		return ""
+	}
+	f := strings.Fields(s[i+1:])
+	if len(f) < 2 {
+		return ""
+	}
+	return f[1]
+}
+
+// pptpLocalFor finds the local address of the TCP 1723 connection owned by
+// pid in `ss -Htnp` output.
+func pptpLocalFor(out, pid string) string {
+	for _, l := range strings.Split(out, "\n") {
+		if !strings.Contains(l, "pid="+pid+",") {
+			continue
+		}
+		f := strings.Fields(l)
+		for _, x := range f {
+			if h, p, err := net.SplitHostPort(x); err == nil && p == "1723" {
+				if ip := net.ParseIP(strings.Trim(h, "[]")); ip != nil {
+					if v4 := ip.To4(); v4 != nil {
+						return v4.String()
+					}
+				}
+			}
+		}
+	}
+	return ""
 }

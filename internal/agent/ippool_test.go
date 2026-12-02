@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -227,6 +229,10 @@ func TestPoolSharedSourceNeverDedicated(t *testing.T) {
 	if !strings.Contains(r, "-A VASLID-NAT -s 10.67.0.0/16 -o ens5 -j SNAT --to-source 172.31.26.200\n") || strings.Contains(r, "MASQUERADE") {
 		t.Fatalf("shared pool NAT:\n%s", r)
 	}
+	r2 := RenderIPTables(NetPlan{MainIface: "ens5", Pools: []string{"10.67.0.0/16"}, SharedSrc: "172.31.26.200", Egress: map[string]string{"10.67.0.9": "172.31.18.183", "10.67.0.13": EgressShared}})
+	if strings.Index(r2, "-A VASLID-NAT -s 10.67.0.9/32 -j RETURN") < 0 || strings.Index(r2, "-A VASLID-NAT -s 10.67.0.9/32 -j RETURN") > strings.Index(r2, "--to-source 172.31.26.200") || strings.Contains(r2, "-A VASLID-NAT -s 10.67.0.13/32 -j RETURN") {
+		t.Fatalf("dedicated address must skip the shared NAT:\n%s", r2)
+	}
 	if r0 := RenderIPTables(NetPlan{MainIface: "eth0", Pools: []string{"10.67.0.0/16"}}); !strings.Contains(r0, "-j MASQUERADE") {
 		t.Fatal("nodes without a pool keep MASQUERADE")
 	}
@@ -243,5 +249,25 @@ func TestPoolSharedSourceNeverDedicated(t *testing.T) {
 	c := RenderHysteria(contract.Hysteria2Spec{CoreID: 1, Port: 8444, SendFrom: "172.31.26.200"}, "/c", "/k", "s")
 	if !strings.Contains(c, "listen: :8444\n") || !strings.Contains(c, "bindIPv4: 172.31.26.200\n") {
 		t.Fatalf("shared hysteria:\n%s", c)
+	}
+}
+
+func TestPPTPDialedAddr(t *testing.T) {
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "4242"), 0o755)
+	os.WriteFile(filepath.Join(dir, "4242", "stat"), []byte("4242 (pppd) S 4100 4100 4100 0 -1"), 0o644)
+	if p := parentPID(dir, "4242"); p != "4100" {
+		t.Fatalf("ppid %q", p)
+	}
+	if parentPID(dir, "../x") != "" {
+		t.Fatal("non-numeric pid accepted")
+	}
+	out := `0      0      172.31.18.183:1723   91.107.244.251:40312 users:(("pptpctrl",pid=4100,fd=0),("pptpctrl",pid=4100,fd=1))
+0      0      172.31.26.200:1723   91.107.244.251:40400 users:(("pptpctrl",pid=4111,fd=0))`
+	if l := pptpLocalFor(out, "4100"); l != "172.31.18.183" {
+		t.Fatalf("local %q", l)
+	}
+	if l := pptpLocalFor(out, "41"); l != "" {
+		t.Fatalf("pid prefix matched: %q", l)
 	}
 }

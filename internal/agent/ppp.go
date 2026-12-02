@@ -57,7 +57,8 @@ iface=$(printf '%s' "$1" | tr -cd 'A-Za-z0-9')
 ans=""
 tip=$(printf '%s' "$5" | tr -cd '0-9.')
 outer=$(printf '%s' "$REMOTE_NUMBER" | tr -cd '0-9.')
-command -v curl >/dev/null 2>&1 && ans=$(curl -s -m 3 -X POST "http://127.0.0.1:10086/ppp/up?stage=pre&iface=$iface&user=$user&proto=$6&ip=$tip&outer=$outer" 2>/dev/null)
+ppid=$(printf '%s' "$PPPD_PID" | tr -cd '0-9')
+command -v curl >/dev/null 2>&1 && ans=$(curl -s -m 3 -X POST "http://127.0.0.1:10086/ppp/up?stage=pre&iface=$iface&user=$user&proto=$6&ip=$tip&outer=$outer&pid=$ppid" 2>/dev/null)
 if [ "$ans" != "ok" ]; then
   # fail-closed: no answer (agent down, curl missing) refuses as well.
   # pppd handles the signal only after this script, then still brings the

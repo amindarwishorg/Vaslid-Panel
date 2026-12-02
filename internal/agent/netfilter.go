@@ -161,6 +161,14 @@ func RenderIPTables(p NetPlan) string {
 			fmt.Fprintf(&b, "-A VASLID-EGRESS -s %s/32 -o %s -j SNAT --to-source %s\n", src, p.MainIface, to)
 		}
 	}
+	// a dedicated (or blocked) tunnel address never takes the shared NAT:
+	// if its own SNAT in VASLID-EGRESS is missing, it leaves un-NATed with a
+	// private source (dropped upstream), never from the shared address
+	for _, src := range sortedKeys(p.Egress) {
+		if v := p.Egress[src]; v != EgressShared && net.ParseIP(src) != nil {
+			fmt.Fprintf(&b, "-A VASLID-NAT -s %s/32 -j RETURN\n", src)
+		}
+	}
 	for _, pool := range p.Pools {
 		if net.ParseIP(p.SharedSrc) != nil {
 			fmt.Fprintf(&b, "-A VASLID-NAT -s %s -o %s -j SNAT --to-source %s\n", pool, p.MainIface, p.SharedSrc)
@@ -429,6 +437,33 @@ func (n *Netfilter) hook(ctx context.Context, table, chain, target string, pos s
 			n.Runner.Run(ctx, "iptables", "-t", table, "-A", chain, "-j", target)
 		}
 	}
+}
+
+// PoolDrift reports whether the pool chains on the node differ from what
+// was last applied (rules deleted or changed outside the agent); the next
+// Apply then re-renders everything.
+func (n *Netfilter) PoolDrift(ctx context.Context) bool {
+	if n.lastIPT == "" || len(n.lastEgress) == 0 {
+		return false
+	}
+	want := 0
+	for _, l := range strings.Split(n.lastIPT, "\n") {
+		if strings.HasPrefix(l, "-A VASLID-EGRESS ") {
+			want++
+		}
+	}
+	out, err := n.Runner.Run(ctx, "iptables", "-t", "nat", "-S", "VASLID-EGRESS")
+	if err != nil {
+		n.lastIPT = ""
+		return true
+	}
+	got := strings.Count(string(out), "-A VASLID-EGRESS ")
+	hook, _ := n.Runner.Run(ctx, "iptables", "-t", "nat", "-S", "POSTROUTING")
+	if got != want || !strings.Contains(string(hook), "-j VASLID-EGRESS") {
+		n.lastIPT = ""
+		return true
+	}
+	return false
 }
 
 // hookFirst makes sure chain target is the first rule of chain: the pool

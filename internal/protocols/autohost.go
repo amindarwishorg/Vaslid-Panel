@@ -66,8 +66,10 @@ func desiredAutoHosts(c *store.Core, nodes map[int64]*store.Node, pool map[int64
 			}
 		default:
 			targets = append(targets, target{addr: n.Address})
-			if c.Protocol == contract.ProtoIKEv2 || c.Protocol == contract.ProtoIPsec || c.Protocol == contract.ProtoL2TP || c.Protocol == contract.ProtoPPTP {
-				// one daemon per node: each pool IP's owner dials its own address
+			if c.Protocol == contract.ProtoIKEv2 || c.Protocol == contract.ProtoIPsec || c.Protocol == contract.ProtoPPTP {
+				// one daemon per node: each pool IP's owner dials its own
+				// address (L2TP: the node's main address only, see poolSpec;
+				// the owner's traffic still leaves from its own IP)
 				for _, ip := range pool[n.ID] {
 					if ip.Status != store.IPDisabled {
 						targets = append(targets, target{firstNonEmptyStr(ip.Domain, ip.PublicIP), ip})

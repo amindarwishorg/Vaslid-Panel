@@ -567,10 +567,13 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 	} else {
 		os.Remove(a.xrayAppliedPath())
 	}
+	svcErr := runErr
 	if len(certErr) > 0 && runErr == nil {
-		runErr = errors.New("certificate: " + strings.Join(certErr, "; "))
+		// reported on the xray cores, not as a failed apply (xray runs
+		// with a temporary self-signed certificate for those inbounds)
+		svcErr = errors.New("certificate: " + strings.Join(certErr, "; "))
 	}
-	a.setService("xray", cores, a.active(ctx, "vaslid-xray"), runErr, ports)
+	a.setService("xray", cores, a.active(ctx, "vaslid-xray"), svcErr, ports)
 	if out, err := a.Runner.Run(ctx, rt.Bin, "version"); err == nil {
 		f := strings.Fields(string(out))
 		if len(f) > 1 {
@@ -728,11 +731,14 @@ func (a *Agent) applyHysteria(ctx context.Context, st *contract.NodeState, block
 	for _, h := range st.Hysteria2 {
 		name := strconv.FormatInt(h.CoreID, 10)
 		want[name] = true
-		cert, key, err := a.certs.Ensure(ctx, &h.TLS)
-		if err != nil {
-			errs = append(errs, err.Error())
+		cert, key, certErr := a.certs.Ensure(ctx, &h.TLS)
+		if cert == "" {
+			errs = append(errs, certErr.Error())
 			continue
 		}
+		// a certificate problem (being obtained, ACME failed: a temporary
+		// self-signed one is served) is reported on the core, not as a
+		// failed apply: the core still runs with its current users
 		// The certificate digest is part of the file, so a renewed (ACME)
 		// certificate restarts hysteria, which loads certificates only at start.
 		h.SendFrom = a.poolSharedSrc()
@@ -752,7 +758,11 @@ func (a *Agent) applyHysteria(ctx context.Context, st *contract.NodeState, block
 		if aerr != nil {
 			errs = append(errs, unit+": "+aerr.Error())
 		}
-		a.setService(unit, []int64{h.CoreID}, a.active(ctx, unit), aerr, []string{strconv.Itoa(h.Port) + "/udp"})
+		svcErr := aerr
+		if svcErr == nil && certErr != nil {
+			svcErr = errors.New("certificate: " + certErr.Error())
+		}
+		a.setService(unit, []int64{h.CoreID}, a.active(ctx, unit), svcErr, []string{strconv.Itoa(h.Port) + "/udp"})
 	}
 	files, _ := filepath.Glob(filepath.Join(dir, "*.yaml"))
 	for _, f := range files {
@@ -1520,6 +1530,12 @@ func (a *Agent) Loop(ctx context.Context) {
 			a.reshape(ctx)
 		case <-heal.C:
 			a.healXray(ctx)
+			if !a.Cfg.DryRun && a.poolActive() && a.net.PoolDrift(ctx) {
+				a.Log.Warn("ip pool rules changed outside the agent; re-applying")
+				if err := a.reapply(ctx); err != nil {
+					a.Log.Warn("re-apply after pool drift", "err", err)
+				}
+			}
 			a.refreshGuard(ctx)
 		}
 	}

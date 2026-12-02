@@ -373,6 +373,7 @@ func TestAutoHostsIdempotent(t *testing.T) {
 	}
 	a1, _ := count()
 	// xa(1 inbound on IP-A) + xb + xs + hy + wg + ike(node + 2 pool IPs) = 8
+	// (an L2TP core would get only the node host: dialed on the main address)
 	if r1.Created != 8 || a1 != 8 {
 		t.Fatalf("created %+v, auto hosts %d", r1, a1)
 	}

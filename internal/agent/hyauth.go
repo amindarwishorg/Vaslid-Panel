@@ -152,7 +152,7 @@ func (a *Agent) hyAuthHandler() http.Handler {
 			// IP pool: refuse a session on another owner's dedicated address,
 			// map the session's address before the interface carries traffic
 			if uid, isUser := contract.ParseUserEmail(q.Get("user")); isUser {
-				dialed := a.pppDialedAddr(r.Context(), q.Get("proto"), q.Get("outer"))
+				dialed := a.pppDialedAddr(r.Context(), q.Get("proto"), q.Get("outer"), q.Get("pid"))
 				ok = a.pppPoolAdmit(r.Context(), uid, q.Get("ip"), dialed)
 			}
 		}

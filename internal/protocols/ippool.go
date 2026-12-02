@@ -154,7 +154,15 @@ func (sn *Snapshot) poolSpec(nodeID int64) *contract.IPPoolSpec {
 				for _, ip := range v.byNode[nodeID] {
 					ipsec[ip.ID] = true
 					if a, ok := Adapter(c.Protocol); ok {
-						ingress[ip.ID] = append(ingress[ip.ID], a.Ports(c)...)
+						for _, p := range a.Ports(c) {
+							// L2TP is dialed on the node's main address only:
+							// xl2tpd's kernel data socket sends from the main
+							// address, so a session on a dedicated address never
+							// came up (real EC2 test); egress stays the owner's IP
+							if p != "1701/udp" {
+								ingress[ip.ID] = append(ingress[ip.ID], p)
+							}
+						}
 					}
 				}
 			}
