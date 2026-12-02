@@ -121,10 +121,10 @@ const certInfo = computed(() => Object.values(st.value?.tls || {}))
           <template v-if="!session.admin?.totp_enabled">
             <button v-if="!totp" class="primary" @click="startTotp">{{ t('شروع فعال‌سازی') }}</button>
             <div v-else class="stack">
-              <div class="small">۱. {{ t('برنامه Google Authenticator را باز کنید و QR را اسکن کنید یا کلید را دستی وارد کنید') }}</div>
+              <div class="small">{{ toFa(1) }}. {{ t('برنامه Google Authenticator را باز کنید و QR را اسکن کنید یا کلید را دستی وارد کنید') }}</div>
               <QR :text="totp.otpauth_url" />
               <div class="row"><code class="box" style="margin:0">{{ totp.secret }}</code><Copy :text="totp.secret" small /></div>
-              <div class="small">۲. {{ t('کد ۶ رقمی برنامه را وارد کنید') }}</div>
+              <div class="small">{{ toFa(2) }}. {{ t('کد ۶ رقمی برنامه را وارد کنید') }}</div>
               <div class="row"><input v-model="totpCode" class="ltr" inputmode="numeric" maxlength="6" style="max-width:160px"><button class="primary" @click="enableTotp">{{ t('فعال‌سازی') }}</button></div>
             </div>
           </template>

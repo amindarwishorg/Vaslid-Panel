@@ -168,7 +168,7 @@ async function runJob(kind) {
         <div class="card stat"><div class="label">{{ t('آخرین همگام‌سازی') }}</div><div class="value" style="font-size:15px">{{ n.last_sync_at ? toFa(formatJalali(n.last_sync_at, true)) : '—' }}</div><div class="sub">{{ ago(n.last_seen_at) }}</div></div>
         <div class="card stat"><div class="label">{{ t('نسخه Xray') }}</div><div class="value ltr" style="font-size:16px">{{ n.xray_version || '—' }}</div><div class="sub">agent {{ n.agent_version || '—' }}</div><div class="sub" v-if="n.cert_not_after">{{ t('گواهی mTLS تا') }} {{ toFa(formatJalali(n.cert_not_after)) }}</div></div>
         <div class="card stat"><div class="label">{{ t('منابع نود') }}</div>
-          <div class="small">CPU {{ toFa(health.system?.cpu_percent ?? 0) }}٪ ({{ toFa(health.system?.cpu_cores ?? 0) }}) — RAM {{ toFa(pct(health.system?.mem_used, health.system?.mem_total)) }}٪</div>
+          <div class="small">CPU {{ toFa(health.system?.cpu_percent ?? 0) }}{{ t('٪') }} ({{ toFa(health.system?.cpu_cores ?? 0) }}) — RAM {{ toFa(pct(health.system?.mem_used, health.system?.mem_total)) }}{{ t('٪') }}</div>
           <div class="small">{{ t('روشن') }}: {{ duration(health.system?.uptime_sec) }}</div></div>
       </div>
       <div class="card"><div class="card-h"><h2>{{ t('ترافیک روزانه') }}</h2></div><BarChart :data="detail.daily" /></div>

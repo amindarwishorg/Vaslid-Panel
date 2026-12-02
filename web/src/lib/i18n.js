@@ -12,6 +12,7 @@ if (typeof document !== 'undefined') watchEffect(() => {
 })
 
 export const en = {
+  '٪': '%',
   'داشبورد': 'Dashboard', 'کاربران': 'Users', 'هاست‌ها': 'Hosts', 'گروه‌ها': 'Groups', 'نودها': 'Nodes', 'هسته‌ها': 'Cores', 'تنظیمات': 'Settings',
   'خروج': 'Log out', 'ورود': 'Log in', 'نام کاربری': 'Username', 'رمز عبور': 'Password', 'کد دو مرحله‌ای': 'Two-factor code',
   'اعلان‌ها': 'Notifications', 'تعداد کل کاربران': 'Total users', 'کاربران فعال': 'Active users', 'مصرف امروز': 'Today usage', 'نودهای متصل': 'Connected nodes',

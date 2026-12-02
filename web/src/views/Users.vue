@@ -66,7 +66,7 @@ const groupName = (id) => groups.value.find((g) => g.id === id)?.name || id
         <div class="sub" data-testid="users-box-online"><span class="dot on"></span> {{ t('آنلاین') }} {{ toFa(summary.counts.online) }} — <span class="dot off"></span> {{ t('آفلاین') }} {{ toFa(summary.counts.offline) }}</div></div>
       <div class="card stat" v-for="s in statuses" :key="s" :data-testid="'users-box-' + s">
         <div class="label">{{ statusLabel(s) }}</div>
-        <div class="value">{{ toFa(summary.counts.by_status[s] || 0) }} <span class="small muted">{{ toFa(pct(summary.counts.by_status[s] || 0, summary.counts.total)) }}٪</span></div>
+        <div class="value">{{ toFa(summary.counts.by_status[s] || 0) }} <span class="small muted">{{ toFa(pct(summary.counts.by_status[s] || 0, summary.counts.total)) }}{{ t('٪') }}</span></div>
         <div class="bar" :class="{ bad: s === 'expired' || s === 'limited', warn: s === 'on_hold' }"><i :style="{ width: pct(summary.counts.by_status[s] || 0, summary.counts.total) + '%' }"></i></div>
       </div>
     </div>
