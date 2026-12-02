@@ -176,7 +176,7 @@ func TestBuildAllProtocols(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"sara", "<svg", "بازنشانی کلید دسترسی", "WireGuard", "IKEv2", "PPTP", "10.00 GB"} {
+	for _, want := range []string{"sara", "<svg", "بازنشانی کلید دسترسی", "WireGuard", "IKEv2", "PPTP", "10 GB", "۱۰ گیگابایت"} {
 		if !strings.Contains(string(page), want) {
 			t.Errorf("page missing %q", want)
 		}

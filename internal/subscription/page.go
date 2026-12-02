@@ -6,12 +6,14 @@ import (
 	_ "embed"
 	"fmt"
 	"html/template"
+	"net"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"rsc.io/qr"
 
-	"github.com/amindarwishorg/vaslid-panel/internal/jalali"
 	"github.com/amindarwishorg/vaslid-panel/internal/store"
 )
 
@@ -48,7 +50,9 @@ func Load(ctx context.Context, s *store.Store, u *store.User) (*Context, error) 
 	return c, nil
 }
 
-// QRSVG renders text as an inline SVG QR code.
+// QRSVG renders text as an inline SVG QR code (generated locally, no
+// external service). Dark modules of a row are merged into runs to keep the
+// markup small.
 func QRSVG(text string) template.HTML {
 	code, err := qr.Encode(text, qr.M)
 	if err != nil {
@@ -58,51 +62,108 @@ func QRSVG(text string) template.HTML {
 	var b bytes.Buffer
 	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2 -2 %d %d" shape-rendering="crispEdges" role="img" aria-label="QR"><rect x="-2" y="-2" width="%d" height="%d" fill="#fff"/><path fill="#000" d="`, n+4, n+4, n+4, n+4)
 	for y := 0; y < n; y++ {
-		for x := 0; x < n; x++ {
-			if code.Black(x, y) {
-				fmt.Fprintf(&b, "M%d %dh1v1h-1z", x, y)
+		for x := 0; x < n; {
+			if !code.Black(x, y) {
+				x++
+				continue
 			}
+			run := 1
+			for x+run < n && code.Black(x+run, y) {
+				run++
+			}
+			fmt.Fprintf(&b, "M%d %dh%dv1h-%dz", x, y, run, run)
+			x += run
 		}
 	}
 	b.WriteString(`"/></svg>`)
-	return template.HTML(b.String())
+	return template.HTML(b.String()) // generated markup, only digits from the encoder
 }
 
 //go:embed page.html
 var pageHTML string
 
 var pageTpl = template.Must(template.New("sub").Funcs(template.FuncMap{
-	"qr":    QRSVG,
-	"bytes": HumanBytes,
-	"upper": strings.ToUpper,
+	"qr": QRSVG,
+	"lt": func(fa, en string) L { return L{fa, en} },
+	"fa": func(n int) string { return faDigits(strconv.Itoa(n)) },
+	"ext": func(kind string) string {
+		if kind == "wg" {
+			return "conf"
+		}
+		return kind
+	},
 }).Parse(pageHTML))
 
-// PageData feeds the subscription page template.
+// PageOptions are request facts the handler passes to RenderPage.
+type PageOptions struct {
+	Lang      string // initial language: "fa" (default) or "en"
+	Platform  string // android|ios|windows|macos|linux|"" (orders the app list)
+	AssetBase string // URL path of the brand files, e.g. /sub/_/brand/<version>
+}
+
+// PageData feeds the subscription page template. It holds only what the
+// user may see about their own account: no admin note, keys or node data.
 type PageData struct {
-	User       *store.User
-	Status     string
+	Lang, Dir  string
+	Username   string
+	Initial    string
+	ServerName string
 	StatusKey  string
-	Used       string
-	Remaining  string
-	Limit      string
-	Percent    int
-	DaysLeft   string
-	ExpireDate string
-	SubURL     string
-	Groups     []Group
-	ResetURL   string
-	FileBase   string
-	Nonce      string
-	CSRF       string
+	Status     L
+	StatusInfo L
+	Allowed    bool
 	OnHold     bool
+
+	Unlimited bool
+	Limit     L
+	Used      L
+	Remaining L
+	Percent   int // 0-100, only when the quota is limited
+	PercentL  L
+	Level     string // ok|warn|bad (progress colour)
+
+	TimeLeft   L
+	TimeSub    L // "until <date>" or the on-hold hint
+	TimeLevel  string
+	StartLabel L
+	StartDate  L
+	Speed      L
+	Devices    L
+	Updated    L
+
+	SubURL   string
+	AppName  string
+	Apps     []App
+	Platform string
+	Desktop  bool
+	Groups   []Group
+	Configs  int
+	ResetURL string
+	FileBase string
+	Nonce    string
+	CSRF     string
+
+	TokensCSS template.CSS
+	FontsCSS  template.CSS
+	Logo      template.HTML
+	Favicon   template.URL
+	TouchIcon string
 }
 
 // Group is a protocol section on the page.
 type Group struct {
 	Protocol string
 	Title    string
-	Items    []Item
+	Items    []PageItem
 	Kind     string // link|wireguard|text|ikev2
+}
+
+// PageItem is an Item with the English variants of its texts.
+type PageItem struct {
+	Item
+	TextEn  string
+	NotesL  []L
+	AddrStr string
 }
 
 var groupOrder = []struct{ proto, title, kind string }{
@@ -111,49 +172,180 @@ var groupOrder = []struct{ proto, title, kind string }{
 	{"l2tp", "L2TP/IPsec", "text"}, {"ipsec", "IPsec Xauth", "text"}, {"pptp", "PPTP", "text"},
 }
 
+var statusL = map[string]L{
+	store.StatusActive:   {"فعال", "Active"},
+	store.StatusOnHold:   {"در انتظار اولین اتصال", "On hold"},
+	store.StatusLimited:  {"حجم تمام شده", "Quota used up"},
+	store.StatusExpired:  {"منقضی شده", "Expired"},
+	store.StatusDisabled: {"غیرفعال", "Disabled"},
+}
+
+var statusInfo = map[string]L{
+	store.StatusOnHold:   {"اشتراک شما با اولین اتصال فعال می‌شود و زمان از همان لحظه شمرده می‌شود.", "Your plan starts with your first connection; the time counts from then."},
+	store.StatusLimited:  {"حجم اشتراک شما تمام شده است. برای تمدید با پشتیبانی تماس بگیرید.", "Your data quota is used up. Contact support to renew."},
+	store.StatusExpired:  {"زمان اشتراک شما به پایان رسیده است. برای تمدید با پشتیبانی تماس بگیرید.", "Your plan has expired. Contact support to renew."},
+	store.StatusDisabled: {"اشتراک شما غیرفعال است. برای اطلاعات بیشتر با پشتیبانی تماس بگیرید.", "Your subscription is disabled. Contact support for details."},
+}
+
+// pathOf returns the path of an absolute URL: links on the page are
+// relative so they work on whichever host the visitor used.
+func pathOf(raw string) string {
+	if u, err := url.Parse(raw); err == nil && u.Path != "" {
+		return u.EscapedPath()
+	}
+	return raw
+}
+
 // RenderPage renders the HTML subscription page.
-func (c *Context) RenderPage(subURL, nonce, csrf string) ([]byte, error) {
+func (c *Context) RenderPage(subURL, nonce, csrf string, opts ...PageOptions) ([]byte, error) {
+	var o PageOptions
+	if len(opts) > 0 {
+		o = opts[0]
+	}
 	u := c.User
-	d := PageData{User: u, StatusKey: u.Status, Status: statusFA[u.Status], Used: HumanBytes(u.UsedBytes), SubURL: subURL,
-		ResetURL: subURL + "/reset", FileBase: subURL + "/file", Nonce: nonce, CSRF: csrf, OnHold: u.Status == store.StatusOnHold}
+	loc := c.Loc
+	if loc == nil {
+		loc = time.UTC
+	}
+	now := c.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	d := PageData{Lang: "fa", Dir: "rtl", Username: u.Username, StatusKey: u.Status, Status: statusL[u.Status], StatusInfo: statusInfo[u.Status],
+		Allowed: store.Allowed(u.Status), OnHold: u.Status == store.StatusOnHold, Used: pageBytes(u.UsedBytes),
+		SubURL: subURL, Platform: o.Platform, Nonce: nonce, CSRF: csrf, Updated: pageDateTime(now.In(loc))}
+	if d.Status.Empty() {
+		d.Status = L{u.Status, u.Status}
+	}
+	for _, r := range u.Username {
+		d.Initial = strings.ToUpper(string(r))
+		break
+	}
+	if o.Lang == "en" {
+		d.Lang, d.Dir = "en", "ltr"
+	}
+	if c.ServerName != "" && !strings.EqualFold(c.ServerName, "vaslid") {
+		d.ServerName = c.ServerName
+	}
+	d.AppName = c.ServerName
+	if d.AppName == "" {
+		d.AppName = "Vaslid"
+	}
+	d.AppName += " - " + u.Username
+	switch o.Platform {
+	case "windows", "macos", "linux":
+		d.Desktop = true
+	}
+	base := pathOf(subURL)
+	d.ResetURL, d.FileBase = base+"/reset", base+"/file"
+	asset := o.AssetBase
+	if asset == "" {
+		asset = base
+		if i := strings.LastIndex(base, "/"); i >= 0 {
+			asset = base[:i]
+		}
+		asset += "/" + BrandAssetsDir + "/" + BrandVersion()
+	}
+	d.TokensCSS, d.FontsCSS = brandCSS(asset)
+	d.Logo, d.Favicon, d.TouchIcon = brandLogo(), brandFavicon(), asset+"/logo/apple-touch-icon.png"
+
+	// Quota
 	if u.DataLimit > 0 {
 		rem := u.DataLimit - u.UsedBytes
 		if rem < 0 {
 			rem = 0
 		}
-		d.Limit, d.Remaining = HumanBytes(u.DataLimit), HumanBytes(rem)
+		d.Limit, d.Remaining = pageBytes(u.DataLimit), pageBytes(rem)
 		d.Percent = int(u.UsedBytes * 100 / u.DataLimit)
 		if d.Percent > 100 {
 			d.Percent = 100
 		}
-	} else {
-		d.Limit, d.Remaining = "نامحدود", "نامحدود"
-	}
-	if dl := DaysLeft(u, c.Now); dl >= 0 {
-		d.DaysLeft = fmt.Sprintf("%d روز", dl)
-		if u.ExpireAt != nil {
-			left := time.Unix(*u.ExpireAt, 0).Sub(c.Now)
-			if left > 0 && left < 48*time.Hour {
-				d.DaysLeft = fmt.Sprintf("%d ساعت", int(left.Hours()))
-			}
+		d.PercentL = num(int64(d.Percent))
+		if u.UsedBytes > 0 && d.Percent == 0 {
+			d.PercentL = L{"کمتر از ۱", "<1"}
+		}
+		d.Level = "ok"
+		if d.Percent >= 90 {
+			d.Level = "bad"
+		} else if d.Percent >= 70 {
+			d.Level = "warn"
 		}
 	} else {
-		d.DaysLeft = "نامحدود"
+		d.Unlimited = true
+		d.Limit, d.Remaining = L{"نامحدود", "Unlimited"}, L{"نامحدود", "Unlimited"}
 	}
-	if u.ExpireAt != nil {
-		d.ExpireDate = jalali.Format(time.Unix(*u.ExpireAt, 0).In(c.Loc))
+
+	// Time
+	d.TimeLevel = "ok"
+	switch {
+	case u.ExpireAt != nil:
+		exp := time.Unix(*u.ExpireAt, 0).In(loc)
+		ed := pageDate(exp)
+		left := exp.Sub(now)
+		switch {
+		case left <= 0:
+			d.TimeLeft, d.TimeLevel = L{"تمام شده", "Ended"}, "bad"
+			d.TimeSub = L{"در " + ed.Fa, "on " + ed.En}
+		case left < 48*time.Hour:
+			h := int64(left.Hours())
+			d.TimeLeft, d.TimeLevel = L{faDigits(strconv.FormatInt(h, 10)) + " ساعت", plural(h, "hour", "hours")}, "bad"
+			d.TimeSub = L{"تا " + ed.Fa, "until " + ed.En}
+		default:
+			days := int64(DaysLeft(u, now))
+			d.TimeLeft = L{faDigits(strconv.FormatInt(days, 10)) + " روز", plural(days, "day", "days")}
+			if days <= 3 {
+				d.TimeLevel = "warn"
+			}
+			d.TimeSub = L{"تا " + ed.Fa, "until " + ed.En}
+		}
+	case u.OnHold && u.ActivatedAt == nil:
+		days := int64(u.OnHoldDays)
+		d.TimeLeft = L{faDigits(strconv.FormatInt(days, 10)) + " روز", plural(days, "day", "days")}
+		d.TimeSub = L{"از اولین اتصال", "from the first connection"}
+	default:
+		d.TimeLeft = L{"بدون انقضا", "No expiry"}
 	}
-	items := c.Build()
-	if store.Allowed(u.Status) {
+	if u.ActivatedAt != nil {
+		d.StartLabel, d.StartDate = L{"شروع", "Started"}, pageDate(time.Unix(*u.ActivatedAt, 0).In(loc))
+	} else if u.CreatedAt > 0 {
+		d.StartLabel, d.StartDate = L{"تاریخ ساخت", "Created"}, pageDate(time.Unix(u.CreatedAt, 0).In(loc))
+	}
+	if u.SpeedLimitMbps > 0 {
+		s := strconv.Itoa(u.SpeedLimitMbps)
+		d.Speed = L{faDigits(s) + " مگابیت بر ثانیه", s + " Mbps"}
+	}
+	if u.DeviceLimit > 0 {
+		n := int64(u.DeviceLimit)
+		d.Devices = L{faDigits(strconv.FormatInt(n, 10)) + " دستگاه", plural(n, "device", "devices")}
+	}
+
+	d.Apps = pageApps(subURL, d.AppName, o.Platform)
+
+	// Configs: only while the account may connect (as before).
+	if d.Allowed {
+		items := c.Build()
 		for _, g := range groupOrder {
 			grp := Group{Protocol: g.proto, Title: g.title, Kind: g.kind}
 			for _, it := range items {
-				if it.Protocol == g.proto {
-					grp.Items = append(grp.Items, it)
+				if it.Protocol != g.proto {
+					continue
 				}
+				pi := PageItem{Item: it, TextEn: textEn.Replace(it.Text), AddrStr: it.Address}
+				if it.Port > 0 {
+					pi.AddrStr = net.JoinHostPort(it.Address, strconv.Itoa(it.Port))
+				}
+				for _, n := range it.Notes {
+					en := noteEn[n]
+					if en == "" {
+						en = n
+					}
+					pi.NotesL = append(pi.NotesL, L{n, en})
+				}
+				grp.Items = append(grp.Items, pi)
 			}
 			if len(grp.Items) > 0 {
 				d.Groups = append(d.Groups, grp)
+				d.Configs += len(grp.Items)
 			}
 		}
 	}
