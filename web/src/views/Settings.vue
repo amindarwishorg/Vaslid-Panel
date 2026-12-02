@@ -18,7 +18,7 @@ const sections = computed(() => [
 const sec = ref('security')
 const st = ref(null)
 const pw = ref({ current: '', new: '', again: '' })
-const totp = ref(null), totpCode = ref(''), totpOff = ref({ password: '', code: '' })
+const totp = ref(null), totpCode = ref(''), totpPass = ref(''), totpOff = ref({ password: '', code: '' })
 const admins = ref({ admins: [], permissions: [] })
 const newAdmin = ref({ username: '', password: '', permissions: [] })
 const keys = ref([]), keyName = ref(''), newKey = ref('')
@@ -38,7 +38,7 @@ async function changePw() {
   session.admin = null; location.hash = '#/login'
 }
 async function startTotp() { totp.value = await act(() => post('/auth/2fa/setup')) }
-async function enableTotp() { await act(() => post('/auth/2fa/enable', { code: totpCode.value }), t('ورود دو مرحله‌ای فعال شد')); totp.value = null; session.admin.totp_enabled = true }
+async function enableTotp() { await act(() => post('/auth/2fa/enable', { code: totpCode.value, password: totpPass.value }), t('ورود دو مرحله‌ای فعال شد')); totp.value = null; session.admin.totp_enabled = true }
 async function disableTotp() { await act(() => post('/auth/2fa/disable', totpOff.value), t('ورود دو مرحله‌ای غیرفعال شد')); session.admin.totp_enabled = false }
 async function addAdmin() { await act(() => post('/admins', newAdmin.value), t('ادمین اضافه شد')); newAdmin.value = { username: '', password: '', permissions: [] }; loadAdmins() }
 async function updateAdmin(a) { await act(() => put(`/admins/${a.id}`, { permissions: a.permissions, password: a._pw || '' }), t('ذخیره شد')); loadAdmins() }
@@ -125,6 +125,7 @@ const certInfo = computed(() => Object.values(st.value?.tls || {}))
               <QR :text="totp.otpauth_url" />
               <div class="row"><code class="box" style="margin:0">{{ totp.secret }}</code><Copy :text="totp.secret" small /></div>
               <div class="small">{{ toFa(2) }}. {{ t('کد ۶ رقمی برنامه را وارد کنید') }}</div>
+              <label class="f">{{ t('رمز عبور') }}<input v-model="totpPass" type="password" class="ltr" data-testid="totp-password" autocomplete="current-password"></label>
               <div class="row"><input v-model="totpCode" class="ltr" inputmode="numeric" maxlength="6" style="max-width:160px"><button class="primary" @click="enableTotp">{{ t('فعال‌سازی') }}</button></div>
             </div>
           </template>

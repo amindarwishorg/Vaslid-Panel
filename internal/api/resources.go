@@ -238,7 +238,10 @@ func (s *Server) pingHost(ctx context.Context, h *store.Host) {
 		return
 	}
 	start := time.Now()
-	c, err := net.DialTimeout("tcp", net.JoinHostPort(addr, strconv.Itoa(port)), 3*time.Second)
+	// hosts are public endpoints: the periodic ping never dials the
+	// panel's own network (security review: SSRF by admins with hosts)
+	d := &net.Dialer{Timeout: 3 * time.Second, Control: publicDialControl}
+	c, err := d.Dial("tcp", net.JoinHostPort(addr, strconv.Itoa(port)))
 	if err != nil {
 		s.S.SetHostPing(ctx, h.ID, nil)
 		return
@@ -638,6 +641,10 @@ func (s *Server) saveCore(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if panelCertIn(cfg) && (prev == nil || !panelCertIn(prev.Config)) && !principal(r).Owner {
+		ownerOnlyPanelCert(w)
+		return
+	}
 	c := &store.Core{Name: in.Name, Protocol: in.Protocol, Note: in.Note, Config: cfg, Secrets: sec}
 	if prev != nil {
 		c.ID = prev.ID
@@ -848,6 +855,10 @@ func (s *Server) saveInbound(w http.ResponseWriter, r *http.Request) {
 	ib, err := protocols.NormalizeInbound(c.ID, in, prev)
 	if err != nil {
 		writeErr(w, err)
+		return
+	}
+	if ib.Config.TLSMode == "panel" && (prev == nil || prev.Config.TLSMode != "panel") && !principal(r).Owner {
+		ownerOnlyPanelCert(w)
 		return
 	}
 	// port conflict check with the proposed inbound
@@ -1289,4 +1300,21 @@ func (s *Server) takeOverNodes(w http.ResponseWriter, r *http.Request) {
 	gen, _, _ := strings.Cut(v, ".")
 	s.audit(r, "nodes_taken_over", "generation "+gen, "")
 	writeJSON(w, 200, map[string]any{"ok": true, "generation": gen})
+}
+
+// The panel's own TLS certificate and key are copied to every node of a
+// core that uses them (xray tls_mode=panel, IKEv2 cert_source=panel): a
+// node (or its administrator) then holds the key of the panel's domain. Only
+// the owner may choose this (security review); per-node Let's Encrypt or
+// self-signed certificates keep the panel key on the panel.
+func panelCertIn(cfg json.RawMessage) bool {
+	var c struct {
+		CertSource string `json:"cert_source"`
+	}
+	json.Unmarshal(cfg, &c)
+	return c.CertSource == "panel"
+}
+
+func ownerOnlyPanelCert(w http.ResponseWriter) {
+	writeJSON(w, 403, map[string]string{"error": "استفاده از گواهی خود پنل روی نودها (کلید خصوصی دامنه پنل به نودها کپی می‌شود) فقط برای ادمین اصلی مجاز است؛ گواهی Let's Encrypt هر نود یا خودامضا را انتخاب کنید"})
 }

@@ -11,7 +11,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -247,6 +249,13 @@ func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) {
 	var cur bytes.Buffer
 	if err := backup.Create(r.Context(), s.S.DB, s.Paths, &cur); err == nil {
 		os.WriteFile(s.Paths.DBPath+".before-restore-"+time.Now().Format("20060102-150405")+".tar.gz", cur.Bytes(), 0o600)
+		// these copies hold the master key and the CA key: keep the 3 newest
+		if old, _ := filepath.Glob(s.Paths.DBPath + ".before-restore-*.tar.gz"); len(old) > 3 {
+			sort.Strings(old)
+			for _, f := range old[:len(old)-3] {
+				os.Remove(f)
+			}
+		}
 	}
 	s.audit(r, "backup_restored", st.Manifest.Version, "")
 	s.S.DB.Close()

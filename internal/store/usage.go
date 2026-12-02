@@ -289,9 +289,22 @@ type Device struct {
 
 // RegisterDevice records a subscription fetch. When the device limit is
 // reached, new devices are rejected (returns false) while known ones pass.
+// maxDeviceRows bounds a user's device records when the device limit is
+// unlimited: every new X-Hwid or client added a row (security review: a
+// leaked link could grow the database without bound).
+const maxDeviceRows = 100
+
+func clip(v string, n int) string {
+	if len(v) > n {
+		return v[:n]
+	}
+	return v
+}
+
 func (s *Store) RegisterDevice(ctx context.Context, userID int64, limit int, fp string, d Device) (bool, error) {
 	now := s.now()
 	allowed := true
+	d.UserAgent, d.HWID, d.Client, d.Platform, d.IP = clip(d.UserAgent, 300), clip(d.HWID, 128), clip(d.Client, 64), clip(d.Platform, 64), clip(d.IP, 64)
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
 		r, err := tx.ExecContext(ctx, `UPDATE sub_devices SET last_seen=?, ip=?, user_agent=?, fetches=fetches+1 WHERE user_id=? AND fingerprint=?`, now, d.IP, d.UserAgent, userID, fp)
 		if err != nil {
@@ -312,6 +325,11 @@ func (s *Store) RegisterDevice(ctx context.Context, userID int64, limit int, fp 
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO sub_devices(user_id,fingerprint,hwid,client,platform,user_agent,ip,first_seen,last_seen) VALUES(?,?,?,?,?,?,?,?,?)`,
 			userID, fp, d.HWID, d.Client, d.Platform, d.UserAgent, d.IP, now, now)
+		if err != nil {
+			return err
+		}
+		// unlimited devices: keep the most recently seen records only
+		_, err = tx.ExecContext(ctx, `DELETE FROM sub_devices WHERE user_id=? AND id NOT IN (SELECT id FROM sub_devices WHERE user_id=? ORDER BY last_seen DESC, id DESC LIMIT ?)`, userID, userID, maxDeviceRows)
 		return err
 	})
 	return allowed, err

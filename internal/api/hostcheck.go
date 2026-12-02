@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"fmt"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/amindarwishorg/vaslid-panel/internal/contract"
@@ -75,7 +77,36 @@ func (s *Server) checkHost(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, 200, s.runHostCheck(r.Context(), h))
+	ctx := r.Context()
+	if !principal(r).Owner {
+		// admins with the hosts permission cannot use the check to probe
+		// the panel's own network (security review: SSRF)
+		ctx = context.WithValue(ctx, publicOnlyKey{}, true)
+	}
+	writeJSON(w, 200, s.runHostCheck(ctx, h))
+}
+
+type publicOnlyKey struct{}
+
+// publicDialControl refuses loopback, private, link-local, CGNAT and
+// unspecified destinations (checked on the resolved address at connect
+// time, so DNS rebinding does not bypass it).
+func publicDialControl(network, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return err
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !publicIP(ip) {
+		return fmt.Errorf("address %s is not a public address", host)
+	}
+	return nil
+}
+
+var cgnat = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
+
+func publicIP(ip net.IP) bool {
+	return !(ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() || cgnat.Contains(ip))
 }
 
 func (s *Server) runHostCheck(ctx context.Context, h *store.Host) *HostCheck {
@@ -156,6 +187,9 @@ func (s *Server) runHostCheck(ctx context.Context, h *store.Host) *HostCheck {
 	}
 	target := net.JoinHostPort(h.Address, strconv.Itoa(res.Port))
 	d := &net.Dialer{Timeout: 6 * time.Second}
+	if v, _ := ctx.Value(publicOnlyKey{}).(bool); v {
+		d.Control = publicDialControl
+	}
 	switch res.Security {
 	case "tls":
 		if res.Insecure && !res.Pinned {

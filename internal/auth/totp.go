@@ -65,7 +65,9 @@ func VerifyTOTP(secret, code string, now time.Time) bool {
 // caller can refuse a second use of the same code (replay).
 func MatchTOTP(secret, code string, now time.Time) (int64, bool) {
 	code = strings.TrimSpace(code)
-	if len(code) != 6 {
+	// an empty or undecryptable secret must never verify (security review:
+	// an empty key is valid base32 and HMAC accepts it, fail-open)
+	if len(code) != 6 || strings.TrimSpace(secret) == "" {
 		return -1, false
 	}
 	key, err := b32.DecodeString(strings.ToUpper(strings.TrimSpace(secret)))

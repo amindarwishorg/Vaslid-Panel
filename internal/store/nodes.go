@@ -165,6 +165,8 @@ func (s *Store) UpdateNode(ctx context.Context, id int64, in NodeInput) (*Node, 
 	if err := in.validate(); err != nil {
 		return nil, err
 	}
+	var oldAddr string
+	s.DB.QueryRowContext(ctx, `SELECT address FROM nodes WHERE id=?`, id).Scan(&oldAddr)
 	res, err := s.DB.ExecContext(ctx, `UPDATE nodes SET name=?,address=?,agent_port=?,usage_ratio=?,updated_at=? WHERE id=?`,
 		in.Name, in.Address, in.AgentPort, in.UsageRatio, s.now(), id)
 	if mapErr(err) == ErrConflict {
@@ -175,6 +177,12 @@ func (s *Store) UpdateNode(ctx context.Context, id int64, in NodeInput) (*Node, 
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil, ErrNotFound
+	}
+	if oldAddr != "" && !strings.EqualFold(oldAddr, in.Address) {
+		// another server: the stored SSH password/key and host key belong to
+		// the old one and are never sent to the new address (security review)
+		s.DB.ExecContext(ctx, `UPDATE node_ssh SET secret='', passphrase='', host_key='' WHERE node_id=? AND auth_method<>'panel_key'`, id)
+		s.DB.ExecContext(ctx, `UPDATE node_ssh SET host_key='' WHERE node_id=? AND auth_method='panel_key'`, id)
 	}
 	return s.GetNode(ctx, id)
 }
@@ -383,6 +391,12 @@ func (s *Store) SaveSSH(ctx context.Context, c SSHCred) error {
 		old, err := s.GetSSH(ctx, c.NodeID)
 		if err != nil || old.AuthMethod != c.AuthMethod {
 			return errf("رمز عبور یا کلید خصوصی SSH الزامی است")
+		}
+		// the stored secret is only reused for the same server: with a new
+		// host key it would be sent to whatever host answers now (security
+		// review: address + fingerprint changed, then "update" leaked it)
+		if c.HostKey != "" && old.HostKey != "" && c.HostKey != old.HostKey {
+			return errf("کلید میزبان SSH تغییر کرده است؛ رمز عبور یا کلید خصوصی را دوباره وارد کنید")
 		}
 		c.Secret, c.Passphrase = old.Secret, old.Passphrase
 		if c.HostKey == "" {

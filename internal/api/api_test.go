@@ -207,11 +207,11 @@ func TestTwoFactorLogin(t *testing.T) {
 		t.Fatal(m)
 	}
 	secret := m["secret"].(string)
-	if code, _ := h.do("POST", "/api/auth/2fa/enable", map[string]string{"code": "000000"}, true); code != 400 {
+	if code, _ := h.do("POST", "/api/auth/2fa/enable", map[string]string{"code": "000000", "password": "owner-password-1"}, true); code != 400 {
 		t.Fatal("wrong code enabled 2fa")
 	}
 	cur, _ := auth.TOTPCode(secret, time.Now())
-	if code, _ := h.do("POST", "/api/auth/2fa/enable", map[string]string{"code": cur}, true); code != 200 {
+	if code, _ := h.do("POST", "/api/auth/2fa/enable", map[string]string{"code": cur, "password": "owner-password-1"}, true); code != 200 {
 		t.Fatal("enable 2fa failed")
 	}
 	// a (stolen) session alone cannot replace the second factor
@@ -223,7 +223,8 @@ func TestTwoFactorLogin(t *testing.T) {
 	if code != 401 || m["totp_required"] != true {
 		t.Fatalf("2fa not required: %v", m)
 	}
-	cur, _ = auth.TOTPCode(secret, time.Now())
+	// the enabling code was burned: the next step's code (accepted ±1 step)
+	cur, _ = auth.TOTPCode(secret, time.Now().Add(30*time.Second))
 	if h.login("owner", "owner-password-1", cur) != 200 {
 		t.Fatal("2fa login failed")
 	}

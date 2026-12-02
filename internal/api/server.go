@@ -179,6 +179,28 @@ func (l *rateLimiter) allow(key string, max int, window time.Duration) bool {
 // install report: 10 min; subscription: 1 min).
 const rateLimitMaxWindow = 15 * time.Minute
 
+// count returns the hits of key within window (without adding one).
+func (l *rateLimiter) count(key string, window time.Duration) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for _, t := range l.hits[key] {
+		if time.Since(t) < window {
+			n++
+		}
+	}
+	return n
+}
+
+// limiterSource is the rate-limit key of a client address: an IPv6 client
+// controls at least a /64, so the /64 is one source.
+func limiterSource(ip string) string {
+	if p := net.ParseIP(ip); p != nil && p.To4() == nil {
+		return p.Mask(net.CIDRMask(64, 128)).String() + "/64"
+	}
+	return ip
+}
+
 func (l *rateLimiter) reset(key string) {
 	l.mu.Lock()
 	delete(l.hits, key)
