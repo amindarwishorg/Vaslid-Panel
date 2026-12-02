@@ -94,6 +94,22 @@ func setup(args []string) error {
 		}
 		os.Chmod(dir, 0o700)
 	}
+	// A backup to restore is read and checked first: a refused backup (for
+	// example from a newer panel) must leave the running panel and its
+	// binary untouched. Found in the v1.0.1 rollback test: v1.0.0 stopped
+	// the panel before refusing a newer backup.
+	var staged *backup.Staged
+	if *restore != "" {
+		f, err := os.Open(*restore)
+		if err != nil {
+			return err
+		}
+		staged, err = backup.Stage(f, 4<<30)
+		f.Close()
+		if err != nil {
+			return fmt.Errorf("backup: %w (nothing was changed)", err)
+		}
+	}
 	// Install the binary itself.
 	self, _ := os.Executable()
 	if self != "/usr/local/bin/vaslid-panel" {
@@ -110,20 +126,11 @@ func setup(args []string) error {
 		say("binary installed to /usr/local/bin/vaslid-panel")
 	}
 	exec.Command("systemctl", "stop", "vaslid-panel").Run()
-	if *restore != "" {
-		f, err := os.Open(*restore)
-		if err != nil {
-			return err
-		}
-		st, err := backup.Stage(f, 4<<30)
-		f.Close()
-		if err != nil {
-			return fmt.Errorf("backup: %w", err)
-		}
-		if err := st.Install(d.paths()); err != nil {
+	if staged != nil {
+		if err := staged.Install(d.paths()); err != nil {
 			return fmt.Errorf("restore: %w", err)
 		}
-		say("backup from version %s restored", st.Manifest.Version)
+		say("backup from version %s restored", staged.Manifest.Version)
 	}
 	s, err := openStore(d)
 	if err != nil {
