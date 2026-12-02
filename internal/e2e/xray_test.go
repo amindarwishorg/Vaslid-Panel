@@ -204,7 +204,7 @@ func TestXrayEndToEndAllInboundsAccountingAndQuota(t *testing.T) {
 			t.Fatal(err)
 		}
 		id := ib.ID
-		if _, err := e.s.SaveHost(ctx, &store.Host{Remark: "{USERNAME}-" + in.Tag, Address: "127.0.0.1", Protocol: in.Protocol, CoreID: core.ID, InboundID: &id, NodeID: &e.node.ID}); err != nil {
+		if _, err := e.s.SaveHost(ctx, &store.Host{Remark: "{USERNAME}-" + in.Tag, Address: "127.0.0.1", Protocol: in.Protocol, CoreID: core.ID, InboundID: &id, NodeID: &e.node.ID, Public: true}); err != nil {
 			t.Fatal(err)
 		}
 	}
