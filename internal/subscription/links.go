@@ -185,8 +185,8 @@ type TLSTarget struct {
 	Security string // none|tls|reality
 	SNI      string
 	ALPN     []string
-	Insecure bool   // allowInsecure in the link (the client does not verify)
-	Pinned   bool   // self-signed certificate pinned by its hash
+	Insecure bool // allowInsecure in the link (the client does not verify)
+	Pinned   bool // self-signed certificate pinned by its hash
 }
 
 // HostTLSTarget returns the TLS parameters a host's link carries.
