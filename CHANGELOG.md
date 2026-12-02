@@ -41,6 +41,11 @@ binary refuses it: roll back with the automatic pre-update backup).
 - **Usage after a restore of an older backup**: the bytes the old panel
   collected after the backup are charged exactly once (agent `acked_seq` +
   per-user counters stored with the charged batches).
+- **Post-restore review**: before pushing anything, a restored panel
+  compares each node's applied state (credential digests, dedicated-IP
+  owners; no secrets) with its own: users whose links were reset or who were
+  disabled/deleted after the backup, and IPs that changed owner, are
+  disabled and listed in the activity log for the admin.
 - Restore: sha256 of every archive member, master key must open the
   database, real schema check, free-space check, automatic rollback of an
   interrupted restore at the next start, clear messages for truncated files.

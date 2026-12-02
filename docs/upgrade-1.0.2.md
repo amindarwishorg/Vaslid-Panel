@@ -64,10 +64,16 @@ Settings → Restore (owner), or on the server
   one reaches the nodes) is charged once at the first collection
   (audit entry *usage_reconciled*). Real test: identical usage of every
   user on both panels after a migration and after the take-back.
-- **What a restore brings back**: everything as it was at the backup time:
-  users created, deleted, renewed or reset after it are as in the backup
-  (a reset subscription link becomes valid again, a deleted user comes
-  back). Prefer a recent backup; review users changed since then.
+- **Changes made after the backup** (post-restore review): before the
+  restored panel pushes anything to a node it compares that node's applied
+  state (per-user credential digests and dedicated-IP owners; no secrets
+  leave the node) with its own. Users whose links were reset after the
+  backup and users disabled or deleted after it are **disabled** (their
+  restored credentials were revoked); a dedicated IP that changed owner is
+  **disabled**; each is listed in the activity log (*restore_review_users*,
+  *restore_review_ip*) for the admin to re-enable or reset consciously.
+  Nodes whose last state is older than the backup are not compared. Users
+  created after the backup are not in it (create them again).
 
 ## 4. Migration to another server
 
