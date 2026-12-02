@@ -1,5 +1,39 @@
 # Known gaps and risks (honest list)
 
+## v1.0.1 additions (measured on v1.0.1-rc.2, docs/test-evidence.md)
+
+22. **IP Pool, L2TP/IPsec**: an owner dials the node's **main** address for
+   L2TP (xl2tpd's kernel data socket sends from the main address, so a
+   session on a dedicated address never comes up). The owner's traffic still
+   leaves from its own IP (verified). No per-IP L2TP hosts are created.
+23. **IP Pool, Hysteria2**: per-user egress needs a core bound to the
+   owner's IP (one Hysteria2 process per dedicated IP); a shared Hysteria2
+   core never serves owners (it has one outbound for everybody).
+24. **IP Pool, IPv6**: no dedicated IPv6. Owners' proxy outbounds are
+   IPv4-only and tunnels carry no IPv6, so IPv6 never leaks the node's
+   shared address, but IPv6-only destinations are unreachable for owners.
+   The EC2 test instance had no IPv6, so IPv6 was verified only by config.
+25. **IP Pool, DNS**: names a proxy client asks the server to resolve (Xray
+   `UseIPv4`) are resolved by the node's resolver from its main address; the
+   connections then leave from the owner's IP. Client-side DNS through the
+   tunnel (IKEv2/WireGuard/PPP) leaves from the owner's IP.
+26. **IP Pool, IPsec ingress**: the IKEv2/XAuth/PPTP daemons are shared per
+   node; a session that dialed another owner's dedicated address is refused
+   (IKE SA terminated at once; its traffic is never mapped, so nothing passes
+   meanwhile). PPTP reads the dialed address from pptpctrl's TCP 1723 socket.
+27. **IP Pool capacity** is the provider's (Elastic IP quota, IPs per ENI);
+   tested with 4 Elastic IPs on one c7i-flex.large (Free plan account: larger
+   instance types refused). Load: see test-evidence.md.
+28. **Server ID of IKEv2** is still per core (item 13): clients of a
+   dedicated IP's host use the core's server address as Remote ID.
+29. **"Update via agent"** downloads from the public release URL; nodes of a
+   private repository are updated with SSH → Update or update-node.sh with
+   the token file.
+30. **Automatic hosts** are created when a core is activated, an inbound is
+   added or a pool IP is added; cores activated before v1.0.1 do not get
+   automatic hosts until they are activated again (the existing manual hosts
+   keep working).
+
 Updated for v1.0.0 (measured on rc.18, the code of v1.0.0; docs/test-evidence.md).
 Supported: Ubuntu 24.04 (amd64/arm64) for panel and nodes; validated with up to
 5000 extra users and 2 nodes. Out of scope of v1.0.0: Ubuntu 26.04, more than
@@ -57,7 +91,9 @@ Supported: Ubuntu 24.04 (amd64/arm64) for panel and nodes; validated with up to
    bytes that really remain). IKEv2/XAuth/L2TP/PPTP are read at the 1–5 s
    collections (lower rates). An early hold would deny bytes the user paid
    for; not adopted.
-11. **Per-node TLS domains** come from the host SNI: a TLS (ACME) inbound
+11. *(v1.0.1: automatic hosts set the SNI of Let's Encrypt inbounds to the
+   node's/IP's own domain; Hosts → Check connection shows a mismatch)*
+   **Per-node TLS domains** come from the host SNI: a TLS (ACME) inbound
    used on several nodes needs a host per node whose SNI is that node's
    domain; otherwise the node requests the inbound SNI (node 1's domain).
 12. ~~Adding a speed limit restarted xray~~ — fixed (live `ado`/`adrules`/

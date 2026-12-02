@@ -12,6 +12,7 @@ if (typeof document !== 'undefined') watchEffect(() => {
 })
 
 export const en = {
+  'ایجنت این نود از IP اختصاصی پشتیبانی نمی‌کند؛ ابتدا نود را آپدیت کنید. تا آن زمان صاحبان IP روی این نود سرویس نمی‌گیرند و ایجنت قدیمی ممکن است ترافیک کاربران مشترک را از هر IP تنظیم‌شده روی سرور خارج کند؛ نود دارای IP اختصاصی را به نسخه قدیمی‌تر از v1.0.1 برنگردانید.': 'This node\'s agent does not support dedicated IPs; update the node. Until then IP owners get no service on this node, and an older agent may send shared users out of any address configured on the server: do not roll a node with dedicated IPs back below v1.0.1.',
   'ظرفیت و بار فعلی': 'Capacity and current load', 'کاربران آنلاین': 'Online users', 'نشست‌ها': 'Sessions', 'دیسک': 'Disk', 'دانلود/آپلود لحظه‌ای': 'Live download/upload', 'پیشنهادهای ظرفیت (بر اساس داده اندازه‌گیری‌شده)': 'Capacity advice (from measured data)',
   'نمایش IP اختصاصی در صفحه اشتراک': 'Show dedicated IP on the subscription page', 'نمایش به همان کاربر': 'Show to that user', 'عدم نمایش': 'Hide',
   '٪': '%',

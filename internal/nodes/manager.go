@@ -291,11 +291,24 @@ func (m *Manager) SyncNode(ctx context.Context, n *store.Node) *SyncResult {
 	res.Latency = time.Since(start).Milliseconds()
 	res.Online = true
 	m.mu.Lock()
-	if m.agentVers[n.ID] != st.AgentVersion { // updated agent: try the policy channel again
+	prevVer, known := m.agentVers[n.ID]
+	if prevVer != st.AgentVersion { // updated agent: try the policy channel again
 		m.agentVers[n.ID] = st.AgentVersion
 		delete(m.noPolicy, n.ID)
 	}
 	m.mu.Unlock()
+	if (known && prevVer != st.AgentVersion) || n.AgentVersion != st.AgentVersion {
+		// another agent version may have other capabilities (e.g. the IP
+		// pool): the node state depends on them, so render it again. Found
+		// on a real node: after an agent upgrade the dedicated-IP owners
+		// stayed held off because the state was not re-rendered.
+		m.S.UpdateNodeHealth(ctx, n.ID, store.NodeHealthUpdate{Status: n.Status, Error: n.LastError, AgentVersion: st.AgentVersion, XrayVersion: st.XrayVersion,
+			PublicIP: st.PublicIP, AppliedRevision: st.AppliedRevision, Health: st, Seen: true})
+		m.S.BumpRevisions(ctx, []int64{n.ID})
+		if fresh, err := m.S.GetNode(ctx, n.ID); err == nil {
+			n = fresh
+		}
+	}
 	if st.ContractVersion != version.ContractVersion {
 		msg := fmt.Sprintf("نسخه ایجنت (%s، قرارداد v%d) با پنل (قرارداد v%d) سازگار نیست؛ نود را آپدیت کنید", st.AgentVersion, st.ContractVersion, version.ContractVersion)
 		m.S.UpdateNodeHealth(ctx, n.ID, store.NodeHealthUpdate{Status: "error", Error: msg, Seen: true, AgentVersion: st.AgentVersion, Health: st})

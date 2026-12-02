@@ -77,7 +77,7 @@ async function doAssign(u) {
         <button class="sm primary" data-testid="ippool-add" @click="openForm()">＋ {{ t('ثبت IP') }}</button>
       </div>
     </div>
-    <div class="alert bad" v-if="!data.supported" data-testid="ippool-unsupported">{{ t('ایجنت این نود از IP اختصاصی پشتیبانی نمی‌کند؛ ابتدا نود را آپدیت کنید. تا آن زمان هیچ IP اختصاص داده نمی‌شود.') }}</div>
+    <div class="alert bad" v-if="!data.supported" data-testid="ippool-unsupported">{{ t('ایجنت این نود از IP اختصاصی پشتیبانی نمی‌کند؛ ابتدا نود را آپدیت کنید. تا آن زمان صاحبان IP روی این نود سرویس نمی‌گیرند و ایجنت قدیمی ممکن است ترافیک کاربران مشترک را از هر IP تنظیم‌شده روی سرور خارج کند؛ نود دارای IP اختصاصی را به نسخه قدیمی‌تر از v1.0.1 برنگردانید.') }}</div>
     <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px" data-testid="ippool-capacity">
       <span class="chip">{{ t('کل') }}: {{ toFa(data.total) }}</span>
       <span class="chip">{{ t('آزاد') }}: {{ toFa(free) }}</span>
