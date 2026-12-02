@@ -1,5 +1,6 @@
 // API client: same-origin fetch with the session cookie and CSRF header.
 import { reactive } from 'vue'
+import { t } from './i18n.js'
 
 export const session = reactive({ admin: null, csrf: '', loaded: false })
 export const toasts = reactive([])
@@ -97,7 +98,7 @@ export async function copyText(text) {
       a.value = text; a.style.position = 'fixed'; a.style.opacity = '0'
       document.body.appendChild(a); a.select(); document.execCommand('copy'); document.body.removeChild(a)
     }
-    toast(document.documentElement.lang === 'en' ? 'Copied' : 'کپی شد')
+    toast(t('کپی شد'))
   } catch { toast('copy failed', 'error') }
 }
 
