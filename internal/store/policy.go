@@ -15,7 +15,7 @@ type PolicyRow struct {
 	Held           bool
 	ByteLimit      int64 // -1 = none confirmed
 	Speed          int   // 0 = none confirmed
-	ActiveAt       int64 // last counter report (traffic) from the node, 0 = none
+	ActiveAt       int64 // last traffic of the user on the node, 0 = none
 }
 
 // SaveCounters records a node's per-user counters. A new journal epoch
@@ -31,10 +31,17 @@ func (s *Store) SaveCounters(ctx context.Context, nodeID int64, epoch string, cs
 			if c.Held {
 				held = 1
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO node_user_policy(node_id,user_id,epoch,cum,rate,held,updated_at)
-				SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM users WHERE id=?)
-				ON CONFLICT(node_id,user_id) DO UPDATE SET epoch=excluded.epoch,cum=excluded.cum,rate=excluded.rate,held=excluded.held,updated_at=excluded.updated_at`,
-				nodeID, uid, epoch, c.Cum, c.Rate, held, now, uid); err != nil {
+			active := int64(0)
+			if c.Rate > 0 || c.Cum > 0 {
+				active = now
+			}
+			// active_at moves only with traffic (the counter grew or a rate):
+			// a node holding an idle user reports it too
+			if _, err := tx.ExecContext(ctx, `INSERT INTO node_user_policy(node_id,user_id,epoch,cum,rate,held,updated_at,active_at)
+				SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM users WHERE id=?)
+				ON CONFLICT(node_id,user_id) DO UPDATE SET epoch=excluded.epoch,cum=excluded.cum,rate=excluded.rate,held=excluded.held,updated_at=excluded.updated_at,
+				active_at=CASE WHEN excluded.rate>0 OR excluded.cum<>node_user_policy.cum THEN excluded.updated_at ELSE node_user_policy.active_at END`,
+				nodeID, uid, epoch, c.Cum, c.Rate, held, now, active, uid); err != nil {
 				return err
 			}
 		}
@@ -46,7 +53,7 @@ func (s *Store) SaveCounters(ctx context.Context, nodeID int64, epoch string, cs
 
 // PolicyRows returns every row.
 func (s *Store) PolicyRows(ctx context.Context) ([]PolicyRow, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT node_id,user_id,epoch,cum,rate,held,byte_limit,speed,updated_at FROM node_user_policy`)
+	rows, err := s.DB.QueryContext(ctx, `SELECT node_id,user_id,epoch,cum,rate,held,byte_limit,speed,active_at FROM node_user_policy`)
 	if err != nil {
 		return nil, err
 	}

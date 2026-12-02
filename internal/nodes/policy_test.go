@@ -268,3 +268,26 @@ func TestRecentNodeKeepsMostOfTheRest(t *testing.T) {
 		t.Fatalf("no recent activity: the split evens out again")
 	}
 }
+
+// Real node (v1.0.2-rc.3): an idle node whose lease was lowered to nothing
+// reports the user as held; boosting that node gave it half of the rest on
+// every pass. Only a node the user really uses is boosted when held.
+func TestHeldIdleNodeNotBoosted(t *testing.T) {
+	defer func(f func() int64) { policyNow = f }(policyNow)
+	policyNow = func() int64 { return 10000 }
+	nodes := twoNodes()
+	u := store.QuotaUser{ID: 7, DataLimit: 200 * mb, UsedBytes: 100 * mb, Allowed: true}
+	rows := rowsOf(store.PolicyRow{NodeID: 1, UserID: 7, Cum: 100 * mb, ByteLimit: 110 * mb, ActiveAt: 9990, Held: true},
+		store.PolicyRow{NodeID: 2, UserID: 7, Cum: 0, ByteLimit: 0, Held: true}) // held only because its lease is 0
+	lower := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, false, false)
+	if lower[1] != nil && lower[1].ByteLimits[7] != 0 {
+		t.Fatalf("the node in use must not be lowered: %+v", lower[1])
+	}
+	raise := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, false, true)
+	if v := raise[1].ByteLimits[7] - 100*mb; v < 90*mb {
+		t.Fatalf("the held node in use must get most of the rest: %d MiB", v/mb)
+	}
+	if v := raise[2].ByteLimits[7]; v > 5*mb {
+		t.Fatalf("the idle held node must stay small: %d MiB", v/mb)
+	}
+}

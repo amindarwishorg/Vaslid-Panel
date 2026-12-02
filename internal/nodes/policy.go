@@ -108,8 +108,13 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 				maxW = math.Max(maxW, wn)
 			}
 			for _, n := range nodes {
-				if r := row(n.ID, u.ID); r.Held && w[n.ID] > 0 {
-					w[n.ID] = math.Max(w[n.ID], math.Max(maxW, 1<<20)) // a held node needs its share
+				// a held node needs its share, if the user really uses it
+				// (traffic now or recently): an idle node whose lease was
+				// lowered to nothing reports the user as held as well, and
+				// boosting it took half of the rest back every pass (real
+				// node, v1.0.2)
+				if r := row(n.ID, u.ID); r.Held && w[n.ID] > 0 && (r.Rate > 0 || (r.ActiveAt > 0 && policyNow()-r.ActiveAt < leaseRecent)) {
+					w[n.ID] = math.Max(w[n.ID], math.Max(maxW, 1<<20))
 				}
 				if n.Online {
 					sumW += w[n.ID]
