@@ -72,6 +72,7 @@ func TestRevokedUsersSessionsEndAtTheApply(t *testing.T) {
 	os.MkdirAll(a.ppp.LiveDir, 0o755)
 	os.MkdirAll(filepath.Join(a.ppp.Proc, "4242"), 0o755)
 	os.WriteFile(filepath.Join(a.ppp.Proc, "4242", "comm"), []byte("pppd\n"), 0o644)
+	os.MkdirAll(filepath.Join(a.ppp.SysNet, "ppp0"), 0o755)
 	os.WriteFile(filepath.Join(a.ppp.LiveDir, "ppp0.json"), []byte(`{"iface":"ppp0","user":"u7","param":"vaslid-l2tp","start":1,"pid":"4242"}`), 0o644)
 	gone := sampleState()
 	gone.Revision = st.Revision + 1

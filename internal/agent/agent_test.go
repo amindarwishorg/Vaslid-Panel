@@ -287,6 +287,7 @@ func TestPPPCollector(t *testing.T) {
 		t.Fatalf("final delta %v", d)
 	}
 	os.WriteFile(filepath.Join(live, "ppp1.json"), []byte(`{"iface":"ppp1","user":"u9","param":"vaslid-pptp","start":5,"pid":"77"}`), 0o644)
+	os.MkdirAll(filepath.Join(sys, "ppp1"), 0o755)
 	// a stale session file: PID 77 now belongs to another process
 	p.Proc = filepath.Join(dir, "proc")
 	os.MkdirAll(filepath.Join(p.Proc, "77"), 0o755)
@@ -533,6 +534,7 @@ func TestReshapeShapesLateSessions(t *testing.T) {
 	live := a.Cfg.sys(PPPLiveDir)
 	os.MkdirAll(live, 0o755)
 	os.WriteFile(filepath.Join(live, "ppp3.json"), []byte(`{"iface":"ppp3","user":"u7","param":"vaslid-pptp","start":5,"pid":"77"}`), 0o644)
+	os.MkdirAll(filepath.Join(a.ppp.SysNet, "ppp3"), 0o755)
 	n := len(r.Calls)
 	a.reshape(ctx)
 	found := false
@@ -769,7 +771,7 @@ func TestPPPUpReshapesImmediately(t *testing.T) {
 	a.Apply(ctx, st)
 	ask := func(user string) string {
 		rec := httptest.NewRecorder()
-		a.hyAuthHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/ppp/up?iface=ppp3&user="+user, nil))
+		a.hyAuthHandler().ServeHTTP(rec, hookReq(a, "/ppp/up?iface=ppp3&proto=vaslid-l2tp&ip=10.71.0.10&user="+user))
 		return rec.Body.String()
 	}
 	if got := ask("u7"); got != "ok" {

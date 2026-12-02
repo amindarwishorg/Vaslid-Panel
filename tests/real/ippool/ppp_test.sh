@@ -1,6 +1,37 @@
 #!/usr/bin/env bash
 # ppp_test.sh NAME PROTO(xauth|l2tp|pptp) ADDR ; reads "USER PW PSK" from stdin. Egress of the echo test ports only.
-n=$1 P=$2 addr=$3; read -r USER PW PSK; ECHO=91.107.244.174; umask 077
+
+# XFER="DOWN UP" (bytes): after the probes, download DOWN and upload UP
+# bytes through the same path (observer GET /bytes, POST /sink) and print
+# what the observer saw: used by the accounting tests.
+# REVOKE=UID (API key in /root/.vt-apikey, test panel): a 2 MB/s download
+# runs; after 6 s the user is disabled through the panel API; prints how
+# long the transfer still ran after the disable returned, then re-enables.
+revoke() { # curl options for the path...
+  [ -n "${REVOKE:-}" ] || return 0
+  local k t0 t1 n
+  k=$(cat /root/.vt-apikey)
+  # a cut tunnel drops packets silently (no reset): curl stops after 2 s
+  # without data and the 2 s are subtracted (resolution about 1 s)
+  ( ${RVRUN:-} curl -s --max-time 120 --speed-limit 1000 --speed-time 2 --limit-rate 2M "$@" -o /dev/null "http://$ECHO:18080/bytes?n=200000000"; rc=$?; t=$(date +%s.%N); [ $rc = 28 ] && t=$(echo "$t - 2" | bc); echo $t > /tmp/vt-rv.end ) &
+  sleep 6
+  curl -s -o /dev/null -H "Authorization: Bearer $k" -H 'Content-Type: application/json' -X POST --data '{"status":"disabled"}' "https://${PANEL_HOST:-paneltest.vaslid.com}/api/users/$REVOKE/status"
+  t0=$(date +%s.%N)
+  wait
+  t1=$(cat /tmp/vt-rv.end); rm -f /tmp/vt-rv.end
+  printf '   REVOKE cut %.2f s after the disable returned\n' "$(echo "$t1 - $t0" | bc)"
+  curl -s -o /dev/null -H "Authorization: Bearer $k" -H 'Content-Type: application/json' -X POST --data '{"status":"active"}' "https://${PANEL_HOST:-paneltest.vaslid.com}/api/users/$REVOKE/status"
+}
+
+xfer() { # curl options for the path...
+  [ -n "${XFER:-}" ] || return 0
+  set -- "$@"; local d=${XFER% *} u=${XFER#* } got sent
+  got=$(curl -s --max-time 300 "$@" -o /dev/null -w '%{size_download}' "http://$ECHO:18080/bytes?n=$d")
+  head -c "$u" /dev/urandom > /tmp/vt-up.bin
+  sent=$(curl -s --max-time 300 "$@" -X POST --data-binary @/tmp/vt-up.bin "http://$ECHO:18080/sink" | tr -d '\n'); rm -f /tmp/vt-up.bin
+  printf '   XFER down=%s up=%s\n' "${got:-0}" "${sent:-0}"
+}
+n=$1 P=$2 addr=$3; read -r USER PW PSK; ECHO=${ECHO:-91.107.244.174}; umask 077
 srvip=$(getent ahostsv4 "$addr" | awk 'NR==1{print $1}')
 probe() { # SRC -> "TCP=.. UDP=.."
   local tcp udp; tcp=$(curl -s --max-time 8 --interface "$1" http://$ECHO:18080/ | tr -d '\n')
@@ -17,7 +48,9 @@ connections { vtx { version = 1
   local-2 { auth = xauth
             xauth_id = $USER }
   remote { auth = psk }
-  children { vtx { remote_ts = $ECHO/32[tcp/18080],$ECHO/32[udp/18054]
+  # IKEv1: one traffic selector per child, so the whole observer host (a
+  # third machine, never the node or the management path)
+  children { vtx { remote_ts = $ECHO/32
                    esp_proposals = aes256-sha256,aes256-sha1 } } } }
 secrets { ike-vtx { secret = "$PSK" }
           xauth-vtx { id = $USER
@@ -26,6 +59,8 @@ CONF
   swanctl --load-all >/dev/null 2>&1; swanctl --initiate --child vtx --timeout 15 >/dev/null 2>&1
   v=$(swanctl --list-sas 2>/dev/null | grep -oE '\[10\.[0-9.]+\]' | head -1 | tr -d '[]')
   printf '%-8s XAuth -> %-24s vip=%-11s %s\n' "$n" "$addr" "${v:-none}" "$( [ -n "$v" ] && probe $v || echo refused)"
+  [ -n "$v" ] && xfer --interface "$v"
+  [ -n "$v" ] && revoke --interface "$v"
   swanctl --terminate --ike vtx --timeout 5 >/dev/null 2>&1; rm -f /etc/swanctl/conf.d/vt-x.conf; swanctl --load-all >/dev/null 2>&1 ;;
 l2tp|pptp)
   command -v xl2tpd >/dev/null && command -v pptp >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq xl2tpd pptp-linux ppp >/dev/null 2>&1
@@ -58,6 +93,8 @@ CONF
   # only the echo test ports leave through ppp: policy route for packets sourced from the ppp address
   [ -n "$v" ] && { ip rule add from $v table 1777 priority 1777 2>/dev/null; ip route replace $ECHO/32 dev $ifc table 1777; }
   printf '%-8s %-5s -> %-24s ip=%-11s %s\n' "$n" "$P" "$addr" "${v:-none}" "$( [ -n "$v" ] && probe $v || echo refused)"
+  [ -n "$v" ] && xfer --interface "$v"
+  [ -n "$v" ] && revoke --interface "$v"
   [ -n "$v" ] && { ip rule del from $v table 1777 2>/dev/null; ip route flush table 1777 2>/dev/null; }
   if [ $P = l2tp ]; then echo "d vt" > /var/run/xl2tpd/vt-control; sleep 1; kill $XP 2>/dev/null; swanctl --terminate --ike vtl --timeout 5 >/dev/null 2>&1; rm -f /etc/swanctl/conf.d/vt-l.conf /etc/xl2tpd/xl2tpd.vt.conf /etc/ppp/options.vt; swanctl --load-all >/dev/null 2>&1
   else kill $PP 2>/dev/null; rm -f /etc/ppp/peers/vt-pptp; fi

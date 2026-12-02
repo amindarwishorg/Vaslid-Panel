@@ -37,8 +37,17 @@ import (
 // FeatureIPPool is announced in the status (panel: protocols.FeatureIPPool).
 const FeatureIPPool = "ippool"
 
+// FeatureL2TPPool: one xl2tpd per dedicated address (panel:
+// protocols.FeatureL2TPPool).
+const FeatureL2TPPool = "l2tp-pool"
+
+// FeatureSharedMainListen: a shared Xray/Hysteria2 listener moves to the
+// node's main address when a core bound to a dedicated IP uses the same port
+// (panel: protocols.FeatureSharedMainListen), so e.g. 443 serves both.
+const FeatureSharedMainListen = "shared-main-listen"
+
 // Client pools of the shared IPsec/PPP daemons (protocols/render.go).
-var strictPools = []string{"10.73.0.0/16", "10.72.0.0/16", "10.71.0.0/22", "10.74.0.0/22"}
+var strictPools = []string{"10.73.0.0/16", "10.72.0.0/16", "10.71.0.0/16", "10.74.0.0/22"}
 
 // poolInfo is the pool of the applied state, derived once per apply.
 type poolInfo struct {
@@ -103,6 +112,20 @@ func (a *Agent) poolSharedSrc() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.poolShared
+}
+
+// poolBlockedUsers: owners held off this node by the pool (sorted).
+func (a *Agent) poolBlockedUsers() []int64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make([]int64, 0, len(a.pool.blocked))
+	for uid, b := range a.pool.blocked {
+		if b {
+			out = append(out, uid)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
 }
 
 // poolXrayEgress: owner -> local address for xray (copy).
@@ -252,6 +275,19 @@ func (a *Agent) applyPool(ctx context.Context, st *contract.NodeState, plan *Net
 	a.poolShared = shared
 	a.mu.Unlock()
 	if st.IPPool == nil {
+		// no pool (or the panel was rolled back to a version without
+		// one), but the interface may still carry extra addresses (EC2
+		// secondary IPs configured by cloud-init): MASQUERADE would pick
+		// the interface's first address, possibly one of them
+		n := 0
+		for _, x := range a.localAddrs(ctx) {
+			if x.iface == plan.MainIface {
+				n++
+			}
+		}
+		if ms := a.mainSource(ctx); n > 1 && net.ParseIP(ms) != nil {
+			plan.SharedSrc = ms
+		}
 		return
 	}
 	mainSrc := a.mainSource(ctx)
@@ -272,6 +308,20 @@ func (a *Agent) applyPool(ctx context.Context, st *contract.NodeState, plan *Net
 	for _, w := range st.WireGuard {
 		if w.BindIP != "" {
 			plan.WGBind = append(plan.WGBind, WGBind{Port: w.Port, BindIP: w.BindIP})
+		}
+	}
+	// dedicated addresses on another interface (second ENI): policy routing
+	var locals []string
+	for _, ip := range st.IPPool.IPs {
+		if ip.LocalIP != mainSrc && net.ParseIP(ip.LocalIP) != nil {
+			locals = append(locals, ip.LocalIP)
+		}
+	}
+	plan.NICs = nicRoutes(a.localAddrs(ctx), plan.MainIface, locals, func(i string) int { return a.ifIndex(ctx, i) }, func(x ifAddr) string { return a.ifGateway(ctx, x) })
+	plan.EgressIface = map[string]string{}
+	for _, r := range plan.NICs {
+		for _, l := range r.Locals {
+			plan.EgressIface[l] = r.Iface
 		}
 	}
 	if !p.active {
@@ -316,18 +366,29 @@ func (a *Agent) poolDynamic(ctx context.Context, sas []IKESA, plan *NetPlan) {
 	if plan.Egress == nil {
 		plan.Egress = map[string]string{}
 	}
+	// an address claimed by two sessions with different results is dropped
+	// (never the last writer's egress; security review)
+	owner := map[string]int64{}
+	for src := range plan.Egress {
+		owner[src] = -1 // static mapping (WireGuard peers)
+	}
 	mapUser := func(src string, uid int64) {
 		if net.ParseIP(src) == nil {
 			return
 		}
+		v := EgressShared
 		switch {
 		case p.blocked[uid]:
-			plan.Egress[src] = EgressDrop
+			v = EgressDrop
 		case p.ownerLocal[uid] != "":
-			plan.Egress[src] = p.ownerLocal[uid]
-		default:
-			plan.Egress[src] = EgressShared
+			v = p.ownerLocal[uid]
 		}
+		if prev, seen := owner[src]; seen && prev != uid {
+			plan.Egress[src] = EgressDrop
+			return
+		}
+		owner[src] = uid
+		plan.Egress[src] = v
 	}
 	for _, sa := range sas {
 		uid, ok := contract.ParseUserEmail(sa.Identity)
@@ -346,9 +407,7 @@ func (a *Agent) poolDynamic(ctx context.Context, sas []IKESA, plan *NetPlan) {
 		}
 	}
 	for ip, uid := range pending {
-		if _, done := plan.Egress[ip]; !done {
-			mapUser(ip, uid)
-		}
+		mapUser(ip, uid) // same user as its live record, or a conflict (dropped)
 	}
 }
 
@@ -393,6 +452,19 @@ func (a *Agent) pppPoolAdmit(ctx context.Context, uid int64, tunnelIP, dialed st
 	return true
 }
 
+// pppPoolAdmitDedicated admits a session of a dedicated L2TP instance:
+// only the owner of its address (whatever the pool state otherwise says).
+func (a *Agent) pppPoolAdmitDedicated(ctx context.Context, uid int64, tunnelIP, dialed string) bool {
+	a.mu.Lock()
+	owner, ok := a.pool.ownerOf[dialed]
+	_, served := a.pool.ownerLocal[uid]
+	a.mu.Unlock()
+	if !ok || owner != uid || !served {
+		return false
+	}
+	return a.pppPoolAdmit(ctx, uid, tunnelIP, dialed)
+}
+
 // pppDialedAddr finds the node address a PPP client dialed: PPTP from the
 // control connection (TCP 1723) of its outer address, L2TP from the IPsec
 // transport SA of its outer address. "" when unknown.
@@ -429,11 +501,11 @@ func (a *Agent) pppDialedAddr(ctx context.Context, proto, outer, pppdPID string)
 		}
 		return ""
 	}
-	out, err := a.Runner.Run(ctx, "swanctl", "--list-sas")
+	sas, err := a.swan.ListSAs(ctx)
 	if err != nil {
 		return ""
 	}
-	for _, sa := range ParseListSAs(out) {
+	for _, sa := range sas {
 		if sa.RemoteIP == outer && strings.Contains(sa.Conn, "l2tp") {
 			return sa.LocalIP
 		}
@@ -614,4 +686,167 @@ func pptpLocalFor(out, pid string) string {
 		}
 	}
 	return ""
+}
+
+// ---- L2TP on dedicated IPs (ppp.go: RenderXL2TPDInstance) ----
+
+func (a *Agent) l2tpSlotsPath() string { return filepath.Join(a.Cfg.DataDir, "l2tp-slots.json") }
+
+func (a *Agent) loadL2TPSlots() map[string]int {
+	m := map[string]int{}
+	if b, err := os.ReadFile(a.l2tpSlotsPath()); err == nil {
+		json.Unmarshal(b, &m)
+	}
+	return m
+}
+
+// l2tpWantSlots assigns a stable slot to every dedicated address whose owner
+// is served on this node now (IP active, address present): local -> slot.
+// Slots of addresses that left are freed by applyL2TPInstances.
+func (a *Agent) l2tpWantSlots(ctx context.Context) map[string]int {
+	a.mu.Lock()
+	locals := make([]string, 0, len(a.pool.ownerLocal))
+	for _, l := range a.pool.ownerLocal {
+		locals = append(locals, l)
+	}
+	shared := a.poolShared
+	a.mu.Unlock()
+	if shared == "" || len(locals) == 0 {
+		return nil // no main address to move the shared daemon to
+	}
+	sort.Strings(locals)
+	old := a.loadL2TPSlots()
+	used := map[int]bool{}
+	want := map[string]int{}
+	for _, l := range locals {
+		if n := old[l]; n >= 1 && n <= L2TPInstanceMax && !used[n] {
+			want[l], used[n] = n, true
+		}
+	}
+	next := 1
+	for _, l := range locals {
+		if _, ok := want[l]; ok {
+			continue
+		}
+		for next <= L2TPInstanceMax && used[next] {
+			next++
+		}
+		if next > L2TPInstanceMax {
+			break
+		}
+		want[l], used[next] = next, true
+	}
+	return want
+}
+
+// applyL2TPInstances runs one xl2tpd per wanted slot and stops the others
+// (spec nil: stop all).
+func (a *Agent) applyL2TPInstances(ctx context.Context, spec *contract.L2TPSpec, want map[string]int) {
+	old := a.loadL2TPSlots()
+	if spec == nil {
+		want = nil
+	}
+	var warns []string
+	if len(want) > 0 {
+		if c, _ := writeFileAtomic(a.Cfg.sys("/etc/systemd/system/vaslid-xl2tpd@.service"), []byte(l2tpInstanceTemplate), 0o644); c {
+			a.systemctl(ctx, "daemon-reload")
+		}
+	}
+	for local, n := range want {
+		conf, opts, ok := RenderXL2TPDInstance(spec, n, local)
+		if !ok {
+			continue
+		}
+		c1, _ := writeFileAtomic(a.Cfg.sys(l2tpInstanceConf(n)), []byte(conf), 0o644)
+		c2, _ := writeFileAtomic(a.Cfg.sys(l2tpInstanceOpts(n)), []byte(opts), 0o644)
+		unit := l2tpInstanceUnit(n)
+		if a.restartNeeded(ctx, unit, c1 || c2, a.Cfg.sys(l2tpInstanceConf(n)), a.Cfg.sys(l2tpInstanceOpts(n))) {
+			a.systemctl(ctx, "enable", unit)
+			if err := a.systemctl(ctx, "restart", unit); err != nil {
+				warns = append(warns, "L2TP on "+local+": "+lastLines(err.Error(), 1))
+			}
+		}
+	}
+	running := map[int]bool{}
+	for _, n := range want {
+		running[n] = true
+	}
+	for _, n := range old {
+		if running[n] || n < 1 || n > L2TPInstanceMax {
+			continue
+		}
+		unit := l2tpInstanceUnit(n)
+		if !a.Cfg.DryRun {
+			// ends the instance's sessions: its address left the pool or
+			// its owner is no longer served here (fail-closed)
+			a.systemctl(ctx, "disable", "--now", unit)
+		}
+		os.Remove(a.Cfg.sys(l2tpInstanceConf(n)))
+		os.Remove(a.Cfg.sys(l2tpInstanceOpts(n)))
+	}
+	b, _ := json.Marshal(want)
+	if want == nil {
+		b = []byte("{}")
+	}
+	writeFileAtomic(a.l2tpSlotsPath(), b, 0o600)
+	a.mu.Lock()
+	a.l2tpSlots = want
+	a.poolWarn = append(a.poolWarn, warns...)
+	a.mu.Unlock()
+}
+
+// l2tpSlotAddr: the dedicated address of an L2TP instance's ipparam.
+func (a *Agent) l2tpSlotAddr(param string) (string, bool) {
+	n := l2tpParamSlot(param)
+	if n == 0 {
+		return "", false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for l, s := range a.l2tpSlots {
+		if s == n {
+			return l, true
+		}
+	}
+	return "", false
+}
+
+// poolLocals: the node's dedicated addresses in a state (rollback guard).
+func poolLocals(st *contract.NodeState) []string {
+	if st.IPPool == nil {
+		return nil
+	}
+	var out []string
+	for _, ip := range st.IPPool.IPs {
+		if net.ParseIP(ip.LocalIP) != nil {
+			out = append(out, ip.LocalIP)
+		}
+	}
+	return out
+}
+
+// sharedOnMain: an inbound on every address and one bound to a dedicated
+// address cannot both listen on one port (the wildcard socket takes it). On
+// such ports the shared inbound listens on the node's main address only.
+func sharedOnMain(ibs []contract.XrayInbound, main string) []contract.XrayInbound {
+	if net.ParseIP(main) == nil {
+		return ibs
+	}
+	bound := map[int]bool{}
+	for _, ib := range ibs {
+		if ib.Listen != "" {
+			bound[ib.Port] = true
+		}
+	}
+	if len(bound) == 0 {
+		return ibs
+	}
+	out := make([]contract.XrayInbound, len(ibs))
+	copy(out, ibs)
+	for i := range out {
+		if out[i].Listen == "" && bound[out[i].Port] {
+			out[i].Listen = main
+		}
+	}
+	return out
 }

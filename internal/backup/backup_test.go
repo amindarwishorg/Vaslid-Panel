@@ -197,3 +197,131 @@ func TestRepeatedRestoresKeepPKIClean(t *testing.T) {
 		t.Fatalf("pre-restore dirs: %v (want the 3 newest)", dirs)
 	}
 }
+
+// v1.0.2 restore safeguards: member checksums, the master key must open the
+// database, the instance generation is raised, an interrupted restore is
+// rolled back on the next start.
+func TestRestoreSafeguards(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	mk := func(sub string) (Paths, *store.Store) {
+		p := Paths{DBPath: filepath.Join(dir, sub, "vaslid.db"), MasterKey: filepath.Join(dir, sub, "master.key"), PKIDir: filepath.Join(dir, sub, "pki")}
+		os.MkdirAll(p.PKIDir, 0o700)
+		os.WriteFile(filepath.Join(p.PKIDir, "ca.crt"), []byte("CA-"+sub), 0o600)
+		key, _ := secretbox.LoadOrCreateKey(p.MasterKey)
+		box, _ := secretbox.New(key)
+		d, err := db.Open(p.DBPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := store.New(d, box)
+		s.CreateUser(ctx, store.UserInput{Username: "u_" + sub}, 0)
+		return p, s
+	}
+	pa, sa := mk("a")
+	inst, _ := sa.PanelInstance(ctx)
+	var buf bytes.Buffer
+	if err := Create(ctx, sa.DB, pa, &buf); err != nil {
+		t.Fatal(err)
+	}
+	sa.DB.Close()
+	archive := buf.Bytes()
+
+	// rewrite the archive changing one member (or swapping the key)
+	rewrite := func(change func(name string, b []byte) []byte) []byte {
+		zr, _ := gzip.NewReader(bytes.NewReader(archive))
+		tr := tar.NewReader(zr)
+		var out bytes.Buffer
+		zw := gzip.NewWriter(&out)
+		tw := tar.NewWriter(zw)
+		for {
+			h, err := tr.Next()
+			if err != nil {
+				break
+			}
+			b, _ := io.ReadAll(tr)
+			b = change(h.Name, b)
+			h.Size = int64(len(b))
+			tw.WriteHeader(h)
+			tw.Write(b)
+		}
+		tw.Close()
+		zw.Close()
+		return out.Bytes()
+	}
+	tampered := rewrite(func(n string, b []byte) []byte {
+		if n == "pki/ca.crt" {
+			return []byte("EVIL")
+		}
+		return b
+	})
+	if _, err := Stage(bytes.NewReader(tampered), 1<<30); err == nil || !strings.Contains(err.Error(), "checksum") {
+		t.Fatalf("tampered member accepted: %v", err)
+	}
+	// another panel's key with this database, manifest without checksums
+	// (as a pre-v1.0.2 archive would be)
+	otherKey, _ := secretbox.LoadOrCreateKey(filepath.Join(dir, "other.key"))
+	_ = otherKey
+	ok, _ := os.ReadFile(filepath.Join(dir, "other.key"))
+	mixed := rewrite(func(n string, b []byte) []byte {
+		switch n {
+		case "master.key":
+			return ok
+		case "manifest.json":
+			return []byte(`{"format":1,"version":"v1.0.1","schema":7,"created_at":1}`)
+		}
+		return b
+	})
+	if _, err := Stage(bytes.NewReader(mixed), 1<<30); err == nil || !strings.Contains(err.Error(), "مطابقت") {
+		t.Fatalf("mismatched master key accepted: %v", err)
+	}
+
+	// restore onto server b: generation raised
+	pb, sb := mk("b")
+	sb.DB.Close()
+	st, err := Stage(bytes.NewReader(archive), 1<<30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Install(pb); err != nil {
+		t.Fatal(err)
+	}
+	k, _ := secretbox.LoadOrCreateKey(pb.MasterKey)
+	box, _ := secretbox.New(k)
+	d, _ := db.Open(pb.DBPath)
+	sr := store.New(d, box)
+	got, _ := sr.PanelInstance(ctx)
+	d.Close()
+	if !strings.HasPrefix(inst, "1.") || !strings.HasPrefix(got, "2.") || got[2:] == inst[2:] {
+		t.Fatalf("instance after restore: %s (backup %s)", got, inst)
+	}
+	if _, err := os.Stat(markerPath(pb)); err == nil {
+		t.Fatal("marker left after a successful restore")
+	}
+
+	// interrupted restore: marker + pre-restore copies, new files half in place
+	pc, sc := mk("c")
+	sc.DB.Close()
+	before, _ := os.ReadFile(pc.DBPath)
+	beforeKey, _ := os.ReadFile(pc.MasterKey)
+	pre := filepath.Join(filepath.Dir(pc.DBPath), "pre-restore-20261202-000000.000")
+	os.MkdirAll(pre, 0o700)
+	os.WriteFile(filepath.Join(pre, "vaslid.db"), before, 0o600)
+	os.WriteFile(filepath.Join(pre, "master.key"), beforeKey, 0o600)
+	os.WriteFile(pc.DBPath, []byte("half-written"), 0o600)
+	os.Remove(pc.MasterKey)
+	os.WriteFile(markerPath(pc), []byte(pre), 0o600)
+	rolled, err := RecoverInterrupted(pc)
+	if err != nil || !rolled {
+		t.Fatalf("recover: %v %v", rolled, err)
+	}
+	if b, _ := os.ReadFile(pc.DBPath); !bytes.Equal(b, before) {
+		t.Fatal("database not rolled back")
+	}
+	if b, _ := os.ReadFile(pc.MasterKey); !bytes.Equal(b, beforeKey) {
+		t.Fatal("key not rolled back")
+	}
+	if rolled, _ := RecoverInterrupted(pc); rolled {
+		t.Fatal("second recovery")
+	}
+}

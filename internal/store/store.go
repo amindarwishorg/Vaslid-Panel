@@ -177,6 +177,14 @@ func (s *Store) Audit(ctx context.Context, actor, action, target, detail, ip str
 	if len(detail) > 2000 {
 		detail = detail[:2000]
 	}
+	// actor/target can come from unauthenticated input (a failed login's
+	// username): bounded so the log cannot fill the disk (security review)
+	if len(actor) > 64 {
+		actor = actor[:64]
+	}
+	if len(target) > 256 {
+		target = target[:256]
+	}
 	_, _ = s.DB.ExecContext(ctx, `INSERT INTO audit_log(at,actor,action,target,detail,ip) VALUES(?,?,?,?,?,?)`,
 		s.now(), actor, action, target, detail, ip)
 }

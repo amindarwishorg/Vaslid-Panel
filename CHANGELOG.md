@@ -5,6 +5,74 @@ All notable changes of Vaslid Panel. Versions follow [semver](https://semver.org
 [docs/release-readiness.md](docs/release-readiness.md)). Every release on GitHub
 carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
 
+## [1.0.2] — 2026-12-02
+
+Upgrade from v1.0.0 or v1.0.1 keeps every user's configs, credentials and
+access (real tests below). Update the panel first, then the nodes. Nodes on
+v1.0.1 keep working with a v1.0.2 panel; dedicated-IP owners get L2TP on
+their own IP once the node runs v1.0.2. Database schema 9 (an older panel
+binary refuses it: roll back with the automatic pre-update backup).
+
+### Dedicated IPs (IP pool)
+- **L2TP/IPsec on the dedicated IP**: one `xl2tpd` per dedicated address
+  (`vaslid-xl2tpd@<slot>`, its own /26 in 10.71.0.0/16), so an owner dials
+  L2TP on its own IP and leaves from it; only the owner is admitted there.
+  Verified on Hetzner (floating IP) and AWS (Elastic IP on a second ENI).
+- **More than one network interface** (AWS: a second ENI when one ENI's
+  IPv4 limit is reached, e.g. t4g.small = 4): per-interface routing table,
+  source rules and a routing mark for tunnelled owners.
+- **Same port on the dedicated IP and the shared address** for Xray and
+  Hysteria2 (e.g. 443 on both): the shared listener moves to the node's main
+  address when a core bound to a dedicated IP uses the port.
+- **Safe rollback of IP-pool nodes**: a guard runs before every agent start
+  (also before an older agent): for an agent without the IP pool it closes
+  the dedicated addresses, sends every VPN pool out of the main address and
+  removes the newer agent's chains; per-IP L2TP daemons are stopped for
+  v1.0.1 agents; a v1.0.2 agent removes the guard again. Without a pool, a
+  node with several addresses on its interface uses SNAT to the main address
+  instead of MASQUERADE.
+
+### Backup, restore, migration
+- **Panel instance fencing**: every agent request carries the panel's
+  instance generation; a restore raises it, so the panel the backup came
+  from (or a second copy) is refused by every node the restored panel has
+  reached. *Nodes → Take over nodes* (owner) moves this panel above every
+  generation the nodes reported.
+- **Usage after a restore of an older backup**: the bytes the old panel
+  collected after the backup are charged exactly once (agent `acked_seq` +
+  per-user counters stored with the charged batches).
+- **Post-restore review**: before pushing anything, a restored panel
+  compares each node's applied state (credential digests, dedicated-IP
+  owners; no secrets) with its own: users whose links were reset or who were
+  disabled/deleted after the backup, and IPs that changed owner, are
+  disabled and listed in the activity log for the admin.
+- Restore: sha256 of every archive member, master key must open the
+  database, real schema check, free-space check, automatic rollback of an
+  interrupted restore at the next start, clear messages for truncated files.
+
+### Quota
+- Byte leases weigh the nodes a user really used recently: near the end of a
+  quota a user with several nodes was cut at 1/N of what was left on every
+  reconnect (real test: five reconnects for the last 200 MiB, now at most one).
+
+### Security (three independent reviews of backend, agent/network and
+installers/supply chain; details in docs/security-review.md, items 53-78)
+- Critical: an IKE identity chosen by the client was parsed as another user
+  (SAs are now listed through VICI; identity from EAP/XAuth only).
+- L2TP clients could choose their tunnel address (`ipcp-accept-*` removed;
+  address checked against the daemon's range); PPP hooks need a root-only
+  secret; strict reverse-path filter on PPP; tunnel clients cannot reach
+  private ranges or each other; locally held-off owners blocked in Xray.
+- Login: bounded concurrent Argon2 checks, input limits, IPv6 /64 limiter,
+  per-user lockout counts failures only; subscription device records bounded;
+  panel certificate on nodes owner-only; host check cannot probe private
+  networks; TOTP fails closed; enabling 2FA needs the password; activity log
+  filtered by permission; SSH secrets never reused for another host.
+- Installers: Hysteria built only from the reviewed commit, no caches in the
+  release build, token never on a command line (enrolment token in the
+  environment / SSH stdin), token file checks and clear messages for
+  rejected tokens, GitHub token hidden from the panel service.
+
 ## [1.0.1] — 2026-12-02
 
 Upgrade from v1.0.0 keeps every user's access (see *Host access* below);

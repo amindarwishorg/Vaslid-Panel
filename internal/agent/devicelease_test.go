@@ -52,6 +52,9 @@ func TestDeviceAdmission(t *testing.T) {
 	c.SetPolicy(ctx, contract.Policy{DevicesSet: true, Devices: map[int64]contract.DeviceLease{7: {Limit: 1}}})
 	live := c.ppp.LiveDir
 	os.MkdirAll(live, 0o755)
+	for _, i := range []string{"ppp0", "ppp1", "ppp2"} {
+		os.MkdirAll(filepath.Join(c.ppp.SysNet, i), 0o755)
+	}
 	os.WriteFile(filepath.Join(live, "ppp0.json"), []byte(`{"iface":"ppp0","user":"u7","param":"vaslid-l2tp"}`), 0o644)
 	if !c.deviceAdmit(7, "l2tp|ppp:ppp0") {
 		t.Fatal("first ppp session refused")

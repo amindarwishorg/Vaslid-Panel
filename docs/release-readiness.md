@@ -1,9 +1,25 @@
 # Release readiness
 
-**Status: v1.0.1 — stable release** (see the gates below; evidence in
-[test-evidence.md](test-evidence.md) session 8, limits in
+**Status: v1.0.2 — stable release** (gates below; evidence in
+[test-evidence.md](test-evidence.md) session 9, limits in
 [known-gaps.md](known-gaps.md), security in [security-review.md](security-review.md)).
-How to upgrade a production panel: [upgrade-1.0.1.md](upgrade-1.0.1.md).
+How to upgrade, roll back or migrate a production panel: [upgrade-1.0.2.md](upgrade-1.0.2.md).
+
+## v1.0.2 gates
+
+| Gate | Status |
+|---|---|
+| CI green (Go race tests, real-Xray e2e, real iptables/tc as root incl. the rollback guard in a namespace, web tests, 53 Playwright UI tests, shellcheck, govulncheck, npm audit) | ✅ |
+| Seven protocol families, shared IP (Hetzner) with real clients, TCP+UDP egress on an independent observer | ✅ 29/29 Xray/SS/Hy2 + WG/IKEv2/XAuth/L2TP/PPTP |
+| Dedicated IP on AWS (4 Elastic IPs, incl. a second ENI) and Hetzner (floating IP): ingress and egress per protocol, L2TP included | ✅ |
+| Mixed shared + dedicated users without interference; tampering refused; fail-closed | ✅ |
+| Rollback of an IP-pool node to v1.0.1 / v1.0.0 (+ reboot) and back, with traffic | ✅ guard |
+| Panel upgrade v1.0.0 → v1.0.2 and v1.0.1 → v1.0.2 (links unchanged), panel rollback to v1.0.0 (byte-identical) | ✅ |
+| Backup integrity (tampered, truncated, wrong key, newer schema), migration to another server with fencing, take-back, usage reconciliation, post-restore review | ✅ real |
+| Accounting error measured per protocol and condition; no repeatable overshoot | ✅ (tunnels count IP-level bytes, +4–7 %) |
+| Three independent security reviews; critical/high findings fixed with regression tests | ✅ items 53–78 |
+| Hiddify: official engine (all configs) and official Android app in an emulator | ✅ (no physical phone) |
+| Private repository: complete install | ⚠️ not tested (no fine-grained token); API path, token checks and failure messages tested |
 
 ## v1.0.1 gates
 

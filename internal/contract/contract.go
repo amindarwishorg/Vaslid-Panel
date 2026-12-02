@@ -315,6 +315,19 @@ type UsageResponse struct {
 	// Counters are the node's cumulative per-user byte counters (raw, in
 	// this journal epoch), recent rates and lease holds (see Policy).
 	Counters map[int64]UserCounter `json:"counters,omitempty"`
+	// AckedSeq is the highest sequence any panel acknowledged in this
+	// epoch (v1.0.2). A panel whose own last sequence is lower was restored
+	// from an older backup: the batches in between were applied by the
+	// panel the backup came from and are gone from the journal. GapCum then
+	// carries every user's cumulative counter, taken in the same snapshot as
+	// Batches, so the panel can charge exactly the missing bytes
+	// (store.ReconcileUsageGap).
+	AckedSeq int64           `json:"acked_seq,omitempty"`
+	GapCum   map[int64]int64 `json:"gap_cum,omitempty"`
+	// BatchCum: for every user in Batches, the cumulative counter through
+	// the last batch returned (same snapshot). The panel stores it with the
+	// batches it charges: the reference point of a later reconciliation.
+	BatchCum map[int64]int64 `json:"batch_cum,omitempty"`
 }
 
 // UserCounter is a user's traffic state on one node.

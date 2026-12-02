@@ -350,6 +350,14 @@ func TestPortConflictsBound(t *testing.T) {
 	if err := PortConflicts(set); err == nil {
 		t.Fatal("unbound duplicate port accepted")
 	}
+	// v1.0.2 agents move the shared listener to the main address: one
+	// shared + bound cores of the same protocol may share the port
+	if err := PortConflictsBoundMain(set, func(id int64) string { return map[int64]string{f.xA.ID: "172.31.0.10"}[id] }, true); err != nil {
+		t.Fatalf("shared + bound on one port with a v1.0.2 agent: %v", err)
+	}
+	if err := PortConflictsBoundMain(set, nil, true); err == nil {
+		t.Fatal("two shared cores on one port accepted")
+	}
 }
 
 func TestAutoHostsIdempotent(t *testing.T) {

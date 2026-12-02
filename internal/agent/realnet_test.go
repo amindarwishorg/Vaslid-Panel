@@ -32,7 +32,9 @@ func TestRealNetfilterAcceptsRenderedRules(t *testing.T) {
 		Egress:      map[string]string{"10.66.0.8": "172.31.0.10", "10.73.0.4": "172.31.0.11", "10.73.0.5": EgressShared, "10.71.0.12": EgressDrop},
 		StrictPools: strictPools,
 		PoolIngress: []PoolIngress{{LocalIP: "172.31.0.10", Ports: []string{"443/tcp", "8443/udp", "500/udp", "4500/udp", "1723/tcp", "gre"}, IPsec: true}},
-		WGBind:      []WGBind{{Port: 51820, BindIP: "172.31.0.10"}}}
+		WGBind:      []WGBind{{Port: 51820, BindIP: "172.31.0.10"}},
+		// v1.0.2: a dedicated address on a second interface
+		NICs: []NICRoute{{Iface: "lo", Index: 3, Gateway: "172.31.16.1", Locals: []string{"172.31.0.11"}}}, EgressIface: map[string]string{"172.31.0.11": "lo"}}
 	f := filepath.Join(t.TempDir(), "rules")
 	os.WriteFile(f, []byte(RenderIPTables(p)), 0o600)
 	out, err := exec.Command(bin, "--test", "--noflush", f).CombinedOutput()
@@ -222,4 +224,68 @@ func TestRealViciLoadShared(t *testing.T) {
 		t.Fatalf("not unloaded: %v", ids)
 	}
 	t.Logf("load/unload ok; %d secrets loaded in charon", len(ids))
+}
+
+// TestRealRollbackGuard runs the rollback guard script against the real
+// iptables in a scratch network namespace: with an older agent (v1.0.0) it
+// must close the dedicated addresses, SNAT the VPN pools to the main address
+// and drop the newer agent's pool chains; with a current agent it removes
+// itself.
+func TestRealRollbackGuard(t *testing.T) {
+	if os.Getenv("VASLID_REAL_NETFILTER") != "1" || os.Geteuid() != 0 {
+		t.Skip("set VASLID_REAL_NETFILTER=1 and run as root")
+	}
+	if _, err := exec.LookPath("iptables"); err != nil {
+		t.Skip("iptables not installed")
+	}
+	ns := "vslguard" + strconv.Itoa(os.Getpid()%10000)
+	if out, err := exec.Command("ip", "netns", "add", ns).CombinedOutput(); err != nil {
+		t.Skipf("netns: %v %s", err, out)
+	}
+	defer exec.Command("ip", "netns", "del", ns).Run()
+	run := func(args ...string) string {
+		out, err := exec.Command("ip", append([]string{"netns", "exec", ns}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	run("ip", "link", "add", "vsl0", "type", "dummy")
+	run("ip", "addr", "add", "192.0.2.18/24", "dev", "vsl0") // dedicated first (cloud-init order)
+	run("ip", "addr", "add", "192.0.2.5/24", "dev", "vsl0")
+	run("ip", "link", "set", "vsl0", "up")
+	// leftovers of the newer agent
+	run("iptables", "-t", "nat", "-N", "VASLID-EGRESS")
+	run("iptables", "-t", "nat", "-I", "POSTROUTING", "1", "-j", "VASLID-EGRESS")
+	run("iptables", "-N", "VASLID-POOL")
+	run("iptables", "-I", "FORWARD", "1", "-j", "VASLID-POOL")
+	dir := t.TempDir()
+	script := filepath.Join(dir, "guard.sh")
+	os.WriteFile(script, []byte(guardScript), 0o755)
+	agentBin := filepath.Join(dir, "agent")
+	state := filepath.Join(dir, "state")
+	os.WriteFile(state, []byte(renderGuardState(NetPlan{MainIface: "vsl0", Pools: []string{"10.66.0.0/16", "10.71.0.0/16"}}, "192.0.2.5", []string{"192.0.2.18"})), 0o600)
+	guard := func(agent string) string {
+		os.WriteFile(agentBin, []byte(agent), 0o755)
+		return run("env", "VASLID_GUARD_AGENT="+agentBin, "VASLID_GUARD_STATE="+state, "sh", script)
+	}
+	guard("#!/bin/sh\n[ \"$1\" = version ] && echo 'vaslid-agent v1.0.0 (0a8ca01) contract v1' && exit 0\necho usage >&2; exit 2\n")
+	nat := run("iptables", "-t", "nat", "-S")
+	for _, want := range []string{"-A POSTROUTING -j VASLID-GUARD", "-A VASLID-GUARD -s 10.66.0.0/16 -o vsl0 -j SNAT --to-source 192.0.2.5", "-A VASLID-GUARD -s 10.71.0.0/16 -o vsl0 -j SNAT --to-source 192.0.2.5", "-A VASLID-GUARD -s 192.0.2.18/32 -o vsl0 -j SNAT --to-source 192.0.2.5"} {
+		if !strings.Contains(nat, want) {
+			t.Fatalf("missing %q:\n%s", want, nat)
+		}
+	}
+	if strings.Contains(nat, "VASLID-EGRESS") {
+		t.Fatalf("stale pool chain kept:\n%s", nat)
+	}
+	filter := run("iptables", "-S")
+	if !strings.Contains(filter, "-A INPUT -j VASLID-GUARDIN") || !strings.Contains(filter, "-A VASLID-GUARDIN -d 192.0.2.18/32 -j DROP") || strings.Contains(filter, "VASLID-POOL") {
+		t.Fatalf("filter:\n%s", filter)
+	}
+	// a current agent: the guard removes itself
+	guard("#!/bin/sh\n[ \"$1\" = features ] && printf 'ippool\\nl2tp-pool\\n" + FeatureAgentGuard + "\\n' && exit 0\necho 'vaslid-agent v1.0.2 (x) contract v1'\n")
+	if all := run("iptables", "-S") + run("iptables", "-t", "nat", "-S"); strings.Contains(all, "VASLID-GUARD") {
+		t.Fatalf("guard left with a current agent:\n%s", all)
+	}
 }

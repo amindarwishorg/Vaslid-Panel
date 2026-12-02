@@ -9,12 +9,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/amindarwishorg/vaslid-panel/internal/auth"
 	"github.com/amindarwishorg/vaslid-panel/internal/contract"
 )
 
@@ -135,9 +137,22 @@ func (a *Agent) hyAuthHandler() http.Handler {
 		// decide from memory first (fast, no lock held by an apply), then
 		// shape in the background
 		q := r.URL.Query()
+		// only pppd's hooks (root) can read the header file: other local
+		// processes cannot map addresses or use device leases (review)
+		if !a.hookAuthorized(r) {
+			w.Write([]byte("deny"))
+			return
+		}
 		// only a real PPP interface name (the hooks pass pppd's), so local
 		// callers cannot fill the device memory with made-up sessions
 		ok := pppIfaceRe.MatchString(q.Get("iface")) && a.pppAdmit(q.Get("user"))
+		// the tunnel address must come from the daemon's own range: L2TP
+		// clients could once propose any address (ipcp-accept-remote) and
+		// take another user's mapping (security review)
+		if ok && !a.pppAddrOK(q.Get("proto"), q.Get("ip")) {
+			a.Log.Warn("ppp session with an address outside its daemon's range refused", "user", q.Get("user"), "ip", q.Get("ip"), "proto", q.Get("proto"))
+			ok = false
+		}
 		if ok {
 			if uid, isUser := contract.ParseUserEmail(q.Get("user")); isUser {
 				proto := contract.ProtoL2TP
@@ -148,12 +163,28 @@ func (a *Agent) hyAuthHandler() http.Handler {
 			}
 		}
 		pre := q.Get("stage") == "pre" // before the interface is up: nothing to shape yet
+		if ok && !pre {
+			// ip-up: the same IP pool admission (ip-pre-up.d may have been
+			// skipped by an admin's ip-pre-up.local); the address is mapped
+			// at the reshape below, unmapped addresses are dropped until then
+			if uid, isUser := contract.ParseUserEmail(q.Get("user")); isUser {
+				ok = a.pppPoolCheck(r.Context(), uid, q.Get("proto"), q.Get("outer"), q.Get("pid"))
+			}
+		}
 		if ok && pre {
 			// IP pool: refuse a session on another owner's dedicated address,
 			// map the session's address before the interface carries traffic
 			if uid, isUser := contract.ParseUserEmail(q.Get("user")); isUser {
-				dialed := a.pppDialedAddr(r.Context(), q.Get("proto"), q.Get("outer"), q.Get("pid"))
-				ok = a.pppPoolAdmit(r.Context(), uid, q.Get("ip"), dialed)
+				if l2tpParamSlot(q.Get("proto")) > 0 {
+					// a dedicated L2TP instance: it listens only on its
+					// address, so that is the address dialed; an unknown
+					// slot (stale instance) is refused
+					dialed, known := a.l2tpSlotAddr(q.Get("proto"))
+					ok = known && a.pppPoolAdmitDedicated(r.Context(), uid, q.Get("ip"), dialed)
+				} else {
+					dialed := a.pppDialedAddr(r.Context(), q.Get("proto"), q.Get("outer"), q.Get("pid"))
+					ok = a.pppPoolAdmit(r.Context(), uid, q.Get("ip"), dialed)
+				}
 			}
 		}
 		if !pre {
@@ -303,3 +334,74 @@ func (a *Agent) triggerReshape() {
 }
 
 var pppIfaceRe = regexp.MustCompile(`^ppp[0-9]{1,5}$`)
+
+// hookAuthorized checks the PPP hooks' header (HookHeaderFile).
+func (a *Agent) hookAuthorized(r *http.Request) bool {
+	a.mu.Lock()
+	want := a.hookToken
+	a.mu.Unlock()
+	got := r.Header.Get(HookHeader)
+	return want != "" && len(got) == len(want) && subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
+}
+
+// ensureHookToken creates the hooks' header file (once) and loads it.
+func (a *Agent) ensureHookToken() error {
+	path := a.Cfg.sys(HookHeaderFile)
+	tok := ""
+	if b, err := os.ReadFile(path); err == nil {
+		if name, v, ok := strings.Cut(strings.TrimSpace(string(b)), ":"); ok && strings.EqualFold(strings.TrimSpace(name), HookHeader) {
+			tok = strings.TrimSpace(v)
+		}
+	}
+	if len(tok) < 32 {
+		tok = auth.RandomAlnum(40)
+		if _, err := writeFileAtomic(path, []byte(HookHeader+": "+tok+"\n"), 0o600); err != nil {
+			return err
+		}
+	}
+	a.mu.Lock()
+	a.hookToken = tok
+	a.mu.Unlock()
+	return nil
+}
+
+// pppAddrOK: the session's tunnel address lies in its daemon's range.
+func (a *Agent) pppAddrOK(proto, ip string) bool {
+	if n := l2tpParamSlot(proto); n > 0 {
+		_, rng, ok := L2TPSlotNet(n)
+		return ok && ipInRange(rng, ip)
+	}
+	a.mu.Lock()
+	st := a.state
+	a.mu.Unlock()
+	if st == nil {
+		return false
+	}
+	switch proto {
+	case "vaslid-pptp":
+		return st.PPTP != nil && ipInRange(st.PPTP.Range, ip)
+	case "vaslid-l2tp":
+		l := l2tpOf(st)
+		return l != nil && ipInRange(l.Range, ip)
+	}
+	return false
+}
+
+// pppPoolCheck is the IP pool admission without mapping (ip-up stage).
+func (a *Agent) pppPoolCheck(ctx context.Context, uid int64, proto, outer, pid string) bool {
+	a.mu.Lock()
+	p := a.pool
+	a.mu.Unlock()
+	if !p.active {
+		return true
+	}
+	if p.blocked[uid] {
+		return false
+	}
+	if l2tpParamSlot(proto) > 0 {
+		dialed, known := a.l2tpSlotAddr(proto)
+		_, served := p.ownerLocal[uid]
+		return known && served && p.ownerOf[dialed] == uid
+	}
+	return poolIngressOK(p, a.pppDialedAddr(ctx, proto, outer, pid), uid)
+}

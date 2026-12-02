@@ -96,6 +96,7 @@ unless the field name says `_gb` / `_mbps`.
 | GET | /api/nodes | any | |
 | POST | /api/nodes | nodes | `{name, address, agent_port, usage_ratio}` |
 | GET / PUT / DELETE | /api/nodes/{id} | nodes | |
+| POST | /api/nodes/takeover | owner | raise this panel's instance generation: nodes held by another copy of the panel (restored from the same backup, or the server migrated from) accept only this panel from then on (agent fencing, v1.0.2) |
 | POST | /api/nodes/{id}/sync | nodes | push state now, returns `{online, error?}` |
 | POST | /api/nodes/{id}/install-command | nodes | one-line installer with a one-time token (1 h); running it re-enrols the node (new pinned certificate) |
 | POST | /api/nodes/{id}/agent-update | nodes | update the node **through its agent** (mTLS, no SSH): the agent downloads the published `update-node.sh` of the panel's release, checks the pinned sha256 and runs it detached (built-in rollback) |

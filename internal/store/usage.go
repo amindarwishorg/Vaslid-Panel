@@ -24,6 +24,13 @@ type IngestResult struct {
 // counter, so the quota is shared across the whole network. The node's usage
 // ratio (ضریب مصرف) multiplies what is counted.
 func (s *Store) IngestUsage(ctx context.Context, nodeID int64, epoch string, batches []contract.UsageBatch) (*IngestResult, error) {
+	return s.IngestUsageCum(ctx, nodeID, epoch, batches, nil)
+}
+
+// IngestUsageCum is IngestUsage that also records, in the same transaction,
+// each user's counter through the batches (contract.UsageResponse.BatchCum):
+// the reference point for ReconcileUsageGap.
+func (s *Store) IngestUsageCum(ctx context.Context, nodeID int64, epoch string, batches []contract.UsageBatch, batchCum map[int64]int64) (*IngestResult, error) {
 	res := &IngestResult{}
 	sort.Slice(batches, func(i, j int) bool { return batches[i].Seq < batches[j].Seq })
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
@@ -108,6 +115,18 @@ func (s *Store) IngestUsage(ctx context.Context, nodeID int64, epoch string, bat
 		}
 		if res.MaxSeq > 0 {
 			if _, err := tx.ExecContext(ctx, `UPDATE nodes SET last_usage_seq=MAX(last_usage_seq,?) WHERE id=?`, res.MaxSeq, nodeID); err != nil {
+				return err
+			}
+		}
+		for uid, cum := range batchCum {
+			if cum < 0 {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO node_user_policy(node_id,user_id,epoch,charged_cum,updated_at) SELECT ?,?,?,?,0 WHERE EXISTS(SELECT 1 FROM users WHERE id=?)
+				ON CONFLICT(node_id,user_id) DO UPDATE SET charged_cum=excluded.charged_cum, epoch=excluded.epoch,
+				cum=CASE WHEN node_user_policy.epoch=excluded.epoch THEN node_user_policy.cum ELSE 0 END,
+				byte_limit=CASE WHEN node_user_policy.epoch=excluded.epoch THEN node_user_policy.byte_limit ELSE -1 END`,
+				nodeID, uid, epoch, cum, uid); err != nil {
 				return err
 			}
 		}
@@ -289,9 +308,22 @@ type Device struct {
 
 // RegisterDevice records a subscription fetch. When the device limit is
 // reached, new devices are rejected (returns false) while known ones pass.
+// maxDeviceRows bounds a user's device records when the device limit is
+// unlimited: every new X-Hwid or client added a row (security review: a
+// leaked link could grow the database without bound).
+const maxDeviceRows = 100
+
+func clip(v string, n int) string {
+	if len(v) > n {
+		return v[:n]
+	}
+	return v
+}
+
 func (s *Store) RegisterDevice(ctx context.Context, userID int64, limit int, fp string, d Device) (bool, error) {
 	now := s.now()
 	allowed := true
+	d.UserAgent, d.HWID, d.Client, d.Platform, d.IP = clip(d.UserAgent, 300), clip(d.HWID, 128), clip(d.Client, 64), clip(d.Platform, 64), clip(d.IP, 64)
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
 		r, err := tx.ExecContext(ctx, `UPDATE sub_devices SET last_seen=?, ip=?, user_agent=?, fetches=fetches+1 WHERE user_id=? AND fingerprint=?`, now, d.IP, d.UserAgent, userID, fp)
 		if err != nil {
@@ -312,6 +344,11 @@ func (s *Store) RegisterDevice(ctx context.Context, userID int64, limit int, fp 
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO sub_devices(user_id,fingerprint,hwid,client,platform,user_agent,ip,first_seen,last_seen) VALUES(?,?,?,?,?,?,?,?,?)`,
 			userID, fp, d.HWID, d.Client, d.Platform, d.UserAgent, d.IP, now, now)
+		if err != nil {
+			return err
+		}
+		// unlimited devices: keep the most recently seen records only
+		_, err = tx.ExecContext(ctx, `DELETE FROM sub_devices WHERE user_id=? AND id NOT IN (SELECT id FROM sub_devices WHERE user_id=? ORDER BY last_seen DESC, id DESC LIMIT ?)`, userID, userID, maxDeviceRows)
 		return err
 	})
 	return allowed, err
@@ -490,4 +527,125 @@ func (s *Store) PruneHistory(ctx context.Context) {
 	s.DB.ExecContext(ctx, `DELETE FROM conn_sessions WHERE ended_at IS NOT NULL AND ended_at<?`, now-30*86400)
 	s.DB.ExecContext(ctx, `DELETE FROM usage_batches WHERE received_at<?`, now-30*86400)
 	s.DB.ExecContext(ctx, `DELETE FROM usage_daily WHERE day<?`, s.Day(s.Now().AddDate(0, 0, -400)))
+}
+
+// ReconcileResult reports a restore-gap reconciliation.
+type ReconcileResult struct {
+	Users        int
+	Bytes        int64
+	ChangedUsers []int64
+}
+
+// ReconcileUsageGap charges the usage a panel restored from an older backup
+// never saw: the batches the panel the backup came from acknowledged after
+// the backup (the agent reports the highest acknowledged sequence, ackedSeq,
+// and every user's cumulative counter taken with the batches, gapCum). Per
+// user the missing bytes are gapCum − the counter this database saved at
+// its last collection − the bytes of the batches about to be ingested; only
+// positive amounts are charged (a counter saved slightly ahead never
+// produces a charge: undercharging by at most one collection is preferred
+// to charging bytes twice). Afterwards last_usage_seq = ackedSeq, so the
+// gap is closed exactly once. Without a gap nothing happens.
+func (s *Store) ReconcileUsageGap(ctx context.Context, nodeID int64, epoch string, ackedSeq int64, gapCum map[int64]int64, batches []contract.UsageBatch) (*ReconcileResult, error) {
+	res := &ReconcileResult{}
+	if len(gapCum) == 0 || ackedSeq <= 0 {
+		return res, nil
+	}
+	err := s.Tx(ctx, func(tx *sql.Tx) error {
+		var ratio float64
+		var curEpoch string
+		var lastSeq int64
+		if err := tx.QueryRowContext(ctx, `SELECT usage_ratio,usage_epoch,last_usage_seq FROM nodes WHERE id=?`, nodeID).Scan(&ratio, &curEpoch, &lastSeq); err != nil {
+			return mapErr(err)
+		}
+		if epoch != curEpoch || ackedSeq <= lastSeq {
+			return nil
+		}
+		// the reference is the counter through the batches this database
+		// charged (charged_cum, written with them); the counters the node
+		// reports are not (they come only for users active in the last 30 s,
+		// and a real test double-charged 300 MiB collected after an outage).
+		// Users without a reference are not charged: undercharging is
+		// preferred to charging twice.
+		saved := map[int64]int64{}
+		rows, err := tx.QueryContext(ctx, `SELECT user_id,charged_cum FROM node_user_policy WHERE node_id=? AND epoch=? AND charged_cum>=0`, nodeID, epoch)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var uid, cum int64
+			if err := rows.Scan(&uid, &cum); err != nil {
+				rows.Close()
+				return err
+			}
+			saved[uid] = cum
+		}
+		rows.Close()
+		incoming := map[int64]int64{}
+		for _, b := range batches {
+			if b.Seq <= lastSeq {
+				continue
+			}
+			for _, e := range b.Entries {
+				if e.Up > 0 {
+					incoming[e.UserID] += e.Up
+				}
+				if e.Down > 0 {
+					incoming[e.UserID] += e.Down
+				}
+			}
+		}
+		now := s.now()
+		day := s.Day(time.Unix(now, 0))
+		var nodeBytes int64
+		uids := make([]int64, 0, len(gapCum))
+		for uid := range gapCum {
+			uids = append(uids, uid)
+		}
+		sort.Slice(uids, func(i, j int) bool { return uids[i] < uids[j] })
+		for _, uid := range uids {
+			ref, known := saved[uid]
+			if !known {
+				continue
+			}
+			missing := gapCum[uid] - ref - incoming[uid]
+			if missing <= 0 {
+				continue
+			}
+			charge := int64(math.Round(float64(missing) * ratio))
+			r, err := tx.ExecContext(ctx, `UPDATE users SET used_bytes=used_bytes+?, lifetime_bytes=lifetime_bytes+? WHERE id=?`, charge, charge, uid)
+			if err != nil {
+				return err
+			}
+			if n, _ := r.RowsAffected(); n == 0 {
+				continue // user deleted since
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO usage_daily(day,node_id,user_id,protocol,up,down) VALUES(?,?,?,?,0,?)
+				ON CONFLICT(day,node_id,user_id,protocol) DO UPDATE SET down=down+excluded.down`, day, nodeID, uid, "restore-gap", charge); err != nil {
+				return err
+			}
+			nodeBytes += missing
+			res.Users++
+			res.Bytes += charge
+			changed, err := s.recomputeTx(ctx, tx, uid, false)
+			if err != nil {
+				return err
+			}
+			if changed {
+				res.ChangedUsers = append(res.ChangedUsers, uid)
+			}
+		}
+		if nodeBytes > 0 {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO node_usage_daily(day,node_id,up,down) VALUES(?,?,0,?)
+				ON CONFLICT(day,node_id) DO UPDATE SET down=down+excluded.down`, day, nodeID, nodeBytes); err != nil {
+				return err
+			}
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE nodes SET last_usage_seq=? WHERE id=?`, ackedSeq, nodeID)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
 }

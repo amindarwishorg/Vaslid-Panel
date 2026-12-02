@@ -54,6 +54,19 @@ type NetPlan struct {
 	// source: found on a real EC2 node, where cloud-init listed a dedicated
 	// secondary IP first and every shared WireGuard user left from it.
 	SharedSrc string
+	// NICs: dedicated addresses on interfaces other than MainIface (their
+	// policy routing, multinic.go); EgressIface: local address -> interface
+	// it leaves from (default MainIface).
+	NICs        []NICRoute
+	EgressIface map[string]string
+}
+
+// egressIface is the interface traffic from local leaves through.
+func (p NetPlan) egressIface(local string) string {
+	if i := p.EgressIface[local]; i != "" {
+		return i
+	}
+	return p.MainIface
 }
 
 // Egress values besides a local address.
@@ -86,6 +99,11 @@ func (p NetPlan) clone() *NetPlan {
 		c.Egress[k] = v
 	}
 	c.Pools = append([]string(nil), p.Pools...)
+	c.NICs = append([]NICRoute(nil), p.NICs...)
+	c.EgressIface = map[string]string{}
+	for k, v := range p.EgressIface {
+		c.EgressIface[k] = v
+	}
 	c.Ports = append([]string(nil), p.Ports...)
 	c.AgentAllow = append([]string(nil), p.AgentAllow...)
 	c.XrayShape = map[int64]int{}
@@ -158,7 +176,7 @@ func RenderIPTables(p NetPlan) string {
 	// reaches the masquerade below (or another POSTROUTING rule)
 	for _, src := range sortedKeys(p.Egress) {
 		if to := p.Egress[src]; net.ParseIP(to) != nil && net.ParseIP(src) != nil {
-			fmt.Fprintf(&b, "-A VASLID-EGRESS -s %s/32 -o %s -j SNAT --to-source %s\n", src, p.MainIface, to)
+			fmt.Fprintf(&b, "-A VASLID-EGRESS -s %s/32 -o %s -j SNAT --to-source %s\n", src, p.egressIface(to), to)
 		}
 	}
 	// a dedicated (or blocked) tunnel address never takes the shared NAT:
@@ -229,6 +247,15 @@ func RenderIPTables(p NetPlan) string {
 	}
 	b.WriteString("-A VASLID-FWD -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\n")
 	b.WriteString("-A VASLID-FWD -d 169.254.0.0/16 -j DROP\n")
+	// tunnel clients reach the internet only: not the provider's private
+	// networks, CGNAT ranges or each other (security review: the pool
+	// accepts below let WireGuard/IPsec/PPP users into 10/8, 172.16/12,
+	// 192.168/16 and other clients' devices)
+	for _, pool := range p.Pools {
+		for _, n := range proxyBlocked4 {
+			fmt.Fprintf(&b, "-A VASLID-FWD -s %s -d %s -j DROP\n", pool, n)
+		}
+	}
 	for _, pool := range p.Pools {
 		fmt.Fprintf(&b, "-A VASLID-FWD -s %s -j ACCEPT\n-A VASLID-FWD -d %s -j ACCEPT\n", pool, pool)
 	}
@@ -256,7 +283,20 @@ func RenderIPTables(p NetPlan) string {
 		fmt.Fprintf(&b, "-A VASLID-FWD -s %s/32 -m hashlimit --hashlimit-name vsl%s --hashlimit-above %dkb/s --hashlimit-burst %dkb --hashlimit-mode srcip -j DROP\n",
 			ip, strings.ReplaceAll(ip, ".", ""), mbps*125, mbps*125*2)
 	}
-	b.WriteString("COMMIT\n*mangle\n:VASLID-MARK - [0:0]\n-F VASLID-MARK\n:VASLID-MSS - [0:0]\n-F VASLID-MSS\n")
+	b.WriteString("COMMIT\n*mangle\n:VASLID-MARK - [0:0]\n-F VASLID-MARK\n:VASLID-MSS - [0:0]\n-F VASLID-MSS\n:VASLID-ROUTE - [0:0]\n-F VASLID-ROUTE\n")
+	// tunnelled owners of an address on another interface are routed
+	// through it (policy routing by mark, multinic.go)
+	marks := map[string]uint32{}
+	for _, r := range p.NICs {
+		for _, l := range r.Locals {
+			marks[l] = r.Mark()
+		}
+	}
+	for _, src := range sortedKeys(p.Egress) {
+		if m, ok := marks[p.Egress[src]]; ok && net.ParseIP(src) != nil {
+			fmt.Fprintf(&b, "-A VASLID-ROUTE -s %s/32 -j MARK --set-mark 0x%x\n", src, m)
+		}
+	}
 	// TCP MSS clamping for tunnelled clients. Without it, full-size segments
 	// inside ESP-in-UDP are fragmented and IPsec throughput collapsed from
 	// ~250 to ~18 Mbit/s on a real node. PPP and WireGuard interfaces have a
@@ -427,6 +467,9 @@ type Netfilter struct {
 	// last applied IP pool egress map (conntrack flush on change)
 	lastEgress map[string]string
 	lastShared string
+	// policy routing of dedicated IPs on extra interfaces (multinic.go)
+	lastNIC       string
+	lastNICTables map[int]bool
 }
 
 func (n *Netfilter) hook(ctx context.Context, table, chain, target string, pos string) {
@@ -564,6 +607,14 @@ func (n *Netfilter) Apply(ctx context.Context, p NetPlan) error {
 		n.hook(ctx, "mangle", "FORWARD", "VASLID-MARK", "A")
 		n.hook(ctx, "mangle", "FORWARD", "VASLID-MSS", "A")
 		n.hook(ctx, "mangle", "OUTPUT", "VASLID-MARK", "A")
+		n.hook(ctx, "mangle", "PREROUTING", "VASLID-ROUTE", "I")
+	}
+	if key := fmt.Sprint(p.NICs); key != n.lastNIC {
+		if e := n.applyNICRoutes(ctx, p.NICs); len(e) > 0 {
+			errs = append(errs, e...)
+		} else {
+			n.lastNIC = key
+		}
 	}
 	if ip6 := RenderIP6Tables(p); ip6 != n.lastIP6 {
 		doc := ip6

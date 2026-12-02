@@ -238,7 +238,10 @@ func (s *Server) pingHost(ctx context.Context, h *store.Host) {
 		return
 	}
 	start := time.Now()
-	c, err := net.DialTimeout("tcp", net.JoinHostPort(addr, strconv.Itoa(port)), 3*time.Second)
+	// hosts are public endpoints: the periodic ping never dials the
+	// panel's own network (security review: SSRF by admins with hosts)
+	d := &net.Dialer{Timeout: 3 * time.Second, Control: publicDialControl}
+	c, err := d.Dial("tcp", net.JoinHostPort(addr, strconv.Itoa(port)))
 	if err != nil {
 		s.S.SetHostPing(ctx, h.ID, nil)
 		return
@@ -337,6 +340,7 @@ func (s *Server) getNode(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"node":        n,
+		"superseded":  n.LastError == nodes.ErrSuperseded.Error(),
 		"today_bytes": s.S.NodeTrafficTotal(ctx, id, 1),
 		"d14_bytes":   s.S.NodeTrafficTotal(ctx, id, 14),
 		"d30_bytes":   s.S.NodeTrafficTotal(ctx, id, 30),
@@ -637,6 +641,10 @@ func (s *Server) saveCore(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if panelCertIn(cfg) && (prev == nil || !panelCertIn(prev.Config)) && !principal(r).Owner {
+		ownerOnlyPanelCert(w)
+		return
+	}
 	c := &store.Core{Name: in.Name, Protocol: in.Protocol, Note: in.Note, Config: cfg, Secrets: sec}
 	if prev != nil {
 		c.ID = prev.ID
@@ -722,7 +730,11 @@ func (s *Server) checkCoreNodes(ctx context.Context, core *store.Core, nodeIDs [
 			}
 			return ""
 		}
-		if err := protocols.PortConflictsBound(set, bindIP); err != nil {
+		sharedMain := false
+		if nn, err := s.S.GetNode(ctx, nid); err == nil {
+			sharedMain = protocols.NodeHasFeature(nn, protocols.FeatureSharedMainListen)
+		}
+		if err := protocols.PortConflictsBoundMain(set, bindIP, sharedMain); err != nil {
 			n, _ := s.S.GetNode(ctx, nid)
 			name := strconvI(nid)
 			if n != nil {
@@ -847,6 +859,10 @@ func (s *Server) saveInbound(w http.ResponseWriter, r *http.Request) {
 	ib, err := protocols.NormalizeInbound(c.ID, in, prev)
 	if err != nil {
 		writeErr(w, err)
+		return
+	}
+	if ib.Config.TLSMode == "panel" && (prev == nil || prev.Config.TLSMode != "panel") && !principal(r).Owner {
+		ownerOnlyPanelCert(w)
 		return
 	}
 	// port conflict check with the proposed inbound
@@ -1269,4 +1285,40 @@ func (s *Server) nodeCapacity(ctx context.Context, n *store.Node) map[string]any
 	}
 	out["advice"] = advice
 	return out
+}
+
+// takeOverNodes raises this panel's instance generation (agent fencing):
+// nodes held by another copy of this panel (restored from the same backup,
+// or the server this panel was migrated from) accept only this one from
+// its next request on.
+func (s *Server) takeOverNodes(w http.ResponseWriter, r *http.Request) {
+	if s.Nodes == nil {
+		badRequest(w, "node manager unavailable")
+		return
+	}
+	v, err := s.Nodes.TakeOver(r.Context())
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+	gen, _, _ := strings.Cut(v, ".")
+	s.audit(r, "nodes_taken_over", "generation "+gen, "")
+	writeJSON(w, 200, map[string]any{"ok": true, "generation": gen})
+}
+
+// The panel's own TLS certificate and key are copied to every node of a
+// core that uses them (xray tls_mode=panel, IKEv2 cert_source=panel): a
+// node (or its administrator) then holds the key of the panel's domain. Only
+// the owner may choose this (security review); per-node Let's Encrypt or
+// self-signed certificates keep the panel key on the panel.
+func panelCertIn(cfg json.RawMessage) bool {
+	var c struct {
+		CertSource string `json:"cert_source"`
+	}
+	json.Unmarshal(cfg, &c)
+	return c.CertSource == "panel"
+}
+
+func ownerOnlyPanelCert(w http.ResponseWriter) {
+	writeJSON(w, 403, map[string]string{"error": "استفاده از گواهی خود پنل روی نودها (کلید خصوصی دامنه پنل به نودها کپی می‌شود) فقط برای ادمین اصلی مجاز است؛ گواهی Let's Encrypt هر نود یا خودامضا را انتخاب کنید"})
 }

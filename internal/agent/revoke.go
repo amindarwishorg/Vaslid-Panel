@@ -47,8 +47,8 @@ func (a *Agent) endSessions(ctx context.Context, prev *contract.NodeState, gone 
 	}
 	n := 0
 	if ss := prev.StrongSwan; ss != nil && (ss.IKEv2 != nil || ss.XAuth != nil) {
-		if out, err := a.Runner.Run(ctx, "swanctl", "--list-sas"); err == nil {
-			for _, sa := range ParseListSAs(out) {
+		if sas, err := a.swan.ListSAs(ctx); err == nil {
+			for _, sa := range sas {
 				if uid, ok := contract.ParseUserEmail(sa.Identity); ok && gone[uid] {
 					a.Runner.Run(ctx, "swanctl", "--terminate", "--ike-id", strconv.Itoa(sa.ID), "--force")
 					n++

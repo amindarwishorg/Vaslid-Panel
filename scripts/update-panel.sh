@@ -35,18 +35,31 @@ if [ -t 2 ]; then CURL_PROGRESS=--progress-bar; else CURL_PROGRESS=-sS; fi
 # it on to the storage host the API redirects to. The sha256 pin below still
 # decides whether anything is installed.
 fetch_asset() { # NAME OUT
-  local name="$1" out="$2" hdr id t=""
+  local name="$1" out="$2" hdr meta code id t=""
   if [ ! -s "$GH_TOKEN_FILE" ]; then
     curl -fL $CURL_PROGRESS --proto '=https' --tlsv1.2 --retry 3 -o "$out" "https://github.com/$REPO/releases/download/$VERSION/$name"
     return
   fi
   command -v python3 >/dev/null || die "python3 is required to download from a private repository"
-  hdr="$(mktemp)"; chmod 600 "$hdr"
+  case "$(stat -c '%a %U' "$GH_TOKEN_FILE" 2>/dev/null)" in
+    "600 root"|"400 root") ;;
+    *) echo "Vaslid: $GH_TOKEN_FILE must belong to root with mode 600 (chown root:root, chmod 600)" >&2; return 1 ;;
+  esac
+  # inside the temp directory the EXIT trap removes: an interrupted run
+  # leaves no copy of the token behind
+  hdr="$tmp/.gh-auth"; meta="$tmp/.gh-release.json"
+  ( umask 077; : > "$hdr" )
   IFS= read -r t < "$GH_TOKEN_FILE" || [ -n "$t" ]
   printf 'Authorization: Bearer %s\n' "$t" > "$hdr"; t=""
-  id="$(curl -fsS --proto '=https' --tlsv1.2 -H @"$hdr" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$REPO/releases/tags/$VERSION" 2>/dev/null \
-    | python3 -c 'import json,sys; n=sys.argv[1]; print(next((str(a["id"]) for a in json.load(sys.stdin).get("assets",[]) if a.get("name")==n),""))' "$name" 2>/dev/null)" || id=""
-  if [ -z "$id" ]; then rm -f "$hdr"; echo "Vaslid: release $VERSION or asset $name not found with the token (repository access?)" >&2; return 1; fi
+  code="$(curl -sS --proto '=https' --tlsv1.2 -o "$meta" -w '%{http_code}' -H @"$hdr" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$REPO/releases/tags/$VERSION" 2>/dev/null)" || code=000
+  case "$code" in
+    200) ;;
+    401) rm -f "$hdr"; echo "Vaslid: GitHub rejected the token in $GH_TOKEN_FILE (expired or revoked): create a new fine-grained token (Contents: read on $REPO only) and replace the file" >&2; return 1 ;;
+    403|404) rm -f "$hdr"; echo "Vaslid: release $VERSION not found with the token (HTTP $code): the token needs Contents: read on $REPO, or the version does not exist" >&2; return 1 ;;
+    *) rm -f "$hdr"; echo "Vaslid: GitHub API not reachable (HTTP $code)" >&2; return 1 ;;
+  esac
+  id="$(python3 -c 'import json,sys; n=sys.argv[1]; print(next((str(a["id"]) for a in json.load(sys.stdin).get("assets",[]) if a.get("name")==n),""))' "$name" < "$meta" 2>/dev/null)" || id=""
+  if [ -z "$id" ]; then rm -f "$hdr"; echo "Vaslid: release $VERSION has no asset $name" >&2; return 1; fi
   curl -fL $CURL_PROGRESS --proto '=https' --tlsv1.2 --retry 3 -H @"$hdr" -H 'Accept: application/octet-stream' -o "$out" "https://api.github.com/repos/$REPO/releases/assets/$id"
   local rc=$?; rm -f "$hdr"; return $rc
 }

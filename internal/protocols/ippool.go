@@ -15,6 +15,16 @@ import (
 // node's shared address.
 const FeatureIPPool = "ippool"
 
+// FeatureL2TPPool (v1.0.2 agents): one xl2tpd per dedicated address, so an
+// owner dials L2TP/IPsec on its own IP. Older agents serve L2TP only on the
+// node's main address (port 1701 is never opened on their dedicated IPs).
+const FeatureL2TPPool = "l2tp-pool"
+
+// FeatureSharedMainListen (v1.0.2 agents): a shared Xray/Hysteria2 core may
+// use the same port as a core bound to a dedicated IP (the agent moves the
+// shared listener to the main address).
+const FeatureSharedMainListen = "shared-main-listen"
+
 // IPView answers dedicated-IP questions for one render cycle.
 type IPView struct {
 	byID    map[int64]*store.NodeIP
@@ -23,6 +33,7 @@ type IPView struct {
 	byNode  map[int64][]*store.NodeIP  // node -> pool
 	proto   map[int64]string           // core -> protocol
 	capable map[int64]bool             // node -> agent supports the pool
+	l2tp    map[int64]bool             // node -> agent serves L2TP on dedicated IPs
 }
 
 // LoadIPView reads the pools, the core bindings and the node capabilities.
@@ -36,9 +47,10 @@ func LoadIPView(ctx context.Context, s *store.Store, cores []*store.Core) (*IPVi
 		return nil, err
 	}
 	v := &IPView{byID: map[int64]*store.NodeIP{}, bind: map[[2]int64]int64{}, owned: map[[2]int64]*store.NodeIP{},
-		byNode: map[int64][]*store.NodeIP{}, proto: map[int64]string{}, capable: map[int64]bool{}}
+		byNode: map[int64][]*store.NodeIP{}, proto: map[int64]string{}, capable: map[int64]bool{}, l2tp: map[int64]bool{}}
 	for _, n := range nodes {
 		v.capable[n.ID] = NodeHasFeature(n, FeatureIPPool)
+		v.l2tp[n.ID] = NodeHasFeature(n, FeatureL2TPPool)
 	}
 	for _, ip := range ips {
 		v.byID[ip.ID] = ip
@@ -155,11 +167,11 @@ func (sn *Snapshot) poolSpec(nodeID int64) *contract.IPPoolSpec {
 					ipsec[ip.ID] = true
 					if a, ok := Adapter(c.Protocol); ok {
 						for _, p := range a.Ports(c) {
-							// L2TP is dialed on the node's main address only:
-							// xl2tpd's kernel data socket sends from the main
-							// address, so a session on a dedicated address never
-							// came up (real EC2 test); egress stays the owner's IP
-							if p != "1701/udp" {
+							// L2TP on a dedicated address needs the agent's
+							// per-address xl2tpd (v1.0.2); an older agent's
+							// shared xl2tpd sends from the main address, so a
+							// session on a dedicated address never came up
+							if p != "1701/udp" || v.l2tp[nodeID] {
 								ingress[ip.ID] = append(ingress[ip.ID], p)
 							}
 						}
@@ -207,6 +219,9 @@ func (v *IPView) FilterHosts(u *store.User, hosts []*store.Host, cores map[int64
 			ip := v.byID[*h.IPID]
 			if ip == nil || ip.OwnerUserID == nil || *ip.OwnerUserID != u.ID {
 				continue
+			}
+			if h.Protocol == contract.ProtoL2TP && !v.l2tp[ip.NodeID] {
+				continue // the node's agent serves L2TP only on its main address
 			}
 		}
 		c := cores[h.CoreID]

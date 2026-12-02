@@ -203,7 +203,8 @@ func sortedUsers(us []contract.PassUser) []contract.PassUser {
 
 var (
 	saHeadRe   = regexp.MustCompile(`^(\S+): #(\d+), (\w+), IKEv(\d)`)
-	saRemoteRe = regexp.MustCompile(`^\s+remote\s+'([^']*)'\s+@\s+([^\[\s]+)\[\d+\](?:\s+(EAP|XAuth):\s+'([^']+)')?(?:\s+\[([0-9a-fA-F.:]+)\])?`)
+	saRemoteRe = regexp.MustCompile(`^\s+remote\s+'([^']*)'\s+@\s+([^\[\s]+)\[\d+\](?:\s+(EAP|XAuth):\s+'([^']+)')?(?:\s+\[([0-9a-fA-F.:]+)\])?\s*$`)
+	userIDRe   = regexp.MustCompile(`^u[0-9]{1,18}$`)
 	saEstRe    = regexp.MustCompile(`^\s+established (\d+)s ago`)
 	saLocalRe  = regexp.MustCompile(`^\s+local\s+'[^']*'\s+@\s+([^\[\s]+)\[\d+\]`)
 	childHead  = regexp.MustCompile(`^\s+(\S+): #(\d+), reqid \d+, (\w+)`)
@@ -270,9 +271,16 @@ func ParseListSAs(out []byte) []IKESA {
 		if child == nil {
 			if m := saRemoteRe.FindStringSubmatch(l); m != nil {
 				cur.RemoteIP, cur.VirtualIP = m[2], m[5]
-				cur.Identity = m[4]
-				if cur.Identity == "" {
-					cur.Identity = m[1]
+				// only the EAP/XAuth identity (u<id>); the IKE ID is the
+				// client's choice and never an identity
+				cur.Identity = ""
+				switch {
+				case m[4] != "":
+					if userIDRe.MatchString(m[4]) {
+						cur.Identity = m[4]
+					}
+				case swanProto(cur.Conn) != "" && userIDRe.MatchString(m[1]):
+					cur.Identity = m[1] // EAP/XAuth identity equal to the IKE ID (see viciSAs)
 				}
 				continue
 			}
@@ -355,6 +363,8 @@ type SwanCollector struct {
 	Base   map[string][2]int64
 	// Dial overrides the VICI connection (tests).
 	Dial func() (net.Conn, error)
+	// ListDial overrides the VICI connection of ListSAs (tests).
+	ListDial func() (net.Conn, error)
 	// OnUp is called (without locks held) when an event shows an established
 	// SA with a virtual IP: speed limits are applied to that address at once
 	// instead of at the next collection. Found on a real node: a new IKEv2
@@ -447,11 +457,10 @@ func (s *SwanCollector) Monitor(ctx context.Context, enabled func() bool) {
 
 // Collect returns per-user deltas and sessions for IKEv2 and XAuth.
 func (s *SwanCollector) Collect(ctx context.Context, now time.Time) (map[string]map[int64][2]int64, []contract.Session, []IKESA, error) {
-	out, err := s.Runner.Run(ctx, "swanctl", "--list-sas")
+	sas, err := s.ListSAs(ctx)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	sas := ParseListSAs(out)
 	s.mu.Lock()
 	finals := s.finals
 	s.finals = map[string]swanFinal{}

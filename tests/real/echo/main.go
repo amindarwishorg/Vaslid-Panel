@@ -12,18 +12,51 @@ package main
 
 import (
 	"encoding/binary"
+	"io"
 	"log"
 	"net"
 	"net/http"
+	"strconv"
 )
 
 func main() {
 	go func() {
-		log.Fatal(http.ListenAndServe(":18080", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mux := http.NewServeMux()
+		// GET /bytes?n=N: exactly N bytes (accounting tests: known payload)
+		mux.HandleFunc("GET /bytes", func(w http.ResponseWriter, r *http.Request) {
+			n, err := strconv.ParseInt(r.URL.Query().Get("n"), 10, 64)
+			if err != nil || n < 0 || n > 4<<30 {
+				http.Error(w, "n", 400)
+				return
+			}
+			w.Header().Set("Content-Length", strconv.FormatInt(n, 10))
+			buf := make([]byte, 64<<10)
+			for i := range buf {
+				buf[i] = byte(i * 7) // not compressible to nothing
+			}
+			for n > 0 {
+				k := int64(len(buf))
+				if n < k {
+					k = n
+				}
+				if _, err := w.Write(buf[:k]); err != nil {
+					return
+				}
+				n -= k
+			}
+		})
+		// POST /sink: reads the body, answers its size (upload tests)
+		mux.HandleFunc("POST /sink", func(w http.ResponseWriter, r *http.Request) {
+			n, _ := io.Copy(io.Discard, r.Body)
+			w.Write([]byte(strconv.FormatInt(n, 10) + "\n"))
+		})
+		// anything else: the client's address (egress observer)
+		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 			h, _, _ := net.SplitHostPort(r.RemoteAddr)
 			w.Header().Set("Cache-Control", "no-store")
 			w.Write([]byte(h + "\n"))
-		})))
+		})
+		log.Fatal(http.ListenAndServe(":18080", mux))
 	}()
 	go func() {
 		pc, err := net.ListenPacket("udp", ":18054")

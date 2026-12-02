@@ -39,6 +39,9 @@ ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 ReadWritePaths=/etc/vaslid /var/lib/vaslid
+# the GitHub token of a private repository is for the installers only: a
+# file-read bug in the internet-facing panel must not expose it
+InaccessiblePaths=-/etc/vaslid/github-token
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true

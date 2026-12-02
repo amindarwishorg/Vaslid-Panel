@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/amindarwishorg/vaslid-panel/internal/certs"
@@ -57,6 +58,53 @@ type Manager struct {
 	devSent map[int64]string // device leases last confirmed per node (JSON)
 	kick    chan struct{}
 	geoDone map[int64]string
+	// instance is this panel's fencing identity (store.PanelInstance),
+	// sent on every agent request
+	instance atomic.Value
+	seenGen  int64 // newest generation a refusing node reported (under mu)
+	reviewMu sync.Mutex
+}
+
+// ErrSuperseded: the agent is held by another panel instance (fencing).
+var ErrSuperseded = errors.New("این نود توسط نمونه دیگری از پنل مدیریت می‌شود (پنلی که بعد از این پنل از بکاپ بازیابی شده، یا نسخه دیگری از همین پنل). اگر این پنل باید مدیر نودها باشد، در صفحه نودها «در اختیار گرفتن نودها» را بزنید")
+
+// PanelInstance returns (and caches) this panel's instance.
+func (m *Manager) PanelInstance(ctx context.Context) string {
+	if v, ok := m.instance.Load().(string); ok && v != "" {
+		return v
+	}
+	v, err := m.S.PanelInstance(ctx)
+	if err != nil {
+		return ""
+	}
+	m.instance.Store(v)
+	return v
+}
+
+// noteGeneration remembers the newest panel generation a node reported
+// when it refused this panel.
+func (m *Manager) noteGeneration(g int64) {
+	m.mu.Lock()
+	if g > m.seenGen {
+		m.seenGen = g
+	}
+	m.mu.Unlock()
+}
+
+// TakeOver raises this panel's generation above every generation the nodes
+// reported: every node this panel reaches from now on refuses the other
+// instance (the other one may have been raised by a restore meanwhile).
+func (m *Manager) TakeOver(ctx context.Context) (string, error) {
+	m.mu.Lock()
+	seen := m.seenGen
+	m.mu.Unlock()
+	v, err := m.S.RaisePanelInstanceAbove(ctx, seen)
+	if err != nil {
+		return "", err
+	}
+	m.instance.Store(v)
+	m.Trigger()
+	return v, nil
 }
 
 // NewManager creates a manager.
@@ -113,6 +161,9 @@ func (m *Manager) call(ctx context.Context, n *store.Node, method, path string, 
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if inst := m.PanelInstance(ctx); inst != "" {
+		req.Header.Set("X-Vaslid-Panel-Instance", inst)
+	}
 	c := m.client(n.ID)
 	if v, ok := ctx.Value(clientKey{}).(*http.Client); ok {
 		c = v
@@ -125,9 +176,15 @@ func (m *Manager) call(ctx context.Context, n *store.Node, method, path string, 
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	if resp.StatusCode/100 != 2 {
 		var e struct {
-			Error string `json:"error"`
+			Error      string `json:"error"`
+			Code       string `json:"code"`
+			Generation int64  `json:"generation"`
 		}
 		json.Unmarshal(raw, &e)
+		if resp.StatusCode == http.StatusConflict && e.Code == "panel_superseded" {
+			m.noteGeneration(e.Generation)
+			return ErrSuperseded
+		}
 		return fmt.Errorf("agent HTTP %d: %s", resp.StatusCode, e.Error)
 	}
 	if out != nil {
@@ -283,13 +340,22 @@ func (m *Manager) SyncNode(ctx context.Context, n *store.Node) *SyncResult {
 	start := time.Now()
 	var st contract.Status
 	if err := m.call(ctx, n, http.MethodGet, "/v1/status", nil, &st, 6*time.Second); err != nil {
-		m.S.UpdateNodeHealth(ctx, n.ID, store.NodeHealthUpdate{Status: "offline", Error: err.Error()})
+		status := "offline"
+		if errors.Is(err, ErrSuperseded) {
+			status = "error"
+		}
+		m.S.UpdateNodeHealth(ctx, n.ID, store.NodeHealthUpdate{Status: status, Error: err.Error()})
 		m.S.CloseNodeSessions(ctx, n.ID)
 		res.Error = err.Error()
 		return res
 	}
 	res.Latency = time.Since(start).Milliseconds()
 	res.Online = true
+	// after a restore: compare with the node's applied state before this
+	// panel pushes anything to it (restorereview.go)
+	if m.S.Setting(ctx, store.SetRestoreReview) != "" {
+		m.restoreReview(ctx, n)
+	}
 	m.mu.Lock()
 	prevVer, known := m.agentVers[n.ID]
 	if prevVer != st.AgentVersion { // updated agent: try the policy channel again
@@ -307,6 +373,9 @@ func (m *Manager) SyncNode(ctx context.Context, n *store.Node) *SyncResult {
 		m.S.BumpRevisions(ctx, []int64{n.ID})
 		if fresh, err := m.S.GetNode(ctx, n.ID); err == nil {
 			n = fresh
+		}
+		if protocols.NodeHasFeature(n, protocols.FeatureL2TPPool) {
+			m.syncL2TPHosts(ctx, n.ID)
 		}
 	}
 	if st.ContractVersion != version.ContractVersion {
@@ -417,8 +486,33 @@ func (m *Manager) collectUsage(ctx context.Context, n *store.Node) {
 		m.Log.Warn("usage", "node", n.Name, "err", err)
 		return
 	}
+	// a panel restored from an older backup: charge the usage the panel the
+	// backup came from had already collected (and the journal has dropped)
+	if u.Epoch == fresh.UsageEpoch && u.AckedSeq > fresh.LastUsageSeq && len(u.GapCum) > 0 {
+		rr, err := m.S.ReconcileUsageGap(ctx, n.ID, u.Epoch, u.AckedSeq, u.GapCum, u.Batches)
+		if err != nil {
+			m.Log.Error("usage gap", "node", n.Name, "err", err)
+			return
+		}
+		if rr.Users > 0 {
+			m.Log.Warn("usage collected by another panel instance after this panel's backup charged", "node", n.Name, "users", rr.Users, "bytes", rr.Bytes)
+			m.S.Audit(ctx, "system", "usage_reconciled", n.Name, fmt.Sprintf("restore gap seq %d..%d: %d users, %d bytes", fresh.LastUsageSeq, u.AckedSeq, rr.Users, rr.Bytes), "")
+		}
+		if len(rr.ChangedUsers) > 0 {
+			m.S.BumpRevisions(ctx, nil)
+			m.cutOff(ctx, rr.ChangedUsers)
+		}
+	}
+	// counters first: if a backup is taken between the two writes, the
+	// saved counter is ahead of the charged batches, so a restore of that
+	// backup can only undercharge (never charge a batch twice)
+	if u.Counters != nil {
+		if err := m.S.SaveCounters(ctx, n.ID, u.Epoch, u.Counters); err != nil {
+			m.Log.Error("counters", "node", n.Name, "err", err)
+		}
+	}
 	if len(u.Batches) > 0 || u.Epoch != fresh.UsageEpoch {
-		res, err := m.S.IngestUsage(ctx, n.ID, u.Epoch, u.Batches)
+		res, err := m.S.IngestUsageCum(ctx, n.ID, u.Epoch, u.Batches, u.BatchCum)
 		if err != nil {
 			m.Log.Error("ingest", "node", n.Name, "err", err)
 			return
@@ -431,11 +525,6 @@ func (m *Manager) collectUsage(ctx context.Context, n *store.Node) {
 	}
 	if _, err := m.S.SyncSessions(ctx, n.ID, u.Sessions); err != nil {
 		m.Log.Error("sessions", "node", n.Name, "err", err)
-	}
-	if u.Counters != nil {
-		if err := m.S.SaveCounters(ctx, n.ID, u.Epoch, u.Counters); err != nil {
-			m.Log.Error("counters", "node", n.Name, "err", err)
-		}
 	}
 	m.checkSpeedShare(ctx)
 }
@@ -774,9 +863,12 @@ func PanelURL(s *store.Store, ctx context.Context) string {
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 // InstallCommand builds the checksum-pinned one-line node installer.
+// The token is passed in the installer's environment, not on its command
+// line: during the installation (minutes of apt) any local user could read
+// it from /proc/*/cmdline and enrol first (security review).
 func InstallCommand(panelURL, token string, port int) string {
-	return pinnedScript("install-node.sh", version.NodeInstallerSHA256,
-		fmt.Sprintf("--panel %s --token %s --port %d --version %s", shellQuote(panelURL), shellQuote(token), port, shellQuote(version.Version)))
+	return pinnedScriptEnv("install-node.sh", version.NodeInstallerSHA256, "VASLID_ENROLL_TOKEN="+shellQuote(token)+" ",
+		fmt.Sprintf("--panel %s --port %d --version %s", shellQuote(panelURL), port, shellQuote(version.Version)))
 }
 
 // UpdateCommand builds the node updater one-liner (same release as the panel).
@@ -784,14 +876,16 @@ func UpdateCommand() string {
 	return pinnedScript("update-node.sh", version.NodeUpdaterSHA256, "--version "+shellQuote(version.Version))
 }
 
-func pinnedScript(asset, sha, args string) string {
+func pinnedScript(asset, sha, args string) string { return pinnedScriptEnv(asset, sha, "", args) }
+
+func pinnedScriptEnv(asset, sha, env, args string) string {
 	u := version.ReleaseAssetURL(asset)
 	if sha == "" {
 		// Development build: there is no release checksum to pin.
 		return fmt.Sprintf("( echo 'Vaslid: development build - no pinned release checksum; install a published release of the panel first' >&2; exit 1 ) # %s %s", u, args)
 	}
-	return fmt.Sprintf(`( f=$(mktemp) || exit 1; if ! curl -fsSL --proto '=https' --tlsv1.2 %s -o "$f"; then echo 'Vaslid: could not download %s' >&2; r=1; elif ! echo "%s  $f" | sha256sum -c - >/dev/null 2>&1; then echo 'Vaslid: %s checksum mismatch - not running it' >&2; r=1; else bash "$f" %s; r=$?; fi; rm -f "$f"; exit $r )`,
-		shellQuote(u), asset, sha, asset, args)
+	return fmt.Sprintf(`( f=$(mktemp) || exit 1; if ! curl -fsSL --proto '=https' --tlsv1.2 %s -o "$f"; then echo 'Vaslid: could not download %s' >&2; r=1; elif ! echo "%s  $f" | sha256sum -c - >/dev/null 2>&1; then echo 'Vaslid: %s checksum mismatch - not running it' >&2; r=1; else %sbash "$f" %s; r=$?; fi; rm -f "$f"; exit $r )`,
+		shellQuote(u), asset, sha, asset, env, args)
 }
 
 // AgentUpdate asks the node's agent to run the published update-node.sh of
@@ -874,4 +968,32 @@ func (m *Manager) DiscoverIPs(ctx context.Context, n *store.Node) (*contract.Dis
 		return nil, err
 	}
 	return &out, nil
+}
+
+// syncL2TPHosts creates the per-IP L2TP hosts of a node whose agent now
+// serves L2TP on dedicated addresses (upgrade from v1.0.1, where owners
+// dialed L2TP on the main address). Like every automatic host they are
+// Ungrouped until the admin grants them.
+func (m *Manager) syncL2TPHosts(ctx context.Context, nodeID int64) {
+	ips, err := m.S.ListNodeIPs(ctx, nodeID)
+	if err != nil || len(ips) == 0 {
+		return
+	}
+	cores, err := m.S.ListCores(ctx, contract.ProtoL2TP)
+	if err != nil {
+		return
+	}
+	var ids []int64
+	for _, c := range cores {
+		for _, cn := range c.Nodes {
+			if cn.NodeID == nodeID {
+				ids = append(ids, c.ID)
+			}
+		}
+	}
+	if len(ids) > 0 {
+		if res, err := protocols.SyncAutoHosts(ctx, m.S, ids, true); err == nil && res.Created > 0 {
+			m.Log.Info("automatic L2TP hosts for dedicated IPs", "node", nodeID, "created", res.Created)
+		}
+	}
 }

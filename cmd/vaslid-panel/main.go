@@ -61,6 +61,13 @@ func openStore(d Dirs) (*store.Store, error) {
 	if err := os.MkdirAll(d.Data, 0o700); err != nil {
 		return nil, err
 	}
+	// a restore that did not finish (crash, power loss) is rolled back
+	// before anything reads the database or the key
+	if rolled, err := backup.RecoverInterrupted(d.paths()); err != nil {
+		return nil, fmt.Errorf("interrupted restore: %w", err)
+	} else if rolled {
+		fmt.Fprintln(os.Stderr, "vaslid: an interrupted restore was rolled back to the state before it")
+	}
 	key, err := secretbox.LoadOrCreateKey(filepath.Join(d.Etc, "master.key"))
 	if err != nil {
 		return nil, err

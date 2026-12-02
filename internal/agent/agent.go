@@ -120,11 +120,16 @@ type Agent struct {
 	warnings        []string
 	applyMu         sync.Mutex
 	// IP pool (ippool.go), under mu
-	pool       poolInfo
-	poolShared string
-	poolObs    []contract.IPObservation
-	poolWarn   []string
-	pppPending map[string]pppPendingEntry
+	pool         poolInfo
+	poolShared   string
+	poolObs      []contract.IPObservation
+	poolWarn     []string
+	pppPending   map[string]pppPendingEntry
+	l2tpSlots    map[string]int // dedicated L2TP instances: local address -> slot
+	guardCleared bool           // rollback guard chains removed (rollbackguard.go)
+	fenceMu      sync.Mutex     // panel instance fencing (fence.go)
+
+	hookToken string // PPP hooks' secret (HookHeaderFile)
 
 	wg   *WGCollector
 	swan *SwanCollector
@@ -335,6 +340,7 @@ func (a *Agent) applyLocked(ctx context.Context, orig *contract.NodeState) error
 	note("hysteria2", a.applyHysteria(ctx, st, blockedUsers, &plan))
 	note("strongswan", a.applyStrongSwan(ctx, st, blockedUsers, &plan))
 	note("ppp", a.applyPPP(ctx, st, blockedUsers, &plan))
+	a.writeGuard(ctx, plan, poolLocals(st))
 	a.mu.Lock()
 	a.basePlan = plan.clone()
 	a.mu.Unlock()
@@ -378,8 +384,8 @@ func (a *Agent) shapeDynamic(st *contract.NodeState, plan *NetPlan) {
 	}
 	var sas []IKESA
 	if st.StrongSwan != nil {
-		if out, err := a.Runner.Run(context.Background(), "swanctl", "--list-sas"); err == nil {
-			sas = ParseListSAs(out)
+		if l, err := a.swan.ListSAs(context.Background()); err == nil {
+			sas = l
 		}
 	}
 	if poolOn {
@@ -455,6 +461,21 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 	spec := a.withSSPlaceholder(st.Xray)
 	spec.Egress = a.poolXrayEgress()
 	spec.SharedSource = a.poolSharedSrc()
+	spec.Inbounds = sharedOnMain(spec.Inbounds, spec.SharedSource)
+	// IP pool: an owner whose dedicated IP is not usable here (address
+	// missing, the main address, inactive) gets no egress at all, also
+	// before the panel reacts to the status (fail-closed; security review:
+	// such an owner left through the shared address until then)
+	if bl := a.poolBlockedUsers(); len(bl) > 0 {
+		var pre []json.RawMessage
+		for _, uid := range bl {
+			if emails := XrayUserEmails(&spec, uid); len(emails) > 0 {
+				r, _ := json.Marshal(map[string]any{"type": "field", "ruleTag": "poolblock-" + strconv.FormatInt(uid, 10), "user": emails, "outboundTag": "block"})
+				pre = append(pre, r)
+			}
+		}
+		spec.Rules = append(pre, spec.Rules...)
+	}
 	// Device-limit kicks: block that user+source IP at the top of routing.
 	// They are written to the config (survive restarts) and applied live.
 	kicks := map[string]json.RawMessage{}
@@ -728,9 +749,20 @@ func (a *Agent) applyHysteria(ctx context.Context, st *contract.NodeState, block
 	dir := filepath.Join(a.Cfg.EtcDir, "hysteria")
 	want := map[string]bool{}
 	var errs []string
+	boundPorts := map[int]bool{}
+	for _, h := range st.Hysteria2 {
+		if h.Listen != "" {
+			boundPorts[h.Port] = true
+		}
+	}
 	for _, h := range st.Hysteria2 {
 		name := strconv.FormatInt(h.CoreID, 10)
 		want[name] = true
+		if h.Listen == "" && boundPorts[h.Port] {
+			// the port is also used by a core bound to a dedicated IP: the
+			// shared core takes the node's main address only (sharedOnMain)
+			h.Listen = a.poolSharedSrc()
+		}
 		cert, key, certErr := a.certs.Ensure(ctx, &h.TLS)
 		if cert == "" {
 			errs = append(errs, certErr.Error())
@@ -966,14 +998,22 @@ func (a *Agent) applyPPP(ctx context.Context, st *contract.NodeState, blocked ma
 	if _, err := writeFileAtomic(a.Cfg.sys("/etc/ppp/chap-secrets"), []byte(RenderChapSecrets(l2tpOf(st), st.PPTP, blocked)), 0o600); err != nil {
 		return err
 	}
+	if err := a.ensureHookToken(); err != nil {
+		return fmt.Errorf("ppp hook secret: %w", err)
+	}
 	writeFileAtomic(a.Cfg.sys("/etc/ppp/ip-pre-up.d/vaslid"), []byte(pppIPPreUp), 0o755)
 	writeFileAtomic(a.Cfg.sys("/etc/ppp/ip-up.d/vaslid"), []byte(pppIPUp), 0o755)
 	writeFileAtomic(a.Cfg.sys("/etc/ppp/ip-down.d/vaslid"), []byte(pppIPDown), 0o755)
 	if l := l2tpOf(st); l != nil {
-		conf, opts := RenderXL2TPD(l)
+		slots := a.l2tpWantSlots(ctx)
+		listen := ""
+		if len(slots) > 0 {
+			listen = a.poolSharedSrc() // the main address: dedicated instances own theirs
+		}
+		conf, opts := RenderXL2TPD(l, listen)
 		c1, _ := writeFileAtomic(a.Cfg.sys("/etc/xl2tpd/xl2tpd.conf"), []byte(conf), 0o644)
 		c2, _ := writeFileAtomic(a.Cfg.sys("/etc/ppp/options.xl2tpd"), []byte(opts), 0o644)
-		plan.Pools = append(plan.Pools, "10.71.0.0/22")
+		plan.Pools = append(plan.Pools, "10.71.0.0/16") // shared /22 + dedicated slots
 		plan.Ports = append(plan.Ports, "1701/udp")
 		plan.L2TP = true
 		var err error
@@ -991,9 +1031,15 @@ func (a *Agent) applyPPP(ctx context.Context, st *contract.NodeState, blocked ma
 		if err != nil {
 			errs = append(errs, "xl2tpd: "+err.Error())
 		}
+		// a failing dedicated instance is a warning of its IP (its owner
+		// cannot use L2TP there: fail-closed), not an apply error of the node
+		a.applyL2TPInstances(ctx, l, slots)
 		a.setService("xl2tpd", []int64{l.CoreID}, a.active(ctx, "xl2tpd"), err, []string{"1701/udp"})
-	} else if a.active(ctx, "xl2tpd") && !a.Cfg.DryRun {
-		a.systemctl(ctx, "disable", "--now", "xl2tpd")
+	} else {
+		if a.active(ctx, "xl2tpd") && !a.Cfg.DryRun {
+			a.systemctl(ctx, "disable", "--now", "xl2tpd")
+		}
+		a.applyL2TPInstances(ctx, nil, nil)
 	}
 	if p := st.PPTP; p != nil {
 		conf, opts := RenderPPTPD(p)
@@ -1308,14 +1354,14 @@ func firstNonEmpty(v ...string) string {
 
 // Usage returns unacknowledged batches and live sessions.
 func (a *Agent) Usage(ack int64, ackEpoch string) (*contract.UsageResponse, error) {
-	epoch, batches, err := a.journal.Pending(ack, ackEpoch)
+	epoch, batches, acked, gap, batchCum, err := a.journal.PendingGap(ack, ackEpoch)
 	if err != nil {
 		return nil, err
 	}
 	a.mu.Lock()
 	sess := append([]contract.Session(nil), a.lastSess...)
 	a.mu.Unlock()
-	return &contract.UsageResponse{Epoch: epoch, Batches: batches, Sessions: sess, Counters: a.counters()}, nil
+	return &contract.UsageResponse{Epoch: epoch, Batches: batches, Sessions: sess, Counters: a.counters(), AckedSeq: acked, GapCum: gap, BatchCum: batchCum}, nil
 }
 
 // Status reports health.
@@ -1324,7 +1370,7 @@ func (a *Agent) Status() *contract.Status {
 	defer a.mu.Unlock()
 	st := &contract.Status{AgentVersion: version.Version, ContractVersion: version.ContractVersion, AppliedRevision: a.applied, ApplyError: joinErr(a.applyErr, a.collectErr),
 		XrayVersion: a.xrayVersion, PublicIP: a.publicIP, System: a.sampler.Last(), Services: []contract.ServiceStatus{}, Warnings: append(append([]string(nil), a.warnings...), a.poolWarn...),
-		Features: []string{FeatureIPPool}, IPs: append([]contract.IPObservation(nil), a.poolObs...)}
+		Features: Features(), IPs: append([]contract.IPObservation(nil), a.poolObs...)}
 	names := make([]string, 0, len(a.services))
 	for n := range a.services {
 		names = append(names, n)
@@ -1404,8 +1450,8 @@ func (a *Agent) Kick(ctx context.Context, k contract.KickRequest) error {
 		for _, h := range st.Hysteria2 {
 			a.hy.Kick(ctx, h.CoreID, []int64{k.UserID})
 		}
-		if out, err := a.Runner.Run(ctx, "swanctl", "--list-sas"); err == nil {
-			for _, sa := range ParseListSAs(out) {
+		if sas, err := a.swan.ListSAs(ctx); err == nil {
+			for _, sa := range sas {
 				if sa.Identity == contract.UserEmail(k.UserID) {
 					a.Runner.Run(ctx, "swanctl", "--terminate", "--ike-id", strconv.Itoa(sa.ID), "--force")
 				}

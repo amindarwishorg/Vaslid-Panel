@@ -11,7 +11,7 @@ limits, per-user speed limits (per node or shared), a Persian-first (RTL)
 responsive admin UI with Jalali dates, subscription pages and checksum-pinned
 one-command installers.
 
-> **Status: v1.0.1 — stable** (upgrading from v1.0.0: [docs/upgrade-1.0.1.md](docs/upgrade-1.0.1.md)). Supported platform: **Ubuntu 24.04** (amd64,
+> **Status: v1.0.2 — stable** (upgrading, rollback, migration: [docs/upgrade-1.0.2.md](docs/upgrade-1.0.2.md)). Supported platform: **Ubuntu 24.04** (amd64,
 > arm64) for panel and nodes. Validated on real servers: one-command panel
 > install, node install by command and from the panel over SSH, all 7
 > protocol families with real traffic, shared quota/device/speed limits
@@ -201,4 +201,4 @@ adding endpoints/protocols, migrations, replacing the UI) and
 
 - نصب: دستورهای نسخه‌دار و دارای checksum در صفحه [Releases](https://github.com/amindarwishorg/Vaslid-Panel/releases).
 - راهنمای کامل مدیر: [docs/admin-guide-fa.md](docs/admin-guide-fa.md)
-- وضعیت: نسخه پایدار v1.0.1 (راهنمای ارتقا: [docs/upgrade-1.0.1.md](docs/upgrade-1.0.1.md))؛ IP اختصاصی هر کاربر: [docs/ip-pool.md](docs/ip-pool.md)؛ سیستم‌عامل پشتیبانی‌شده: Ubuntu 24.04 برای پنل و نودها. محدودیت‌های اندازه‌گیری‌شده در [docs/known-gaps.md](docs/known-gaps.md).
+- وضعیت: نسخه پایدار v1.0.2 (راهنمای ارتقا، بازگشت و انتقال: [docs/upgrade-1.0.2.md](docs/upgrade-1.0.2.md))؛ IP اختصاصی هر کاربر: [docs/ip-pool.md](docs/ip-pool.md)؛ سیستم‌عامل پشتیبانی‌شده: Ubuntu 24.04 برای پنل و نودها. محدودیت‌های اندازه‌گیری‌شده در [docs/known-gaps.md](docs/known-gaps.md).

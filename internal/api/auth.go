@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/amindarwishorg/vaslid-panel/internal/auth"
@@ -64,6 +66,7 @@ func (s *Server) routes(m *http.ServeMux) {
 	// nodes
 	m.HandleFunc("GET /api/nodes", s.listNodes)
 	m.HandleFunc("POST /api/nodes", need(auth.PermNodes, s.createNode))
+	m.HandleFunc("POST /api/nodes/takeover", ownerOnly(s.takeOverNodes))
 	m.HandleFunc("GET /api/nodes/{id}", need(auth.PermNodes, s.getNode))
 	m.HandleFunc("PUT /api/nodes/{id}", need(auth.PermNodes, s.updateNode))
 	m.HandleFunc("DELETE /api/nodes/{id}", need(auth.PermNodes, s.deleteNode))
@@ -133,20 +136,52 @@ type loginReq struct {
 	TOTP     string `json:"totp"`
 }
 
+// loginSlots bounds concurrent password checks: Argon2id takes 64 MiB per
+// check, so unbounded parallel logins could exhaust the panel's memory
+// (security review).
+var loginSlots = make(chan struct{}, 4)
+
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	var in loginReq
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
 	if err := decode(r, &in); err != nil {
 		writeErr(w, err)
 		return
 	}
+	if len(in.Username) > 64 || len(in.Password) > 256 || len(in.TOTP) > 16 {
+		writeJSON(w, 401, map[string]string{"error": "نام کاربری یا رمز عبور اشتباه است"})
+		return
+	}
 	ip := clientIP(r)
-	if !s.limiter.allow("ip:"+ip, 10, 10*time.Minute) || !s.limiter.allow("user:"+in.Username, 10, 10*time.Minute) {
+	tooMany := func() {
 		writeJSON(w, 429, map[string]string{"error": "تلاش‌های ناموفق زیاد؛ ۱۰ دقیقه دیگر دوباره امتحان کنید"})
+	}
+	// per source (an IPv6 /64 counts as one source) every attempt counts
+	if !s.limiter.allow("ip:"+limiterSource(ip), 10, 10*time.Minute) {
+		tooMany()
+		return
+	}
+	select {
+	case loginSlots <- struct{}{}:
+	case <-time.After(10 * time.Second):
+		tooMany()
+		return
+	case <-r.Context().Done():
 		return
 	}
 	a, ok := s.S.CheckPassword(r.Context(), in.Username, in.Password)
+	<-loginSlots
+	// per username only failures count, and a correct password (plus its
+	// second factor) still gets in: failed attempts by somebody else must
+	// not lock the owner out (security review)
+	userKey := "user:" + strings.ToLower(in.Username)
 	if !ok {
+		s.limiter.allow(userKey, 1<<30, 10*time.Minute) // record the failure
 		s.S.Audit(r.Context(), in.Username, "login_failed", "", "", ip)
+		if s.limiter.count(userKey, 10*time.Minute) > 10 {
+			tooMany()
+			return
+		}
 		writeJSON(w, 401, map[string]string{"error": "نام کاربری یا رمز عبور اشتباه است"})
 		return
 	}
@@ -162,7 +197,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.limiter.reset("user:" + in.Username)
+	s.limiter.reset("user:" + strings.ToLower(in.Username))
 	tok, csrf, err := s.S.CreateSession(r.Context(), a.ID, ip, r.UserAgent())
 	if err != nil {
 		writeErr(w, err)
@@ -223,7 +258,7 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if !s.S.VerifyAdminPassword(a, in.Current) {
+	if !s.checkOwnPassword(w, r, a, in.Current) {
 		badRequest(w, "رمز عبور فعلی اشتباه است")
 		return
 	}
@@ -264,7 +299,8 @@ func (s *Server) totpEnable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Code string `json:"code"`
+		Code     string `json:"code"`
+		Password string `json:"password"`
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, err)
@@ -274,7 +310,14 @@ func (s *Server) totpEnable(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "ورود دومرحله‌ای فعال است؛ برای تنظیم دوباره، ابتدا آن را غیرفعال کنید")
 		return
 	}
-	if a.TOTPPending() == "" || !auth.VerifyTOTP(a.TOTPPending(), in.Code, time.Now()) {
+	// the password too: a stolen session must not be able to put a second
+	// factor in front of the owner's account (security review)
+	if !s.checkOwnPassword(w, r, a, in.Password) {
+		badRequest(w, "رمز عبور اشتباه است")
+		return
+	}
+	step, ok := auth.MatchTOTP(a.TOTPPending(), in.Code, time.Now())
+	if a.TOTPPending() == "" || !ok || !s.S.UseTOTPStep(r.Context(), a.ID, step) {
 		badRequest(w, "کد وارد‌شده درست نیست؛ ساعت گوشی را بررسی کنید و دوباره تلاش کنید")
 		return
 	}
@@ -424,5 +467,33 @@ func (s *Server) notifications(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	// the activity log holds terminal commands, failed-login usernames and
+	// admin addresses: admins without the settings permission see only
+	// their own entries (security review)
+	if p := principal(r); p != nil && !p.Owner && !p.Can(auth.PermSettings) {
+		own := es[:0]
+		for _, e := range es {
+			if e.Actor == p.Username {
+				own = append(own, e)
+			}
+		}
+		es = own
+	}
 	writeJSON(w, 200, es)
+}
+
+// checkOwnPassword verifies a signed-in admin's password for a sensitive
+// action, rate limited per admin and through the login slots (Argon2id:
+// a stolen session must not brute-force the password; security review).
+func (s *Server) checkOwnPassword(w http.ResponseWriter, r *http.Request, a *store.Admin, pw string) bool {
+	if len(pw) > 256 || !s.limiter.allow("pw:"+strconv.FormatInt(a.ID, 10), 10, 10*time.Minute) {
+		return false
+	}
+	select {
+	case loginSlots <- struct{}{}:
+	case <-time.After(10 * time.Second):
+		return false
+	}
+	defer func() { <-loginSlots }()
+	return s.S.VerifyAdminPassword(a, pw)
 }

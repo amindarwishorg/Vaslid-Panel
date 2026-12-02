@@ -3,12 +3,15 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/amindarwishorg/vaslid-panel/internal/contract"
 )
@@ -269,5 +272,350 @@ func TestPPTPDialedAddr(t *testing.T) {
 	}
 	if l := pptpLocalFor(out, "41"); l != "" {
 		t.Fatalf("pid prefix matched: %q", l)
+	}
+}
+
+func TestL2TPSlotNet(t *testing.T) {
+	l, r, ok := L2TPSlotNet(1)
+	if !ok || l != "10.71.4.1" || r != "10.71.4.2-10.71.4.62" {
+		t.Fatalf("slot 1: %s %s", l, r)
+	}
+	l, r, ok = L2TPSlotNet(5)
+	if !ok || l != "10.71.5.1" || r != "10.71.5.2-10.71.5.62" {
+		t.Fatalf("slot 5: %s %s", l, r)
+	}
+	l, r, ok = L2TPSlotNet(L2TPInstanceMax)
+	if !ok || l != "10.71.255.193" || r != "10.71.255.194-10.71.255.254" {
+		t.Fatalf("last slot: %s %s", l, r)
+	}
+	if _, _, ok := L2TPSlotNet(0); ok {
+		t.Fatal("slot 0")
+	}
+	if _, _, ok := L2TPSlotNet(L2TPInstanceMax + 1); ok {
+		t.Fatal("slot past the /16")
+	}
+	for _, p := range []string{"vaslid-l2tp", "vaslid-l2tp-0", "vaslid-l2tp-01", "vaslid-l2tp-x", "vaslid-pptp", "vaslid-l2tp-1009"} {
+		if l2tpParamSlot(p) != 0 {
+			t.Fatalf("param %q must not be a slot", p)
+		}
+	}
+	if l2tpParamSlot("vaslid-l2tp-12") != 12 {
+		t.Fatal("param slot 12")
+	}
+}
+
+// One xl2tpd per dedicated address: bound to it, own client range, ipparam
+// naming its slot; the shared daemon moves to the main address; only the
+// owner is admitted on the instance; an owner no longer served stops it.
+func TestL2TPDedicatedInstances(t *testing.T) {
+	a, r := testAgent(t)
+	r.Outputs["ip -o -4 addr show"] = []byte("2: ens3    inet 10.0.0.5/24 brd 10.0.0.255 scope global ens3\n2: ens3    inet 10.0.0.20/24 brd 10.0.0.255 scope global secondary ens3\n")
+	st := sampleState()
+	st.IPPool = &contract.IPPoolSpec{IPs: []contract.PoolIP{{ID: 1, LocalIP: "10.0.0.20", PublicIP: "198.51.100.20", Owner: 7, Active: true, IPsec: true, Ingress: []string{"1701/udp", "500/udp", "4500/udp"}}}}
+	st.StrongSwan.L2TP.Users = append(st.StrongSwan.L2TP.Users, contract.PassUser{UserID: 8, Name: "u8", Password: "pw8"})
+	if err := a.Apply(context.Background(), st); err != nil {
+		t.Fatal(err)
+	}
+	read := func(p string) string {
+		b, _ := os.ReadFile(a.Cfg.sys(p))
+		return string(b)
+	}
+	if c := read("/etc/xl2tpd/vaslid-1.conf"); !strings.Contains(c, "listen-addr = 10.0.0.20\n") || !strings.Contains(c, "ip range = 10.71.4.2-10.71.4.62\n") || !strings.Contains(c, "local ip = 10.71.4.1\n") || !strings.Contains(c, "pppoptfile = /etc/ppp/options.xl2tpd-vaslid-1\n") {
+		t.Fatalf("instance conf:\n%s", c)
+	}
+	if o := read("/etc/ppp/options.xl2tpd-vaslid-1"); !strings.Contains(o, "ipparam vaslid-l2tp-1\n") || !strings.Contains(o, "name vaslid-l2tp\n") {
+		t.Fatalf("instance options:\n%s", o)
+	}
+	if c := read("/etc/xl2tpd/xl2tpd.conf"); !strings.Contains(c, "listen-addr = 10.0.0.5\n") || !strings.Contains(c, "ip range = 10.71.0.10-10.71.3.250\n") {
+		t.Fatalf("shared daemon must bind the main address:\n%s", c)
+	}
+	if u := read("/etc/systemd/system/vaslid-xl2tpd@.service"); !strings.Contains(u, "-c /etc/xl2tpd/vaslid-%i.conf") {
+		t.Fatalf("template unit:\n%s", u)
+	}
+	if !strings.Contains(strings.Join(r.Calls, "\n"), "systemctl restart vaslid-xl2tpd@1.service") {
+		t.Fatal("instance not started")
+	}
+	for _, h := range []string{"/etc/ppp/ip-pre-up.d/vaslid", "/etc/ppp/ip-up.d/vaslid", "/etc/ppp/ip-down.d/vaslid"} {
+		if !strings.Contains(read(h), "vaslid-l2tp-[0-9]*") {
+			t.Fatalf("hook %s ignores dedicated instances", h)
+		}
+	}
+	admit := func(user, proto string) string {
+		rec := httptest.NewRecorder()
+		a.hyAuthHandler().ServeHTTP(rec, hookReq(a, "/ppp/up?stage=pre&iface=ppp4&user="+user+"&proto="+proto+"&ip=10.71.4.2"))
+		return rec.Body.String()
+	}
+	if got := admit("u7", "vaslid-l2tp-1"); got != "ok" {
+		t.Fatalf("owner on its instance: %s", got)
+	}
+	if got := admit("u8", "vaslid-l2tp-1"); got != "deny" {
+		t.Fatalf("another user on the owner's instance: %s", got)
+	}
+	if got := admit("u7", "vaslid-l2tp-2"); got != "deny" {
+		t.Fatalf("unknown slot: %s", got)
+	}
+	// the IP is released: the instance stops, the shared daemon listens everywhere again
+	st2 := sampleState()
+	st2.Revision = 4
+	st2.IPPool = &contract.IPPoolSpec{IPs: []contract.PoolIP{{ID: 1, LocalIP: "10.0.0.20", PublicIP: "198.51.100.20"}}}
+	r.Calls = nil
+	if err := a.Apply(context.Background(), st2); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(r.Calls, "\n"), "systemctl disable --now vaslid-xl2tpd@1.service") {
+		t.Fatalf("released IP's instance still running: %v", r.Calls)
+	}
+	if c := read("/etc/xl2tpd/xl2tpd.conf"); strings.Contains(c, "listen-addr") {
+		t.Fatalf("shared daemon without instances binds every address:\n%s", c)
+	}
+	if _, err := os.Stat(a.Cfg.sys("/etc/xl2tpd/vaslid-1.conf")); err == nil {
+		t.Fatal("instance config left behind")
+	}
+	if got := admit("u7", "vaslid-l2tp-1"); got != "deny" {
+		t.Fatalf("stopped slot still admits: %s", got)
+	}
+}
+
+func TestRollbackGuardState(t *testing.T) {
+	s := renderGuardState(NetPlan{MainIface: "ens5", Pools: []string{"10.66.0.0/16", "10.71.0.0/16", "bad", "10.66.0.0/16"}}, "172.31.26.200", []string{"172.31.18.183", "172.31.26.200", "x;rm", "172.31.28.7"})
+	want := "iface=ens5\nmain=172.31.26.200\npool=10.66.0.0/16\npool=10.71.0.0/16\ndedicated=172.31.18.183\ndedicated=172.31.28.7\n"
+	if !strings.HasSuffix(s, want) {
+		t.Fatalf("state:\n%s", s)
+	}
+	if s := renderGuardState(NetPlan{MainIface: "eth0;reboot"}, "", nil); strings.Contains(s, "iface=") {
+		t.Fatalf("invalid interface recorded: %s", s)
+	}
+	if !strings.Contains(strings.Join(Features(), " "), FeatureAgentGuard) || !strings.Contains(guardScript, "grep -qx '"+FeatureAgentGuard+"'") {
+		t.Fatal("the guard must recognise this agent")
+	}
+}
+
+func TestApplyInstallsRollbackGuard(t *testing.T) {
+	a, _ := testAgent(t)
+	st := sampleState()
+	st.IPPool = &contract.IPPoolSpec{IPs: []contract.PoolIP{{ID: 1, LocalIP: "10.0.0.20", Owner: 7, Active: true}}}
+	if err := a.Apply(context.Background(), st); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(a.Cfg.sys(guardDropInPath)); err != nil || !strings.Contains(string(b), "ExecStartPre=/bin/sh /usr/local/lib/vaslid/agent-guard.sh") {
+		t.Fatalf("drop-in: %v %s", err, b)
+	}
+	if fi, err := os.Stat(a.Cfg.sys(guardScriptPath)); err != nil || fi.Mode().Perm() != 0o755 {
+		t.Fatalf("script: %v", err)
+	}
+	b, err := os.ReadFile(filepath.Join(a.Cfg.DataDir, guardStateFile))
+	if err != nil || !strings.Contains(string(b), "dedicated=10.0.0.20\n") || !strings.Contains(string(b), "main=10.0.0.5\n") || !strings.Contains(string(b), "pool=10.71.0.0/16\n") {
+		t.Fatalf("state: %v\n%s", err, b)
+	}
+}
+
+func TestPanelInstanceFencing(t *testing.T) {
+	a, _ := testAgent(t)
+	os.MkdirAll(a.Cfg.DataDir, 0o700)
+	check := func(v string, want bool) {
+		t.Helper()
+		if ok, why := a.fenceCheck(v); ok != want {
+			t.Fatalf("%q: got %v (%s)", v, ok, why)
+		}
+	}
+	check("", true)                        // panel older than v1.0.2
+	check("1.AAAAAAAAAAAAAAAAAAAA", true)  // first panel seen
+	check("1.AAAAAAAAAAAAAAAAAAAA", true)  // same panel
+	check("1.BBBBBBBBBBBBBBBBBBBB", false) // a copy restored from the same backup
+	check("2.CCCCCCCCCCCCCCCCCCCC", true)  // restored panel (newer generation) takes over
+	check("1.AAAAAAAAAAAAAAAAAAAA", false) // the old panel is locked out
+	check("2.CCCCCCCCCCCCCCCCCCCC", true)
+	check("3;rm -rf /", false)               // malformed
+	check("99999999999.CCCCCCCCCCCC", false) // generation out of range
+	// persisted across agent restarts
+	b, _ := testAgentAt(t, a.Cfg)
+	if ok, _ := b.fenceCheck("1.AAAAAAAAAAAAAAAAAAAA"); ok {
+		t.Fatal("fence not persisted")
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/v1/status", nil)
+	req.Header.Set(PanelInstanceHeader, "1.AAAAAAAAAAAAAAAAAAAA")
+	a.fenceHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })).ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "panel_superseded") {
+		t.Fatalf("handler: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func testAgentAt(t *testing.T, cfg Config) (*Agent, *FakeRunner) {
+	r := &FakeRunner{Outputs: map[string][]byte{}}
+	a, err := New(cfg, r, slogDiscard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a, r
+}
+
+func slogDiscard() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+
+// hookReq is a request of the PPP hooks (with their secret header).
+func hookReq(a *Agent, target string) *http.Request {
+	r := httptest.NewRequest(http.MethodPost, target, nil)
+	a.mu.Lock()
+	r.Header.Set(HookHeader, a.hookToken)
+	a.mu.Unlock()
+	return r
+}
+
+// Security review (v1.0.2): the hook endpoint needs the hooks' secret, the
+// tunnel address must come from the daemon's own range, L2TP clients can no
+// longer propose addresses, and an address claimed twice is dropped.
+func TestPPPHookHardening(t *testing.T) {
+	a, _ := testAgent(t)
+	if err := a.Apply(context.Background(), sampleState()); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(a.Cfg.sys(HookHeaderFile))
+	if err != nil || !strings.HasPrefix(string(b), HookHeader+": ") {
+		t.Fatalf("hook header file: %v %q", err, b)
+	}
+	if fi, _ := os.Stat(a.Cfg.sys(HookHeaderFile)); fi.Mode().Perm() != 0o600 {
+		t.Fatal("hook header file must be root-only")
+	}
+	for _, h := range []string{pppIPUp, pppIPPreUp} {
+		if !strings.Contains(h, "-H @/etc/vaslid-agent/hook-header") {
+			t.Fatal("hook does not send the secret from the file")
+		}
+	}
+	if !strings.Contains(pppIPPreUp, "rp_filter") {
+		t.Fatal("PPP interfaces need a strict reverse-path filter")
+	}
+	_, opts := RenderXL2TPD(sampleState().StrongSwan.L2TP, "")
+	if strings.Contains(opts, "ipcp-accept") {
+		t.Fatalf("L2TP clients must not choose addresses:\n%s", opts)
+	}
+	ask := func(r *http.Request) string {
+		rec := httptest.NewRecorder()
+		a.hyAuthHandler().ServeHTTP(rec, r)
+		return rec.Body.String()
+	}
+	noSecret := httptest.NewRequest(http.MethodPost, "/ppp/up?iface=ppp3&proto=vaslid-l2tp&ip=10.71.0.10&user=u7", nil)
+	if got := ask(noSecret); got != "deny" {
+		t.Fatalf("request without the hook secret: %s", got)
+	}
+	if got := ask(hookReq(a, "/ppp/up?iface=ppp3&proto=vaslid-l2tp&ip=10.71.0.10&user=u7")); got != "ok" {
+		t.Fatalf("valid session: %s", got)
+	}
+	for _, ip := range []string{"10.66.0.8", "10.74.0.20", "8.8.8.8", ""} {
+		if got := ask(hookReq(a, "/ppp/up?iface=ppp3&proto=vaslid-l2tp&ip="+ip+"&user=u7")); got != "deny" {
+			t.Fatalf("L2TP address %q outside the range: %s", ip, got)
+		}
+	}
+	if got := ask(hookReq(a, "/ppp/up?iface=ppp5&proto=vaslid-pptp&ip=10.74.0.20&user=u7")); got != "ok" {
+		t.Fatalf("PPTP in range: %s", got)
+	}
+	// one address, two users: dropped, never the last writer's egress
+	a.mu.Lock()
+	a.pool = poolInfo{active: true, ownerLocal: map[int64]string{7: "10.0.0.20"}, blocked: map[int64]bool{}, ownerOf: map[string]int64{"10.0.0.20": 7}}
+	a.pppPending = map[string]pppPendingEntry{"10.71.0.10": {uid: 8, at: time.Now()}}
+	a.mu.Unlock()
+	live := a.ppp.LiveDir
+	os.MkdirAll(live, 0o755)
+	os.MkdirAll(filepath.Join(a.ppp.SysNet, "ppp3"), 0o755)
+	os.WriteFile(filepath.Join(live, "ppp3.json"), []byte(`{"iface":"ppp3","user":"u7","remote":"10.71.0.10","param":"vaslid-l2tp","start":1}`), 0o644)
+	plan := NetPlan{}
+	a.poolDynamic(context.Background(), nil, &plan)
+	if plan.Egress["10.71.0.10"] != EgressDrop {
+		t.Fatalf("conflicting address: %v", plan.Egress)
+	}
+}
+
+func TestJournalRestoreGap(t *testing.T) {
+	j, err := OpenJournal(filepath.Join(t.TempDir(), "j.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		j.Record([]contract.UsageEntry{{UserID: 7, Protocol: "vless", Up: 10, Down: 90}}, nil, time.Now())
+	}
+	ep, b, acked, gap, _, _ := j.PendingGap(0, "")
+	if len(b) != 5 || acked != 0 || gap != nil {
+		t.Fatalf("first: %d %d %v", len(b), acked, gap)
+	}
+	if _, b, acked, gap, _, _ = j.PendingGap(4, ep); len(b) != 1 || acked != 4 || gap != nil {
+		t.Fatalf("ack 4: %d %d %v", len(b), acked, gap)
+	}
+	// a panel restored from a backup taken at seq 2
+	_, b, acked, gap, bc, _ := j.PendingGap(2, ep)
+	if bc[7] != 500 {
+		t.Fatalf("batch cum: %v", bc)
+	}
+	if len(b) != 1 || acked != 4 || gap[7] != 500 {
+		t.Fatalf("restored panel: %d %d %v", len(b), acked, gap)
+	}
+}
+
+// Dedicated IPs on a second interface (AWS: second ENI) get policy routing:
+// a table per interface, "from" rules for the node's own traffic, a mark for
+// tunnelled owners, and their SNAT leaves through that interface.
+func TestMultiNICRouting(t *testing.T) {
+	addrs := parseIPAddr("2: ens5    inet 172.31.26.200/20 brd 172.31.31.255 scope global dynamic ens5\n2: ens5    inet 172.31.18.183/20 brd 172.31.31.255 scope global secondary ens5\n3: ens6    inet 172.31.20.10/20 brd 172.31.31.255 scope global ens6\n3: ens6    inet 172.31.20.11/20 brd 172.31.31.255 scope global secondary ens6\n")
+	idx := map[string]int{"ens5": 2, "ens6": 3}
+	routes := nicRoutes(addrs, "ens5", []string{"172.31.18.183", "172.31.20.10", "172.31.20.11", "172.31.99.9"}, func(i string) int { return idx[i] }, subnetGateway)
+	if len(routes) != 1 || routes[0].Iface != "ens6" || routes[0].Gateway != "172.31.16.1" || strings.Join(routes[0].Locals, ",") != "172.31.20.10,172.31.20.11" || routes[0].Table() != 2003 || routes[0].Mark() != 0x30000003 {
+		t.Fatalf("routes: %+v", routes)
+	}
+	p := NetPlan{MainIface: "ens5", Pools: []string{"10.66.0.0/16"}, SharedSrc: "172.31.26.200", NICs: routes,
+		EgressIface: map[string]string{"172.31.20.10": "ens6", "172.31.20.11": "ens6"},
+		Egress:      map[string]string{"10.66.0.8": "172.31.20.10", "10.66.0.9": "172.31.18.183"}}
+	r := RenderIPTables(p)
+	for _, want := range []string{
+		"-A VASLID-EGRESS -s 10.66.0.8/32 -o ens6 -j SNAT --to-source 172.31.20.10",
+		"-A VASLID-EGRESS -s 10.66.0.9/32 -o ens5 -j SNAT --to-source 172.31.18.183",
+		"-A VASLID-ROUTE -s 10.66.0.8/32 -j MARK --set-mark 0x30000003",
+	} {
+		if !strings.Contains(r, want+"\n") {
+			t.Fatalf("missing %q:\n%s", want, r)
+		}
+	}
+	if strings.Contains(r, "-A VASLID-ROUTE -s 10.66.0.9/32") {
+		t.Fatal("an address on the main interface needs no routing mark")
+	}
+	// kernel state: our rules reconciled, others untouched
+	fr := &FakeRunner{Outputs: map[string][]byte{"ip -4 rule show": []byte("0:\tfrom all lookup local\n1400:\tfrom all fwmark 0x30000009 lookup 2009\n1500:\tfrom 172.31.20.99 lookup 2003\n32766:\tfrom all lookup main\n")}}
+	n := &Netfilter{Runner: fr}
+	n.applyNICRoutes(context.Background(), routes)
+	calls := strings.Join(fr.Calls, "\n")
+	for _, want := range []string{
+		"ip -4 route replace default via 172.31.16.1 dev ens6 onlink table 2003",
+		"ip -4 rule add pref 1400 fwmark 0x30000003 lookup 2003",
+		"ip -4 rule add pref 1500 from 172.31.20.10 lookup 2003",
+		"ip -4 rule add pref 1500 from 172.31.20.11 lookup 2003",
+		"ip -4 rule del pref 1400 fwmark 0x30000009 lookup 2009",
+		"ip -4 rule del pref 1500 from 172.31.20.99 lookup 2003",
+	} {
+		if !strings.Contains(calls, want) {
+			t.Fatalf("missing %q:\n%s", want, calls)
+		}
+	}
+	if strings.Contains(calls, "lookup main") || strings.Contains(calls, "lookup local") {
+		t.Fatal("touched a rule the agent does not own")
+	}
+	// the interface leaves the pool: its table is flushed
+	fr.Calls = nil
+	n.applyNICRoutes(context.Background(), nil)
+	if !strings.Contains(strings.Join(fr.Calls, "\n"), "ip -4 route flush table 2003") {
+		t.Fatalf("stale table: %v", fr.Calls)
+	}
+}
+
+func TestSharedListenerMovesToMainAddress(t *testing.T) {
+	ibs := []contract.XrayInbound{{Tag: "shared443", Port: 443}, {Tag: "bound443", Port: 443, Listen: "167.233.177.86"}, {Tag: "shared8443", Port: 8443}}
+	out := sharedOnMain(ibs, "91.107.244.174")
+	if out[0].Listen != "91.107.244.174" || out[1].Listen != "167.233.177.86" || out[2].Listen != "" {
+		t.Fatalf("%+v", out)
+	}
+	if ibs[0].Listen != "" {
+		t.Fatal("the state's inbounds must not be modified")
+	}
+	if got := sharedOnMain(ibs, ""); got[0].Listen != "" {
+		t.Fatal("without a main address nothing moves")
+	}
+	if !strings.Contains(strings.Join(Features(), " "), FeatureSharedMainListen) {
+		t.Fatal("feature not announced")
 	}
 }

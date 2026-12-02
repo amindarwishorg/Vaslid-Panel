@@ -37,6 +37,20 @@ func (a *Agent) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) { write(w, 200, a.Status()) })
 	// IP pool discovery: local IPv4 addresses (+ EC2 associations)
 	mux.HandleFunc("GET /v1/ips", func(w http.ResponseWriter, r *http.Request) { write(w, 200, a.DiscoverIPs(r.Context())) })
+	// digest of the last applied state (post-restore review of the panel);
+	// no secret leaves the node: only sha256 digests per user
+	mux.HandleFunc("GET /v1/applied", func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		st := a.state
+		rev := a.applied
+		a.mu.Unlock()
+		at := a.panelApplyTime()
+		d := contract.AppliedDigest{Revision: rev, Users: contract.UserDigests(st), PoolOwners: contract.PoolOwners(st)}
+		if !at.IsZero() {
+			d.AppliedAt = at.Unix()
+		}
+		write(w, 200, d)
+	})
 	mux.HandleFunc("PUT /v1/state", func(w http.ResponseWriter, r *http.Request) {
 		var st contract.NodeState
 		if err := read(r, &st); err != nil {
@@ -53,6 +67,7 @@ func (a *Agent) Handler() http.Handler {
 		ctx, cancel := detached(r)
 		defer cancel()
 		err := a.Apply(ctx, &st)
+		a.markPanelApply()
 		resp := map[string]any{"applied_revision": st.Revision}
 		if err != nil {
 			resp["error"] = err.Error()
@@ -168,7 +183,7 @@ func (a *Agent) Serve(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("agent is not enrolled (%w); run the node install command from the panel", err)
 	}
-	srv := &http.Server{Addr: fmt.Sprintf(":%d", a.Cfg.ListenPort), Handler: a.guardHandler(a.Handler()), TLSConfig: tc,
+	srv := &http.Server{Addr: fmt.Sprintf(":%d", a.Cfg.ListenPort), Handler: a.guardHandler(a.fenceHandler(a.Handler())), TLSConfig: tc,
 		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 60 * time.Second, WriteTimeout: 120 * time.Second, IdleTimeout: 120 * time.Second,
 		ErrorLog: log.New(quietProbes{os.Stderr}, "", log.LstdFlags)}
 	go func() {

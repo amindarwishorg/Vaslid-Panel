@@ -30,7 +30,14 @@ const (
 	// reached only ~65 % of the share, so with 85 % the shares never grew and
 	// the user stayed at the floor (1.3 of 40 Mbit/s).
 	speedSaturated = 0.6
+	// leaseRecent / leaseRecentRate: a node where the user had traffic in
+	// the last leaseRecent seconds weighs at least leaseRecentRate.
+	leaseRecent     = 15 * 60
+	leaseRecentRate = 4 << 20
 )
+
+// policyNow is the clock of the lease computation (tests replace it).
+var policyNow = func() int64 { return time.Now().Unix() }
 
 // polNode is a node as the policy computation sees it.
 type polNode struct {
@@ -88,12 +95,26 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 				}
 				r := row(n.ID, u.ID)
 				wn := float64(r.Rate)*n.Ratio + leaseIdleRate
+				// a node the user used recently keeps most of the rest even
+				// while the user pauses: with equal idle weights every pause
+				// split the rest evenly again, so near the end of the quota
+				// each new download on the node in use was cut at 1/N of
+				// what was left (real node, v1.0.2: five reconnects for the
+				// last 200 MiB with two nodes)
+				if r.ActiveAt > 0 && policyNow()-r.ActiveAt < leaseRecent {
+					wn = math.Max(wn, leaseRecentRate)
+				}
 				w[n.ID] = wn
 				maxW = math.Max(maxW, wn)
 			}
 			for _, n := range nodes {
-				if r := row(n.ID, u.ID); r.Held && w[n.ID] > 0 {
-					w[n.ID] = math.Max(w[n.ID], math.Max(maxW, 1<<20)) // a held node needs its share
+				// a held node needs its share, if the user really uses it
+				// (traffic now or recently): an idle node whose lease was
+				// lowered to nothing reports the user as held as well, and
+				// boosting it took half of the rest back every pass (real
+				// node, v1.0.2)
+				if r := row(n.ID, u.ID); r.Held && w[n.ID] > 0 && (r.Rate > 0 || (r.ActiveAt > 0 && policyNow()-r.ActiveAt < leaseRecent)) {
+					w[n.ID] = math.Max(w[n.ID], math.Max(maxW, 1<<20))
 				}
 				if n.Online {
 					sumW += w[n.ID]

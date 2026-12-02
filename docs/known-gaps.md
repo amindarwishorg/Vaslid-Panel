@@ -1,8 +1,53 @@
 # Known gaps and risks (honest list)
 
+## v1.0.2 (measured on v1.0.2-rc.1 … rc.5, docs/test-evidence.md session 9)
+
+31. **Quota near the end, several nodes**: a node keeps a share of the
+   remaining quota (byte lease). A user idle for more than 15 minutes on
+   every node gets an even split, so the first download near the end of
+   the quota can be cut once at about half of what is left; the user
+   reconnects and the node in use then gets the rest (measured: 200 MiB
+   left, two nodes: one cut, then to the quota; overshoot +1.99 MB).
+   Before v1.0.2 every reconnect was cut at half (five cuts).
+32. **Revocation time**: a disabled user is kicked by the node about 2–3 s
+   after the admin's action (node log); clients notice after 5–8 s (Xray:
+   the client's own reconnect logic; tunnels: a silently dropped flow).
+   New logins are refused at once.
+33. **Panel migration to another domain**: nodes admit the agent port only
+   from the addresses of the panel domain they were enrolled with (and
+   addresses the panel used before). For a new domain keep the old domain's
+   A record pointing to the new server until the nodes are re-enrolled, or
+   reinstall the nodes from the new panel. Same-domain migrations need only
+   the DNS change (tested).
+34. **AWS main address**: the test node's main address is the instance's
+   automatic public IPv4 (the four Elastic IPs are the dedicated ones).
+   Stopping/starting the instance changes it (update DNS
+   node.awstest.vaslid.com and the node address); a fifth Elastic IP avoids
+   this (quota permitting).
+35. **Second network interface**: the agent adds policy routing for
+   dedicated addresses on another interface, but the interface and its
+   addresses must be configured by the OS (cloud-init does it at boot and
+   for an ENI attached later with DHCP); an address the agent has to add
+   itself is put on the main interface.
+36. **Node size**: t4g.small (2 vCPU burstable, 2 GB) carried 5 concurrent
+   200 MiB transfers at about 60 MB/s in total with both CPUs at 100 %:
+   enough for testing, not a capacity figure for production.
+37. **Release workflow**: tags are published by whoever can push tags; a
+   GitHub environment with required reviewers and tag protection would
+   need repository settings (owner decision).
+38. **Private repository**: the API download, token checks and failure
+   messages were tested; a complete install from a private repository was
+   not (no fine-grained token was available: tokens are created by the
+   owner on github.com, never by the panel or by Claude).
+
+Changed by v1.0.2: item 22 (L2TP on a dedicated IP) is **fixed**: owners
+dial L2TP/IPsec on their own IP (one xl2tpd per dedicated address; tested
+on Hetzner and AWS). Item 29: "Update via agent" still uses the public
+release URL.
+
 ## v1.0.1 additions (measured on v1.0.1-rc.2, docs/test-evidence.md)
 
-22. **IP Pool, L2TP/IPsec**: an owner dials the node's **main** address for
+22. ~~**IP Pool, L2TP/IPsec**~~ (fixed in v1.0.2, see above): an owner dialed the node's **main** address for
    L2TP (xl2tpd's kernel data socket sends from the main address, so a
    session on a dedicated address never comes up). The owner's traffic still
    leaves from its own IP (verified). No per-IP L2TP hosts are created.
