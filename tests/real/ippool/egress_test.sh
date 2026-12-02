@@ -5,6 +5,25 @@
 # XFER="DOWN UP" (bytes): after the probes, download DOWN and upload UP
 # bytes through the same path (observer GET /bytes, POST /sink) and print
 # what the observer saw: used by the accounting tests.
+# REVOKE=UID (API key in /root/.vt-apikey, test panel): a 2 MB/s download
+# runs; after 6 s the user is disabled through the panel API; prints how
+# long the transfer still ran after the disable returned, then re-enables.
+revoke() { # curl options for the path...
+  [ -n "${REVOKE:-}" ] || return 0
+  local k t0 t1 n
+  k=$(cat /root/.vt-apikey)
+  # a cut tunnel drops packets silently (no reset): curl stops after 2 s
+  # without data and the 2 s are subtracted (resolution about 1 s)
+  ( ${RVRUN:-} curl -s --max-time 120 --speed-limit 1000 --speed-time 2 --limit-rate 2M "$@" -o /dev/null "http://$ECHO:18080/bytes?n=200000000"; rc=$?; t=$(date +%s.%N); [ $rc = 28 ] && t=$(echo "$t - 2" | bc); echo $t > /tmp/vt-rv.end ) &
+  sleep 6
+  curl -s -o /dev/null -H "Authorization: Bearer $k" -H 'Content-Type: application/json' -X POST --data '{"status":"disabled"}' "https://${PANEL_HOST:-paneltest.vaslid.com}/api/users/$REVOKE/status"
+  t0=$(date +%s.%N)
+  wait
+  t1=$(cat /tmp/vt-rv.end); rm -f /tmp/vt-rv.end
+  printf '   REVOKE cut %.2f s after the disable returned\n' "$(echo "$t1 - $t0" | bc)"
+  curl -s -o /dev/null -H "Authorization: Bearer $k" -H 'Content-Type: application/json' -X POST --data '{"status":"active"}' "https://${PANEL_HOST:-paneltest.vaslid.com}/api/users/$REVOKE/status"
+}
+
 xfer() { # curl options for the path...
   [ -n "${XFER:-}" ] || return 0
   set -- "$@"; local d=${XFER% *} u=${XFER#* } got sent
@@ -29,6 +48,7 @@ while read -r l || [ -n "$l" ]; do
   udp=$(timeout 12 python3 /opt/vaslid-test/socks5udp.py $port $ECHO 18054 2>/dev/null)
   printf '%-8s %-36s TCP=%-15s UDP=%s\n' "$name" "$tag" "${tcp:-FAIL}" "${udp:-none}"
   xfer -x socks5h://127.0.0.1:$port
+  revoke -x socks5h://127.0.0.1:$port
   kill $pid 2>/dev/null; wait $pid 2>/dev/null
 done < links.txt
 rm -rf $dir
