@@ -156,19 +156,19 @@ type PageData struct {
 	Devices    L
 	Updated    L
 
-	SubURL   string
+	SubURL string
 	// Dedicated: the user's own dedicated IPs (when the admin shows them)
 	Dedicated []string
 	AppName   string
-	Apps     []App
-	Platform string
-	Desktop  bool
-	Groups   []Group
-	Configs  int
-	ResetURL string
-	FileBase string
-	Nonce    string
-	CSRF     string
+	Apps      []App
+	Platform  string
+	Desktop   bool
+	Groups    []Group
+	Configs   int
+	ResetURL  string
+	FileBase  string
+	Nonce     string
+	CSRF      string
 
 	TokensCSS template.CSS
 	FontsCSS  template.CSS

@@ -1246,7 +1246,9 @@ func (s *Server) nodeCapacity(ctx context.Context, n *store.Node) map[string]any
 	out["ip_pool"] = pool
 	var h contract.Status
 	advice := []map[string]string{}
-	add := func(level, fa, en string) { advice = append(advice, map[string]string{"level": level, "fa": fa, "en": en}) }
+	add := func(level, fa, en string) {
+		advice = append(advice, map[string]string{"level": level, "fa": fa, "en": en})
+	}
 	if len(n.Health) > 0 && json.Unmarshal(n.Health, &h) == nil {
 		sys := h.System
 		if sys.CPUCores > 0 && sys.Load1 > float64(sys.CPUCores) {
