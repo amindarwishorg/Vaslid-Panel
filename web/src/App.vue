@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { session, loadSession, toasts, post, get, can, confirmState } from './lib/api.js'
+import { session, ensureSession, resetSession, toasts, post, get, can, confirmState } from './lib/api.js'
 import { t, lang } from './lib/i18n.js'
 import { formatJalali } from './lib/jalali.js'
 import { toFa } from './lib/format.js'
@@ -48,19 +48,22 @@ function toggleNotifs() {
 }
 async function logout() {
   try { await post('/auth/logout') } catch { /* ignore */ }
-  session.admin = null
+  resetSession()
   router.push('/login')
 }
 const actionLabel = (a) => a.replaceAll('_', ' ')
 
 onMounted(async () => {
-  await loadSession()
+  await ensureSession()
+  await router.isReady()
   ready.value = true
-  if (!session.admin && route.path !== '/login') router.replace({ path: '/login', query: { r: route.fullPath } })
   timers.push(setInterval(() => (now.value = new Date()), 1000))
   timers.push(setInterval(loadNotifs, 15000))
   loadNotifs()
-  window.addEventListener('vsl-unauthorized', () => router.push('/login'))
+  // a 401 from any request (session expired, revoked, password changed)
+  window.addEventListener('vsl-unauthorized', () => {
+    if (route.path !== '/login') router.push({ path: '/login', query: { r: route.fullPath } })
+  })
 })
 onBeforeUnmount(() => timers.forEach(clearInterval))
 router.afterEach(() => { menuOpen.value = false; notifOpen.value = false; if (session.admin) loadNotifs() })

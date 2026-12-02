@@ -1,5 +1,5 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
-import { session, can } from './lib/api.js'
+import { session, can, ensureSession, safeReturnPath } from './lib/api.js'
 
 // Hash history: the SPA lives under a configurable (secret) admin path.
 const routes = [
@@ -16,7 +16,9 @@ const routes = [
 
 export const router = createRouter({ history: createWebHashHistory(), routes })
 
-router.beforeEach((to) => {
-  if (!to.meta.public && !session.admin) return { path: '/login', query: { r: to.fullPath } }
+router.beforeEach(async (to) => {
+  await ensureSession()
+  if (to.path === '/login' && session.admin) return { path: safeReturnPath(to.query.r) }
+  if (!to.meta.public && !session.admin) return { path: '/login', query: to.fullPath === '/' ? {} : { r: to.fullPath } }
   if (to.meta.perm && !can(to.meta.perm)) return { path: '/' }
 })

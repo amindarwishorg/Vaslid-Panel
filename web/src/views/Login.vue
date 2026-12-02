@@ -1,7 +1,7 @@
 <script setup>
 import { ref } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { post, session } from '../lib/api.js'
+import { post, session, safeReturnPath } from '../lib/api.js'
 import { t, lang } from '../lib/i18n.js'
 const router = useRouter(), route = useRoute()
 const f = ref({ username: '', password: '', totp: '' })
@@ -11,7 +11,7 @@ async function submit() {
   try {
     const d = await post('/auth/login', f.value)
     session.admin = d.admin; session.csrf = d.csrf
-    router.replace(route.query.r || '/')
+    router.replace(safeReturnPath(route.query.r))
   } catch (e) {
     err.value = e.message
     if (e.data?.totp_required) needTotp.value = true
