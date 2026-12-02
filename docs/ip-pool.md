@@ -1,0 +1,158 @@
+# IP Pool — dedicated user IPs (v1.0.1)
+
+A node can have several public IPv4 addresses. Each address can be given to
+**one user**: that user's VPN traffic on the node leaves the internet from
+that address on every protocol, and nobody else's traffic does. Nodes with a
+single address keep working exactly as before; the pool is optional.
+
+Persian summary: هر نود می‌تواند چند IP عمومی داشته باشد و هر IP فقط به یک
+کاربر اختصاص داده می‌شود؛ ترافیک اینترنت آن کاربر روی همه پروتکل‌ها فقط از
+همان IP خارج می‌شود و ترافیک هیچ کاربر دیگری از آن خارج نمی‌شود. در صورت هر
+خرابی، سیستم به‌جای خروج از IP دیگر، ترافیک را قطع می‌کند (Fail-Closed).
+
+## 1. Model
+
+```
+node ──< node_ips (public_ip ⇄ local_ip, owner_user_id?, status, domain, provider ids)
+core ── core_nodes(core, node, ip_id?)   a core can be bound to one IP per node
+host ── ip_id?                           automatic hosts of a dedicated IP
+ip_events                                history of every pool operation
+```
+
+- **One owner per IP** (a column), **one dedicated IP per user per node**
+  (unique index), assignment by a conditional `UPDATE … WHERE status IN
+  ('available','reserved') AND owner_user_id IS NULL` inside a transaction:
+  two concurrent assignments of one IP cannot both succeed (tested with 8).
+- **Statuses:** `available` · `reserved` · `assigned` · `provisioning` ·
+  `releasing` · `error` · `disabled`.
+- **Release:** `assigned → releasing`, the node's desired revision is bumped
+  and recorded; the IP becomes `available` only after the node has applied
+  that revision (the old owner is gone from the node, its sessions closed).
+  It cannot be assigned again before that.
+- **User deleted:** its IPs are released (they stay in the pool). Releasing
+  in Vaslid never releases the cloud address (e.g. the AWS Elastic IP).
+- **Error:** the agent reports whether each local address is configured; a
+  missing address puts an assigned IP in `error` and its owner is held off
+  the node until it is back (then `assigned` again automatically).
+
+## 2. What the node enforces (agent)
+
+| Protocol | Owner's egress | Others on the owner's address |
+|---|---|---|
+| Xray (VLESS/VMess/Trojan/SS, all transports) | per-user outbound with `sendThrough` = owner's local IP (IPv4), before admin routes (block rules still apply) | a core bound to an IP listens only there and serves only its owner; dialing a dedicated address on another port is dropped |
+| Hysteria2 | only cores **bound** to the owner's IP serve the owner (listen + outbound `bindIPv4`); a shared Hysteria2 core has one outbound for all users, so owners are never served by it | bound core serves only the owner |
+| WireGuard | SNAT of the owner's fixed peer address | a bound core's port is accepted only on its address |
+| IKEv2, IPsec XAuth | SNAT of the session's virtual IP, mapped when the session comes up | an SA that dialed another owner's address is not mapped (no traffic) and terminated |
+| PPTP | SNAT of the session address, mapped in `ip-pre-up` before the interface carries traffic | session refused (the dialed address is read from `pptpctrl`'s TCP 1723 socket) |
+| L2TP/IPsec | SNAT of the session address (as PPTP) | **dial the node's main address**: xl2tpd's kernel data socket sends from the main address, so a session on a dedicated address never comes up (verified); owners still leave from their own IP |
+
+Fail-closed rules (all verified on a real EC2 node, see test-evidence.md):
+
+- While a pool is active, IPsec/PPP client addresses the agent has not
+  mapped yet are dropped (`VASLID-POOL`); owners of an inactive IP (disabled,
+  error, agent without the feature) are dropped and removed from every core.
+- A dedicated tunnel address never takes the shared NAT: if its own SNAT
+  rule is missing it leaves un-NATed and is dropped upstream (measured: no
+  traffic, never the shared address). The agent checks the pool chains every
+  minute and re-applies them (measured: 52 s).
+- Shared users on a pool node are SNATed to the node's **main source
+  address**, never MASQUERADE: MASQUERADE takes the interface's first
+  address, which on EC2 (cloud-init) can be a dedicated secondary IP — a
+  shared WireGuard user left from another user's IP before this fix.
+- The main address of a node is never dedicated (warning, owner held off).
+- A node whose agent does not announce the `ippool` feature never gets a
+  dedicated owner (an older agent would ignore the pool).
+- No dedicated IPv6: owners' outbounds are IPv4-only; tunnels carry no IPv6.
+- Proxied/tunnelled users cannot reach the instance metadata service
+  (169.254.0.0/16), the node itself or private ranges (tested via WireGuard
+  and Xray: no answer). The test instance uses IMDSv2 with hop limit 1.
+
+## 3. Panel workflow
+
+1. Node page → **IP Pool** → *Detect node IPs*: local addresses; on AWS the
+   agent reads the associated public IP of each private address from IMDSv2
+   (no AWS credentials anywhere). Or *Register IP* by hand
+   (public ⇄ local, provider, domain, AWS ids).
+2. Cores → activate a core on the node and pick the node's IP in
+   **IP ورودی و خروجی** (Xray, Hysteria2, WireGuard can be bound; the same
+   port on different IPs is allowed). IPsec/PPP daemons are shared per node.
+3. Hosts are created automatically (one per inbound/core and, for
+   IKEv2/XAuth/PPTP, one per pool IP) — **Ungrouped**: nobody can use them
+   until you make them Public or assign groups. Hosts of a dedicated IP are
+   shown only to that IP's owner, whatever the groups say.
+4. IP Pool → **Assign to user**. From then on every protocol of that user on
+   the node leaves from that IP. **Release** returns it to the pool after the
+   node confirmed; **Disable** holds the owner off (keeps the ownership).
+
+## 4. AWS EC2 (Elastic IP ⇄ secondary private IP)
+
+On EC2 a public Elastic IP is not on the instance: it is associated with a
+private IP of an ENI. Per address:
+
+```bash
+# all commands in the instance's region; check the instance id first
+aws ec2 assign-private-ip-addresses --network-interface-id eni-… --secondary-private-ip-address-count 1
+aws ec2 allocate-address --domain vpc --tag-specifications 'ResourceType=elastic-ip,Tags=[{Key=Name,Value=vaslid-ip}]'
+aws ec2 associate-address --allocation-id eipalloc-… --network-interface-id eni-… \
+    --private-ip-address 172.31.x.y --no-allow-reassociation
+```
+
+`--no-allow-reassociation` makes AWS refuse to move an Elastic IP that is
+associated elsewhere. Ubuntu's cloud-init configures secondary private IPs
+at boot; the agent also adds a missing pool address to the main interface
+(and removes the ones it added when they leave the pool). Then *Detect node
+IPs* in the panel. The security group must allow the cores' ports and TCP 80
+(Let's Encrypt HTTP-01 for the IPs' domains).
+
+**Capacity** is not fixed in the code. It depends on: the account's Elastic
+IP quota (`aws service-quotas get-service-quota --service-code ec2 --quota-code L-0263D0A3`),
+IPv4 addresses per ENI and ENIs per instance type
+(`aws ec2 describe-instance-types --instance-types c7i-flex.large`), free
+addresses in the subnet, and node resources. More IPs: raise the quota or
+change the instance type, add the addresses, *Detect*, assign — existing
+users are not interrupted (Xray per-user outbounds change live).
+
+Cost (eu-north-1, Dec 2026, check current prices): every public IPv4 costs
+about $0.005/h (≈ $3.6/month), also when attached; the test instance
+c7i-flex.large is ~$0.09/h on demand.
+
+## 5. Other providers
+
+The pool is provider-agnostic: register `public ⇄ local` by hand.
+- **Hetzner** additional/floating IPs are routed to the server: the public
+  address is the local one (leave *local* empty); the agent adds it to the
+  main interface if missing (`/32`).
+- **Routed subnets** and other providers: register each address with the
+  local address the kernel must use. Do not assume AWS-style NAT.
+
+## 6. Cloud credentials
+
+The panel and the nodes never need cloud credentials: discovery uses the
+instance metadata service; allocating/associating addresses is done by the
+admin (console/CLI). A future automatic cloud integration must use short-lived
+role credentials with the minimum permissions (`ec2:DescribeAddresses`,
+`ec2:AllocateAddress`, `ec2:AssociateAddress`, `ec2:DisassociateAddress`,
+`ec2:AssignPrivateIpAddresses`, `ec2:UnassignPrivateIpAddresses`,
+`ec2:DescribeNetworkInterfaces`, restricted by tag), never root keys; an
+expired credential must never affect running VPN users.
+
+## 7. Backup, restore, migration
+
+The pool (addresses, owners, events, core bindings) is in the panel
+database and in every backup. A restore brings back the same owners; a
+released IP restored as `releasing` completes again after the node applies.
+Restoring never touches cloud resources. Migration 0007 creates the tables
+(no data change for nodes without a pool).
+
+## 8. Troubleshooting
+
+- IP in `error`: the local address is not on the node (`ip -4 addr`); the
+  agent adds it on the next apply if it can; check the ENI assignment.
+- Owner cannot connect: IP disabled/error, or the node's agent is older than
+  v1.0.1 (IP Pool shows *not supported*).
+- TLS configs of an IP fail: its domain must be an A record (DNS only) to
+  the public IP and TCP 80 open; Hosts → *Check connection* shows the
+  certificate and DNS result.
+- Verify egress: from a client, `curl` an echo service through the VPN and
+  compare with the IP Pool table (tests/real/echo is the observer used in the
+  release tests).
