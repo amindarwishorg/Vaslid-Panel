@@ -5,7 +5,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -22,7 +21,6 @@ import (
 	"time"
 
 	"golang.org/x/crypto/acme"
-	"golang.org/x/crypto/acme/autocert"
 
 	"github.com/amindarwishorg/vaslid-panel/internal/contract"
 )
@@ -215,41 +213,95 @@ func (c *CertManager) selfSigned(domain string, cause error) (string, string, er
 	return cp, kp, cause
 }
 
-// obtain runs an HTTP-01 ACME order using a temporary listener on :80.
+// obtain runs an ACME order with the HTTP-01 challenge only, answered by a
+// temporary listener on :80. It never uses TLS-ALPN-01: port 443 of a node
+// is usually an xray inbound, and a REALITY inbound forwards the CA's
+// TLS-ALPN probe to its cover site. Found on a real node: autocert tried
+// TLS-ALPN-01 first, the validation failed, and every retry added a failed
+// validation (Let's Encrypt allows 5 per hostname per hour), so one domain
+// never got a certificate. Errors carry the CA's own reason.
 func (c *CertManager) obtain(ctx context.Context, domain, cp, kp string) error {
-	m := &autocert.Manager{Prompt: autocert.AcceptTOS, HostPolicy: autocert.HostWhitelist(domain), Cache: autocert.DirCache(c.CacheDir)}
-	if c.ACMEDirectory != "" {
-		m.Client = &acme.Client{DirectoryURL: c.ACMEDirectory}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	key, err := c.accountKey()
+	if err != nil {
+		return err
 	}
+	dir := c.ACMEDirectory
+	if dir == "" {
+		dir = acme.LetsEncryptURL
+	}
+	client := &acme.Client{Key: key, DirectoryURL: dir}
+	if _, err := client.Register(ctx, &acme.Account{}, acme.AcceptTOS); err != nil && !errors.Is(err, acme.ErrAccountAlreadyExists) {
+		return fmt.Errorf("acme account: %w", err)
+	}
+	tokens := &sync.Map{}
 	ln, err := net.Listen("tcp", ":80")
 	if err != nil {
 		return fmt.Errorf("port 80 unavailable: %w", err)
 	}
-	srv := &http.Server{Handler: m.HTTPHandler(nil), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if v, ok := tokens.Load(r.URL.Path); ok {
+			w.Write([]byte(v.(string)))
+			return
+		}
+		http.NotFound(w, r)
+	})}
 	go srv.Serve(ln)
 	defer srv.Close()
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	done := make(chan error, 1)
-	var crt *tls.Certificate
-	go func() {
-		var err error
-		crt, err = m.GetCertificate(&tls.ClientHelloInfo{ServerName: domain, CipherSuites: []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256}, SupportedCurves: []tls.CurveID{tls.CurveP256}, SignatureSchemes: []tls.SignatureScheme{tls.ECDSAWithP256AndSHA256}, SupportedVersions: []uint16{tls.VersionTLS13, tls.VersionTLS12}})
-		done <- err
-	}()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case err := <-done:
+	order, err := client.AuthorizeOrder(ctx, acme.DomainIDs(domain))
+	if err != nil {
+		return fmt.Errorf("acme order: %w", err)
+	}
+	for _, u := range order.AuthzURLs {
+		z, err := client.GetAuthorization(ctx, u)
+		if err != nil {
+			return fmt.Errorf("acme authorization: %w", err)
+		}
+		if z.Status == acme.StatusValid {
+			continue
+		}
+		var chal *acme.Challenge
+		for _, ch := range z.Challenges {
+			if ch.Type == "http-01" {
+				chal = ch
+			}
+		}
+		if chal == nil {
+			return errors.New("acme: the CA offered no http-01 challenge")
+		}
+		resp, err := client.HTTP01ChallengeResponse(chal.Token)
 		if err != nil {
 			return err
 		}
+		tokens.Store(client.HTTP01ChallengePath(chal.Token), resp)
+		if _, err := client.Accept(ctx, chal); err != nil {
+			return fmt.Errorf("acme accept: %w", err)
+		}
+		if _, err := client.WaitAuthorization(ctx, z.URI); err != nil {
+			return fmt.Errorf("http-01 validation of %s failed (is port 80 of this address reachable from the internet?): %w", domain, err)
+		}
+	}
+	if order, err = client.WaitOrder(ctx, order.URI); err != nil {
+		return fmt.Errorf("acme order: %w", err)
+	}
+	certKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return err
+	}
+	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: domain}, DNSNames: []string{domain}}, certKey)
+	if err != nil {
+		return err
+	}
+	chain, _, err := client.CreateOrderCert(ctx, order.FinalizeURL, csr, true)
+	if err != nil {
+		return fmt.Errorf("acme certificate: %w", err)
 	}
 	var certPEM []byte
-	for _, d := range crt.Certificate {
+	for _, d := range chain {
 		certPEM = append(certPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: d})...)
 	}
-	keyDER, err := x509.MarshalPKCS8PrivateKey(crt.PrivateKey)
+	keyDER, err := x509.MarshalPKCS8PrivateKey(certKey)
 	if err != nil {
 		return err
 	}
@@ -258,4 +310,28 @@ func (c *CertManager) obtain(ctx context.Context, domain, cp, kp string) error {
 	}
 	_, err = writeFileAtomic(kp, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600)
 	return err
+}
+
+// accountKey loads (or creates) the ACME account key in the cache dir.
+func (c *CertManager) accountKey() (*ecdsa.PrivateKey, error) {
+	p := filepath.Join(c.CacheDir, "vaslid-acme-account.key")
+	if b, err := os.ReadFile(p); err == nil {
+		if blk, _ := pem.Decode(b); blk != nil {
+			if k, err := x509.ParseECPrivateKey(blk.Bytes); err == nil {
+				return k, nil
+			}
+		}
+	}
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	der, _ := x509.MarshalECPrivateKey(k)
+	if err := os.MkdirAll(c.CacheDir, 0o700); err != nil {
+		return nil, err
+	}
+	if _, err := writeFileAtomic(p, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600); err != nil {
+		return nil, err
+	}
+	return k, nil
 }
