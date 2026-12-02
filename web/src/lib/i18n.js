@@ -12,6 +12,7 @@ if (typeof document !== 'undefined') watchEffect(() => {
 })
 
 export const en = {
+  'ظرفیت و بار فعلی': 'Capacity and current load', 'کاربران آنلاین': 'Online users', 'نشست‌ها': 'Sessions', 'دیسک': 'Disk', 'دانلود/آپلود لحظه‌ای': 'Live download/upload', 'پیشنهادهای ظرفیت (بر اساس داده اندازه‌گیری‌شده)': 'Capacity advice (from measured data)',
   'نمایش IP اختصاصی در صفحه اشتراک': 'Show dedicated IP on the subscription page', 'نمایش به همان کاربر': 'Show to that user', 'عدم نمایش': 'Hide',
   '٪': '%',
   'داشبورد': 'Dashboard', 'کاربران': 'Users', 'هاست‌ها': 'Hosts', 'گروه‌ها': 'Groups', 'نودها': 'Nodes', 'هسته‌ها': 'Cores', 'تنظیمات': 'Settings',

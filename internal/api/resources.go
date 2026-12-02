@@ -347,6 +347,7 @@ func (s *Server) getNode(w http.ResponseWriter, r *http.Request) {
 		"d30_bytes":   s.S.NodeTrafficTotal(ctx, id, 30),
 		"daily":       series,
 		"services":    services,
+		"capacity":    s.nodeCapacity(ctx, n),
 	})
 }
 
@@ -1216,5 +1217,51 @@ func (s *Server) hostStatuses(ctx context.Context, hs []*store.Host) map[int64][
 		}
 		out[h.ID] = [2]string{state, detail}
 	}
+	return out
+}
+
+// nodeCapacity summarizes live load and capacity of a node from measured
+// values only (agent samples, live sessions, the IP pool): nothing is
+// estimated that the node or the provider does not report.
+func (s *Server) nodeCapacity(ctx context.Context, n *store.Node) map[string]any {
+	out := map[string]any{"measured_at": n.LastSeenAt}
+	sess, _ := s.S.ActiveSessions(ctx, 0)
+	users := map[int64]bool{}
+	count := 0
+	for _, a := range sess {
+		if a.NodeID == n.ID {
+			count++
+			users[a.UserID] = true
+		}
+	}
+	out["active_sessions"], out["active_users"] = count, len(users)
+	ips, _ := s.S.ListNodeIPs(ctx, n.ID)
+	pool := map[string]int{"total": len(ips)}
+	for _, ip := range ips {
+		pool[ip.Status]++
+	}
+	out["ip_pool"] = pool
+	var h contract.Status
+	advice := []map[string]string{}
+	add := func(level, fa, en string) { advice = append(advice, map[string]string{"level": level, "fa": fa, "en": en}) }
+	if len(n.Health) > 0 && json.Unmarshal(n.Health, &h) == nil {
+		sys := h.System
+		if sys.CPUCores > 0 && sys.Load1 > float64(sys.CPUCores) {
+			add("warn", "بار پردازنده از تعداد هسته‌ها بیشتر است (اندازه‌گیری‌شده)؛ اگر ادامه دارد پردازنده بیشتر یا نود دیگری اضافه کنید.", "CPU load is above the number of cores (measured); if it persists add CPU or another node.")
+		}
+		if sys.MemTotal > 0 && float64(sys.MemUsed)/float64(sys.MemTotal) > 0.9 {
+			add("warn", "بیش از ۹۰٪ حافظه مصرف شده است.", "More than 90% of the memory is in use.")
+		}
+		if sys.DiskTotal > 0 && float64(sys.DiskUsed)/float64(sys.DiskTotal) > 0.85 {
+			add("bad", "بیش از ۸۵٪ دیسک پر است؛ با پر شدن دیسک نود به حالت امن (رد اتصال‌های جدید) می‌رود.", "More than 85% of the disk is used; a full disk puts the node in fail-closed mode (new logins refused).")
+		}
+	}
+	if len(ips) > 0 && pool[store.IPAvailable] == 0 {
+		add("info", "IP آزادی در Pool این نود نیست؛ برای کاربر جدید IP اضافه کنید (ظرفیت واقعی به سهمیه و محدودیت ENI ارائه‌دهنده بستگی دارد).", "No free IP left in this node's pool; add IPs for new users (real capacity depends on the provider's quota and ENI limits).")
+	}
+	if pool[store.IPError] > 0 {
+		add("bad", "IP دارای خطا: مالک آن تا رفع مشکل روی این نود وصل نمی‌شود.", "An IP is in error: its owner cannot connect on this node until it is fixed.")
+	}
+	out["advice"] = advice
 	return out
 }

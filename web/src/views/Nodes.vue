@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { get, post, put, del, act, confirmBox, streamJob, toast } from '../lib/api.js'
-import { t } from '../lib/i18n.js'
+import { t, lang } from '../lib/i18n.js'
 import { formatBytes, toFa, ago, duration, pct } from '../lib/format.js'
 import { formatJalali } from '../lib/jalali.js'
 import Modal from '../components/Modal.vue'
@@ -170,6 +170,15 @@ async function runJob(kind) {
         <div class="card stat"><div class="label">{{ t('منابع نود') }}</div>
           <div class="small">CPU {{ toFa(health.system?.cpu_percent ?? 0) }}{{ t('٪') }} ({{ toFa(health.system?.cpu_cores ?? 0) }}) — RAM {{ toFa(pct(health.system?.mem_used, health.system?.mem_total)) }}{{ t('٪') }}</div>
           <div class="small">{{ t('روشن') }}: {{ duration(health.system?.uptime_sec) }}</div></div>
+        <div class="card stat" data-testid="node-capacity" v-if="detail.capacity"><div class="label">{{ t('ظرفیت و بار فعلی') }}</div>
+          <div class="small">{{ t('کاربران آنلاین') }}: {{ toFa(detail.capacity.active_users) }} — {{ t('نشست‌ها') }}: {{ toFa(detail.capacity.active_sessions) }}</div>
+          <div class="small">{{ t('دیسک') }}: {{ toFa(pct(health.system?.disk_used, health.system?.disk_total)) }}{{ t('٪') }} — Load: <span class="ltr">{{ (health.system?.load1 ?? 0).toFixed(2) }}</span></div>
+          <div class="small">{{ t('دانلود/آپلود لحظه‌ای') }}: <span class="ltr">{{ formatBytes(health.system?.net_rx_rate || 0) }}/s · {{ formatBytes(health.system?.net_tx_rate || 0) }}/s</span></div>
+          <div class="small" v-if="detail.capacity.ip_pool.total">{{ t('IP Pool') }}: {{ toFa(detail.capacity.ip_pool.total) }} — {{ t('آزاد') }} {{ toFa(detail.capacity.ip_pool.available || 0) }} · {{ t('اختصاص‌یافته') }} {{ toFa(detail.capacity.ip_pool.assigned || 0) }}</div></div>
+      </div>
+      <div class="card" v-if="detail.capacity && detail.capacity.advice.length" data-testid="node-advice">
+        <div class="card-h"><h2>{{ t('پیشنهادهای ظرفیت (بر اساس داده اندازه‌گیری‌شده)') }}</h2></div>
+        <div v-for="(a, i) in detail.capacity.advice" :key="i" class="alert" :class="a.level === 'bad' ? 'bad' : ''" style="margin-top:6px">{{ lang === 'en' ? a.en : a.fa }}</div>
       </div>
       <div class="card"><div class="card-h"><h2>{{ t('ترافیک روزانه') }}</h2></div><BarChart :data="detail.daily" /></div>
       <div class="grid g2">
