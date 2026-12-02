@@ -128,6 +128,7 @@ type Agent struct {
 	l2tpSlots    map[string]int // dedicated L2TP instances: local address -> slot
 	guardCleared bool           // rollback guard chains removed (rollbackguard.go)
 	fenceMu      sync.Mutex     // panel instance fencing (fence.go)
+	hookToken    string         // PPP hooks' secret (HookHeaderFile)
 
 	wg   *WGCollector
 	swan *SwanCollector
@@ -459,6 +460,20 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 	spec := a.withSSPlaceholder(st.Xray)
 	spec.Egress = a.poolXrayEgress()
 	spec.SharedSource = a.poolSharedSrc()
+	// IP pool: an owner whose dedicated IP is not usable here (address
+	// missing, the main address, inactive) gets no egress at all, also
+	// before the panel reacts to the status (fail-closed; security review:
+	// such an owner left through the shared address until then)
+	if bl := a.poolBlockedUsers(); len(bl) > 0 {
+		var pre []json.RawMessage
+		for _, uid := range bl {
+			if emails := XrayUserEmails(&spec, uid); len(emails) > 0 {
+				r, _ := json.Marshal(map[string]any{"type": "field", "ruleTag": "poolblock-" + strconv.FormatInt(uid, 10), "user": emails, "outboundTag": "block"})
+				pre = append(pre, r)
+			}
+		}
+		spec.Rules = append(pre, spec.Rules...)
+	}
 	// Device-limit kicks: block that user+source IP at the top of routing.
 	// They are written to the config (survive restarts) and applied live.
 	kicks := map[string]json.RawMessage{}
@@ -969,6 +984,9 @@ func (a *Agent) applyPPP(ctx context.Context, st *contract.NodeState, blocked ma
 	var errs []string
 	if _, err := writeFileAtomic(a.Cfg.sys("/etc/ppp/chap-secrets"), []byte(RenderChapSecrets(l2tpOf(st), st.PPTP, blocked)), 0o600); err != nil {
 		return err
+	}
+	if err := a.ensureHookToken(); err != nil {
+		return fmt.Errorf("ppp hook secret: %w", err)
 	}
 	writeFileAtomic(a.Cfg.sys("/etc/ppp/ip-pre-up.d/vaslid"), []byte(pppIPPreUp), 0o755)
 	writeFileAtomic(a.Cfg.sys("/etc/ppp/ip-up.d/vaslid"), []byte(pppIPUp), 0o755)

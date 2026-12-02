@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/amindarwishorg/vaslid-panel/internal/contract"
 )
@@ -341,7 +342,7 @@ func TestL2TPDedicatedInstances(t *testing.T) {
 	}
 	admit := func(user, proto string) string {
 		rec := httptest.NewRecorder()
-		a.hyAuthHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/ppp/up?stage=pre&iface=ppp4&user="+user+"&proto="+proto+"&ip=10.71.4.2", nil))
+		a.hyAuthHandler().ServeHTTP(rec, hookReq(a, "/ppp/up?stage=pre&iface=ppp4&user="+user+"&proto="+proto+"&ip=10.71.4.2"))
 		return rec.Body.String()
 	}
 	if got := admit("u7", "vaslid-l2tp-1"); got != "ok" {
@@ -450,3 +451,75 @@ func testAgentAt(t *testing.T, cfg Config) (*Agent, *FakeRunner) {
 }
 
 func slogDiscard() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+
+// hookReq is a request of the PPP hooks (with their secret header).
+func hookReq(a *Agent, target string) *http.Request {
+	r := httptest.NewRequest(http.MethodPost, target, nil)
+	a.mu.Lock()
+	r.Header.Set(HookHeader, a.hookToken)
+	a.mu.Unlock()
+	return r
+}
+
+// Security review (v1.0.2): the hook endpoint needs the hooks' secret, the
+// tunnel address must come from the daemon's own range, L2TP clients can no
+// longer propose addresses, and an address claimed twice is dropped.
+func TestPPPHookHardening(t *testing.T) {
+	a, _ := testAgent(t)
+	if err := a.Apply(context.Background(), sampleState()); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(a.Cfg.sys(HookHeaderFile))
+	if err != nil || !strings.HasPrefix(string(b), HookHeader+": ") {
+		t.Fatalf("hook header file: %v %q", err, b)
+	}
+	if fi, _ := os.Stat(a.Cfg.sys(HookHeaderFile)); fi.Mode().Perm() != 0o600 {
+		t.Fatal("hook header file must be root-only")
+	}
+	for _, h := range []string{pppIPUp, pppIPPreUp} {
+		if !strings.Contains(h, "-H @/etc/vaslid-agent/hook-header") {
+			t.Fatal("hook does not send the secret from the file")
+		}
+	}
+	if !strings.Contains(pppIPPreUp, "rp_filter") {
+		t.Fatal("PPP interfaces need a strict reverse-path filter")
+	}
+	_, opts := RenderXL2TPD(sampleState().StrongSwan.L2TP, "")
+	if strings.Contains(opts, "ipcp-accept") {
+		t.Fatalf("L2TP clients must not choose addresses:\n%s", opts)
+	}
+	ask := func(r *http.Request) string {
+		rec := httptest.NewRecorder()
+		a.hyAuthHandler().ServeHTTP(rec, r)
+		return rec.Body.String()
+	}
+	noSecret := httptest.NewRequest(http.MethodPost, "/ppp/up?iface=ppp3&proto=vaslid-l2tp&ip=10.71.0.10&user=u7", nil)
+	if got := ask(noSecret); got != "deny" {
+		t.Fatalf("request without the hook secret: %s", got)
+	}
+	if got := ask(hookReq(a, "/ppp/up?iface=ppp3&proto=vaslid-l2tp&ip=10.71.0.10&user=u7")); got != "ok" {
+		t.Fatalf("valid session: %s", got)
+	}
+	for _, ip := range []string{"10.66.0.8", "10.74.0.20", "8.8.8.8", ""} {
+		if got := ask(hookReq(a, "/ppp/up?iface=ppp3&proto=vaslid-l2tp&ip="+ip+"&user=u7")); got != "deny" {
+			t.Fatalf("L2TP address %q outside the range: %s", ip, got)
+		}
+	}
+	if got := ask(hookReq(a, "/ppp/up?iface=ppp5&proto=vaslid-pptp&ip=10.74.0.20&user=u7")); got != "ok" {
+		t.Fatalf("PPTP in range: %s", got)
+	}
+	// one address, two users: dropped, never the last writer's egress
+	a.mu.Lock()
+	a.pool = poolInfo{active: true, ownerLocal: map[int64]string{7: "10.0.0.20"}, blocked: map[int64]bool{}, ownerOf: map[string]int64{"10.0.0.20": 7}}
+	a.pppPending = map[string]pppPendingEntry{"10.71.0.10": {uid: 8, at: time.Now()}}
+	a.mu.Unlock()
+	live := a.ppp.LiveDir
+	os.MkdirAll(live, 0o755)
+	os.MkdirAll(filepath.Join(a.ppp.SysNet, "ppp3"), 0o755)
+	os.WriteFile(filepath.Join(live, "ppp3.json"), []byte(`{"iface":"ppp3","user":"u7","remote":"10.71.0.10","param":"vaslid-l2tp","start":1}`), 0o644)
+	plan := NetPlan{}
+	a.poolDynamic(context.Background(), nil, &plan)
+	if plan.Egress["10.71.0.10"] != EgressDrop {
+		t.Fatalf("conflicting address: %v", plan.Egress)
+	}
+}

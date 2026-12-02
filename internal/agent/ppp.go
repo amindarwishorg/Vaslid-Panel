@@ -35,7 +35,10 @@ mv "/run/vaslid/ppp/$iface.json.tmp" "/run/vaslid/ppp/$iface.json"
 # file (disk full) must never let a held user in. The agent also shapes the
 # session at once.
 ans=""
-command -v curl >/dev/null 2>&1 && ans=$(curl -s -m 3 -X POST "http://127.0.0.1:10086/ppp/up?iface=$iface&user=$user&proto=$6" 2>/dev/null)
+tip=$(printf '%s' "$5" | tr -cd '0-9.')
+outer=$(printf '%s' "$REMOTE_NUMBER" | tr -cd '0-9.')
+ppid=$(printf '%s' "$PPPD_PID" | tr -cd '0-9')
+command -v curl >/dev/null 2>&1 && ans=$(curl -s -m 3 -H @/etc/vaslid-agent/hook-header -X POST "http://127.0.0.1:10086/ppp/up?iface=$iface&user=$user&proto=$6&ip=$tip&outer=$outer&pid=$ppid" 2>/dev/null)
 if [ "$ans" != "ok" ]; then
   rm -f "/run/vaslid/ppp/$iface.json"
   pid=$(printf '%s' "$PPPD_PID" | tr -cd '0-9')
@@ -55,11 +58,14 @@ const pppIPPreUp = `#!/bin/sh
 case "$6" in vaslid-l2tp|vaslid-l2tp-[0-9]*|vaslid-pptp) ;; *) exit 0 ;; esac
 user=$(printf '%s' "$PEERNAME" | tr -cd 'A-Za-z0-9_')
 iface=$(printf '%s' "$1" | tr -cd 'A-Za-z0-9')
+# strict reverse-path filter: the client may only send from the address it
+# was given (a spoofed source could take another user's NAT/egress mapping)
+[ -w "/proc/sys/net/ipv4/conf/$iface/rp_filter" ] && echo 1 > "/proc/sys/net/ipv4/conf/$iface/rp_filter"
 ans=""
 tip=$(printf '%s' "$5" | tr -cd '0-9.')
 outer=$(printf '%s' "$REMOTE_NUMBER" | tr -cd '0-9.')
 ppid=$(printf '%s' "$PPPD_PID" | tr -cd '0-9')
-command -v curl >/dev/null 2>&1 && ans=$(curl -s -m 3 -X POST "http://127.0.0.1:10086/ppp/up?stage=pre&iface=$iface&user=$user&proto=$6&ip=$tip&outer=$outer&pid=$ppid" 2>/dev/null)
+command -v curl >/dev/null 2>&1 && ans=$(curl -s -m 3 -H @/etc/vaslid-agent/hook-header -X POST "http://127.0.0.1:10086/ppp/up?stage=pre&iface=$iface&user=$user&proto=$6&ip=$tip&outer=$outer&pid=$ppid" 2>/dev/null)
 if [ "$ans" != "ok" ]; then
   # fail-closed: no answer (agent down, curl missing) refuses as well.
   # pppd handles the signal only after this script, then still brings the
@@ -225,7 +231,7 @@ length bit = yes
 
 func renderL2TPOptions(s *contract.L2TPSpec, param string) string {
 	var b strings.Builder
-	b.WriteString("# Managed by vaslid-agent. Do not edit.\nname vaslid-l2tp\nipparam " + param + "\n+mschap-v2\nrefuse-pap\nrefuse-chap\nrefuse-mschap\nrequire-mschap-v2\nipcp-accept-local\nipcp-accept-remote\nnoccp\nauth\nmtu 1280\nmru 1280\nproxyarp\nnodefaultroute\nlcp-echo-failure 4\nlcp-echo-interval 30\nconnect-delay 5000\n")
+	b.WriteString("# Managed by vaslid-agent. Do not edit.\nname vaslid-l2tp\nipparam " + param + "\n+mschap-v2\nrefuse-pap\nrefuse-chap\nrefuse-mschap\nrequire-mschap-v2\nnoccp\nauth\nmtu 1280\nmru 1280\nproxyarp\nnodefaultroute\nlcp-echo-failure 4\nlcp-echo-interval 30\nconnect-delay 5000\n")
 	for _, d := range s.DNS {
 		fmt.Fprintf(&b, "ms-dns %s\n", d)
 	}
@@ -302,9 +308,18 @@ func (p *PPPCollector) Live() []PPPSession {
 			continue
 		}
 		var s PPPSession
-		if json.Unmarshal(b, &s) == nil && s.Iface != "" {
-			out = append(out, s)
+		if json.Unmarshal(b, &s) != nil || s.Iface == "" {
+			continue
 		}
+		// a pppd killed without ip-down leaves its file behind: only
+		// sessions whose interface exists are live (security review: a
+		// stale record kept mapping its address to the old user's egress)
+		if p.SysNet != "" {
+			if _, err := os.Stat(filepath.Join(p.SysNet, s.Iface)); err != nil {
+				continue
+			}
+		}
+		out = append(out, s)
 	}
 	return out
 }
@@ -390,4 +405,23 @@ func (p *PPPCollector) isPPPD(pid string) bool {
 	}
 	b, err := os.ReadFile(filepath.Join(proc, pid, "comm"))
 	return err == nil && strings.TrimSpace(string(b)) == "pppd"
+}
+
+// HookHeaderFile holds the header the PPP hooks send to the agent's
+// loopback endpoint (curl -H @file: the secret never appears on a command
+// line). Only root (pppd's hooks) can read it.
+const HookHeaderFile = "/etc/vaslid-agent/hook-header"
+
+// HookHeader is the header name in HookHeaderFile.
+const HookHeader = "X-Vaslid-Hook"
+
+// ipInRange reports whether ip lies in "a.b.c.d-e.f.g.h".
+func ipInRange(rng, ip string) bool {
+	from, to, ok := strings.Cut(rng, "-")
+	a, b, x := net.ParseIP(strings.TrimSpace(from)).To4(), net.ParseIP(strings.TrimSpace(to)).To4(), net.ParseIP(ip).To4()
+	if !ok || a == nil || b == nil || x == nil {
+		return false
+	}
+	v := func(p net.IP) uint32 { return uint32(p[0])<<24 | uint32(p[1])<<16 | uint32(p[2])<<8 | uint32(p[3]) }
+	return v(x) >= v(a) && v(x) <= v(b)
 }

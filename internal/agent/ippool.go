@@ -109,6 +109,20 @@ func (a *Agent) poolSharedSrc() string {
 	return a.poolShared
 }
 
+// poolBlockedUsers: owners held off this node by the pool (sorted).
+func (a *Agent) poolBlockedUsers() []int64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make([]int64, 0, len(a.pool.blocked))
+	for uid, b := range a.pool.blocked {
+		if b {
+			out = append(out, uid)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
 // poolXrayEgress: owner -> local address for xray (copy).
 func (a *Agent) poolXrayEgress() map[int64]string {
 	a.mu.Lock()
@@ -333,18 +347,29 @@ func (a *Agent) poolDynamic(ctx context.Context, sas []IKESA, plan *NetPlan) {
 	if plan.Egress == nil {
 		plan.Egress = map[string]string{}
 	}
+	// an address claimed by two sessions with different results is dropped
+	// (never the last writer's egress; security review)
+	owner := map[string]int64{}
+	for src := range plan.Egress {
+		owner[src] = -1 // static mapping (WireGuard peers)
+	}
 	mapUser := func(src string, uid int64) {
 		if net.ParseIP(src) == nil {
 			return
 		}
+		v := EgressShared
 		switch {
 		case p.blocked[uid]:
-			plan.Egress[src] = EgressDrop
+			v = EgressDrop
 		case p.ownerLocal[uid] != "":
-			plan.Egress[src] = p.ownerLocal[uid]
-		default:
-			plan.Egress[src] = EgressShared
+			v = p.ownerLocal[uid]
 		}
+		if prev, seen := owner[src]; seen && prev != uid {
+			plan.Egress[src] = EgressDrop
+			return
+		}
+		owner[src] = uid
+		plan.Egress[src] = v
 	}
 	for _, sa := range sas {
 		uid, ok := contract.ParseUserEmail(sa.Identity)
@@ -363,9 +388,7 @@ func (a *Agent) poolDynamic(ctx context.Context, sas []IKESA, plan *NetPlan) {
 		}
 	}
 	for ip, uid := range pending {
-		if _, done := plan.Egress[ip]; !done {
-			mapUser(ip, uid)
-		}
+		mapUser(ip, uid) // same user as its live record, or a conflict (dropped)
 	}
 }
 

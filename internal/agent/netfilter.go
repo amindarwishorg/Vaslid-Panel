@@ -229,6 +229,15 @@ func RenderIPTables(p NetPlan) string {
 	}
 	b.WriteString("-A VASLID-FWD -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\n")
 	b.WriteString("-A VASLID-FWD -d 169.254.0.0/16 -j DROP\n")
+	// tunnel clients reach the internet only: not the provider's private
+	// networks, CGNAT ranges or each other (security review: the pool
+	// accepts below let WireGuard/IPsec/PPP users into 10/8, 172.16/12,
+	// 192.168/16 and other clients' devices)
+	for _, pool := range p.Pools {
+		for _, n := range proxyBlocked4 {
+			fmt.Fprintf(&b, "-A VASLID-FWD -s %s -d %s -j DROP\n", pool, n)
+		}
+	}
 	for _, pool := range p.Pools {
 		fmt.Fprintf(&b, "-A VASLID-FWD -s %s -j ACCEPT\n-A VASLID-FWD -d %s -j ACCEPT\n", pool, pool)
 	}
