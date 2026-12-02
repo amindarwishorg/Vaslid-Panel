@@ -2,11 +2,13 @@ package agent
 
 import (
 	"bufio"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -194,13 +196,19 @@ func viciSAs(m viciMsg) []IKESA {
 		}
 		id, _ := strconv.Atoi(ike.str("uniqueid"))
 		sa := IKESA{Conn: conn, ID: id, State: ike.str("state"), RemoteIP: ike.str("remote-host"), LocalIP: ike.str("local-host")}
+		// users authenticate with EAP (IKEv2) or XAuth. charon omits the
+		// EAP/XAuth identity when it equals the IKE ID, so on the user
+		// connections (remote auth eap-mschapv2 / xauth) the IKE ID is then
+		// the authenticated identity; elsewhere (L2TP's IPsec transport,
+		// PSK only) the IKE ID is the client's choice and never an identity
 		sa.Identity = ike.str("remote-eap-id")
 		if sa.Identity == "" {
 			sa.Identity = ike.str("remote-xauth-id")
 		}
-		if sa.Identity == "" {
+		if sa.Identity == "" && swanProto(conn) != "" {
 			sa.Identity = ike.str("remote-id")
 		}
+		sa.Age, _ = strconv.ParseInt(ike.str("established"), 10, 64)
 		if v, ok := ike["remote-vips"].([]string); ok && len(v) > 0 {
 			sa.VirtualIP = v[0]
 		}
@@ -433,4 +441,93 @@ func (s *SwanCollector) SyncShared(have, want map[string]SwanSecret) error {
 		}
 	}
 	return nil
+}
+
+// viciListSAs lists the IKE SAs through VICI ("list-sas" streams one
+// "list-sa" event per SA before the command response). Structured fields
+// only: the IKE identity a client chooses is never parsed as text (security
+// review: a crafted IKE ID made `swanctl --list-sas` output look like
+// another user's EAP identity).
+func viciListSAs(conn net.Conn) ([]IKESA, error) {
+	r := bufio.NewReader(conn)
+	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	defer conn.SetDeadline(time.Time{})
+	if err := viciWrite(conn, viciEventRegister, "list-sa"); err != nil {
+		return nil, err
+	}
+	for {
+		typ, _, _, err := viciRead(r)
+		if err != nil {
+			return nil, err
+		}
+		if typ == viciEventConfirm {
+			break
+		}
+		if typ == viciEventUnknown {
+			return nil, fmt.Errorf("vici: event list-sa unknown")
+		}
+	}
+	pkt := []byte{viciCmdRequest, byte(len("list-sas"))}
+	pkt = append(pkt, "list-sas"...)
+	var hdr [4]byte
+	binary.BigEndian.PutUint32(hdr[:], uint32(len(pkt)))
+	if _, err := conn.Write(append(hdr[:], pkt...)); err != nil {
+		return nil, err
+	}
+	var out []IKESA
+	for {
+		typ, _, body, err := viciRead(r)
+		if err != nil {
+			return nil, err
+		}
+		switch typ {
+		case viciEvent:
+			m, err := viciDecode(body)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, viciSAs(m)...)
+		case viciCmdResponse:
+			return out, nil
+		case viciCmdUnknown:
+			return nil, fmt.Errorf("vici: command list-sas unknown")
+		}
+	}
+}
+
+// ListSAs returns charon's IKE SAs: through VICI when charon's socket is
+// there (always on a node running strongSwan); the text output of swanctl is
+// parsed only without a socket (tests, or charon not running: no SAs).
+func (s *SwanCollector) ListSAs(ctx context.Context) ([]IKESA, error) {
+	if s.ListDial != nil || (s.Dial == nil && fileExists(ViciSocket)) {
+		dial := s.ListDial
+		if dial == nil {
+			dial = s.dial
+		}
+		conn, err := dial()
+		if err != nil {
+			return nil, err
+		}
+		defer conn.Close()
+		done := make(chan struct{})
+		defer close(done)
+		go func() {
+			select {
+			case <-ctx.Done():
+				conn.SetDeadline(time.Now())
+			case <-done:
+			}
+		}()
+		return viciListSAs(conn)
+	}
+	out, err := s.Runner.Run(ctx, "swanctl", "--list-sas")
+	if err != nil {
+		return nil, err
+	}
+	return ParseListSAs(out), nil
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
 }

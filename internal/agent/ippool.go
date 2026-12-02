@@ -459,11 +459,11 @@ func (a *Agent) pppDialedAddr(ctx context.Context, proto, outer, pppdPID string)
 		}
 		return ""
 	}
-	out, err := a.Runner.Run(ctx, "swanctl", "--list-sas")
+	sas, err := a.swan.ListSAs(ctx)
 	if err != nil {
 		return ""
 	}
-	for _, sa := range ParseListSAs(out) {
+	for _, sa := range sas {
 		if sa.RemoteIP == outer && strings.Contains(sa.Conn, "l2tp") {
 			return sa.LocalIP
 		}

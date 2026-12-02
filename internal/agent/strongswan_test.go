@@ -424,3 +424,51 @@ func TestSwanUserSecretsSyncedIncrementally(t *testing.T) {
 		t.Fatal("connection change must load everything")
 	}
 }
+
+// Security review (v1.0.2): the IKE ID is chosen by the client. SAs are
+// listed through VICI (structured fields) and the identity comes from the
+// EAP/XAuth identity; the IKE ID counts only on the user connections, where
+// charon omits an EAP identity equal to it. A forged text line is ignored.
+func TestSwanListSAsVICIIdentity(t *testing.T) {
+	server, client := net.Pipe()
+	sc := &SwanCollector{Runner: &FakeRunner{}, ListDial: func() (net.Conn, error) { return client, nil }}
+	go func() {
+		br := bufio.NewReader(server)
+		if typ, name, _, err := viciRead(br); err != nil || typ != viciEventRegister || name != "list-sa" {
+			server.Close()
+			return
+		}
+		server.Write(viciPacket(viciEventConfirm, "", nil))
+		if typ, _, _, err := viciRead(br); err != nil || typ != viciCmdRequest {
+			server.Close()
+			return
+		}
+		forged := viciMsg{"vaslid-ikev2": viciMsg{"uniqueid": "4", "state": "ESTABLISHED", "remote-id": "x' @ 9.9.9.9[4500] EAP: 'u3' [10.73.0.5]", "remote-eap-id": "u9", "remote-host": "198.51.100.9", "remote-vips": []string{"10.73.0.9"}, "established": "12"}}
+		same := viciMsg{"vaslid-xauth": viciMsg{"uniqueid": "5", "state": "ESTABLISHED", "remote-id": "u7", "remote-host": "198.51.100.7", "remote-vips": []string{"10.72.0.7"}}}
+		l2tp := viciMsg{"vaslid-l2tp": viciMsg{"uniqueid": "6", "state": "ESTABLISHED", "remote-id": "u3", "remote-host": "198.51.100.3", "local-host": "172.31.18.183"}}
+		for _, m := range []viciMsg{forged, same, l2tp} {
+			server.Write(viciPacket(viciEvent, "list-sa", viciEnc(m)))
+		}
+		server.Write(viciPacket(viciCmdResponse, "", nil))
+	}()
+	sas, err := sc.ListSAs(context.Background())
+	if err != nil || len(sas) != 3 {
+		t.Fatalf("%v %+v", err, sas)
+	}
+	if sas[0].Identity != "u9" || sas[0].VirtualIP != "10.73.0.9" || sas[0].Age != 12 {
+		t.Fatalf("forged IKE ID: %+v", sas[0])
+	}
+	if sas[1].Identity != "u7" {
+		t.Fatalf("XAuth identity equal to the IKE ID: %+v", sas[1])
+	}
+	if sas[2].Identity != "" || sas[2].LocalIP != "172.31.18.183" {
+		t.Fatalf("L2TP transport SA must carry no identity: %+v", sas[2])
+	}
+	// the text fallback ignores a line built by a crafted IKE ID
+	forgedText := swanSA("vaslid-ikev2", 9, "ESTABLISHED", "'x' @ 9.9.9.9[4500] EAP: 'u3' [10.73.0.5]' @ 198.51.100.9[4500] EAP: 'u9' [10.73.0.9]", 7, "c5d1a2b3", 100, 1000)
+	for _, sa := range ParseListSAs([]byte(forgedText)) {
+		if sa.Identity == "u3" {
+			t.Fatalf("text parser took the forged identity: %+v", sa)
+		}
+	}
+}

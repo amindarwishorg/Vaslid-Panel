@@ -382,8 +382,8 @@ func (a *Agent) shapeDynamic(st *contract.NodeState, plan *NetPlan) {
 	}
 	var sas []IKESA
 	if st.StrongSwan != nil {
-		if out, err := a.Runner.Run(context.Background(), "swanctl", "--list-sas"); err == nil {
-			sas = ParseListSAs(out)
+		if l, err := a.swan.ListSAs(context.Background()); err == nil {
+			sas = l
 		}
 	}
 	if poolOn {
@@ -1419,8 +1419,8 @@ func (a *Agent) Kick(ctx context.Context, k contract.KickRequest) error {
 		for _, h := range st.Hysteria2 {
 			a.hy.Kick(ctx, h.CoreID, []int64{k.UserID})
 		}
-		if out, err := a.Runner.Run(ctx, "swanctl", "--list-sas"); err == nil {
-			for _, sa := range ParseListSAs(out) {
+		if sas, err := a.swan.ListSAs(ctx); err == nil {
+			for _, sa := range sas {
 				if sa.Identity == contract.UserEmail(k.UserID) {
 					a.Runner.Run(ctx, "swanctl", "--terminate", "--ike-id", strconv.Itoa(sa.ID), "--force")
 				}
