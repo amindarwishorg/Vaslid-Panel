@@ -33,7 +33,9 @@ async function openHosts(page) {
 
 test('HST-01 all hosts by default, protocol tabs with counts filter the cards', async ({ page, api }) => {
   const data = await openHosts(page)
-  expect(data).toEqual(await api.get('/hosts'))
+  // the same hosts as the API (ping/state may change in the background)
+  const strip = (d) => ({ counts: d.counts, hosts: d.hosts.map((h) => [h.id, h.protocol, h.remark, h.address, h.access]) })
+  expect(strip(data)).toEqual(strip(await api.get('/hosts')))
   await expect(page.getByTestId('host-tab-all')).toHaveClass(/\bon\b/)
   await expect(cards(page)).toHaveCount(data.hosts.length)
   await expect(page.getByTestId('host-tab-all').getByTestId('tab-count')).toHaveText(toFa(data.hosts.length))
@@ -70,7 +72,8 @@ test('HST-02 host cards: protocol, address:port, host name, node/core, ping', as
   await expect(v.getByTestId('host-node')).toHaveText(`نود: همه نودهای هسته — هسته: ${fx.xr.name}`)
   await expect(v.getByTestId('host-ping')).toHaveText('—') // not measured yet (needs a node)
   await expect(v.getByTestId('host-ping')).toHaveClass(/b-offline/)
-  await expect(v).toContainText('عمومی (همه کاربران)')
+  // v1.0.1: a host created without access is Ungrouped (usable by nobody)
+  await expect(v.getByTestId('host-access')).toHaveText('بدون گروه (برای هیچ کاربری قابل استفاده نیست)')
   await expect(card(page, fx.hTr.remark).getByTestId('host-address')).toHaveText(`tr-${fx.id}.example.com:8443`) // own port overrides
   await expect(card(page, fx.hWg.remark).getByTestId('host-address')).toHaveText(`198.51.100.7:${fx.wgPort}`) // core port
   await expect(card(page, fx.hWg.remark).getByTestId('host-protocol')).toHaveText('WIREGUARD')

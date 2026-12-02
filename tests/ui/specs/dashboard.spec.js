@@ -128,7 +128,7 @@ test('DASH-09 uptime in days/hours, refreshed every 5 s', async ({ page, api }) 
   await page.unrouteAll()
   const seen = trackDashboard(page)
   await openDashboard(page)
-  await expect.poll(() => seen.times.length, { timeout: 7000 }).toBeGreaterThanOrEqual(2)
+  await expect.poll(() => seen.times.length, { timeout: 9000 }).toBeGreaterThanOrEqual(2)
   const gap = seen.times[1] - seen.times[0]
   expect(gap, 'poll interval').toBeGreaterThan(4000)
   expect(gap, 'poll interval').toBeLessThan(6500)

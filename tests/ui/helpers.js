@@ -97,20 +97,18 @@ export async function confirmDialog(page, { text, accept = true } = {}) {
 }
 
 /**
- * Open a page of the SPA with the stored session.
- *
- * Known bug (see session.spec.js): loading the SPA directly on a protected
- * route shows the login page even with a valid session, because the router
- * guard runs before App.vue has loaded the session. So the SPA is loaded on
- * #/login first (rendered only after the session check finished) and then
- * navigated client-side, which is how a logged-in admin moves around.
+ * Open a page of the SPA with the stored session: a full page load straight
+ * on the protected route, like a refresh or a new tab. (Until v1.0.1 the
+ * router guard ran before the session check and sent a logged-in admin to
+ * the login page; the guard now waits for it.)
  */
 export async function open(page, hash = '#/', waitFor) {
-  await page.goto('./#/login')
-  await expect(page.locator('input[autocomplete=username]')).toBeVisible()
+  // always a real page load (the same hash twice would not reload)
+  if (page.url() !== 'about:blank') await page.goto('about:blank')
   const w = waitFor ? page.waitForResponse((r) => apiPath(r.url()) === waitFor && r.ok()) : null
-  await page.evaluate((h) => { location.hash = h }, hash)
+  await page.goto('./' + hash)
   await expect(page.getByTestId('header-user')).toBeVisible()
+  await expect(page).not.toHaveURL(/#\/login/)
   if (w) await w
 }
 

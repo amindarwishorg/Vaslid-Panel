@@ -65,13 +65,32 @@ test('UI-01 logout ends the session (separate session)', async ({ browser }) => 
   const api = await Api.open(); await api.dispose()
 })
 
-test('BUG: reloading a protected page with a valid session shows the login page', async ({ page }) => {
-  // Known bug, reported: router.beforeEach (router.js) runs before App.vue
-  // has loaded the session, so a reload / bookmark of e.g. #/users redirects
-  // to #/login although /api/auth/me succeeds. Marked as an expected failure:
-  // when the bug is fixed this test passes and Playwright reports it, so the
-  // marker (and the workaround in helpers.open) can be removed.
-  test.fail()
+test('reloading or opening a protected page in a new tab keeps a valid session (v1.0.1 fix)', async ({ page, context }) => {
+  // Regression: router.beforeEach ran before the session check, so a reload
+  // or bookmark of e.g. #/users showed the login page with a valid session.
+  for (const [hash, id] of [['#/users', 'users-table'], ['#/hosts', 'host-add'], ['#/groups', 'group-add'], ['#/settings', 'settings-sec-security']]) {
+    await page.goto('./' + hash)
+    await expect(page.getByTestId(id)).toBeVisible({ timeout: 8000 })
+    await page.reload()
+    await expect(page.getByTestId(id)).toBeVisible({ timeout: 8000 })
+    await expect(page).not.toHaveURL(/#\/login/)
+  }
+  const tab = await context.newPage()
+  await tab.goto('./#/nodes')
+  await expect(tab.getByTestId('header-user')).toBeVisible()
+  await expect(tab).not.toHaveURL(/#\/login/)
+  await tab.close()
+})
+
+test('the language choice survives a reload and switches RTL/LTR', async ({ page }) => {
   await page.goto('./#/users')
-  await expect(page.getByTestId('users-table')).toBeVisible({ timeout: 5000 })
+  await expect(page.locator('html')).toHaveAttribute('dir', 'rtl')
+  await page.evaluate(() => localStorage.setItem('vsl_lang', 'en'))
+  await page.reload()
+  await expect(page.locator('html')).toHaveAttribute('dir', 'ltr')
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en')
+  await expect(page.getByTestId('nav-dashboard')).toContainText('Dashboard')
+  await page.evaluate(() => localStorage.setItem('vsl_lang', 'fa'))
+  await page.reload()
+  await expect(page.locator('html')).toHaveAttribute('dir', 'rtl')
 })

@@ -148,12 +148,6 @@ func (s *Server) listHosts(w http.ResponseWriter, r *http.Request) {
 	}
 	counts, _ := s.S.HostCounts(r.Context())
 	st := s.hostStatuses(r.Context(), hs)
-	type hostView struct {
-		*store.Host
-		Access      string `json:"access"`
-		State       string `json:"state"`
-		StateDetail string `json:"state_detail"`
-	}
 	out := make([]hostView, 0, len(hs))
 	for _, h := range hs {
 		v := st[h.ID]
@@ -198,7 +192,8 @@ func (s *Server) saveHost(w http.ResponseWriter, r *http.Request) {
 	s.audit(r, "host_saved", out.Remark, out.Protocol+" "+out.Address)
 	s.changed(r)
 	go s.pingHost(context.Background(), out)
-	writeJSON(w, 200, out)
+	v := s.hostStatuses(r.Context(), []*store.Host{out})[out.ID]
+	writeJSON(w, 200, hostView{out, out.Access(), v[0], v[1]})
 }
 
 func (s *Server) deleteHost(w http.ResponseWriter, r *http.Request) {
@@ -1152,6 +1147,14 @@ func (s *Server) installReport(w http.ResponseWriter, r *http.Request) {
 	s.S.SetInstallError(r.Context(), nodeID, "installer: "+in.Error)
 	s.S.Audit(r.Context(), "agent", "install_failed", strconv.FormatInt(nodeID, 10), store.CleanReport(in.Error), clientIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// hostView is a host with its derived access and state (API responses).
+type hostView struct {
+	*store.Host
+	Access      string `json:"access"`
+	State       string `json:"state"`
+	StateDetail string `json:"state_detail"`
 }
 
 // hostStatuses derives each host's state from its core's activation:
