@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ppp_test.sh NAME PROTO(xauth|l2tp|pptp) ADDR ; reads "USER PW PSK" from stdin. Egress of the echo test ports only.
-n=$1 P=$2 addr=$3; read -r USER PW PSK; ECHO=91.107.244.174; umask 077
+n=$1 P=$2 addr=$3; read -r USER PW PSK; ECHO=${ECHO:-91.107.244.174}; umask 077
 srvip=$(getent ahostsv4 "$addr" | awk 'NR==1{print $1}')
 probe() { # SRC -> "TCP=.. UDP=.."
   local tcp udp; tcp=$(curl -s --max-time 8 --interface "$1" http://$ECHO:18080/ | tr -d '\n')
@@ -17,7 +17,9 @@ connections { vtx { version = 1
   local-2 { auth = xauth
             xauth_id = $USER }
   remote { auth = psk }
-  children { vtx { remote_ts = $ECHO/32[tcp/18080],$ECHO/32[udp/18054]
+  # IKEv1: one traffic selector per child, so the whole observer host (a
+  # third machine, never the node or the management path)
+  children { vtx { remote_ts = $ECHO/32
                    esp_proposals = aes256-sha256,aes256-sha1 } } } }
 secrets { ike-vtx { secret = "$PSK" }
           xauth-vtx { id = $USER

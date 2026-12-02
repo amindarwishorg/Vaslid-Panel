@@ -730,7 +730,11 @@ func (s *Server) checkCoreNodes(ctx context.Context, core *store.Core, nodeIDs [
 			}
 			return ""
 		}
-		if err := protocols.PortConflictsBound(set, bindIP); err != nil {
+		sharedMain := false
+		if nn, err := s.S.GetNode(ctx, nid); err == nil {
+			sharedMain = protocols.NodeHasFeature(nn, protocols.FeatureSharedMainListen)
+		}
+		if err := protocols.PortConflictsBoundMain(set, bindIP, sharedMain); err != nil {
 			n, _ := s.S.GetNode(ctx, nid)
 			name := strconvI(nid)
 			if n != nil {

@@ -41,6 +41,11 @@ const FeatureIPPool = "ippool"
 // protocols.FeatureL2TPPool).
 const FeatureL2TPPool = "l2tp-pool"
 
+// FeatureSharedMainListen: a shared Xray/Hysteria2 listener moves to the
+// node's main address when a core bound to a dedicated IP uses the same port
+// (panel: protocols.FeatureSharedMainListen), so e.g. 443 serves both.
+const FeatureSharedMainListen = "shared-main-listen"
+
 // Client pools of the shared IPsec/PPP daemons (protocols/render.go).
 var strictPools = []string{"10.73.0.0/16", "10.72.0.0/16", "10.71.0.0/16", "10.74.0.0/22"}
 
@@ -815,6 +820,32 @@ func poolLocals(st *contract.NodeState) []string {
 	for _, ip := range st.IPPool.IPs {
 		if net.ParseIP(ip.LocalIP) != nil {
 			out = append(out, ip.LocalIP)
+		}
+	}
+	return out
+}
+
+// sharedOnMain: an inbound on every address and one bound to a dedicated
+// address cannot both listen on one port (the wildcard socket takes it). On
+// such ports the shared inbound listens on the node's main address only.
+func sharedOnMain(ibs []contract.XrayInbound, main string) []contract.XrayInbound {
+	if net.ParseIP(main) == nil {
+		return ibs
+	}
+	bound := map[int]bool{}
+	for _, ib := range ibs {
+		if ib.Listen != "" {
+			bound[ib.Port] = true
+		}
+	}
+	if len(bound) == 0 {
+		return ibs
+	}
+	out := make([]contract.XrayInbound, len(ibs))
+	copy(out, ibs)
+	for i := range out {
+		if out[i].Listen == "" && bound[out[i].Port] {
+			out[i].Listen = main
 		}
 	}
 	return out

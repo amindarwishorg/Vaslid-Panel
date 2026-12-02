@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # wg_test.sh NAME SUB HOSTID : WireGuard client in a netns, egress seen by the echo server (TCP and UDP)
 set -u
-n=$1; sub=$2; hid=$3; ns=vtwg; ECHO=91.107.244.174
+n=$1; sub=$2; hid=$3; ns=vtwg; ECHO=${ECHO:-91.107.244.174}
 command -v wg >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq wireguard-tools >/dev/null 2>&1
 if [ -f "$sub" ]; then conf=$(cat "$sub"); else conf=$(curl -s "$sub/file/$hid/wg"); fi
 pk=$(echo "$conf" | sed -n 's/^PrivateKey *= *//p'); addr=$(echo "$conf" | sed -n 's/^Address *= *//p' | cut -d, -f1)

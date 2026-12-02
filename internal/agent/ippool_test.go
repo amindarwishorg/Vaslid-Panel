@@ -599,3 +599,20 @@ func TestMultiNICRouting(t *testing.T) {
 		t.Fatalf("stale table: %v", fr.Calls)
 	}
 }
+
+func TestSharedListenerMovesToMainAddress(t *testing.T) {
+	ibs := []contract.XrayInbound{{Tag: "shared443", Port: 443}, {Tag: "bound443", Port: 443, Listen: "167.233.177.86"}, {Tag: "shared8443", Port: 8443}}
+	out := sharedOnMain(ibs, "91.107.244.174")
+	if out[0].Listen != "91.107.244.174" || out[1].Listen != "167.233.177.86" || out[2].Listen != "" {
+		t.Fatalf("%+v", out)
+	}
+	if ibs[0].Listen != "" {
+		t.Fatal("the state's inbounds must not be modified")
+	}
+	if got := sharedOnMain(ibs, ""); got[0].Listen != "" {
+		t.Fatal("without a main address nothing moves")
+	}
+	if !strings.Contains(strings.Join(Features(), " "), FeatureSharedMainListen) {
+		t.Fatal("feature not announced")
+	}
+}

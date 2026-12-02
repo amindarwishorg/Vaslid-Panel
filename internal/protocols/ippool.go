@@ -20,6 +20,11 @@ const FeatureIPPool = "ippool"
 // node's main address (port 1701 is never opened on their dedicated IPs).
 const FeatureL2TPPool = "l2tp-pool"
 
+// FeatureSharedMainListen (v1.0.2 agents): a shared Xray/Hysteria2 core may
+// use the same port as a core bound to a dedicated IP (the agent moves the
+// shared listener to the main address).
+const FeatureSharedMainListen = "shared-main-listen"
+
 // IPView answers dedicated-IP questions for one render cycle.
 type IPView struct {
 	byID    map[int64]*store.NodeIP

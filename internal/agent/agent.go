@@ -460,6 +460,7 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 	spec := a.withSSPlaceholder(st.Xray)
 	spec.Egress = a.poolXrayEgress()
 	spec.SharedSource = a.poolSharedSrc()
+	spec.Inbounds = sharedOnMain(spec.Inbounds, spec.SharedSource)
 	// IP pool: an owner whose dedicated IP is not usable here (address
 	// missing, the main address, inactive) gets no egress at all, also
 	// before the panel reacts to the status (fail-closed; security review:
@@ -747,9 +748,20 @@ func (a *Agent) applyHysteria(ctx context.Context, st *contract.NodeState, block
 	dir := filepath.Join(a.Cfg.EtcDir, "hysteria")
 	want := map[string]bool{}
 	var errs []string
+	boundPorts := map[int]bool{}
+	for _, h := range st.Hysteria2 {
+		if h.Listen != "" {
+			boundPorts[h.Port] = true
+		}
+	}
 	for _, h := range st.Hysteria2 {
 		name := strconv.FormatInt(h.CoreID, 10)
 		want[name] = true
+		if h.Listen == "" && boundPorts[h.Port] {
+			// the port is also used by a core bound to a dedicated IP: the
+			// shared core takes the node's main address only (sharedOnMain)
+			h.Listen = a.poolSharedSrc()
+		}
 		cert, key, certErr := a.certs.Ensure(ctx, &h.TLS)
 		if cert == "" {
 			errs = append(errs, certErr.Error())

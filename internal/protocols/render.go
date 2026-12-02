@@ -391,7 +391,15 @@ func PortConflicts(cores []*store.Core) error { return PortConflictsBound(cores,
 // every address conflicts with any other user of the port. WireGuard's
 // kernel socket always listens on every address, whatever the binding.
 func PortConflictsBound(cores []*store.Core, bindIP func(coreID int64) string) error {
-	type use struct{ core, bind string }
+	return PortConflictsBoundMain(cores, bindIP, false)
+}
+
+// PortConflictsBoundMain is PortConflictsBound where the node's agent can
+// move a shared Xray/Hysteria2 listener to the main address
+// (FeatureSharedMainListen): one shared core of a protocol may then share a
+// port with cores of the same protocol bound to dedicated IPs.
+func PortConflictsBoundMain(cores []*store.Core, bindIP func(coreID int64) string, sharedMain bool) error {
+	type use struct{ core, bind, proto string }
 	used := map[string][]use{}
 	single := map[string]string{}
 	for _, c := range cores {
@@ -413,11 +421,12 @@ func PortConflictsBound(cores []*store.Core, bindIP func(coreID int64) string) e
 				if u.core == c.Name {
 					return verr("پورت %s در هسته %s تکراری است", p, c.Name)
 				}
-				if u.bind == "" || bind == "" || u.bind == bind {
+				mainOK := sharedMain && u.proto == c.Protocol && (c.Protocol == contract.ProtoXray || c.Protocol == contract.ProtoHysteria2) && (u.bind == "") != (bind == "")
+				if !mainOK && (u.bind == "" || bind == "" || u.bind == bind) {
 					return verr("پورت %s بین هسته‌های %s و %s تداخل دارد", p, u.core, c.Name)
 				}
 			}
-			used[p] = append(used[p], use{c.Name, bind})
+			used[p] = append(used[p], use{c.Name, bind, c.Protocol})
 		}
 	}
 	return nil
