@@ -14,6 +14,9 @@ REPO="${2:-amindarwishorg/Vaslid-Panel}"
 [[ "$V" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "invalid version '$V'" >&2; exit 1; }
 XRAY_MODULE_VERSION="${XRAY_MODULE_VERSION:-v1.260327.0}" # Xray-core v26.3.27
 HYSTERIA_TAG="${HYSTERIA_TAG:-app/v2.14.0}"
+# the commit the tag pointed to when it was reviewed: a moved tag (taken-over
+# repository or account) must fail the build, not ship as a pinned bundle
+HYSTERIA_COMMIT="${HYSTERIA_COMMIT:-c2b181e0b0e72b077e4b0b7297735af14d1f9929}"
 ARCHES="${ARCHES:-amd64 arm64}"
 cd "$(dirname "$0")/../.."
 ROOT="$PWD"
@@ -35,6 +38,10 @@ if [ ! -d "$OUT/hysteria" ]; then
 fi
 HY_VER="${HYSTERIA_TAG#app/}"
 HY_COMMIT="$(git -C "$OUT/hysteria" rev-parse HEAD)"
+if [ "$HY_COMMIT" != "$HYSTERIA_COMMIT" ]; then
+  echo "hysteria tag $HYSTERIA_TAG is at $HY_COMMIT, expected $HYSTERIA_COMMIT - refusing to build" >&2
+  exit 1
+fi
 for a in $ARCHES; do
   mkdir -p "$OUT/node-$a/systemd"
   (cd "$OUT/src" && CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -trimpath -ldflags "-s -w -buildid=" -o "$OUT/node-$a/xray" github.com/xtls/xray-core/main)
@@ -120,7 +127,9 @@ one() { # pinned one-liner: download, verify, run
   echo "( f=\$(mktemp) || exit 1; if ! curl -fsSL --proto '=https' --tlsv1.2 https://github.com/$REPO/releases/download/$V/$1 -o \"\$f\"; then echo 'Vaslid: could not download $1' >&2; r=1; elif ! echo \"$(sha "dist/$1")  \$f\" | sha256sum -c - >/dev/null 2>&1; then echo 'Vaslid: $1 checksum mismatch - not running it' >&2; r=1; else bash \"\$f\" $2; r=\$?; fi; rm -f \"\$f\"; exit \$r )"
 }
 onepriv() { # private repository: the token is read from /etc/vaslid/github-token (asked once, never echoed or on a command line)
-  echo "( umask 077; install -d -m 700 /etc/vaslid; [ -s /etc/vaslid/github-token ] || { read -rsp 'GitHub token (Contents: read): ' T </dev/tty; printf '%s' \"\$T\" > /etc/vaslid/github-token; T=; echo; }; h=\$(mktemp); f=\$(mktemp); IFS= read -r t < /etc/vaslid/github-token; printf 'Authorization: Bearer %s\\n' \"\$t\" > \"\$h\"; t=; id=\$(curl -fsS -H @\"\$h\" https://api.github.com/repos/$REPO/releases/tags/$V | python3 -c 'import json,sys; print(next(str(a[\"id\"]) for a in json.load(sys.stdin)[\"assets\"] if a[\"name\"]==\"$1\"))'); curl -fsSL -H @\"\$h\" -H 'Accept: application/octet-stream' -o \"\$f\" https://api.github.com/repos/$REPO/releases/assets/\$id; rm -f \"\$h\"; if echo \"$(sha "dist/$1")  \$f\" | sha256sum -c - >/dev/null 2>&1; then bash \"\$f\" $2; r=\$?; else echo 'Vaslid: $1 checksum mismatch - not running it' >&2; r=1; fi; rm -f \"\$f\"; exit \$r )"
+  # temp files live in one directory removed on exit (also when interrupted);
+  # a token GitHub rejects (expired/revoked) is removed so the next run asks again
+  echo "( umask 077; install -d -m 700 /etc/vaslid; [ -s /etc/vaslid/github-token ] || { read -rsp 'GitHub token (fine-grained, Contents: read): ' T </dev/tty; printf '%s' \"\$T\" > /etc/vaslid/github-token; T=; echo; }; d=\$(mktemp -d) || exit 1; trap 'rm -rf \"\$d\"' EXIT; IFS= read -r t < /etc/vaslid/github-token; printf 'Authorization: Bearer %s\\n' \"\$t\" > \"\$d/h\"; t=; c=\$(curl -sS --proto '=https' --tlsv1.2 -o \"\$d/r\" -w '%{http_code}' -H @\"\$d/h\" https://api.github.com/repos/$REPO/releases/tags/$V); if [ \"\$c\" = 401 ]; then rm -f /etc/vaslid/github-token; echo 'Vaslid: GitHub rejected the token (expired or revoked); run the command again and enter a new one' >&2; exit 1; elif [ \"\$c\" != 200 ]; then echo \"Vaslid: release $V not reachable with the token (HTTP \$c; needs Contents: read on $REPO)\" >&2; exit 1; fi; id=\$(python3 -c 'import json,sys; print(next(str(a[\"id\"]) for a in json.load(sys.stdin)[\"assets\"] if a[\"name\"]==\"$1\"))' < \"\$d/r\") || exit 1; curl -fsSL --proto '=https' --tlsv1.2 -H @\"\$d/h\" -H 'Accept: application/octet-stream' -o \"\$d/f\" https://api.github.com/repos/$REPO/releases/assets/\$id || exit 1; rm -f \"\$d/h\"; if echo \"$(sha "dist/$1")  \$d/f\" | sha256sum -c - >/dev/null 2>&1; then bash \"\$d/f\" $2; else echo 'Vaslid: $1 checksum mismatch - not running it' >&2; exit 1; fi )"
 }
 PRE=""
 case "$V" in *-*) PRE="> **Pre-release** — not production-ready until every gate in docs/release-readiness.md is green." ;; esac

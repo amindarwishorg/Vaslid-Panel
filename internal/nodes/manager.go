@@ -840,9 +840,12 @@ func PanelURL(s *store.Store, ctx context.Context) string {
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 // InstallCommand builds the checksum-pinned one-line node installer.
+// The token is passed in the installer's environment, not on its command
+// line: during the installation (minutes of apt) any local user could read
+// it from /proc/*/cmdline and enrol first (security review).
 func InstallCommand(panelURL, token string, port int) string {
-	return pinnedScript("install-node.sh", version.NodeInstallerSHA256,
-		fmt.Sprintf("--panel %s --token %s --port %d --version %s", shellQuote(panelURL), shellQuote(token), port, shellQuote(version.Version)))
+	return pinnedScriptEnv("install-node.sh", version.NodeInstallerSHA256, "VASLID_ENROLL_TOKEN="+shellQuote(token)+" ",
+		fmt.Sprintf("--panel %s --port %d --version %s", shellQuote(panelURL), port, shellQuote(version.Version)))
 }
 
 // UpdateCommand builds the node updater one-liner (same release as the panel).
@@ -850,14 +853,16 @@ func UpdateCommand() string {
 	return pinnedScript("update-node.sh", version.NodeUpdaterSHA256, "--version "+shellQuote(version.Version))
 }
 
-func pinnedScript(asset, sha, args string) string {
+func pinnedScript(asset, sha, args string) string { return pinnedScriptEnv(asset, sha, "", args) }
+
+func pinnedScriptEnv(asset, sha, env, args string) string {
 	u := version.ReleaseAssetURL(asset)
 	if sha == "" {
 		// Development build: there is no release checksum to pin.
 		return fmt.Sprintf("( echo 'Vaslid: development build - no pinned release checksum; install a published release of the panel first' >&2; exit 1 ) # %s %s", u, args)
 	}
-	return fmt.Sprintf(`( f=$(mktemp) || exit 1; if ! curl -fsSL --proto '=https' --tlsv1.2 %s -o "$f"; then echo 'Vaslid: could not download %s' >&2; r=1; elif ! echo "%s  $f" | sha256sum -c - >/dev/null 2>&1; then echo 'Vaslid: %s checksum mismatch - not running it' >&2; r=1; else bash "$f" %s; r=$?; fi; rm -f "$f"; exit $r )`,
-		shellQuote(u), asset, sha, asset, args)
+	return fmt.Sprintf(`( f=$(mktemp) || exit 1; if ! curl -fsSL --proto '=https' --tlsv1.2 %s -o "$f"; then echo 'Vaslid: could not download %s' >&2; r=1; elif ! echo "%s  $f" | sha256sum -c - >/dev/null 2>&1; then echo 'Vaslid: %s checksum mismatch - not running it' >&2; r=1; else %sbash "$f" %s; r=$?; fi; rm -f "$f"; exit $r )`,
+		shellQuote(u), asset, sha, asset, env, args)
 }
 
 // AgentUpdate asks the node's agent to run the published update-node.sh of

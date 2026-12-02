@@ -405,6 +405,9 @@ func (s *Server) sshTarget(ctx context.Context, nodeID int64) (*store.Node, sshx
 	return n, t, nil
 }
 
+// stdinScript marks a built command that is sent on stdin to a root shell.
+const stdinScript = "\x00stdin\x00"
+
 func (s *Server) runSSHJob(w http.ResponseWriter, r *http.Request, kind string, build func(n *store.Node) (string, error), after func(ctx context.Context, n *store.Node, j *jobs.Job) error) {
 	id, err := pathID(r, "id")
 	if err != nil {
@@ -438,7 +441,12 @@ func (s *Server) runSSHJob(w http.ResponseWriter, r *http.Request, kind string, 
 			}
 		}
 		j.Logf("» اجرای دستور روی سرور نود ...")
-		if err := c.Run(ctx, cmd, nil, j); err != nil {
+		var stdin io.Reader
+		run := cmd
+		if body, ok := strings.CutPrefix(cmd, stdinScript); ok {
+			run, stdin = "if [ \"$(id -u)\" = 0 ]; then bash -s; else sudo -n bash -s; fi", strings.NewReader(body+"\n")
+		}
+		if err := c.Run(ctx, run, stdin, j); err != nil {
 			return fmt.Errorf("دستور با خطا پایان یافت: %w", err)
 		}
 		if after != nil {
@@ -473,7 +481,10 @@ func (s *Server) sshInstall(w http.ResponseWriter, r *http.Request) {
 			return "", err
 		}
 		cmd := nodes.InstallCommand(nodes.PanelURL(s.S, r.Context()), tok, n.AgentPort)
-		return "if [ \"$(id -u)\" = 0 ]; then bash -c " + shq(cmd) + "; else sudo -n bash -c " + shq(cmd) + "; fi", nil
+		// the command (with the one-time token) goes to the remote shell on
+		// stdin, never into a command line (bash -c '...') the node's other
+		// users could read while it runs (security review)
+		return stdinScript + cmd, nil
 	}, s.waitOnline)
 }
 
