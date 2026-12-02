@@ -5,6 +5,9 @@ import { session, ensureSession, resetSession, toasts, post, get, can, confirmSt
 import { t, lang } from './lib/i18n.js'
 import { formatJalali } from './lib/jalali.js'
 import { toFa } from './lib/format.js'
+// brand (internal/brand/files): mark + wordmark, light and dark variants
+import logoLight from '../../internal/brand/files/logo/vaslid-logo.svg'
+import logoDark from '../../internal/brand/files/logo/vaslid-logo-dark.svg'
 
 const router = useRouter()
 const route = useRoute()
@@ -76,7 +79,7 @@ function answer(v) { confirmState.open = false; confirmState.resolve && confirmS
   <div v-else class="shell">
     <div v-if="menuOpen" class="backdrop" @click="menuOpen = false"></div>
     <aside class="side" data-testid="sidebar" :class="{ open: menuOpen }">
-      <div class="brand"><i>V</i> Vaslid</div>
+      <div class="brand" data-testid="brand-logo"><img class="logo logo-light" :src="logoLight" alt="Vaslid" width="132" height="39"><img class="logo logo-dark" :src="logoDark" alt="Vaslid" width="132" height="39"></div>
       <nav class="nav stack" style="gap:2px">
         <router-link v-for="n in nav" :key="n.to" :data-testid="'nav-' + (n.to === '/' ? 'dashboard' : n.to.slice(1))" :to="n.to" :exact-active-class="n.to === '/' ? 'router-link-active' : ''" :class="{ 'router-link-active': n.to !== '/' && route.path.startsWith(n.to) }">
           <span>{{ n.icon }}</span>{{ t(n.label) }}

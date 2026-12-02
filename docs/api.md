@@ -88,6 +88,7 @@ unless the field name says `_gb` / `_mbps`.
 | GET | /api/hosts | any | `?protocol=` — each host also has `access` (`public`\|`groups`\|`ungrouped`), `state` (`ready`\|`pending`\|`error`\|`disabled`), `state_detail`, `origin` (`manual`\|`auto`), `customized` |
 | POST | /api/hosts | hosts | `{remark, address, protocol, core_id, inbound_id?, node_id?, port?, sni, alpn, fingerprint, path, host_header, security, allow_insecure, fragment_*, public, group_ids[]?, disabled, ip_id?}` — non-Xray hosts keep only address/node (Hysteria2 also `sni`: its certificate domain). Access: `public: true` = every eligible user; `group_ids` = members only (exclusive with public); neither = Ungrouped (nobody). Omitting `group_ids` keeps the current groups. Editing an automatic host's connection settings marks it `customized` (never rewritten by syncs) |
 | PUT / DELETE | /api/hosts/{id} | hosts | |
+| POST | /api/hosts/{id}/check | hosts | check a host like a client: DNS (Cloudflare proxy, points to the node?), real TLS handshake with the link's SNI and chain/name verification, insecure/pinned links → `{ok, verified, cloudflare, dns_match, subject, issuer, not_after, issues[]}` |
 
 ### Nodes
 | Method | Path | Perm | Body / notes |

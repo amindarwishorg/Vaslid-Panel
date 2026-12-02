@@ -46,7 +46,7 @@ async function delAdmin(a) { if (await confirmBox(t('ادمین') + ' ' + a.user
 function togglePerm(list, p) { const i = list.indexOf(p); i >= 0 ? list.splice(i, 1) : list.push(p) }
 async function saveAddress() {
   const s = st.value.settings
-  await act(() => put('/settings', { panel_domain: s.panel_domain || '', panel_path: s.panel_path || '/', sub_domain: s.sub_domain || '', sub_path: s.sub_path || '/sub', server_name: s.server_name || '', vpn_dns: s.vpn_dns || '', geoip_enabled: s.geoip_enabled || '1', acme_email: s.acme_email || '', speed_limit_scope: s.speed_limit_scope || 'node' }), t('تنظیمات ذخیره شد'))
+  await act(() => put('/settings', { panel_domain: s.panel_domain || '', panel_path: s.panel_path || '/', sub_domain: s.sub_domain || '', sub_path: s.sub_path || '/sub', server_name: s.server_name || '', vpn_dns: s.vpn_dns || '', geoip_enabled: s.geoip_enabled || '1', acme_email: s.acme_email || '', speed_limit_scope: s.speed_limit_scope || 'node', xray_proxy_header: s.xray_proxy_header || '' }), t('تنظیمات ذخیره شد'))
   loadSettings()
 }
 async function obtainSSL() {
@@ -180,6 +180,10 @@ const certInfo = computed(() => Object.values(st.value?.tls || {}))
                 <option value="total">{{ t('مجموع مشترک بین نودها') }}</option>
               </select>
               <span class="hint">{{ t('«مجموع مشترک»: سقف سرعت بین نودهایی که کاربر هم‌زمان به آن‌ها وصل است تقسیم می‌شود.') }}</span></label>
+            <label class="f full" data-testid="set-proxy-header">{{ t('پراکسی/CDN مورد اعتماد Xray (WebSocket)') }}
+              <span class="row" style="gap:6px"><input v-model.trim="st.settings.xray_proxy_header" class="ltr" :placeholder="t('خالی = به هیچ هدر X-Forwarded-For اعتماد نشود (امن، پیش‌فرض)')" autocomplete="off" spellcheck="false">
+                <button type="button" class="sm" @click="st.settings.xray_proxy_header = 'X-Vaslid-' + Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('')">{{ t('ساخت نام تصادفی') }}</button></span>
+              <span class="hint">{{ t('فقط وقتی کاربران از طریق CDN یا پراکسی معکوس به WebSocket وصل می‌شوند: پراکسی شما باید این هدر مخفی را همراه IP واقعی کاربر بفرستد. Xray آدرس واقعی را فقط از درخواست‌هایی می‌پذیرد که این هدر را دارند؛ هدر X-Forwarded-For جعلی از کلاینت‌ها نادیده گرفته می‌شود. نام را مثل رمز نگه دارید.') }}</span></label>
             <label class="f">{{ t('ایمیل Let\'s Encrypt (اختیاری)') }}<input v-model.trim="st.settings.acme_email" class="ltr"></label>
             <label class="f">{{ t('شناسایی کشور و ارائه‌دهنده IP نودها') }}<select v-model="st.settings.geoip_enabled"><option value="1">{{ t('فعال') }} (ipwho.is)</option><option value="0">{{ t('غیرفعال') }}</option></select></label>
             <div class="full row" style="justify-content:flex-end"><button class="primary" data-testid="set-address-save" @click="saveAddress">{{ t('ذخیره') }}</button></div>

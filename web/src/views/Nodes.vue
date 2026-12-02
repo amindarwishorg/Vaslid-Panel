@@ -7,6 +7,7 @@ import { formatJalali } from '../lib/jalali.js'
 import Modal from '../components/Modal.vue'
 import Copy from '../components/Copy.vue'
 import BarChart from '../components/BarChart.vue'
+import IPPool from '../components/IPPool.vue'
 
 const nodes = ref([])
 const selId = ref(0)
@@ -193,6 +194,7 @@ async function runJob(kind) {
           <div v-if="!(health.services || []).length && !health.apply_error" class="empty">—</div>
         </div>
       </div>
+      <IPPool v-if="n" :node-id="n.id" />
     </div>
     <div v-else class="card empty">{{ t('یک نود انتخاب یا اضافه کنید') }}</div>
 

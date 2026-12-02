@@ -5,7 +5,7 @@ import { t } from '../lib/i18n.js'
 import { toFa } from '../lib/format.js'
 import Modal from '../components/Modal.vue'
 
-const data = ref({ groups: [], ungrouped: { user_count: 0, public_host_ids: [], core_count: 0 } })
+const data = ref({ groups: [], ungrouped: { user_count: 0, public_host_ids: [], ungrouped_host_ids: [], core_count: 0 } })
 const hosts = ref([])
 const nodes = ref([])
 const cores = ref([])
@@ -18,7 +18,8 @@ const others = ['ikev2', 'l2tp', 'ipsec', 'pptp', 'hysteria2', 'wireguard']
 
 async function load() {
   data.value = await get('/groups')
-  hosts.value = (await get('/hosts')).hosts
+  // public hosts are for everyone and cannot be put in a group
+  hosts.value = (await get('/hosts')).hosts.filter((h) => h.access !== 'public')
   nodes.value = await get('/nodes')
   cores.value = (await get('/cores')).cores
 }
@@ -63,14 +64,14 @@ async function save() {
   } catch (e) { err.value = e.message }
 }
 async function remove(g) {
-  if (!(await confirmBox(t('گروه') + ' «' + g.name + '» ' + t('حذف شود؟ هاست‌هایی که فقط در این گروه بودند عمومی می‌شوند.')))) return
+  if (!(await confirmBox(t('گروه') + ' «' + g.name + '» ' + t('حذف شود؟ هاست‌هایی که فقط در این گروه بودند «بدون گروه» می‌شوند و برای هیچ کاربری قابل استفاده نیستند (عمومی نمی‌شوند).')))) return
   await act(() => del(`/groups/${g.id}`), t('گروه حذف شد')); load()
 }
 </script>
 
 <template>
   <div class="stack" style="gap:14px">
-    <div class="alert info">{{ t('قاعده دسترسی: هر هاستی که در هیچ گروهی نباشد برای همه کاربران است (عمومی). به محض اختصاص به یک گروه، فقط اعضای همان گروه به آن دسترسی دارند.') }}</div>
+    <div class="alert info">{{ t('قاعده دسترسی: هاست «عمومی» برای همه کاربران مجاز است؛ هاست اختصاص‌یافته به گروه فقط برای اعضای همان گروه‌هاست؛ هاست «بدون گروه» (پیش‌فرض هاست‌های جدید) برای هیچ کاربری قابل استفاده نیست. عمومی بودن را در فرم هاست تعیین کنید.') }}</div>
     <div class="grid auto">
       <div class="card" v-for="g in data.groups" :key="g.id" data-testid="group-card">
         <div class="row between"><h2 data-testid="group-name">{{ g.name }}</h2><span class="badge" data-testid="group-users">{{ toFa(g.user_count) }} {{ t('کاربر') }}</span></div>
@@ -84,6 +85,7 @@ async function remove(g) {
       <div class="card" style="border-style:dashed" data-testid="group-none">
         <div class="row between"><h2>{{ t('بدون گروه') }}</h2><span class="badge" data-testid="group-none-users">{{ toFa(data.ungrouped.user_count) }} {{ t('کاربر') }}</span></div>
         <div class="muted small" style="margin-top:6px" data-testid="group-none-access">{{ t('موارد عمومی') }}: {{ toFa(data.ungrouped.public_host_ids.length) }} {{ t('هاست') }} — {{ toFa(data.ungrouped.core_count) }} {{ t('هسته') }}</div>
+        <div class="small warn-text" style="margin-top:4px" data-testid="group-ungrouped-hosts" v-if="(data.ungrouped.ungrouped_host_ids || []).length">{{ t('هاست بدون گروه (غیرقابل استفاده)') }}: {{ toFa(data.ungrouped.ungrouped_host_ids.length) }}</div>
       </div>
       <button class="card" data-testid="group-add" style="min-height:120px;justify-content:center;border-style:dashed;font-size:15px" @click="open()">＋ {{ t('افزودن گروه جدید') }}</button>
     </div>

@@ -169,7 +169,30 @@ func resolve(h *store.Host, ib *store.Inbound) effective {
 	if ib.Security == "tls" && ib.Config.TLSMode == "self" {
 		e.insecure, e.pin = true, ib.Config.CertPin
 	}
+	if e.security == "tls" && e.fp == "" {
+		// a browser TLS fingerprint (uTLS) like REALITY links: Hiddify and
+		// sing-box clients otherwise use Go's own ClientHello
+		e.fp = "chrome"
+	}
 	return e
+}
+
+// TLSTarget is what a client of an xray host verifies: the address it
+// dials, the TLS server name and whether certificate checks are skipped.
+type TLSTarget struct {
+	Address  string
+	Port     int
+	Security string // none|tls|reality
+	SNI      string
+	ALPN     []string
+	Insecure bool   // allowInsecure in the link (the client does not verify)
+	Pinned   bool   // self-signed certificate pinned by its hash
+}
+
+// HostTLSTarget returns the TLS parameters a host's link carries.
+func HostTLSTarget(h *store.Host, ib *store.Inbound) TLSTarget {
+	e := resolve(h, ib)
+	return TLSTarget{Address: h.Address, Port: e.port, Security: e.security, SNI: e.sni, ALPN: e.alpn, Insecure: e.insecure, Pinned: e.pin != ""}
 }
 
 func (e effective) query(ib *store.Inbound, h *store.Host) url.Values {

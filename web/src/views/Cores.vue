@@ -26,11 +26,24 @@ const editing = ref(0)
 const editSecrets = ref({})
 let timer
 
+const pools = ref({}) // node id -> IP pool (dedicated IPs)
 async function load() {
   data.value = await get('/cores')
   nodes.value = await get('/nodes')
 }
-onMounted(async () => { meta.value = await get('/meta'); load(); timer = setInterval(load, 5000) })
+async function loadPools() {
+  for (const n of nodes.value) {
+    try { pools.value[n.id] = (await get(`/nodes/${n.id}/ips`)).ips } catch { pools.value[n.id] = [] }
+  }
+}
+const bindable = (c) => ['xray', 'hysteria2', 'wireguard'].includes(c.protocol)
+async function bindIP(c, nid, ipid) {
+  const ids = c.nodes.map((n) => n.node_id)
+  await act(() => put(`/cores/${c.id}/nodes`, { node_ids: ids, ip_bindings: { [nid]: Number(ipid) || 0 } }), t('IP هسته روی نود تغییر کرد؛ در حال اعمال…'))
+  load()
+}
+const ipLabel = (ip) => ip.public_ip + (ip.domain ? ' (' + ip.domain + ')' : '') + (ip.owner_name ? ' — ' + ip.owner_name : ' — ' + t('بدون مالک'))
+onMounted(async () => { meta.value = await get('/meta'); await load(); loadPools(); timer = setInterval(load, 5000) })
 onBeforeUnmount(() => clearInterval(timer))
 function pick(p) { sel.value = p; localStorage.setItem('vsl_core_tab', p); editing.value = 0; adding.value = false }
 const list = computed(() => data.value.cores.filter((c) => c.protocol === sel.value))
@@ -94,6 +107,18 @@ const statusBadge = (s) => ({ running: 'b-online', error: 'b-error', pending: 'b
               <span v-if="nodeStatus(c, n.id)" class="badge" :class="statusBadge(nodeStatus(c, n.id).status)">{{ nodeStatus(c, n.id).status }}</span>
             </label>
             <span v-if="!nodes.length" class="muted small">{{ t('ابتدا در بخش نودها یک نود اضافه کنید') }}</span>
+          </div>
+          <div v-if="bindable(c)" class="stack small" style="gap:4px;margin-top:6px" data-testid="core-ip-bindings">
+            <template v-for="cn in c.nodes" :key="cn.node_id">
+              <label class="row" style="gap:6px" v-if="(pools[cn.node_id] || []).length">
+                <span>{{ nodes.find((x) => x.id === cn.node_id)?.name }} — {{ t('IP ورودی و خروجی') }}:</span>
+                <select :value="cn.ip_id || 0" @change="bindIP(c, cn.node_id, $event.target.value)" data-testid="core-ip-select" style="max-width:340px">
+                  <option :value="0">{{ t('IPهای مشترک نود (همه کاربران مجاز)') }}</option>
+                  <option v-for="ip in pools[cn.node_id].filter((x) => x.status !== 'disabled')" :key="ip.id" :value="ip.id" class="ltr">{{ ipLabel(ip) }}</option>
+                </select>
+              </label>
+            </template>
+            <span class="hint" v-if="c.nodes.some((cn) => cn.ip_id)">{{ t('هسته متصل به IP اختصاصی فقط به مالک همان IP سرویس می‌دهد؛ پورت یکسان روی IPهای متفاوت مجاز است.') }}</span>
           </div>
           <div v-for="cn in c.nodes.filter((x) => x.error)" :key="cn.node_id" class="alert bad small" style="margin-top:6px">{{ nodes.find((x) => x.id === cn.node_id)?.name }}: {{ cn.error }}</div>
           <div style="margin-top:12px" v-if="editing === c.id" data-testid="core-inline-edit">
