@@ -30,7 +30,14 @@ const (
 	// reached only ~65 % of the share, so with 85 % the shares never grew and
 	// the user stayed at the floor (1.3 of 40 Mbit/s).
 	speedSaturated = 0.6
+	// leaseRecent / leaseRecentRate: a node where the user had traffic in
+	// the last leaseRecent seconds weighs at least leaseRecentRate.
+	leaseRecent     = 15 * 60
+	leaseRecentRate = 4 << 20
 )
+
+// policyNow is the clock of the lease computation (tests replace it).
+var policyNow = func() int64 { return time.Now().Unix() }
 
 // polNode is a node as the policy computation sees it.
 type polNode struct {
@@ -88,6 +95,15 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 				}
 				r := row(n.ID, u.ID)
 				wn := float64(r.Rate)*n.Ratio + leaseIdleRate
+				// a node the user used recently keeps most of the rest even
+				// while the user pauses: with equal idle weights every pause
+				// split the rest evenly again, so near the end of the quota
+				// each new download on the node in use was cut at 1/N of
+				// what was left (real node, v1.0.2: five reconnects for the
+				// last 200 MiB with two nodes)
+				if r.ActiveAt > 0 && policyNow()-r.ActiveAt < leaseRecent {
+					wn = math.Max(wn, leaseRecentRate)
+				}
 				w[n.ID] = wn
 				maxW = math.Max(maxW, wn)
 			}
@@ -99,37 +115,11 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 					sumW += w[n.ID]
 				}
 			}
-			// Lowering a lease takes bytes away from where the user may be
-			// about to use them: a node whose lease runs out holds the user
-			// and closes the connections. A lease is therefore lowered only
-			// when the leases together exceed the remaining quota (the
-			// limit was lowered, bytes were used elsewhere) or when another
-			// node needs bytes now (held there, or traffic there). Found on
-			// a real node (v1.0.2): with the user idle on both of two nodes
-			// every pass split the rest 50/50 again, so near the end of the
-			// quota each new download was cut at half of what was left (five
-			// reconnects for the last 200 MiB).
-			var outstanding float64
-			demand := map[int64]bool{}
-			for _, m := range nodes {
-				o := row(m.ID, u.ID)
-				if o.ByteLimit >= 0 && m.Ratio > 0 {
-					outstanding += math.Max(0, float64(o.ByteLimit-o.Cum)) * m.Ratio
-				}
-				if m.Online && (o.Held || o.Rate > 0) {
-					demand[m.ID] = true
-				}
-			}
-			overcommitted := outstanding > remaining
 			for _, n := range nodes {
 				if !n.Online || n.Epoch == "" {
 					continue
 				}
 				r := row(n.ID, u.ID)
-				otherDemand := false
-				for id := range demand {
-					otherDemand = otherDemand || id != n.ID
-				}
 				if n.Ratio <= 0 { // usage not charged on this node: no lease
 					if r.ByteLimit >= 0 && !raise {
 						plan.node(n).Remove = append(plan.node(n).Remove, u.ID)
@@ -156,7 +146,7 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 				switch {
 				case r.ByteLimit < 0 && raise:
 					plan.node(n).ByteLimits[u.ID] = desired
-				case r.ByteLimit >= 0 && desired < r.ByteLimit && !raise && (overcommitted || otherDemand || remaining <= 0):
+				case r.ByteLimit >= 0 && desired < r.ByteLimit && !raise:
 					plan.node(n).ByteLimits[u.ID] = desired
 				case r.ByteLimit >= 0 && desired > r.ByteLimit && raise:
 					left := float64(r.ByteLimit - r.Cum)

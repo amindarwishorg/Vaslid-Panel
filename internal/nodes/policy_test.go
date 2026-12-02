@@ -238,30 +238,33 @@ func TestRevokeKicksOnlyConnectedUsers(t *testing.T) {
 	}
 }
 
-// Real node (v1.0.2): with the user idle on both nodes the lowering pass
-// split the rest 50/50 again after every download, so near the end of the
-// quota each new download on the node the user uses was cut at half of
-// what was left. Idle nodes keep their leases; only real demand elsewhere
-// (or an overcommitted quota) takes bytes away.
-func TestIdleUserKeepsLease(t *testing.T) {
+// Real node (v1.0.2): with the user idle on both nodes every pass split the
+// rest evenly again, so near the end of the quota each new download on the
+// node in use was cut at half of what was left. A node used recently keeps
+// most of the rest; a node the user has not used gets a small share.
+func TestRecentNodeKeepsMostOfTheRest(t *testing.T) {
+	defer func(f func() int64) { policyNow = f }(policyNow)
+	policyNow = func() int64 { return 10000 }
 	nodes := twoNodes()
 	u := store.QuotaUser{ID: 7, DataLimit: 200 * mb, UsedBytes: 100 * mb, Allowed: true}
-	// the user downloaded on node 1, which holds 90 of the 100 MiB left; idle now
-	rows := rowsOf(store.PolicyRow{NodeID: 1, UserID: 7, Cum: 100 * mb, ByteLimit: 190 * mb}, store.PolicyRow{NodeID: 2, UserID: 7, Cum: 0, ByteLimit: 10 * mb})
-	if lower := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, false, false); lower[1] != nil && lower[1].ByteLimits[7] != 0 {
-		t.Fatalf("idle node 1 lost its lease without demand elsewhere: %+v", lower[1])
-	}
-	// traffic on node 2 now: node 1's lease is lowered so node 2 can get more
-	rows[polKey{2, 7}].Rate = 5 * mb
+	// both idle now; node 1 had traffic 2 minutes ago, node 2 never
+	rows := rowsOf(store.PolicyRow{NodeID: 1, UserID: 7, Cum: 100 * mb, ByteLimit: 120 * mb, ActiveAt: 10000 - 120}, store.PolicyRow{NodeID: 2, UserID: 7, Cum: 0, ByteLimit: 50 * mb})
 	lower := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, false, false)
-	if v, ok := lower[1].ByteLimits[7]; !ok || v >= 190*mb {
-		t.Fatalf("demand on node 2 must lower node 1: %+v", lower[1])
+	if v, ok := lower[2].ByteLimits[7]; !ok || v > 10*mb {
+		t.Fatalf("the node not used must give its share back: %+v", lower[2])
 	}
-	// the admin lowers the limit: overcommitted leases are lowered at once
-	rows[polKey{2, 7}].Rate = 0
-	u.DataLimit = 150 * mb
-	lower = computePolicy(nodes, []store.QuotaUser{u}, rows, nil, false, false)
-	if v, ok := lower[1].ByteLimits[7]; !ok || v > 150*mb {
-		t.Fatalf("overcommitted lease not lowered: %+v", lower[1])
+	if lower[1] != nil && lower[1].ByteLimits[7] != 0 {
+		t.Fatalf("the node used recently must not be lowered: %+v", lower[1])
+	}
+	rows[polKey{2, 7}].ByteLimit = lower[2].ByteLimits[7]
+	raise := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, false, true)
+	if v := raise[1].ByteLimits[7] - 100*mb; v < 90*mb {
+		t.Fatalf("the recent node must get most of the 100 MiB left: %d MiB", v/mb)
+	}
+	// 20 minutes later nothing is recent: an even split again
+	policyNow = func() int64 { return 10000 + 20*60 }
+	rows[polKey{1, 7}].ByteLimit = raise[1].ByteLimits[7]
+	if lower := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, false, false); lower[1] == nil || lower[1].ByteLimits[7] >= raise[1].ByteLimits[7] {
+		t.Fatalf("no recent activity: the split evens out again")
 	}
 }

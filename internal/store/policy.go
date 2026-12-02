@@ -15,6 +15,7 @@ type PolicyRow struct {
 	Held           bool
 	ByteLimit      int64 // -1 = none confirmed
 	Speed          int   // 0 = none confirmed
+	ActiveAt       int64 // last counter report (traffic) from the node, 0 = none
 }
 
 // SaveCounters records a node's per-user counters. A new journal epoch
@@ -45,7 +46,7 @@ func (s *Store) SaveCounters(ctx context.Context, nodeID int64, epoch string, cs
 
 // PolicyRows returns every row.
 func (s *Store) PolicyRows(ctx context.Context) ([]PolicyRow, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT node_id,user_id,epoch,cum,rate,held,byte_limit,speed FROM node_user_policy`)
+	rows, err := s.DB.QueryContext(ctx, `SELECT node_id,user_id,epoch,cum,rate,held,byte_limit,speed,updated_at FROM node_user_policy`)
 	if err != nil {
 		return nil, err
 	}
@@ -54,7 +55,7 @@ func (s *Store) PolicyRows(ctx context.Context) ([]PolicyRow, error) {
 	for rows.Next() {
 		var r PolicyRow
 		var held int
-		if err := rows.Scan(&r.NodeID, &r.UserID, &r.Epoch, &r.Cum, &r.Rate, &held, &r.ByteLimit, &r.Speed); err != nil {
+		if err := rows.Scan(&r.NodeID, &r.UserID, &r.Epoch, &r.Cum, &r.Rate, &held, &r.ByteLimit, &r.Speed, &r.ActiveAt); err != nil {
 			return nil, err
 		}
 		r.Held = held == 1
