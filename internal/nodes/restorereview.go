@@ -38,9 +38,9 @@ const RestoreReviewWindow = 2 * time.Hour
 type reviewState struct {
 	Started  int64          `json:"started"`
 	BackupAt int64          `json:"backup_at"` // creation time of the restored backup
-	Done    []int64        `json:"done"`    // nodes reviewed
-	Present map[int64]bool `json:"present"` // served by a reviewed node
-	Missing map[int64]bool `json:"missing"` // expected by this panel, absent on a reviewed node
+	Done     []int64        `json:"done"`      // nodes reviewed
+	Present  map[int64]bool `json:"present"`   // served by a reviewed node
+	Missing  map[int64]bool `json:"missing"`   // expected by this panel, absent on a reviewed node
 }
 
 func (m *Manager) loadReview(ctx context.Context) (*reviewState, bool) {
