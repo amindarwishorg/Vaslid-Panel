@@ -1,5 +1,40 @@
 # Release readiness
 
+**Status: v1.0.1 — stable release** (see the gates below; evidence in
+[test-evidence.md](test-evidence.md) session 8, limits in
+[known-gaps.md](known-gaps.md), security in [security-review.md](security-review.md)).
+How to upgrade a production panel: [upgrade-1.0.1.md](upgrade-1.0.1.md).
+
+## v1.0.1 gates
+
+| Gate | Status |
+|---|---|
+| CI green: Go race tests, real-Xray e2e, rendered firewall rules (incl. IP pool chains) accepted by real iptables/tc as root, web tests incl. translation check, shellcheck, installer checks, govulncheck, npm audit, **53 Playwright functional UI tests** | ✅ |
+| Release from the official workflow with sha256-pinned commands and build provenance | ✅ rc.1–rc.3, v1.0.1 |
+| Upgrade v1.0.0 → v1.0.1 with real data: no data lost, passwords/settings kept, subscriptions identical, no new access | ✅ |
+| Rollback panel (v1.0.0 restore of the automatic backup) and roll forward | ✅ (v1.0.0 stops the panel before refusing a newer backup: fixed for v1.0.1) |
+| v1.0.0 node with the v1.0.1 panel; node update; node rollback | ✅ (pool nodes must not be rolled back below v1.0.1: documented) |
+| Host access: Public / Groups / Ungrouped in node state, API, subscription | ✅ unit + UI + real data plane |
+| Automatic hosts, idempotent, Ungrouped | ✅ unit (concurrent) + UI + real |
+| IP Pool: per-user egress TCP+UDP on every protocol, tampering refused, fail-closed (disable, missing rule, old agent), reboot, panel down, release/reassign, load | ✅ EC2, 4 Elastic IPs (L2TP: main address only, documented) |
+| TLS: verified certificates, honest labels, Hiddify engine connects; cause of "Not Secure" fixed/detected | ✅ |
+| X-Forwarded-For forgery | ✅ real node A/B/C |
+| Session kept on reload/new tab; logout/expiry still work | ✅ UI tests |
+| Translation fa/en complete with CI check; RTL/LTR; fonts local | ✅ |
+| Private repository install/update (token never on a command line) | ✅ download path tested against the GitHub API |
+| Secrets: repository history scanned (AWS/GitHub/Slack token formats, private keys): none | ✅ |
+| Production panel 91.107.182.86 | not accessed, not changed (out of scope) |
+
+## Not covered by v1.0.1 (documented, not blocking)
+| Item | Status |
+|---|---|
+| Physical client devices (Hiddify app on a phone, Android, Windows) | ⏳ Hiddify **core** 5.9.15 (the app's engine) and Linux clients were used |
+| Dedicated IPv6 | not supported (IPv4 only, no IPv6 leak) |
+| Multi-IP pool on Hetzner (additional IPs cost money) | model supported (manual registration); not tested with real extra Hetzner IPs |
+| More than 2 nodes + EC2, more than 4 dedicated IPs | not measured |
+
+## v1.0.0 gates (session 7)
+
 **Status: v1.0.0 — stable release** (built from the code of release
 candidate v0.1.0-rc.18, which passed every gate below on three real Ubuntu
 24.04 servers). Supported: Ubuntu 24.04 (amd64/arm64), up to 5000 users and 2

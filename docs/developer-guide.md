@@ -39,6 +39,18 @@ Rules (keep them; they are what makes UI and features replaceable):
   `RenderSwanctl`, `RenderHysteria`, `RenderIPTables`, `RenderTC`...) that are
   unit tested; side effects go through `agent.Runner` (no shell, argv only).
 
+### v1.0.1 modules
+- `internal/protocols/ippool.go` (IPView: ownership rules for render and
+  subscription), `autohost.go` (automatic hosts), `internal/store/ippool.go`
+  (pool, events, release lifecycle), `internal/api/ippool.go`,
+  `hostcheck.go`, `subassets.go`; agent `ippool.go` (egress/ingress, IMDS
+  discovery), netfilter chains `VASLID-EGRESS` (nat, first in POSTROUTING),
+  `VASLID-POOL` (FORWARD, first), `VASLID-IPIN` (INPUT, first).
+- Rule: anything that decides who may use what must go through
+  `IPView.MayUse`/`FilterHosts` so the node state and the subscription agree.
+- UI tests: `tests/ui` (Playwright, CI job `ui`); load pages with
+  `open()` (a real page load) and assert results through the `api` fixture.
+
 ## 2. Build and run locally
 
 ```bash

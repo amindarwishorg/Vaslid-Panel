@@ -1,6 +1,6 @@
 # Requirements traceability
 
-Updated for v1.0.0 (statuses reconciled with docs/test-evidence.md, rc.1–rc.17).
+Updated for v1.0.1 (section V below; statuses reconciled with docs/test-evidence.md, sessions 7 and 8).
 
 Source: the owner's specification (Persian, kept outside the repository). Every
 clause is split into atomic requirements. The example node command in the
@@ -13,9 +13,10 @@ Xray e2e, or the Playwright UI smoke test `tests/ui/smoke.js` run against the re
 binary) · `IMPLEMENTED_UNVERIFIED` = code exists, no automated proof yet ·
 `VERIFIED_REAL` = exercised on real Ubuntu 24.04 servers (panel + node on
 Hetzner) by the scripted tests recorded in docs/test-evidence.md, session 2 ·
-`UI_SMOKE` = the page/control renders and is clicked in the Playwright
-smoke run against the real binary, but its behaviour is not asserted
-automatically (not run in CI) · `BLOCKED_EXTERNAL` = needs real infrastructure (Ubuntu 24.04 servers with
+`UI_SMOKE` = (v1.0.0) the page/control renders and is clicked in the
+Playwright smoke run; **in v1.0.1 every former UI_SMOKE row is covered by a
+functional Playwright test in CI that checks the result through the API
+(`uif` = tests/ui/specs/*.spec.js), so those rows read VERIFIED (uif)** · `BLOCKED_EXTERNAL` = needs real infrastructure (Ubuntu 24.04 servers with
 systemd/kernel modules, public DNS, Let's Encrypt, a second node) ·
 `NOT_STARTED`.
 
@@ -67,46 +68,46 @@ internal/protocols/protocols_test.go, `sub` = internal/subscription/sub_test.go,
 | DASH-02 | Active users | same | api, ui | VERIFIED |
 | DASH-03 | Today's usage | store.NodeTrafficTotal | api (node today bytes) | VERIFIED |
 | DASH-04 | Connected nodes | dashboard nodes_online | api | VERIFIED |
-| DASH-05 | CPU % + core count | telemetry | ui | UI_SMOKE |
-| DASH-06 | Memory % + RAM size | telemetry | ui | UI_SMOKE |
-| DASH-07 | Disk % + size | telemetry | ui | UI_SMOKE |
-| DASH-08 | Live download/upload rate | telemetry net rates | ui | UI_SMOKE |
-| DASH-09 | Uptime in days/hours, refreshed every 5 s | Dashboard.vue interval 5000 | ui | UI_SMOKE |
+| DASH-05 | CPU % + core count | telemetry | ui | VERIFIED (uif; was UI_SMOKE) |
+| DASH-06 | Memory % + RAM size | telemetry | ui | VERIFIED (uif; was UI_SMOKE) |
+| DASH-07 | Disk % + size | telemetry | ui | VERIFIED (uif; was UI_SMOKE) |
+| DASH-08 | Live download/upload rate | telemetry net rates | ui | VERIFIED (uif; was UI_SMOKE) |
+| DASH-09 | Uptime in days/hours, refreshed every 5 s | Dashboard.vue interval 5000 | ui | VERIFIED (uif; was UI_SMOKE) |
 | DASH-10 | Traffic table by date, per node or all, 1/7/14/30 days | store.TrafficSeries, BarChart | store (series), ui | VERIFIED |
 | DASH-11 | Node list with online/offline, IP, IP country, IP provider | dashboard rows, nodes.geo (ipwho.is) | ui | VERIFIED_REAL (country/provider shown on real installs: sessions 2 and 6) |
 | DASH-12 | User status % and counts (active/limited/expired/on hold/disabled) | store.CountUsers | store, ui | VERIFIED |
 | DASH-13 | Connections per protocol in last 24 h | store.ConnectionsByProtocol | — | IMPLEMENTED_UNVERIFIED |
-| UI-01 | Header: logged-in username, clock, activity notifications, logout | App.vue, audit_log | api (audit), ui | UI_SMOKE (header, clock, logout) / VERIFIED (notifications from the audit log: TestAuditAndPasswordChange) |
+| UI-01 | Header: logged-in username, clock, activity notifications, logout | App.vue, audit_log | api (audit), ui | VERIFIED (uif; was UI_SMOKE) (header, clock, logout) / VERIFIED (notifications from the audit log: TestAuditAndPasswordChange) |
 
 ## D. Users
 
 | ID | Requirement | Implementation | Tests | Status |
 |---|---|---|---|---|
-| USR-01 | Box: all users with online/offline counts | users/summary | ui | UI_SMOKE (the same data/actions are covered through the API by the api tests and the real-server runs) |
+| USR-01 | Box: all users with online/offline counts | users/summary | ui | VERIFIED (uif; was UI_SMOKE) (the same data/actions are covered through the API by the api tests and the real-server runs) |
 | USR-02 | Boxes: count + % per status | same | store, ui | VERIFIED |
 | USR-03 | Status tabs with counts; click filters | Users.vue tabs, ListUsers(status) | api (status filter), ui | VERIFIED |
 | USR-04 | Bulk create popup: prefix, count, start-from, GB (empty = unlimited), Jalali expiry (empty = none), groups, AJAX result + error reason, close X | BulkForm.vue, store.BulkCreateUsers (atomic) | store, api, ui | VERIFIED |
 | USR-05 | Single create popup: username [A-Za-z0-9_], GB, Jalali picker or manual date, device limit across all protocols, speed limit Mbps, note, "start on first connection" switch, groups, create/cancel/X, AJAX errors | UserForm.vue, store.CreateUser | store, api, ui | VERIFIED |
 | USR-06 | Device limit is total across all protocols (3rd device rejected) | nodes.DevicePlan + enforceDevices; subscription device registry | store (registry), api (sub 403) | VERIFIED_REAL (device kicks on real nodes: sessions 2–3, rc.8, rc.15; local admission on every node) / VERIFIED (store registry, api sub 403) |
 | USR-07 | Search with group or all groups | ListUsers(search, group) | store (search, escaping), ui | VERIFIED |
-| USR-08 | Select all / several → bulk status change or delete | users/actions | ui | UI_SMOKE (the same data/actions are covered through the API by the api tests and the real-server runs) |
-| USR-09 | List: name + last online/online now, status, used/remaining, days left | Users.vue | ui | UI_SMOKE (the same data/actions are covered through the API by the api tests and the real-server runs) |
+| USR-08 | Select all / several → bulk status change or delete | users/actions | ui | VERIFIED (uif; was UI_SMOKE) (the same data/actions are covered through the API by the api tests and the real-server runs) |
+| USR-09 | List: name + last online/online now, status, used/remaining, days left | Users.vue | ui | VERIFIED (uif; was UI_SMOKE) (the same data/actions are covered through the API by the api tests and the real-server runs) |
 | USR-10 | Top 100 users by lifetime usage | store.TopUsers | ui | IMPLEMENTED_UNVERIFIED |
 | USR-11 | Expiring soon (≤ 7 days) | store.ExpiringSoon | — | IMPLEMENTED_UNVERIFIED |
-| USR-12 | User popup: status, used/remaining, days left, device cap, speed, created at, groups, sub link + copy | UserDetail.vue | ui | UI_SMOKE (the same data/actions are covered through the API by the api tests and the real-server runs) |
+| USR-12 | User popup: status, used/remaining, days left, device cap, speed, created at, groups, sub link + copy | UserDetail.vue | ui | VERIFIED (uif; was UI_SMOKE) (the same data/actions are covered through the API by the api tests and the real-server runs) |
 | USR-13 | "Links" popup: all assigned protocols with copy, downloadable profiles, configs, app connection report | userSubscription, sub_access_log | sub, ui | VERIFIED |
 | USR-14 | "Devices" popup: devices that opened the sub link, reject beyond cap, delete one / delete all, X | sub_devices, RegisterDevice | store, api | VERIFIED |
-| USR-15 | Edit popup with the creation fields | UserForm (edit) | api (update via UI smoke) | VERIFIED (api: PUT /api/users/{id}) / UI_SMOKE (edit form) |
+| USR-15 | Edit popup with the creation fields | UserForm (edit) | api (update via UI smoke) | VERIFIED (api: PUT /api/users/{id}) / VERIFIED (uif; was UI_SMOKE) (edit form) |
 | USR-16 | Reset links with confirmation → new random sub + protocol credentials | ResetUserCredentials | store | VERIFIED |
-| USR-17 | Disable and delete buttons with confirmation | UserDetail | — | VERIFIED_REAL (disable/delete through the API on real nodes: revoke tests rc.14–rc.17, bulk delete of 5000) / UI_SMOKE (confirmation dialogs) |
+| USR-17 | Disable and delete buttons with confirmation | UserDetail | — | VERIFIED_REAL (disable/delete through the API on real nodes: revoke tests rc.14–rc.17, bulk delete of 5000) / VERIFIED (uif; was UI_SMOKE) (confirmation dialogs) |
 | USR-18 | Pagination, per-page configurable, default 20, prev/next | ListUsers, Users.vue | api, ui | VERIFIED |
 
 ## E. Hosts
 
 | ID | Requirement | Implementation | Tests | Status |
 |---|---|---|---|---|
-| HST-01 | All hosts by default; protocol tabs with counts | Hosts.vue, HostCounts | ui | UI_SMOKE (the same data/actions are covered through the API by the api tests and the real-server runs) |
-| HST-02 | Host cards: node address, port, host name, ping | Hosts.vue, PingLoop | ui | UI_SMOKE (the same data/actions are covered through the API by the api tests and the real-server runs) |
+| HST-01 | All hosts by default; protocol tabs with counts | Hosts.vue, HostCounts | ui | VERIFIED (uif; was UI_SMOKE) (the same data/actions are covered through the API by the api tests and the real-server runs) |
+| HST-02 | Host cards: node address, port, host name, ping | Hosts.vue, PingLoop | ui | VERIFIED (uif; was UI_SMOKE) (the same data/actions are covered through the API by the api tests and the real-server runs) |
 | HST-03 | Add host popup: display name with dynamic variables (username, protocol, Jalali expiry, days left, used, remaining, total, server name, node name, status) | RenderRemark | sub (TestRemarkVariables) | VERIFIED |
 | HST-04 | Address domain or IP; protocol list of 10 | validateHost | store | VERIFIED |
 | HST-05 | Xray protocols → choose inbound from cores | Hosts.vue, validateHost | sub, ui | VERIFIED |
@@ -114,15 +115,15 @@ internal/protocols/protocols_test.go, `sub` = internal/subscription/sub_test.go,
 | HST-07 | allowInsecure switch | links (allowInsecure + pcs pin) | e2e (self-signed TLS pinned) | VERIFIED |
 | HST-08 | TLS fragment: length 40-60 bytes, interval 10-20 ms, packets tlshello | links fragment param, XrayJSON fragment outbound | sub | VERIFIED |
 | HST-09 | Non-xray protocols: only core + address + display name | validateHost | store | VERIFIED |
-| HST-10 | Card actions: copy address, edit popup with all values, delete | Hosts.vue | ui | UI_SMOKE (the same data/actions are covered through the API by the api tests and the real-server runs) |
+| HST-10 | Card actions: copy address, edit popup with all values, delete | Hosts.vue | ui | VERIFIED (uif; was UI_SMOKE) (the same data/actions are covered through the API by the api tests and the real-server runs) |
 
 ## F. Groups
 
 | ID | Requirement | Implementation | Tests | Status |
 |---|---|---|---|---|
-| GRP-01 | Group cards: name, user count, core count, edit/delete | ListGroups, Groups.vue | ui | UI_SMOKE (the same data/actions are covered through the API by the api tests and the real-server runs) |
-| GRP-02 | "No group" box (public items) | /groups ungrouped | ui | UI_SMOKE (the same data/actions are covered through the API by the api tests and the real-server runs) |
-| GRP-03 | Add group popup: name, note, hosts by Xray host name (all/some/one) and per other protocol sections | Groups.vue | ui | UI_SMOKE (the same data/actions are covered through the API by the api tests and the real-server runs) |
+| GRP-01 | Group cards: name, user count, core count, edit/delete | ListGroups, Groups.vue | ui | VERIFIED (uif; was UI_SMOKE) (the same data/actions are covered through the API by the api tests and the real-server runs) |
+| GRP-02 | "No group" box (public items) | /groups ungrouped | ui | VERIFIED (uif; was UI_SMOKE) (the same data/actions are covered through the API by the api tests and the real-server runs) |
+| GRP-03 | Add group popup: name, note, hosts by Xray host name (all/some/one) and per other protocol sections | Groups.vue | ui | VERIFIED (uif; was UI_SMOKE) (the same data/actions are covered through the API by the api tests and the real-server runs) |
 | GRP-04 | "Users of this group": search, 100 newest, checkboxes, count | groups-candidates | ui | IMPLEMENTED_UNVERIFIED |
 | GRP-05 | Access rule: item in no group = public; once assigned, only members | AccessibleHosts, render authorized() | store, proto | VERIFIED |
 | GRP-06 | Flow: node → protocol on node → host → group assignment | UI + renderer | proto (BuildNodeState) | VERIFIED |
@@ -131,10 +132,10 @@ internal/protocols/protocols_test.go, `sub` = internal/subscription/sub_test.go,
 
 | ID | Requirement | Implementation | Tests | Status |
 |---|---|---|---|---|
-| NODE-01 | List with address, country, name, green/red light | Nodes.vue | ui | UI_SMOKE (the same data/actions are covered through the API by the api tests and the real-server runs) |
+| NODE-01 | List with address, country, name, green/red light | Nodes.vue | ui | VERIFIED (uif; was UI_SMOKE) (the same data/actions are covered through the API by the api tests and the real-server runs) |
 | NODE-02 | Add node popup: name, address, agent port, usage ratio, save/cancel | NodeInput | api, ui | VERIFIED |
 | NODE-03 | Node details: name, address, port, status, error reason | getNode | api, ui | VERIFIED |
-| NODE-04 | Buttons: sync, install command, SSH, edit, delete | Nodes.vue | ui | UI_SMOKE (the same data/actions are covered through the API by the api tests and the real-server runs) |
+| NODE-04 | Buttons: sync, install command, SSH, edit, delete | Nodes.vue | ui | VERIFIED (uif; was UI_SMOKE) (the same data/actions are covered through the API by the api tests and the real-server runs) |
 | NODE-05 | Boxes: today GB, 14 days, 30 days, last sync, Xray version, daily table, services from cores, health & errors | getNode | api | VERIFIED |
 | NODE-06 | Sync checks connection and shows success/failure; auto every 5 s | nodes.Manager (5 s), SyncNow | api | VERIFIED |
 | NODE-07 | Install command: full command, connects with that command only | InstallCommand + install-node.sh | api (enrol) | VERIFIED_REAL (clean server n3 with the panel-generated published command, session 6) |
@@ -149,8 +150,8 @@ internal/protocols/protocols_test.go, `sub` = internal/subscription/sub_test.go,
 
 | ID | Requirement | Implementation | Tests | Status |
 |---|---|---|---|---|
-| CORE-01 | One box per protocol (xray, ikev2, l2tp, pptp, hysteria2, wireguard, ipsec) | Cores.vue | ui | UI_SMOKE (the same data/actions are covered through the API by the api tests and the real-server runs) |
-| CORE-02 | Click protocol → list; unlimited cores | ListCores | ui | UI_SMOKE (the same data/actions are covered through the API by the api tests and the real-server runs) |
+| CORE-01 | One box per protocol (xray, ikev2, l2tp, pptp, hysteria2, wireguard, ipsec) | Cores.vue | ui | VERIFIED (uif; was UI_SMOKE) (the same data/actions are covered through the API by the api tests and the real-server runs) |
+| CORE-02 | Click protocol → list; unlimited cores | ListCores | ui | VERIFIED (uif; was UI_SMOKE) (the same data/actions are covered through the API by the api tests and the real-server runs) |
 | CORE-03 | Xray add popup: name + note; inbound builder protocol → transport → security | InboundForm | ui, proto | VERIFIED |
 | CORE-04 | VLESS TCP TLS: internal name, port, SNI cert domain, fingerprint, ALPN | NormalizeInbound | proto | VERIFIED |
 | CORE-05 | VLESS TCP REALITY: name, port, cover SNI, fingerprint, "generate key" → key, cover site, short id | GenerateReality, InboundForm | proto, e2e, ui | VERIFIED |
@@ -168,8 +169,8 @@ internal/protocols/protocols_test.go, `sub` = internal/subscription/sub_test.go,
 | CORE-17 | PPTP: name + note only | pptpCore | proto | VERIFIED |
 | CORE-18 | Hysteria2: name, note, UDP port, obfs password, rate cap (empty = none) | hysteriaCore | proto, agent | VERIFIED |
 | CORE-19 | WireGuard: name, note, UDP port, MTU | wireguardCore | proto | VERIFIED |
-| CORE-20 | Core list shows "not active on any node", name, ping, TCP/UDP ports | Cores.vue, Ports() | ui | UI_SMOKE (the same data/actions are covered through the API by the api tests and the real-server runs) |
-| CORE-21 | Edit inline on the same page (not popup) with previous values; delete icon | Cores.vue editing | ui | UI_SMOKE (the same data/actions are covered through the API by the api tests and the real-server runs) |
+| CORE-20 | Core list shows "not active on any node", name, ping, TCP/UDP ports | Cores.vue, Ports() | ui | VERIFIED (uif; was UI_SMOKE) (the same data/actions are covered through the API by the api tests and the real-server runs) |
+| CORE-21 | Edit inline on the same page (not popup) with previous values; delete icon | Cores.vue editing | ui | VERIFIED (uif; was UI_SMOKE) (the same data/actions are covered through the API by the api tests and the real-server runs) |
 | CORE-22 | All nodes under each core; selecting a node activates instantly and shows status | setCoreNodes + SyncNow, core_nodes status | api, ui | VERIFIED |
 | CORE-23 | Each core can be active on several nodes; port conflicts rejected | PortConflicts, checkCoreNodes | proto, api | VERIFIED |
 
@@ -228,12 +229,45 @@ internal/protocols/protocols_test.go, `sub` = internal/subscription/sub_test.go,
 | SEC-08 | Backup archive safety (no traversal/links) | backup.Stage | bk | VERIFIED |
 | SEC-09 | No secrets committed to the public repository | .gitignore, review | manual check | IMPLEMENTED (.gitignore, review of every commit; no automated secret scan) |
 | SEC-10 | SSH host key pinning, private keys never sent to the browser | sshx TOFU, resources.go | — | VERIFIED + VERIFIED_REAL (wrong fingerprint refused in the panel UI before any command, session 6) |
-| UI-02 | Bilingual (Persian default), RTL/LTR | i18n.js | ui | UI_SMOKE |
+| UI-02 | Bilingual (Persian default), RTL/LTR | i18n.js | ui | VERIFIED (uif; was UI_SMOKE) |
 | UI-03 | Jalali calendar everywhere | jalali.js/go | jal | VERIFIED |
-| UI-04 | Mobile responsive admin UI | style.css | ui (iPhone 13, no overflow) | UI_SMOKE |
+| UI-04 | Mobile responsive admin UI | style.css | ui (iPhone 13, no overflow) | VERIFIED (uif; was UI_SMOKE) |
 | SEC-11 | Agent API reachable only from the panel | agent guard (VASLID-IN / VASLID-IN6) | agent (TestAgentPortGuard), real netfilter CI | VERIFIED_REAL (port dropped from the internet, panel keeps nodes online) |
 | OPS-01 | Node update rolls back a broken agent or xray | update-node.sh healthy/rollback | — | VERIFIED_REAL (crash-looping agent, broken xray bundle) |
 | DOC-01 | API reference lists every route | docs/api.md | api (TestAPIDocsListEveryRoute) | VERIFIED |
 | SEC-12 | SS-2022 inbound never accepts the server key alone | agent withSSPlaceholder | agent (TestSS2022KeepsReservedUser) | VERIFIED_REAL (n3: only user disabled → link and server key refused, session 6) |
 | ACC-08 | Long VLESS-Vision connections charged while they flow (quota enforced) | vaslid-xray.service XRAY_BUF_SPLICE=disable | installer check | VERIFIED_REAL (n3: cut at 50.4 MB with a 30 MiB limit) |
 | INST-10 | Fresh install and backup/restore are separate paths | install.sh / setup --restore | — | VERIFIED_REAL (session 5: fresh p2 with own CA/admin; restore only with --restore) |
+
+
+## V. v1.0.1 requirements (owner's v1.0.1 prompt)
+
+| ID | Requirement | Implementation | Tests | Status |
+|---|---|---|---|---|
+| V-ACC-01 | Ungrouped hosts: usable by nobody (subscription, data plane) | store.Host.UsableBy, protocols render, subscription | store `TestGroupAccessRule`, uif ACC-02 | VERIFIED |
+| V-ACC-02 | Public hosts: every eligible user; limits still apply | same | store, uif ACC-02, real (u_vip/u_basic data plane) | VERIFIED_REAL |
+| V-ACC-03 | Groups: members only; removing membership/last group revokes; last group → Ungrouped (not public) | store, render | store, uif ACC-02, real (`u_basic` refused on vip inbound) | VERIFIED_REAL |
+| V-ACC-04 | Migration keeps v1.0.0 access (group-less → Public), transactional, idempotent, audited | migration 0007 | db `TestMigrationV100HostsKeepAccess`, real upgrade (subscriptions identical) | VERIFIED_REAL |
+| V-AUTO-01 | Hosts created automatically on core activation, all protocols, multi-inbound Xray, IP hosts | protocols/autohost.go | proto `TestAutoHostsIdempotent`, uif ACC-01, real EC2 (34 hosts) | VERIFIED_REAL |
+| V-AUTO-02 | Idempotent, race-free, admin edits preserved, deactivation handled, state pending/ready/error/disabled, not usable before ready, no automatic access | same + api hostStatuses | proto (concurrent), api `TestAutoHostAccessEditNotCustomized`, uif ACC-01/03 | VERIFIED |
+| V-IPP-01 | Pool per node: register, detect (AWS IMDS), edit, assign, reserve, release, disable, delete, history, search/filter, capacity | store/ippool.go, api/ippool.go, IPPool.vue, agent DiscoverIPs | proto/store tests, agent `TestDiscoverIPsIMDS`, uif IPP-01..03, real EC2 discovery | VERIFIED_REAL |
+| V-IPP-02 | One owner per IP; one IP per user per node; no concurrent double assignment | unique indexes + conditional update | `TestIPPoolConcurrentAssign`, migration test, real (conflicting assignment refused) | VERIFIED_REAL |
+| V-IPP-03 | Owner egress from its IP on every protocol, nobody else's (TCP+UDP) | agent ippool.go, netfilter, xray, hysteria | agent render tests, real EC2 matrix (Xray, Hysteria2, WireGuard, IKEv2, XAuth, PPTP; L2TP via main address) | VERIFIED_REAL |
+| V-IPP-04 | Tampering refused (other address, other UUID, IPsec/PPTP on another owner's address) | ingress filter, MayUse, poolIngressOK | `TestPPTPDialedAddr`, real tamper runs | VERIFIED_REAL |
+| V-IPP-05 | Fail-closed: disabled/error IP, missing rule, old agent, reboot, panel down | MayUse, VASLID-POOL/NAT RETURN, drift | `TestIPPoolFailClosed`, real EC2 | VERIFIED_REAL |
+| V-IPP-06 | Release only after the node confirmed; user delete releases (not the cloud address); reassign | releaseTx, CompleteIPReleases | `TestIPPoolReleaseAndReassign`, real EC2 | VERIFIED_REAL |
+| V-IPP-07 | Same port on different IPs; core binding per node in the UI | PortConflictsBound, Cores.vue | `TestPortConflictsBound`, real (443 on 4 IPs) | VERIFIED_REAL |
+| V-IPP-08 | No IMDS/node/private access from VPN users | netfilter, xray/hysteria ACL | real EC2 (WireGuard, Xray) | VERIFIED_REAL |
+| V-IPP-09 | Provider-agnostic model; Hetzner manual IPs | ippool (manual provider, local=public) | unit | IMPLEMENTED_UNVERIFIED on real extra Hetzner IPs (not purchased) |
+| V-IPP-10 | Dedicated IPv6 | — | — | NOT_SUPPORTED (IPv4 only, no leak; known gaps 24) |
+| V-TLS-01 | Valid certificates (HTTP-01 only), background issuance, honest states | agent certs.go | real EC2 (4 domains), Hetzner | VERIFIED_REAL |
+| V-TLS-02 | Host connection check (DNS, Cloudflare, handshake, chain, SNI) | api/hostcheck.go | api `TestHostCheckTLS` | VERIFIED |
+| V-TLS-03 | Honest security labels; links verified in Hiddify's engine | subscription | sub tests, real hiddify-core 5.9.15 | VERIFIED_REAL |
+| V-XFF-01 | X-Forwarded-For only from a trusted proxy (setting in UI) | agent xray, Settings.vue | e2e, real cases A/B/C | VERIFIED_REAL |
+| V-SES-01 | Session survives reload/new tab; logout/expiry unchanged | router.js, api.js | uif (reload, new tab, logout) | VERIFIED |
+| V-I18N-01 | Complete English, RTL/LTR, fonts, digits, persistence; CI check | i18n.js, i18n.test.js | web tests, uif language | VERIFIED |
+| V-BRAND-01 | Logo/favicon/fonts in login, sidebar, subscription | brand files | uif (login logo, subscription) | VERIFIED |
+| V-SUB-01 | Subscription page mobile/desktop, fa/en, light/dark, no external resources, security headers, dedicated IP display | subscription page | sub tests, uif SUB (8 screenshots) | VERIFIED |
+| V-MON-01 | Node capacity from measured values (sessions, load, disk, rates, pool) | api nodeCapacity, Nodes.vue | api tests | VERIFIED |
+| V-PRIV-01 | Install/update from a private repository; token never on argv | installers fetch_asset, release notes | local API download test | VERIFIED (download path); full private install not run (repository is public) |
+| V-UP-01 | Upgrade, rollback, roll forward with real data | updaters, setup | real (session 8) | VERIFIED_REAL |

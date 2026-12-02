@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# ppp_test.sh NAME PROTO(xauth|l2tp|pptp) ADDR ; reads "USER PW PSK" from stdin. Egress of the echo test ports only.
+n=$1 P=$2 addr=$3; read -r USER PW PSK; ECHO=91.107.244.174; umask 077
+srvip=$(getent ahostsv4 "$addr" | awk 'NR==1{print $1}')
+probe() { # SRC -> "TCP=.. UDP=.."
+  local tcp udp; tcp=$(curl -s --max-time 8 --interface "$1" http://$ECHO:18080/ | tr -d '\n')
+  udp=$(python3 -c "import socket; u=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); u.bind(('$1',0)); u.settimeout(5); u.sendto(b'x',('$ECHO',18054)); print(u.recvfrom(64)[0].decode().strip())" 2>/dev/null)
+  printf 'TCP=%-15s UDP=%s' "${tcp:-FAIL}" "${udp:-FAIL}"; }
+case $P in
+xauth)
+  cat > /etc/swanctl/conf.d/vt-x.conf <<CONF
+connections { vtx { version = 1
+  remote_addrs = $addr
+  vips = 0.0.0.0
+  proposals = aes256-sha256-modp2048,aes256-sha1-modp2048
+  local { auth = psk }
+  local-2 { auth = xauth
+            xauth_id = $USER }
+  remote { auth = psk }
+  children { vtx { remote_ts = $ECHO/32[tcp/18080],$ECHO/32[udp/18054]
+                   esp_proposals = aes256-sha256,aes256-sha1 } } } }
+secrets { ike-vtx { secret = "$PSK" }
+          xauth-vtx { id = $USER
+                      secret = "$PW" } }
+CONF
+  swanctl --load-all >/dev/null 2>&1; swanctl --initiate --child vtx --timeout 15 >/dev/null 2>&1
+  v=$(swanctl --list-sas 2>/dev/null | grep -oE '\[10\.[0-9.]+\]' | head -1 | tr -d '[]')
+  printf '%-8s XAuth -> %-24s vip=%-11s %s\n' "$n" "$addr" "${v:-none}" "$( [ -n "$v" ] && probe $v || echo refused)"
+  swanctl --terminate --ike vtx --timeout 5 >/dev/null 2>&1; rm -f /etc/swanctl/conf.d/vt-x.conf; swanctl --load-all >/dev/null 2>&1 ;;
+l2tp|pptp)
+  command -v xl2tpd >/dev/null && command -v pptp >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq xl2tpd pptp-linux ppp >/dev/null 2>&1
+  modprobe l2tp_ppp 2>/dev/null; before=$(ls /sys/class/net | grep ^ppp | sort)
+  if [ $P = l2tp ]; then
+    cat > /etc/swanctl/conf.d/vt-l.conf <<CONF
+connections { vtl { version = 1
+  remote_addrs = $addr
+  proposals = aes256-sha1-modp2048,aes128-sha1-modp2048
+  local { auth = psk }
+  remote { auth = psk }
+  children { vtl { mode = transport
+                   local_ts = dynamic[udp/1701]
+                   remote_ts = dynamic[udp/1701]
+                   esp_proposals = aes256-sha1,aes128-sha1 } } } }
+secrets { ike-vtl { secret = "$PSK" } }
+CONF
+    swanctl --load-all >/dev/null 2>&1; swanctl --initiate --child vtl --timeout 15 >/dev/null 2>&1
+    mkdir -p /var/run/xl2tpd
+    printf "[lac vt]\nlns = %s\npppoptfile = /etc/ppp/options.vt\nautodial = no\n" "$srvip" > /etc/xl2tpd/xl2tpd.vt.conf
+    printf "name %s\npassword \"%s\"\nnoauth\nrefuse-eap\nrefuse-pap\nrefuse-chap\nrefuse-mschap\nnodefaultroute\nnoipdefault\nmtu 1400\nmru 1400\n" "$USER" "$PW" > /etc/ppp/options.vt
+    xl2tpd -c /etc/xl2tpd/xl2tpd.vt.conf -p /var/run/xl2tpd.vt.pid -C /var/run/xl2tpd/vt-control -D > /tmp/xl2tpd.log 2>&1 & XP=$!; sleep 2
+    echo "c vt" > /var/run/xl2tpd/vt-control
+  else
+    printf "pty \"pptp %s --nolaunchpppd\"\nname %s\npassword \"%s\"\nremotename vaslid-pptp\nrequire-mppe-128\nrefuse-eap\nrefuse-pap\nrefuse-chap\nrefuse-mschap\nnoauth\nnodefaultroute\nnoipdefault\nnodetach\n" "$srvip" "$USER" "$PW" > /etc/ppp/peers/vt-pptp
+    pppd call vt-pptp > /tmp/pptp.log 2>&1 & PP=$!
+  fi
+  ifc=""; for i in $(seq 1 20); do for x in $(ls /sys/class/net | grep ^ppp); do echo "$before" | grep -qx "$x" || ifc=$x; done; [ -n "$ifc" ] && ip -4 addr show $ifc | grep -q inet && break; sleep 1; done
+  v=$([ -n "$ifc" ] && ip -4 -o addr show $ifc | awk '{print $4}' | cut -d/ -f1)
+  # only the echo test ports leave through ppp: policy route for packets sourced from the ppp address
+  [ -n "$v" ] && { ip rule add from $v table 1777 priority 1777 2>/dev/null; ip route replace $ECHO/32 dev $ifc table 1777; }
+  printf '%-8s %-5s -> %-24s ip=%-11s %s\n' "$n" "$P" "$addr" "${v:-none}" "$( [ -n "$v" ] && probe $v || echo refused)"
+  [ -n "$v" ] && { ip rule del from $v table 1777 2>/dev/null; ip route flush table 1777 2>/dev/null; }
+  if [ $P = l2tp ]; then echo "d vt" > /var/run/xl2tpd/vt-control; sleep 1; kill $XP 2>/dev/null; swanctl --terminate --ike vtl --timeout 5 >/dev/null 2>&1; rm -f /etc/swanctl/conf.d/vt-l.conf /etc/xl2tpd/xl2tpd.vt.conf /etc/ppp/options.vt; swanctl --load-all >/dev/null 2>&1
+  else kill $PP 2>/dev/null; rm -f /etc/ppp/peers/vt-pptp; fi
+  sleep 2 ;;
+esac

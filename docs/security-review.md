@@ -1,4 +1,34 @@
-# Security review (base version, session 7)
+# Security review
+
+## v1.0.1 round (2026-12-02)
+
+The project's own review (not an external audit) of the v1.0.1 changes,
+done with real-server tests (test-evidence.md, session 8). Nothing here
+claims the product cannot be broken.
+
+| # | Severity | Finding | Fix | Test |
+|---|---|---|---|---|
+| 41 | High | Xray WebSocket took the client address from any `X-Forwarded-For`: a user could hide its address (cut-off and device identity evaded). | Trusted only with an explicitly configured secret proxy header; default trusts nobody. | e2e real Xray; real node cases A/B/C |
+| 42 | High | **IP Pool:** shared users were MASQUERADEd through a dedicated secondary IP (cloud-init lists it first) — another user's identity. | Pool nodes SNAT shared pools to the main source; shared Xray/Hysteria2 outbounds bound to it. | `TestPoolSharedSourceNeverDedicated`; EC2 |
+| 43 | High | v1.0.0 host rule "no group = public" made every new host public by default. | Explicit Public / Groups / Ungrouped, new hosts Ungrouped, migration keeps v1.0.0 access; enforced in node state, API and subscription. | `TestGroupAccessRule`, migration test, UI ACC-01/02, real data plane |
+| 44 | Medium | A dedicated tunnel address whose SNAT rule was missing fell back to the shared NAT. | RETURN in the shared NAT + minute drift check (re-apply). | render test; EC2 (rule deleted: no traffic, restored in 52 s) |
+| 45 | Medium | Sessions on another owner's dedicated address (IPsec/PPTP) were accepted (egress stayed correct). | Refused: IKE SA unmapped and terminated; PPTP refused in ip-pre-up. | `TestPPTPDialedAddr`; EC2 tamper |
+| 46 | Medium | An agent without the pool feature (older version) would ignore dedicated IPs. | Owners held off nodes without the `ippool` feature; state re-rendered when the agent version changes. | `TestIPPoolFailClosed`; EC2 downgrade |
+| 47 | Medium | Concurrent assignment of one IP to two users. | Conditional UPDATE in a transaction + unique indexes. | `TestIPPoolConcurrentAssign` (8 goroutines) |
+| 48 | Medium | Let's Encrypt failures silently replaced by self-signed certificates (configs insecure or failing); TLS-ALPN probes against REALITY looped into the rate limit. | HTTP-01 only, background issuance, honest state on the core/host, Hosts → Check connection. | `TestHostCheckTLS`; EC2 |
+| 49 | Medium | Reload of a protected page sent a valid admin to the login page (availability; operators re-logged in often). | Guard waits for the session check; only 401 means logged out. | UI test (reload, new tab) |
+| 50 | Medium | v1.0.0's restore stopped the panel before refusing a newer backup. | Backup checked before anything changes. | rollback test |
+| 51 | Low | Subscription page CSP allowed network access from script. | `connect-src 'none'`, `img-src 'self' data:`, brand assets immutable, SVG served with a restrictive CSP. | `TestServeBrandAsset`, UI SUB tests |
+| 52 | Low | Private-repository installs could expose a token in URLs or process lists. | Token read by a shell builtin into a 600 header file (`curl -H @file`), never on a command line, not sent to the storage redirect. | local API download test |
+
+Checked and not changed: proxied/tunnelled users cannot reach the instance
+metadata service, the node's loopback services or private ranges (verified
+on EC2 through WireGuard and Xray); EC2 test instance uses IMDSv2 with hop
+limit 1; no cloud credentials in the panel or the nodes (discovery reads
+IMDS); dependency scans (govulncheck, npm audit) run on every commit;
+secrets scan of the repository before release (see release-readiness).
+
+## Base version (session 7)
 
 This is the project's own review (not an independent external audit).
 

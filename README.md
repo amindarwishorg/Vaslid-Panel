@@ -11,7 +11,7 @@ limits, per-user speed limits (per node or shared), a Persian-first (RTL)
 responsive admin UI with Jalali dates, subscription pages and checksum-pinned
 one-command installers.
 
-> **Status: v1.0.0 — stable.** Supported platform: **Ubuntu 24.04** (amd64,
+> **Status: v1.0.1 — stable** (upgrading from v1.0.0: [docs/upgrade-1.0.1.md](docs/upgrade-1.0.1.md)). Supported platform: **Ubuntu 24.04** (amd64,
 > arm64) for panel and nodes. Validated on real servers: one-command panel
 > install, node install by command and from the panel over SSH, all 7
 > protocol families with real traffic, shared quota/device/speed limits
@@ -47,9 +47,16 @@ one-command installers.
   within seconds. Usage ingest is exactly-once (journal with sequence/epoch).
 - **Limits across nodes**: device limit counts devices on all nodes and
   protocols; speed limit applies per node or as one shared total.
-- **Hosts & groups**: dynamic display names (`{USERNAME}`, `{DAYS_LEFT}`...),
-  per-host overrides (port, SNI, ALPN, fingerprint, path, Host, fragment);
-  hosts in no group are public, grouped hosts only for members.
+- **Hosts & groups**: hosts are created automatically when a core is
+  activated on a node; each host is **Public** (every eligible user),
+  **assigned to groups** (members only) or **Ungrouped** (nobody — the default
+  of new hosts). Dynamic display names (`{USERNAME}`, `{DAYS_LEFT}`...),
+  per-host overrides, and *Check connection* (DNS, Cloudflare proxy, real
+  TLS handshake and certificate).
+- **Dedicated user IPs (IP Pool)**: a node can have several public IPs (e.g.
+  AWS Elastic IPs); each IP belongs to one user, whose traffic on every
+  protocol leaves from it and nobody else's does — enforced on the node,
+  fail-closed ([docs/ip-pool.md](docs/ip-pool.md)).
 - **Nodes**: one-line install with a one-time token, or install/update/terminal
   over SSH from the panel with host-key fingerprint verification and live
   output; 5 s health checks; per-service status; traffic charts.
@@ -128,6 +135,13 @@ Lost password: `vaslid-panel admin reset-password admin` on the panel server
 (prints a new password once). Remove an extra admin/owner:
 `vaslid-panel admin delete USER` (the last owner is protected).
 
+### Private repository
+If you keep a private copy of the repository, every release's notes contain
+install/update commands that download through the GitHub API with a
+fine-grained token (*Contents: read*), stored once in
+`/etc/vaslid/github-token` (root, mode 600) and never placed on a command
+line. Panel and nodes keep working without GitHub after installation.
+
 ## Versions
 Semantic versions (v1.x keeps the API, the agent contract and the install commands compatible); tags with a suffix (`-rc.N`) are pre-releases. See [CHANGELOG.md](CHANGELOG.md).
 Pinned data planes: Xray-core v26.3.27 (built from source), Hysteria v2.14.0,
@@ -187,4 +201,4 @@ adding endpoints/protocols, migrations, replacing the UI) and
 
 - نصب: دستورهای نسخه‌دار و دارای checksum در صفحه [Releases](https://github.com/amindarwishorg/Vaslid-Panel/releases).
 - راهنمای کامل مدیر: [docs/admin-guide-fa.md](docs/admin-guide-fa.md)
-- وضعیت: نسخه پایدار v1.0.0؛ سیستم‌عامل پشتیبانی‌شده: Ubuntu 24.04 برای پنل و نودها. محدودیت‌های اندازه‌گیری‌شده در [docs/known-gaps.md](docs/known-gaps.md).
+- وضعیت: نسخه پایدار v1.0.1 (راهنمای ارتقا: [docs/upgrade-1.0.1.md](docs/upgrade-1.0.1.md))؛ IP اختصاصی هر کاربر: [docs/ip-pool.md](docs/ip-pool.md)؛ سیستم‌عامل پشتیبانی‌شده: Ubuntu 24.04 برای پنل و نودها. محدودیت‌های اندازه‌گیری‌شده در [docs/known-gaps.md](docs/known-gaps.md).

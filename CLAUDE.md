@@ -16,6 +16,8 @@ without a test that exercises it.
 - `internal/api` – HTTP API; `internal/nodes` – polling, enforcement, install commands
 - `web/` – Vue 3 + Vite SPA, built into `internal/webui/dist` (embedded)
 - `scripts/` – install/update shell scripts (release assets)
+- `tests/ui` – Playwright functional UI tests (CI); `tests/real` – real-server harness (echo observer, IP pool scripts)
+- IP pool: docs/ip-pool.md; v1.0.1 state and plan: docs/v1.0.1-todo.md
 
 ## Commands
 - `make test` – unit + integration tests (`go test ./...`)

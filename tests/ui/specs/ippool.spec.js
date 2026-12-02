@@ -29,6 +29,7 @@ test('IPP-01 register an IP through the form; duplicates and bad addresses are r
   await page.getByTestId('ipf-domain').fill(`ip-${fx.id}.example.com`)
   await page.getByTestId('ipf-save').click()
   await expect(page.getByTestId('ippool-row').filter({ hasText: fx.pub })).toBeVisible()
+  await page.getByTestId('ippool').screenshot({ path: new URL('../screenshots/ippool-node.png', import.meta.url).pathname })
   const ips = (await api.get(`/nodes/${fx.node.id}/ips`)).ips
   const ip = ips.find((x) => x.public_ip === fx.pub)
   expect(ip.status).toBe('available')
