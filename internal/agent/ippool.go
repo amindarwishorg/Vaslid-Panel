@@ -256,6 +256,19 @@ func (a *Agent) applyPool(ctx context.Context, st *contract.NodeState, plan *Net
 	a.poolShared = shared
 	a.mu.Unlock()
 	if st.IPPool == nil {
+		// no pool (or the panel was rolled back to a version without
+		// one), but the interface may still carry extra addresses (EC2
+		// secondary IPs configured by cloud-init): MASQUERADE would pick
+		// the interface's first address, possibly one of them
+		n := 0
+		for _, x := range a.localAddrs(ctx) {
+			if x.iface == plan.MainIface {
+				n++
+			}
+		}
+		if ms := a.mainSource(ctx); n > 1 && net.ParseIP(ms) != nil {
+			plan.SharedSrc = ms
+		}
 		return
 	}
 	mainSrc := a.mainSource(ctx)
@@ -754,4 +767,18 @@ func (a *Agent) l2tpSlotAddr(param string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// poolLocals: the node's dedicated addresses in a state (rollback guard).
+func poolLocals(st *contract.NodeState) []string {
+	if st.IPPool == nil {
+		return nil
+	}
+	var out []string
+	for _, ip := range st.IPPool.IPs {
+		if net.ParseIP(ip.LocalIP) != nil {
+			out = append(out, ip.LocalIP)
+		}
+	}
+	return out
 }

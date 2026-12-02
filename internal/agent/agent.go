@@ -120,12 +120,13 @@ type Agent struct {
 	warnings        []string
 	applyMu         sync.Mutex
 	// IP pool (ippool.go), under mu
-	pool       poolInfo
-	poolShared string
-	poolObs    []contract.IPObservation
-	poolWarn   []string
-	pppPending map[string]pppPendingEntry
-	l2tpSlots  map[string]int // dedicated L2TP instances: local address -> slot
+	pool         poolInfo
+	poolShared   string
+	poolObs      []contract.IPObservation
+	poolWarn     []string
+	pppPending   map[string]pppPendingEntry
+	l2tpSlots    map[string]int // dedicated L2TP instances: local address -> slot
+	guardCleared bool           // rollback guard chains removed (guard.go)
 
 	wg   *WGCollector
 	swan *SwanCollector
@@ -336,6 +337,7 @@ func (a *Agent) applyLocked(ctx context.Context, orig *contract.NodeState) error
 	note("hysteria2", a.applyHysteria(ctx, st, blockedUsers, &plan))
 	note("strongswan", a.applyStrongSwan(ctx, st, blockedUsers, &plan))
 	note("ppp", a.applyPPP(ctx, st, blockedUsers, &plan))
+	a.writeGuard(ctx, plan, poolLocals(st))
 	a.mu.Lock()
 	a.basePlan = plan.clone()
 	a.mu.Unlock()
@@ -1336,7 +1338,7 @@ func (a *Agent) Status() *contract.Status {
 	defer a.mu.Unlock()
 	st := &contract.Status{AgentVersion: version.Version, ContractVersion: version.ContractVersion, AppliedRevision: a.applied, ApplyError: joinErr(a.applyErr, a.collectErr),
 		XrayVersion: a.xrayVersion, PublicIP: a.publicIP, System: a.sampler.Last(), Services: []contract.ServiceStatus{}, Warnings: append(append([]string(nil), a.warnings...), a.poolWarn...),
-		Features: []string{FeatureIPPool, FeatureL2TPPool}, IPs: append([]contract.IPObservation(nil), a.poolObs...)}
+		Features: Features(), IPs: append([]contract.IPObservation(nil), a.poolObs...)}
 	names := make([]string, 0, len(a.services))
 	for n := range a.services {
 		names = append(names, n)

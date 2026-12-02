@@ -28,6 +28,11 @@ func main() {
 	switch os.Args[1] {
 	case "version":
 		fmt.Printf("vaslid-agent %s (%s) contract v%d\n", version.Version, version.Commit, version.ContractVersion)
+	case "features":
+		// read by the rollback guard (internal/agent/guard.go)
+		for _, f := range agent.Features() {
+			fmt.Println(f)
+		}
 	case "enroll":
 		fs := flag.NewFlagSet("enroll", flag.ExitOnError)
 		panel := fs.String("panel", "", "panel URL (https://...)")
@@ -84,6 +89,6 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: vaslid-agent enroll|run|version")
+	fmt.Fprintln(os.Stderr, "usage: vaslid-agent enroll|run|version|features")
 	os.Exit(2)
 }

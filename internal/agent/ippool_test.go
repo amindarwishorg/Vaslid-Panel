@@ -372,3 +372,36 @@ func TestL2TPDedicatedInstances(t *testing.T) {
 		t.Fatalf("stopped slot still admits: %s", got)
 	}
 }
+
+func TestRollbackGuardState(t *testing.T) {
+	s := renderGuardState(NetPlan{MainIface: "ens5", Pools: []string{"10.66.0.0/16", "10.71.0.0/16", "bad", "10.66.0.0/16"}}, "172.31.26.200", []string{"172.31.18.183", "172.31.26.200", "x;rm", "172.31.28.7"})
+	want := "iface=ens5\nmain=172.31.26.200\npool=10.66.0.0/16\npool=10.71.0.0/16\ndedicated=172.31.18.183\ndedicated=172.31.28.7\n"
+	if !strings.HasSuffix(s, want) {
+		t.Fatalf("state:\n%s", s)
+	}
+	if s := renderGuardState(NetPlan{MainIface: "eth0;reboot"}, "", nil); strings.Contains(s, "iface=") {
+		t.Fatalf("invalid interface recorded: %s", s)
+	}
+	if !strings.Contains(strings.Join(Features(), " "), FeatureAgentGuard) || !strings.Contains(guardScript, "grep -qx '"+FeatureAgentGuard+"'") {
+		t.Fatal("the guard must recognise this agent")
+	}
+}
+
+func TestApplyInstallsRollbackGuard(t *testing.T) {
+	a, _ := testAgent(t)
+	st := sampleState()
+	st.IPPool = &contract.IPPoolSpec{IPs: []contract.PoolIP{{ID: 1, LocalIP: "10.0.0.20", Owner: 7, Active: true}}}
+	if err := a.Apply(context.Background(), st); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(a.Cfg.sys(guardDropInPath)); err != nil || !strings.Contains(string(b), "ExecStartPre=/bin/sh /usr/local/lib/vaslid/agent-guard.sh") {
+		t.Fatalf("drop-in: %v %s", err, b)
+	}
+	if fi, err := os.Stat(a.Cfg.sys(guardScriptPath)); err != nil || fi.Mode().Perm() != 0o755 {
+		t.Fatalf("script: %v", err)
+	}
+	b, err := os.ReadFile(filepath.Join(a.Cfg.DataDir, guardStateFile))
+	if err != nil || !strings.Contains(string(b), "dedicated=10.0.0.20\n") || !strings.Contains(string(b), "main=10.0.0.5\n") || !strings.Contains(string(b), "pool=10.71.0.0/16\n") {
+		t.Fatalf("state: %v\n%s", err, b)
+	}
+}
