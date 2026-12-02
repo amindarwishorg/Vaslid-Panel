@@ -24,6 +24,8 @@ type Journal struct {
 	// written in the same atomic save as the batches, so it never drifts
 	// from what the panel is charged.
 	Cum map[int64]int64 `json:"cum,omitempty"`
+	// Acked is the highest sequence a panel acknowledged in this epoch.
+	Acked int64 `json:"acked,omitempty"`
 	// ByteLimits / SpeedAlloc are the panel's last policy (see Policy).
 	ByteLimits map[int64]int64 `json:"byte_limits,omitempty"`
 	SpeedAlloc map[int64]int   `json:"speed_alloc,omitempty"`
@@ -133,11 +135,30 @@ func (j *Journal) Record(entries []contract.UsageEntry, base map[string][2]int64
 // Pending marks all batches as sent and returns them, after dropping those
 // acknowledged (seq <= ack).
 func (j *Journal) Pending(ack int64, ackEpoch string) (string, []contract.UsageBatch, error) {
+	epoch, out, _, _, err := j.PendingGap(ack, ackEpoch)
+	return epoch, out, err
+}
+
+// PendingGap is Pending plus the restore gap: the highest sequence ever
+// acknowledged and, when ack is below it (a panel restored from an older
+// backup), every user's cumulative counter from the same snapshot.
+func (j *Journal) PendingGap(ack int64, ackEpoch string) (string, []contract.UsageBatch, int64, map[int64]int64, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if ackEpoch != j.Epoch {
 		ack = 0
 	}
+	var gap map[int64]int64
+	if ackEpoch == j.Epoch && ack < j.Acked {
+		gap = make(map[int64]int64, len(j.Cum))
+		for k, v := range j.Cum {
+			gap[k] = v
+		}
+	}
+	if ack > j.Acked {
+		j.Acked = ack
+	}
+	acked := j.Acked
 	kept := j.Batches[:0]
 	for _, b := range j.Batches {
 		if b.Seq > ack {
@@ -150,7 +171,7 @@ func (j *Journal) Pending(ack int64, ackEpoch string) (string, []contract.UsageB
 		j.Batches[i].Sent = true
 		out = append(out, j.Batches[i].UsageBatch)
 	}
-	return j.Epoch, out, j.saveLocked()
+	return j.Epoch, out, acked, gap, j.saveLocked()
 }
 
 // Baseline returns a copy of the persisted counter baselines.

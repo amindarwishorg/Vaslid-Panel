@@ -491,3 +491,114 @@ func (s *Store) PruneHistory(ctx context.Context) {
 	s.DB.ExecContext(ctx, `DELETE FROM usage_batches WHERE received_at<?`, now-30*86400)
 	s.DB.ExecContext(ctx, `DELETE FROM usage_daily WHERE day<?`, s.Day(s.Now().AddDate(0, 0, -400)))
 }
+
+// ReconcileResult reports a restore-gap reconciliation.
+type ReconcileResult struct {
+	Users        int
+	Bytes        int64
+	ChangedUsers []int64
+}
+
+// ReconcileUsageGap charges the usage a panel restored from an older backup
+// never saw: the batches the panel the backup came from acknowledged after
+// the backup (the agent reports the highest acknowledged sequence, ackedSeq,
+// and every user's cumulative counter taken with the batches, gapCum). Per
+// user the missing bytes are gapCum − the counter this database saved at
+// its last collection − the bytes of the batches about to be ingested; only
+// positive amounts are charged (a counter saved slightly ahead never
+// produces a charge: undercharging by at most one collection is preferred
+// to charging bytes twice). Afterwards last_usage_seq = ackedSeq, so the
+// gap is closed exactly once. Without a gap nothing happens.
+func (s *Store) ReconcileUsageGap(ctx context.Context, nodeID int64, epoch string, ackedSeq int64, gapCum map[int64]int64, batches []contract.UsageBatch) (*ReconcileResult, error) {
+	res := &ReconcileResult{}
+	if len(gapCum) == 0 || ackedSeq <= 0 {
+		return res, nil
+	}
+	err := s.Tx(ctx, func(tx *sql.Tx) error {
+		var ratio float64
+		var curEpoch string
+		var lastSeq int64
+		if err := tx.QueryRowContext(ctx, `SELECT usage_ratio,usage_epoch,last_usage_seq FROM nodes WHERE id=?`, nodeID).Scan(&ratio, &curEpoch, &lastSeq); err != nil {
+			return mapErr(err)
+		}
+		if epoch != curEpoch || ackedSeq <= lastSeq {
+			return nil
+		}
+		saved := map[int64]int64{}
+		rows, err := tx.QueryContext(ctx, `SELECT user_id,cum FROM node_user_policy WHERE node_id=? AND epoch=?`, nodeID, epoch)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var uid, cum int64
+			if err := rows.Scan(&uid, &cum); err != nil {
+				rows.Close()
+				return err
+			}
+			saved[uid] = cum
+		}
+		rows.Close()
+		incoming := map[int64]int64{}
+		for _, b := range batches {
+			if b.Seq <= lastSeq {
+				continue
+			}
+			for _, e := range b.Entries {
+				if e.Up > 0 {
+					incoming[e.UserID] += e.Up
+				}
+				if e.Down > 0 {
+					incoming[e.UserID] += e.Down
+				}
+			}
+		}
+		now := s.now()
+		day := s.Day(time.Unix(now, 0))
+		var nodeBytes int64
+		uids := make([]int64, 0, len(gapCum))
+		for uid := range gapCum {
+			uids = append(uids, uid)
+		}
+		sort.Slice(uids, func(i, j int) bool { return uids[i] < uids[j] })
+		for _, uid := range uids {
+			missing := gapCum[uid] - saved[uid] - incoming[uid]
+			if missing <= 0 {
+				continue
+			}
+			charge := int64(math.Round(float64(missing) * ratio))
+			r, err := tx.ExecContext(ctx, `UPDATE users SET used_bytes=used_bytes+?, lifetime_bytes=lifetime_bytes+? WHERE id=?`, charge, charge, uid)
+			if err != nil {
+				return err
+			}
+			if n, _ := r.RowsAffected(); n == 0 {
+				continue // user deleted since
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO usage_daily(day,node_id,user_id,protocol,up,down) VALUES(?,?,?,?,0,?)
+				ON CONFLICT(day,node_id,user_id,protocol) DO UPDATE SET down=down+excluded.down`, day, nodeID, uid, "restore-gap", charge); err != nil {
+				return err
+			}
+			nodeBytes += missing
+			res.Users++
+			res.Bytes += charge
+			changed, err := s.recomputeTx(ctx, tx, uid, false)
+			if err != nil {
+				return err
+			}
+			if changed {
+				res.ChangedUsers = append(res.ChangedUsers, uid)
+			}
+		}
+		if nodeBytes > 0 {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO node_usage_daily(day,node_id,up,down) VALUES(?,?,0,?)
+				ON CONFLICT(day,node_id) DO UPDATE SET down=down+excluded.down`, day, nodeID, nodeBytes); err != nil {
+				return err
+			}
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE nodes SET last_usage_seq=? WHERE id=?`, ackedSeq, nodeID)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
+}

@@ -1341,14 +1341,14 @@ func firstNonEmpty(v ...string) string {
 
 // Usage returns unacknowledged batches and live sessions.
 func (a *Agent) Usage(ack int64, ackEpoch string) (*contract.UsageResponse, error) {
-	epoch, batches, err := a.journal.Pending(ack, ackEpoch)
+	epoch, batches, acked, gap, err := a.journal.PendingGap(ack, ackEpoch)
 	if err != nil {
 		return nil, err
 	}
 	a.mu.Lock()
 	sess := append([]contract.Session(nil), a.lastSess...)
 	a.mu.Unlock()
-	return &contract.UsageResponse{Epoch: epoch, Batches: batches, Sessions: sess, Counters: a.counters()}, nil
+	return &contract.UsageResponse{Epoch: epoch, Batches: batches, Sessions: sess, Counters: a.counters(), AckedSeq: acked, GapCum: gap}, nil
 }
 
 // Status reports health.

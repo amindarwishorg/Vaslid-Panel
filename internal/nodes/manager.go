@@ -463,6 +463,31 @@ func (m *Manager) collectUsage(ctx context.Context, n *store.Node) {
 		m.Log.Warn("usage", "node", n.Name, "err", err)
 		return
 	}
+	// a panel restored from an older backup: charge the usage the panel the
+	// backup came from had already collected (and the journal has dropped)
+	if u.Epoch == fresh.UsageEpoch && u.AckedSeq > fresh.LastUsageSeq && len(u.GapCum) > 0 {
+		rr, err := m.S.ReconcileUsageGap(ctx, n.ID, u.Epoch, u.AckedSeq, u.GapCum, u.Batches)
+		if err != nil {
+			m.Log.Error("usage gap", "node", n.Name, "err", err)
+			return
+		}
+		if rr.Users > 0 {
+			m.Log.Warn("usage collected by another panel instance after this panel's backup charged", "node", n.Name, "users", rr.Users, "bytes", rr.Bytes)
+			m.S.Audit(ctx, "system", "usage_reconciled", n.Name, fmt.Sprintf("restore gap seq %d..%d: %d users, %d bytes", fresh.LastUsageSeq, u.AckedSeq, rr.Users, rr.Bytes), "")
+		}
+		if len(rr.ChangedUsers) > 0 {
+			m.S.BumpRevisions(ctx, nil)
+			m.cutOff(ctx, rr.ChangedUsers)
+		}
+	}
+	// counters first: if a backup is taken between the two writes, the
+	// saved counter is ahead of the charged batches, so a restore of that
+	// backup can only undercharge (never charge a batch twice)
+	if u.Counters != nil {
+		if err := m.S.SaveCounters(ctx, n.ID, u.Epoch, u.Counters); err != nil {
+			m.Log.Error("counters", "node", n.Name, "err", err)
+		}
+	}
 	if len(u.Batches) > 0 || u.Epoch != fresh.UsageEpoch {
 		res, err := m.S.IngestUsage(ctx, n.ID, u.Epoch, u.Batches)
 		if err != nil {
@@ -477,11 +502,6 @@ func (m *Manager) collectUsage(ctx context.Context, n *store.Node) {
 	}
 	if _, err := m.S.SyncSessions(ctx, n.ID, u.Sessions); err != nil {
 		m.Log.Error("sessions", "node", n.Name, "err", err)
-	}
-	if u.Counters != nil {
-		if err := m.S.SaveCounters(ctx, n.ID, u.Epoch, u.Counters); err != nil {
-			m.Log.Error("counters", "node", n.Name, "err", err)
-		}
 	}
 	m.checkSpeedShare(ctx)
 }
