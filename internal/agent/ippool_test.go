@@ -217,3 +217,31 @@ func TestDiscoverIPsIMDS(t *testing.T) {
 		t.Fatalf("ENI address not on the OS: %+v", x)
 	}
 }
+
+// Regression (real EC2 node): MASQUERADE took a dedicated secondary IP that
+// cloud-init had listed first, so shared WireGuard users left from it. On a
+// pool node the shared pools are SNATed to the main source address and
+// xray/hysteria shared outbounds are bound to it.
+func TestPoolSharedSourceNeverDedicated(t *testing.T) {
+	r := RenderIPTables(NetPlan{MainIface: "ens5", Pools: []string{"10.67.0.0/16"}, SharedSrc: "172.31.26.200"})
+	if !strings.Contains(r, "-A VASLID-NAT -s 10.67.0.0/16 -o ens5 -j SNAT --to-source 172.31.26.200\n") || strings.Contains(r, "MASQUERADE") {
+		t.Fatalf("shared pool NAT:\n%s", r)
+	}
+	if r0 := RenderIPTables(NetPlan{MainIface: "eth0", Pools: []string{"10.67.0.0/16"}}); !strings.Contains(r0, "-j MASQUERADE") {
+		t.Fatal("nodes without a pool keep MASQUERADE")
+	}
+	b, _ := RenderXray(&contract.XraySpec{SharedSource: "172.31.26.200"}, map[int64]int{9: 5}, nil)
+	var cfg struct {
+		Outbounds []map[string]any `json:"outbounds"`
+	}
+	json.Unmarshal(b, &cfg)
+	for _, o := range cfg.Outbounds {
+		if o["protocol"] == "freedom" && o["sendThrough"] != "172.31.26.200" {
+			t.Fatalf("shared freedom outbound not bound: %v", o)
+		}
+	}
+	c := RenderHysteria(contract.Hysteria2Spec{CoreID: 1, Port: 8444, SendFrom: "172.31.26.200"}, "/c", "/k", "s")
+	if !strings.Contains(c, "listen: :8444\n") || !strings.Contains(c, "bindIPv4: 172.31.26.200\n") {
+		t.Fatalf("shared hysteria:\n%s", c)
+	}
+}

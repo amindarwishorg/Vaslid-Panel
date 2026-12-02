@@ -121,6 +121,7 @@ type Agent struct {
 	applyMu         sync.Mutex
 	// IP pool (ippool.go), under mu
 	pool       poolInfo
+	poolShared string
 	poolObs    []contract.IPObservation
 	poolWarn   []string
 	pppPending map[string]pppPendingEntry
@@ -158,7 +159,7 @@ func New(cfg Config, r Runner, log *slog.Logger) (*Agent, error) {
 	base := j.Baseline()
 	a := &Agent{Cfg: cfg, Runner: r, Log: log, journal: j, sampler: telemetry.New(), Resolve: defaultResolve,
 		net:      &Netfilter{Runner: r, TmpDir: cfg.DataDir},
-		certs:    &CertManager{Dir: filepath.Join(cfg.EtcDir, "certs"), CacheDir: filepath.Join(cfg.DataDir, "acme"), Log: log},
+		certs:    &CertManager{Dir: filepath.Join(cfg.EtcDir, "certs"), CacheDir: filepath.Join(cfg.DataDir, "acme"), Log: log, Sync: cfg.DryRun},
 		hy:       &HysteriaClient{HTTP: &http.Client{Timeout: 5 * time.Second}, Secret: secret},
 		services: map[string]*contract.ServiceStatus{}, reshapeCh: make(chan struct{}, 1), kickedUsers: map[int64]kick{}, kickedXray: map[string]kick{}, kickedHy: map[string]kick{},
 		hyClients: map[int64]map[string]hyClient{}, held: map[int64]bool{}, rates: map[int64]int64{}, wgLive: map[string]*wgLiveState{}, xconn: newXrayConnTracker(XrayAccessLog),
@@ -453,6 +454,7 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 	ensureXrayAccessDir(a.Cfg.sys)
 	spec := a.withSSPlaceholder(st.Xray)
 	spec.Egress = a.poolXrayEgress()
+	spec.SharedSource = a.poolSharedSrc()
 	// Device-limit kicks: block that user+source IP at the top of routing.
 	// They are written to the config (survive restarts) and applied live.
 	kicks := map[string]json.RawMessage{}
@@ -733,6 +735,7 @@ func (a *Agent) applyHysteria(ctx context.Context, st *contract.NodeState, block
 		}
 		// The certificate digest is part of the file, so a renewed (ACME)
 		// certificate restarts hysteria, which loads certificates only at start.
+		h.SendFrom = a.poolSharedSrc()
 		conf := RenderHysteria(h, cert, key, a.hy.Secret) + "# certificate sha256: " + fileDigest(cert) + "\n"
 		changed, err := writeFileAtomic(filepath.Join(dir, name+".yaml"), []byte(conf), 0o600)
 		if err != nil {
@@ -1413,6 +1416,13 @@ func (a *Agent) Loop(ctx context.Context) {
 			a.Log.Error("hysteria auth listener", "err", err)
 		}
 	}()
+	// a certificate obtained in the background: re-apply so the services
+	// switch from the temporary self-signed certificate to it
+	a.certs.OnObtained = func() {
+		if err := a.reapply(ctx); err != nil {
+			a.Log.Warn("re-apply after certificate", "err", err)
+		}
+	}
 	if err := a.reapply(ctx); err != nil {
 		a.Log.Warn("re-apply on start", "err", err)
 	}

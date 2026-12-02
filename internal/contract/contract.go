@@ -91,6 +91,10 @@ type XraySpec struct {
 	// local address of the user's dedicated IP; the user's traffic leaves
 	// through an outbound bound to it (IP pool).
 	Egress map[int64]string `json:"-"`
+	// SharedSource (agent-internal): on a node with an IP pool, the address
+	// shared users' traffic leaves from (the node's main source), so the
+	// kernel never picks a dedicated address for it.
+	SharedSource string `json:"-"`
 }
 
 // XrayInbound is one inbound with its authorised users.
@@ -182,6 +186,9 @@ type Hysteria2Spec struct {
 	// Listen: local address of the dedicated IP the core is bound to; the
 	// core then also sends its traffic from it ("" = shared).
 	Listen string `json:"listen,omitempty"`
+	// SendFrom (agent-internal): a shared core on a node with an IP pool
+	// sends from the node's main address, never from a dedicated one.
+	SendFrom string `json:"-"`
 }
 
 // HyUser is a hysteria2 credential.

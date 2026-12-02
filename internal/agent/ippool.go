@@ -97,6 +97,14 @@ func computePool(spec *contract.IPPoolSpec, mainSrc string) (poolInfo, []string)
 	return p, warns
 }
 
+// poolSharedSrc: the address shared xray traffic leaves from on a node
+// with a pool ("" = kernel default).
+func (a *Agent) poolSharedSrc() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.poolShared
+}
+
 // poolXrayEgress: owner -> local address for xray (copy).
 func (a *Agent) poolXrayEgress() map[int64]string {
 	a.mu.Lock()
@@ -231,20 +239,35 @@ func (a *Agent) applyPool(ctx context.Context, st *contract.NodeState, plan *Net
 			delete(p.ownerLocal, uid)
 		}
 	}
+	shared := ""
+	if st.IPPool != nil && len(st.IPPool.IPs) > 0 {
+		if ms := a.mainSource(ctx); net.ParseIP(ms) != nil {
+			shared = ms
+		}
+	}
 	a.mu.Lock()
 	a.pool = p
 	a.poolObs = obs
 	a.poolWarn = warns
+	a.poolShared = shared
 	a.mu.Unlock()
 	if st.IPPool == nil {
 		return
 	}
 	mainSrc := a.mainSource(ctx)
+	if net.ParseIP(mainSrc) != nil {
+		plan.SharedSrc = mainSrc
+	}
 	for _, ip := range st.IPPool.IPs {
 		if ip.LocalIP == mainSrc || net.ParseIP(ip.LocalIP) == nil {
 			continue // never restrict the node's own management address
 		}
-		plan.PoolIngress = append(plan.PoolIngress, PoolIngress{LocalIP: ip.LocalIP, Ports: ip.Ingress, IPsec: ip.IPsec})
+		// 80/tcp: Let's Encrypt HTTP-01 for the IP's own domain (the agent
+		// answers only ACME challenges there). Found on a real EC2 node: with
+		// port 80 dropped every certificate of a dedicated IP failed and the
+		// retries made the apply slower than the panel's timeout.
+		ports := append([]string{"80/tcp"}, ip.Ingress...)
+		plan.PoolIngress = append(plan.PoolIngress, PoolIngress{LocalIP: ip.LocalIP, Ports: ports, IPsec: ip.IPsec})
 	}
 	for _, w := range st.WireGuard {
 		if w.BindIP != "" {

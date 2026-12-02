@@ -86,8 +86,7 @@ func RenderXray(spec *contract.XraySpec, limits map[int64]int, certFor func(ib c
 		// marked like the shaped outbounds (user 0: no shaper class), so the
 		// kernel refuses proxied connections to the node itself and to
 		// link-local/private ranges (netfilter.go, VASLID-OUT)
-		map[string]any{"tag": "direct", "protocol": "freedom", "settings": map[string]any{"domainStrategy": "UseIPv4v6"},
-			"streamSettings": map[string]any{"sockopt": map[string]any{"mark": XrayProxyMark}}},
+		directOutbound(spec.SharedSource),
 		map[string]any{"tag": "block", "protocol": "blackhole"},
 	}
 	for _, o := range spec.Outbounds {
@@ -111,8 +110,12 @@ func RenderXray(spec *contract.XraySpec, limits map[int64]int, certFor func(ib c
 	shaped := []int64{}
 	for _, uid := range uids {
 		tag := "shaped-" + contract.UserEmail(uid)
-		outbounds = append(outbounds, map[string]any{"tag": tag, "protocol": "freedom", "settings": map[string]any{"domainStrategy": "UseIPv4v6"},
-			"streamSettings": map[string]any{"sockopt": map[string]any{"mark": ShapedMark(uid)}}})
+		o := map[string]any{"tag": tag, "protocol": "freedom", "settings": map[string]any{"domainStrategy": "UseIPv4v6"},
+			"streamSettings": map[string]any{"sockopt": map[string]any{"mark": ShapedMark(uid)}}}
+		if net.ParseIP(spec.SharedSource) != nil {
+			o["sendThrough"], o["settings"] = spec.SharedSource, map[string]any{"domainStrategy": "UseIPv4"}
+		}
+		outbounds = append(outbounds, o)
 		shaped = append(shaped, uid)
 	}
 	// Dedicated IPs: the owner's traffic leaves through an outbound bound to
@@ -181,6 +184,18 @@ func RenderXray(spec *contract.XraySpec, limits map[int64]int, certFor func(ib c
 	base["outbounds"] = outbounds
 	base["routing"] = map[string]any{"domainStrategy": "AsIs", "rules": rules}
 	return json.MarshalIndent(base, "", "  ")
+}
+
+// directOutbound is the shared freedom outbound; on a node with an IP pool
+// it is bound to the node's main address (never a dedicated one).
+func directOutbound(shared string) map[string]any {
+	o := map[string]any{"tag": "direct", "protocol": "freedom", "settings": map[string]any{"domainStrategy": "UseIPv4v6"},
+		"streamSettings": map[string]any{"sockopt": map[string]any{"mark": XrayProxyMark}}}
+	if net.ParseIP(shared) != nil {
+		o["sendThrough"] = shared
+		o["settings"] = map[string]any{"domainStrategy": "UseIPv4"} // the bound address is IPv4
+	}
+	return o
 }
 
 // XrayEgressTag is the outbound tag of a user's dedicated-IP egress; it

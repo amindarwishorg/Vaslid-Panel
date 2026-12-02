@@ -48,6 +48,12 @@ type NetPlan struct {
 	PoolIngress []PoolIngress
 	// WGBind: WireGuard ports accepted only on one address (bound cores).
 	WGBind []WGBind
+	// SharedSrc: on a node with an IP pool, shared users' NAT uses this
+	// address (the node's main source) instead of MASQUERADE. MASQUERADE
+	// takes the interface's primary address, not the route's preferred
+	// source: found on a real EC2 node, where cloud-init listed a dedicated
+	// secondary IP first and every shared WireGuard user left from it.
+	SharedSrc string
 }
 
 // Egress values besides a local address.
@@ -156,7 +162,11 @@ func RenderIPTables(p NetPlan) string {
 		}
 	}
 	for _, pool := range p.Pools {
-		fmt.Fprintf(&b, "-A VASLID-NAT -s %s -o %s -j MASQUERADE\n", pool, p.MainIface)
+		if net.ParseIP(p.SharedSrc) != nil {
+			fmt.Fprintf(&b, "-A VASLID-NAT -s %s -o %s -j SNAT --to-source %s\n", pool, p.MainIface, p.SharedSrc)
+		} else {
+			fmt.Fprintf(&b, "-A VASLID-NAT -s %s -o %s -j MASQUERADE\n", pool, p.MainIface)
+		}
 	}
 	b.WriteString("COMMIT\n*filter\n:VASLID-FWD - [0:0]\n:VASLID-IN - [0:0]\n:VASLID-OUT - [0:0]\n-F VASLID-FWD\n-F VASLID-IN\n-F VASLID-OUT\n")
 	b.WriteString(":VASLID-POOL - [0:0]\n-F VASLID-POOL\n:VASLID-IPIN - [0:0]\n-F VASLID-IPIN\n")
@@ -408,6 +418,7 @@ type Netfilter struct {
 	lastIP6  string
 	// last applied IP pool egress map (conntrack flush on change)
 	lastEgress map[string]string
+	lastShared string
 }
 
 func (n *Netfilter) hook(ctx context.Context, table, chain, target string, pos string) {
@@ -492,6 +503,15 @@ func (n *Netfilter) Apply(ctx context.Context, p NetPlan) error {
 				if p.Egress[src] != old {
 					n.Runner.Run(ctx, "conntrack", "-D", "-s", src)
 				}
+			}
+			if p.SharedSrc != n.lastShared {
+				// NAT of the shared pools changed source: forget their flows
+				for _, pool := range p.Pools {
+					if ip, ipn, err := net.ParseCIDR(pool); err == nil && ip.To4() != nil {
+						n.Runner.Run(ctx, "conntrack", "-D", "--orig-src", ip.Mask(ipn.Mask).String(), "--mask-src", net.IP(ipn.Mask).String())
+					}
+				}
+				n.lastShared = p.SharedSrc
 			}
 			n.lastEgress = map[string]string{}
 			for k, v := range p.Egress {

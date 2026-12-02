@@ -58,6 +58,8 @@ func RenderHysteria(s contract.Hysteria2Spec, certFile, keyFile, statsSecret str
 		// the owner's traffic leaves from its own address, IPv4 only (no
 		// dedicated IPv6: never out of the node's shared IPv6)
 		fmt.Fprintf(&b, "\noutbounds:\n  - name: dedicated\n    type: direct\n    direct:\n      mode: 4\n      bindIPv4: %s\n", listen)
+	} else if ip := net.ParseIP(s.SendFrom); ip != nil && ip.To4() != nil {
+		fmt.Fprintf(&b, "\noutbounds:\n  - name: shared\n    type: direct\n    direct:\n      mode: 4\n      bindIPv4: %s\n", ip.String())
 	}
 	fmt.Fprintf(&b, "\ntrafficStats:\n  listen: 127.0.0.1:%d\n  secret: %s\n\nmasquerade:\n  type: string\n  string:\n    content: \"not found\"\n    statusCode: 404\n", HysteriaStatsPort(s.CoreID), yamlQuote(statsSecret))
 	return b.String()

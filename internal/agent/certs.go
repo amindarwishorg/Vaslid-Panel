@@ -34,8 +34,75 @@ type CertManager struct {
 	Log      *slog.Logger
 	mu       sync.Mutex
 	acmeFail map[string]time.Time
+	acmeErr  map[string]string
 	// ACMEDirectory overrides the CA (tests); empty = Let's Encrypt.
 	ACMEDirectory string
+	// Sync obtains certificates inside Ensure (tests). Otherwise orders run
+	// in one background worker (they share port 80) and OnObtained is
+	// called after each new certificate so the agent re-applies: an apply
+	// never waits for Let's Encrypt. Found on a real node: 8 new domains
+	// made one apply take longer than the panel's state timeout.
+	Sync       bool
+	OnObtained func()
+	pending    map[string]bool
+	queue      []string
+	working    bool
+}
+
+// enqueue schedules a background ACME order for domain (c.mu held).
+func (c *CertManager) enqueue(domain string) {
+	if c.pending == nil {
+		c.pending = map[string]bool{}
+	}
+	if c.pending[domain] {
+		return
+	}
+	c.pending[domain] = true
+	c.queue = append(c.queue, domain)
+	if !c.working {
+		c.working = true
+		go c.work()
+	}
+}
+
+func (c *CertManager) work() {
+	for {
+		c.mu.Lock()
+		if len(c.queue) == 0 {
+			c.working = false
+			c.mu.Unlock()
+			return
+		}
+		d := c.queue[0]
+		c.queue = c.queue[1:]
+		c.mu.Unlock()
+		cp, kp := c.paths("acme-" + d)
+		err := c.obtain(context.Background(), d, cp, kp)
+		c.mu.Lock()
+		delete(c.pending, d)
+		if err != nil {
+			c.acmeFail[d] = time.Now()
+			c.acmeErr[d] = err.Error()
+		} else {
+			delete(c.acmeFail, d)
+			delete(c.acmeErr, d)
+		}
+		cb := c.OnObtained
+		c.mu.Unlock()
+		if c.Log != nil {
+			if err != nil {
+				c.Log.Warn("acme", "domain", d, "err", err)
+			} else {
+				c.Log.Info("acme certificate obtained", "domain", d)
+			}
+		}
+		if err == nil && cb != nil {
+			cb()
+		} else if err != nil && cb != nil {
+			// retry when the backoff ends: the re-apply asks again
+			time.AfterFunc(10*time.Minute+5*time.Second, cb)
+		}
+	}
 }
 
 var safeNameRe = regexp.MustCompile(`[^A-Za-z0-9.-]`)
@@ -78,16 +145,24 @@ func (c *CertManager) Ensure(ctx context.Context, src *contract.TLSSource) (stri
 			return cp, kp, nil
 		}
 		if c.acmeFail == nil {
-			c.acmeFail = map[string]time.Time{}
+			c.acmeFail, c.acmeErr = map[string]time.Time{}, map[string]string{}
 		}
 		if t, ok := c.acmeFail[src.Domain]; ok && time.Since(t) < 10*time.Minute {
 			if valid(cp, 0) {
 				return cp, kp, nil
 			}
-			return c.selfSigned(src.Domain, fmt.Errorf("ACME for %s failed recently; serving self-signed until retry", src.Domain))
+			return c.selfSigned(src.Domain, fmt.Errorf("ACME for %s failed (DNS must point to this node and port 80 must be reachable): %s; serving self-signed until retry", src.Domain, c.acmeErr[src.Domain]))
+		}
+		if !c.Sync {
+			c.enqueue(src.Domain)
+			if valid(cp, 0) {
+				return cp, kp, nil // renewal in the background
+			}
+			return c.selfSigned(src.Domain, fmt.Errorf("obtaining a Let's Encrypt certificate for %s (in progress; self-signed until then)", src.Domain))
 		}
 		if err := c.obtain(ctx, src.Domain, cp, kp); err != nil {
 			c.acmeFail[src.Domain] = time.Now()
+			c.acmeErr[src.Domain] = err.Error()
 			if valid(cp, 0) {
 				return cp, kp, fmt.Errorf("renewal failed: %w", err)
 			}
