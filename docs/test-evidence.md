@@ -43,6 +43,17 @@ Builds: official pre-releases v1.0.1-rc.1 and rc.2 from the release workflow
 | Concurrent load (5 users × 100 MB via Xray) | 51–61 MB/s per user (~2.3 Gbit/s total, 2 vCPU saturated); egress still per user; usage +100.14 MB each (0.14 % protocol overhead) |
 | Agent downgraded to v1.0.0 | owners held off (fail-closed); a shared WireGuard user left from a dedicated IP (old MASQUERADE) → documented: never run a pool node below v1.0.1; after re-upgrade the state is re-rendered (**fixed in rc.3**, found here) |
 
+### Fresh install (rc.3) on rebuilt servers
+| Check | Result |
+|---|---|
+| Both Hetzner servers rebuilt (Ubuntu 24.04.5), panel installed with the published rc.3 command | ✅ Let's Encrypt, secret path, admin printed on the terminal only |
+| Node installed **from the panel over SSH** with the panel's own key (`from="<panel IP>"`) and the pinned host-key fingerprint; live job output | ✅ enrolled, online |
+| Cores activated → automatic hosts (SNI = node domain for Let's Encrypt), states pending → ready after background certificates | ✅ |
+| Hiddify engine: VLESS-REALITY, Trojan-TLS (verified), Hysteria2; WireGuard | ✅ egress from the node, TCP+UDP |
+| EC2 node re-enrolled by the install command; pool discovered, 2 IPs registered and assigned, Xray cores bound (443 on both) | ✅ owners from their own IPs (TCP+UDP); another owner's UUID refused; an unbound core on 443 next to bound ones refused (port conflict) |
+| Agent v1.0.0 → rc.3 after a downgrade | ✅ owners served again automatically (state re-rendered) |
+| rc.3 Xray/Hysteria2 matrix on EC2 (17 checks) | ✅ 17/17 |
+
 ### Bugs found by these real tests and fixed
 1. Shared users MASQUERADEd through a dedicated secondary IP (cloud-init lists it first) → SNAT to the main source on pool nodes.
 2. Pool ingress filter dropped TCP 80 → Let's Encrypt failed for the IPs' domains.
