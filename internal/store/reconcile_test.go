@@ -59,3 +59,19 @@ func TestReconcileUsageGap(t *testing.T) {
 		t.Fatal("other epoch reconciled")
 	}
 }
+
+// Take-over after a restore elsewhere: the generation must exceed what the
+// nodes reported (the other panel's), not only this panel's own.
+func TestRaisePanelInstanceAbove(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	v1, _ := s.PanelInstance(ctx)
+	v2, _ := s.RaisePanelInstanceAbove(ctx, 5)
+	if v1[:2] != "1." || v2[:2] != "6." {
+		t.Fatalf("%s -> %s", v1, v2)
+	}
+	v3, _ := s.RaisePanelInstance(ctx)
+	if v3[:2] != "7." {
+		t.Fatalf("%s", v3)
+	}
+}

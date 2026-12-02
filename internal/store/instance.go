@@ -31,10 +31,16 @@ func (s *Store) PanelInstance(ctx context.Context) (string, error) {
 // RaisePanelInstance moves this panel to a new, higher generation (after a
 // restore, or when the admin takes over nodes held by another instance).
 func (s *Store) RaisePanelInstance(ctx context.Context) (string, error) {
+	return s.RaisePanelInstanceAbove(ctx, 0)
+}
+
+// RaisePanelInstanceAbove raises the generation to more than both the
+// current one and min (the newest generation a node reported).
+func (s *Store) RaisePanelInstanceAbove(ctx context.Context, min int64) (string, error) {
 	var v string
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
 		var err error
-		v, err = RaisePanelInstanceTx(ctx, tx)
+		v, err = raisePanelInstanceTx(ctx, tx, min)
 		return err
 	})
 	return v, err
@@ -43,6 +49,10 @@ func (s *Store) RaisePanelInstance(ctx context.Context) (string, error) {
 // RaisePanelInstanceTx raises the generation inside tx (also used on a
 // staged backup database before it is installed).
 func RaisePanelInstanceTx(ctx context.Context, tx *sql.Tx) (string, error) {
+	return raisePanelInstanceTx(ctx, tx, 0)
+}
+
+func raisePanelInstanceTx(ctx context.Context, tx *sql.Tx, min int64) (string, error) {
 	var cur string
 	if err := tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=?`, SetPanelInstance).Scan(&cur); err != nil && err != sql.ErrNoRows {
 		return "", err
@@ -52,6 +62,9 @@ func RaisePanelInstanceTx(ctx context.Context, tx *sql.Tx) (string, error) {
 		if n, err := strconv.ParseInt(g, 10, 64); err == nil && n >= 1 {
 			gen = n
 		}
+	}
+	if min > gen {
+		gen = min
 	}
 	v := fmt.Sprintf("%d.%s", gen+1, auth.RandomAlnum(20))
 	_, err := tx.ExecContext(ctx, `INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, SetPanelInstance, v)

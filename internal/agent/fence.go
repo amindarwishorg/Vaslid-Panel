@@ -49,6 +49,17 @@ type panelFence struct {
 
 func (a *Agent) fencePath() string { return filepath.Join(a.Cfg.DataDir, "panel-instance.json") }
 
+// fenceGen is the newest generation the agent has accepted (0 = none).
+func (a *Agent) fenceGen() int64 {
+	a.fenceMu.Lock()
+	defer a.fenceMu.Unlock()
+	var cur panelFence
+	if b, err := os.ReadFile(a.fencePath()); err == nil {
+		json.Unmarshal(b, &cur)
+	}
+	return cur.Gen
+}
+
 // fenceCheck decides whether a request of panel instance v may proceed.
 func (a *Agent) fenceCheck(v string) (bool, string) {
 	if v == "" {
@@ -87,7 +98,7 @@ func (a *Agent) fenceHandler(next http.Handler) http.Handler {
 		if ok, why := a.fenceCheck(strings.TrimSpace(r.Header.Get(PanelInstanceHeader))); !ok {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusConflict)
-			json.NewEncoder(w).Encode(map[string]string{"error": why, "code": "panel_superseded"})
+			json.NewEncoder(w).Encode(map[string]any{"error": why, "code": "panel_superseded", "generation": a.fenceGen()})
 			return
 		}
 		next.ServeHTTP(w, r)

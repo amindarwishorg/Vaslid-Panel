@@ -61,6 +61,7 @@ type Manager struct {
 	// instance is this panel's fencing identity (store.PanelInstance),
 	// sent on every agent request
 	instance atomic.Value
+	seenGen  int64 // newest generation a refusing node reported (under mu)
 }
 
 // ErrSuperseded: the agent is held by another panel instance (fencing).
@@ -79,10 +80,24 @@ func (m *Manager) PanelInstance(ctx context.Context) string {
 	return v
 }
 
-// TakeOver raises this panel's generation: every node this panel reaches
-// from now on refuses the other instance.
+// noteGeneration remembers the newest panel generation a node reported
+// when it refused this panel.
+func (m *Manager) noteGeneration(g int64) {
+	m.mu.Lock()
+	if g > m.seenGen {
+		m.seenGen = g
+	}
+	m.mu.Unlock()
+}
+
+// TakeOver raises this panel's generation above every generation the nodes
+// reported: every node this panel reaches from now on refuses the other
+// instance (the other one may have been raised by a restore meanwhile).
 func (m *Manager) TakeOver(ctx context.Context) (string, error) {
-	v, err := m.S.RaisePanelInstance(ctx)
+	m.mu.Lock()
+	seen := m.seenGen
+	m.mu.Unlock()
+	v, err := m.S.RaisePanelInstanceAbove(ctx, seen)
 	if err != nil {
 		return "", err
 	}
@@ -160,11 +175,13 @@ func (m *Manager) call(ctx context.Context, n *store.Node, method, path string, 
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	if resp.StatusCode/100 != 2 {
 		var e struct {
-			Error string `json:"error"`
-			Code  string `json:"code"`
+			Error      string `json:"error"`
+			Code       string `json:"code"`
+			Generation int64  `json:"generation"`
 		}
 		json.Unmarshal(raw, &e)
 		if resp.StatusCode == http.StatusConflict && e.Code == "panel_superseded" {
+			m.noteGeneration(e.Generation)
 			return ErrSuperseded
 		}
 		return fmt.Errorf("agent HTTP %d: %s", resp.StatusCode, e.Error)
