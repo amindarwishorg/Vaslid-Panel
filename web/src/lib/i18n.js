@@ -12,6 +12,7 @@ if (typeof document !== 'undefined') watchEffect(() => {
 })
 
 export const en = {
+  'نمایش IP اختصاصی در صفحه اشتراک': 'Show dedicated IP on the subscription page', 'نمایش به همان کاربر': 'Show to that user', 'عدم نمایش': 'Hide',
   '٪': '%',
   'داشبورد': 'Dashboard', 'کاربران': 'Users', 'هاست‌ها': 'Hosts', 'گروه‌ها': 'Groups', 'نودها': 'Nodes', 'هسته‌ها': 'Cores', 'تنظیمات': 'Settings',
   'خروج': 'Log out', 'ورود': 'Log in', 'نام کاربری': 'Username', 'رمز عبور': 'Password', 'کد دو مرحله‌ای': 'Two-factor code',

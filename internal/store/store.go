@@ -100,6 +100,9 @@ const (
 	// reverse proxy/CDN adds; only then is X-Forwarded-For taken as the
 	// client address on WebSocket inbounds. Empty (default) = trust nobody.
 	SetXrayProxyHeader = "xray_proxy_header"
+	// SetSubShowIP: "1" (default) shows a user its own dedicated IPs on its
+	// subscription page, "0" hides them.
+	SetSubShowIP = "sub_show_dedicated_ip"
 )
 
 // DefaultSettings are written on first start.

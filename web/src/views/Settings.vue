@@ -46,7 +46,7 @@ async function delAdmin(a) { if (await confirmBox(t('ادمین') + ' ' + a.user
 function togglePerm(list, p) { const i = list.indexOf(p); i >= 0 ? list.splice(i, 1) : list.push(p) }
 async function saveAddress() {
   const s = st.value.settings
-  await act(() => put('/settings', { panel_domain: s.panel_domain || '', panel_path: s.panel_path || '/', sub_domain: s.sub_domain || '', sub_path: s.sub_path || '/sub', server_name: s.server_name || '', vpn_dns: s.vpn_dns || '', geoip_enabled: s.geoip_enabled || '1', acme_email: s.acme_email || '', speed_limit_scope: s.speed_limit_scope || 'node', xray_proxy_header: s.xray_proxy_header || '' }), t('تنظیمات ذخیره شد'))
+  await act(() => put('/settings', { panel_domain: s.panel_domain || '', panel_path: s.panel_path || '/', sub_domain: s.sub_domain || '', sub_path: s.sub_path || '/sub', server_name: s.server_name || '', vpn_dns: s.vpn_dns || '', geoip_enabled: s.geoip_enabled || '1', acme_email: s.acme_email || '', speed_limit_scope: s.speed_limit_scope || 'node', xray_proxy_header: s.xray_proxy_header || '', sub_show_dedicated_ip: s.sub_show_dedicated_ip || '1' }), t('تنظیمات ذخیره شد'))
   loadSettings()
 }
 async function obtainSSL() {
@@ -180,6 +180,8 @@ const certInfo = computed(() => Object.values(st.value?.tls || {}))
                 <option value="total">{{ t('مجموع مشترک بین نودها') }}</option>
               </select>
               <span class="hint">{{ t('«مجموع مشترک»: سقف سرعت بین نودهایی که کاربر هم‌زمان به آن‌ها وصل است تقسیم می‌شود.') }}</span></label>
+            <label class="f">{{ t('نمایش IP اختصاصی در صفحه اشتراک') }}
+              <select data-testid="set-sub-show-ip" v-model="st.settings.sub_show_dedicated_ip"><option value="1">{{ t('نمایش به همان کاربر') }}</option><option value="0">{{ t('عدم نمایش') }}</option></select></label>
             <label class="f full" data-testid="set-proxy-header">{{ t('پراکسی/CDN مورد اعتماد Xray (WebSocket)') }}
               <span class="row" style="gap:6px"><input v-model.trim="st.settings.xray_proxy_header" class="ltr" :placeholder="t('خالی = به هیچ هدر X-Forwarded-For اعتماد نشود (امن، پیش‌فرض)')" autocomplete="off" spellcheck="false">
                 <button type="button" class="sm" @click="st.settings.xray_proxy_header = 'X-Vaslid-' + Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('')">{{ t('ساخت نام تصادفی') }}</button></span>

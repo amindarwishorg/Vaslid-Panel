@@ -111,6 +111,8 @@ details[open]>summary .chev{transform:rotate(180deg)}
 .mono{width:40px;height:40px;border-radius:12px;flex:none;display:grid;place-items:center;font:700 16px/1 var(--font-en);color:var(--brand-primary);background:var(--brand-primary-soft)}
 .app-t{min-width:0;flex:1}
 .app-n{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font:600 15px/1.4 var(--font-en)}
+.sec{display:inline-block;margin:2px 0 8px;font:600 11.5px/1 var(--font-ui);padding:5px 9px;border-radius:99px;background:var(--brand-surface-2);color:var(--brand-muted)}
+.sec-ok{color:#0e7a4d;background:color-mix(in srgb,#12b76a 14%,transparent)}.sec-warn{color:#9a5b00;background:color-mix(in srgb,#f79009 16%,transparent)}.sec-bad{color:#b42318;background:color-mix(in srgb,#f04438 14%,transparent)}
 .tag{font:600 11px/1 var(--font-ui);padding:4px 8px;border-radius:99px;background:var(--brand-primary);color:var(--brand-primary-contrast)}
 .plats{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .plat{display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:0 12px;border-radius:12px;background:var(--brand-surface-2);color:var(--brand-text);text-decoration:none;font:500 13px/1 var(--font-en);transition:background var(--duration)}
@@ -217,6 +219,7 @@ pre{margin:0;font:12.5px/1.6 var(--font-mono);background:var(--brand-surface-2);
       {{if not .StartDate.Empty}}<div class="stat"><div class="ic">{{template "i" "cal"}}</div><div class="lbl">{{template "t" .StartLabel}}</div><b id="start">{{template "t" .StartDate}}</b></div>{{end}}
       {{if not .Speed.Empty}}<div class="stat"><div class="ic">{{template "i" "speed"}}</div><div class="lbl">{{template "t" (lt "سقف سرعت" "Speed limit")}}</div><b id="speed">{{template "t" .Speed}}</b></div>{{end}}
       {{if not .Devices.Empty}}<div class="stat"><div class="ic">{{template "i" "phone"}}</div><div class="lbl">{{template "t" (lt "سقف دستگاه" "Device limit")}}</div><b id="devices">{{template "t" .Devices}}</b></div>{{end}}
+      {{if .Dedicated}}<div class="stat"><div class="ic">{{template "i" "speed"}}</div><div class="lbl">{{template "t" (lt "IP اختصاصی شما" "Your dedicated IP")}}</div><b id="dedicated" dir="ltr">{{range $i, $v := .Dedicated}}{{if $i}}<br>{{end}}<bdi>{{$v}}</bdi>{{end}}</b></div>{{end}}
     </div>
   </section>
 
@@ -262,6 +265,7 @@ pre{margin:0;font:12.5px/1.6 var(--font-mono);background:var(--brand-surface-2);
         <div class="gb">{{range .Items}}{{$it := .}}
           <article class="item">
             <div class="ih"><bdi class="rm" dir="auto">{{.Remark}}</bdi><bdi class="addr" dir="ltr">{{.AddrStr}}</bdi></div>
+            {{if .SecLvl}}<span class="sec sec-{{.SecLvl}}">{{template "t" .SecL}}</span>{{end}}
             {{if and .Link (ne $g.Kind "wireguard")}}<code class="lnk" id="l-{{.HostID}}">{{.Link}}</code>{{end}}
             {{if .Text}}{{if eq .Text .TextEn}}<pre id="t-{{.HostID}}" dir="ltr">{{.Text}}</pre>{{else}}<pre id="t-{{.HostID}}-fa" data-l="fa" dir="auto">{{.Text}}</pre><pre id="t-{{.HostID}}-en" data-l="en" dir="ltr">{{.TextEn}}</pre>{{end}}{{end}}
             <div class="acts">

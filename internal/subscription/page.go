@@ -41,8 +41,23 @@ func Load(ctx context.Context, s *store.Store, u *store.User) (*Context, error) 
 		byID[co.ID] = co
 	}
 	hosts = ipv.FilterHosts(u, hosts, byID)
+	var dedicated []string
+	if s.Setting(ctx, store.SetSubShowIP) != "0" {
+		if ips, err := s.UserNodeIPs(ctx, u.ID); err == nil {
+			for _, ip := range ips {
+				if ip.Status != store.IPAssigned {
+					continue
+				}
+				v := ip.PublicIP
+				if ip.Domain != "" {
+					v += " (" + ip.Domain + ")"
+				}
+				dedicated = append(dedicated, v)
+			}
+		}
+	}
 	c := &Context{User: u, Hosts: hosts, Cores: map[int64]*store.Core{}, Inbounds: map[int64]*store.Inbound{}, Nodes: map[int64]*store.Node{},
-		ServerName: s.Setting(ctx, store.SetServerName), Loc: s.Loc, Now: s.Now()}
+		ServerName: s.Setting(ctx, store.SetServerName), Loc: s.Loc, Now: s.Now(), DedicatedIPs: dedicated}
 	for _, d := range strings.Split(s.Setting(ctx, store.SetDNS), ",") {
 		if d = strings.TrimSpace(d); d != "" {
 			c.DNS = append(c.DNS, d)
@@ -142,7 +157,9 @@ type PageData struct {
 	Updated    L
 
 	SubURL   string
-	AppName  string
+	// Dedicated: the user's own dedicated IPs (when the admin shows them)
+	Dedicated []string
+	AppName   string
 	Apps     []App
 	Platform string
 	Desktop  bool
@@ -174,6 +191,25 @@ type PageItem struct {
 	TextEn  string
 	NotesL  []L
 	AddrStr string
+	SecL    L      // honest security label
+	SecLvl  string // ok|warn|bad
+}
+
+// securityL labels Item.Security for people (never shows more than the
+// link really provides).
+var securityL = map[string]struct {
+	L
+	lvl string
+}{
+	"tls":       {L{"TLS (گواهی معتبر)", "TLS (verified certificate)"}, "ok"},
+	"reality":   {L{"REALITY", "REALITY"}, "ok"},
+	"pinned":    {L{"TLS خودامضا (با pin)", "Self-signed TLS (pinned)"}, "warn"},
+	"insecure":  {L{"TLS بدون بررسی گواهی (ناامن)", "TLS without certificate check (insecure)"}, "bad"},
+	"none":      {L{"بدون TLS", "No TLS"}, "bad"},
+	"ss":        {L{"رمزنگاری Shadowsocks", "Shadowsocks encryption"}, "ok"},
+	"wireguard": {L{"رمزنگاری WireGuard", "WireGuard encryption"}, "ok"},
+	"ipsec":     {L{"رمزنگاری IPsec", "IPsec encryption"}, "ok"},
+	"pptp":      {L{"رمزنگاری ضعیف (PPTP)", "Weak encryption (PPTP)"}, "bad"},
 }
 
 var groupOrder = []struct{ proto, title, kind string }{
@@ -330,6 +366,7 @@ func (c *Context) RenderPage(subURL, nonce, csrf string, opts ...PageOptions) ([
 	}
 
 	d.Apps = pageApps(subURL, d.AppName, o.Platform)
+	d.Dedicated = c.DedicatedIPs
 
 	// Configs: only while the account may connect (as before).
 	if d.Allowed {
@@ -341,6 +378,9 @@ func (c *Context) RenderPage(subURL, nonce, csrf string, opts ...PageOptions) ([
 					continue
 				}
 				pi := PageItem{Item: it, TextEn: textEn.Replace(it.Text), AddrStr: it.Address}
+				if sl, ok := securityL[it.Security]; ok {
+					pi.SecL, pi.SecLvl = sl.L, sl.lvl
+				}
 				if it.Port > 0 {
 					pi.AddrStr = net.JoinHostPort(it.Address, strconv.Itoa(it.Port))
 				}

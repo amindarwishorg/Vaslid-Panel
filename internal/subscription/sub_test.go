@@ -96,6 +96,11 @@ func TestBuildAllProtocols(t *testing.T) {
 		t.Fatal(err)
 	}
 	items := c.Build()
+	for _, it := range items {
+		if _, ok := securityL[it.Security]; !ok {
+			t.Errorf("%s: no honest security label (%q)", it.Remark, it.Security)
+		}
+	}
 	got := map[string]Item{}
 	for _, it := range items {
 		got[it.Protocol] = it
@@ -242,4 +247,22 @@ func TestHysteriaACMELink(t *testing.T) {
 		return
 	}
 	t.Fatal("no hysteria2 item")
+}
+
+// The page labels each config with what its link really provides and shows
+// a user its own dedicated IP (only its own, only when allowed).
+func TestPageSecurityLabelsAndDedicatedIP(t *testing.T) {
+	c := &Context{User: &store.User{Username: "u", Status: store.StatusActive}, DedicatedIPs: []string{"198.51.100.10 (ip1.example.com)"}}
+	page, err := c.RenderPage("https://p.example.com/sub/abc", "n", "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(page), "198.51.100.10 (ip1.example.com)") {
+		t.Fatal("dedicated IP not shown")
+	}
+	for sec, lvl := range map[string]string{"tls": "ok", "insecure": "bad", "pinned": "warn", "none": "bad", "reality": "ok", "pptp": "bad"} {
+		if securityL[sec].lvl != lvl {
+			t.Errorf("%s: level %s", sec, securityL[sec].lvl)
+		}
+	}
 }

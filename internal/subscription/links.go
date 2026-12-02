@@ -30,6 +30,9 @@ type Context struct {
 	DNS        []string
 	Loc        *time.Location
 	Now        time.Time
+	// DedicatedIPs: the user's own dedicated IPs ("ip (domain)"), shown on
+	// the page when the admin allows it
+	DedicatedIPs []string
 }
 
 // Item is one rendered connection of the user.
@@ -43,6 +46,11 @@ type Item struct {
 	Text     string   `json:"text,omitempty"`  // human readable / importable text
 	Files    []File   `json:"files,omitempty"` // downloadable profiles
 	Notes    []string `json:"notes,omitempty"`
+	// Security is what the link really provides (shown as is):
+	// tls (verified certificate) | reality | pinned (self-signed, pinned
+	// hash) | insecure (certificate not checked) | none (no TLS) |
+	// ss (Shadowsocks AEAD) | wireguard | ipsec | pptp (weak)
+	Security string `json:"security"`
 }
 
 // File is a downloadable profile.
@@ -335,8 +343,23 @@ func (c *Context) Build() []Item {
 			if ib == nil {
 				continue
 			}
-			it.Port = resolve(h, ib).port
+			e := resolve(h, ib)
+			it.Port = e.port
 			it.Link = c.XrayLink(h, ib)
+			switch {
+			case ib.Protocol == "shadowsocks":
+				it.Security = "ss"
+			case e.security == "reality":
+				it.Security = "reality"
+			case e.security == "tls" && e.pin != "":
+				it.Security = "pinned"
+			case e.security == "tls" && e.insecure:
+				it.Security = "insecure"
+			case e.security == "tls":
+				it.Security = "tls"
+			default:
+				it.Security = "none"
+			}
 		case contract.ProtoHysteria2:
 			var hc protocols.HysteriaConfig
 			json.Unmarshal(core.Config, &hc)
@@ -350,10 +373,12 @@ func (c *Context) Build() []Item {
 				// The node serves a Let's Encrypt certificate for d: clients
 				// verify it normally (no insecure, no pin).
 				q.Set("sni", d)
+				it.Security = "tls"
 			} else {
 				q.Set("sni", hc.SNI)
 				q.Set("insecure", "1")
 				q.Set("pinSHA256", hc.CertPin)
+				it.Security = "pinned"
 				it.Notes = []string{"گواهی سرور خودامضا است و با pinSHA256 در لینک تأیید می‌شود؛ کلاینت‌هایی مثل V2Box که «اتصال ناامن» را حذف کرده‌اند به حالت گواهی معتبر (ACME) نیاز دارند."}
 			}
 			// The auth string is the user's secret alone: clients disagree on
@@ -376,10 +401,12 @@ func (c *Context) Build() []Item {
 			q.Set("mtu", strconv.Itoa(wc.MTU))
 			it.Link = "wireguard://" + url.PathEscape(u.WGPrivateKey) + "@" + joinHostPort(h.Address, wc.Port) + "?" + q.Encode() + "#" + url.PathEscape(it.Remark)
 			it.Files = []File{{Name: safeName(it.Remark) + ".conf", Kind: "wg"}}
+			it.Security = "wireguard"
 		case contract.ProtoIKEv2:
 			var ic protocols.IKEv2Config
 			json.Unmarshal(core.Config, &ic)
 			it.Port = 500
+			it.Security = "ipsec"
 			lines := []string{"نوع: IKEv2", "سرور: " + h.Address, "Remote ID: " + ic.ServerAddress, "نام کاربری: " + contract.UserEmail(u.ID), "رمز عبور: " + u.Secret}
 			if ic.AuthMode == "psk" {
 				lines = append(lines, "احراز هویت سرور: کلید مشترک (PSK)", "کلید مشترک: "+core.Secrets["psk"], "احراز هویت کاربر: نام کاربری و رمز (EAP-MSCHAPv2)")
@@ -393,14 +420,17 @@ func (c *Context) Build() []Item {
 			}
 		case contract.ProtoL2TP:
 			it.Port = 1701
+			it.Security = "ipsec"
 			it.Text = strings.Join([]string{"نوع: L2TP/IPsec PSK", "سرور: " + h.Address, "کلید مشترک (IPsec PSK): " + core.Secrets["psk"],
 				"نام کاربری: " + contract.UserEmail(u.ID), "رمز عبور: " + u.Secret}, "\n")
 		case contract.ProtoIPsec:
 			it.Port = 500
+			it.Security = "ipsec"
 			it.Text = strings.Join([]string{"نوع: IPsec Xauth PSK (Cisco IPsec)", "سرور: " + h.Address, "کلید مشترک (IPsec PSK): " + core.Secrets["psk"],
 				"نام کاربری: " + contract.UserEmail(u.ID), "رمز عبور: " + u.Secret}, "\n")
 		case contract.ProtoPPTP:
 			it.Port = 1723
+			it.Security = "pptp"
 			it.Text = strings.Join([]string{"نوع: PPTP (MS-CHAPv2)", "سرور: " + h.Address, "نام کاربری: " + contract.UserEmail(u.ID), "رمز عبور: " + u.Secret}, "\n")
 			it.Notes = []string{"هشدار: PPTP منسوخ و ناامن است و فقط برای سازگاری با دستگاه‌های قدیمی ارائه می‌شود."}
 		default:
