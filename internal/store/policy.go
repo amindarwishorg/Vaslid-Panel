@@ -22,7 +22,7 @@ type PolicyRow struct {
 // invalidates the ceilings confirmed for the old one.
 func (s *Store) SaveCounters(ctx context.Context, nodeID int64, epoch string, cs map[int64]contract.UserCounter) error {
 	return s.Tx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `UPDATE node_user_policy SET byte_limit=-1, cum=0, epoch=? WHERE node_id=? AND epoch<>?`, epoch, nodeID, epoch); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE node_user_policy SET byte_limit=-1, cum=0, charged_cum=-1, epoch=? WHERE node_id=? AND epoch<>?`, epoch, nodeID, epoch); err != nil {
 			return err
 		}
 		now := s.now()

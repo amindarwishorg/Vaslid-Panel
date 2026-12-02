@@ -324,6 +324,10 @@ type UsageResponse struct {
 	// (store.ReconcileUsageGap).
 	AckedSeq int64           `json:"acked_seq,omitempty"`
 	GapCum   map[int64]int64 `json:"gap_cum,omitempty"`
+	// BatchCum: for every user in Batches, the cumulative counter through
+	// the last batch returned (same snapshot). The panel stores it with the
+	// batches it charges: the reference point of a later reconciliation.
+	BatchCum map[int64]int64 `json:"batch_cum,omitempty"`
 }
 
 // UserCounter is a user's traffic state on one node.

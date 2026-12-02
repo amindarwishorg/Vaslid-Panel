@@ -532,15 +532,18 @@ func TestJournalRestoreGap(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		j.Record([]contract.UsageEntry{{UserID: 7, Protocol: "vless", Up: 10, Down: 90}}, nil, time.Now())
 	}
-	ep, b, acked, gap, _ := j.PendingGap(0, "")
+	ep, b, acked, gap, _, _ := j.PendingGap(0, "")
 	if len(b) != 5 || acked != 0 || gap != nil {
 		t.Fatalf("first: %d %d %v", len(b), acked, gap)
 	}
-	if _, b, acked, gap, _ = j.PendingGap(4, ep); len(b) != 1 || acked != 4 || gap != nil {
+	if _, b, acked, gap, _, _ = j.PendingGap(4, ep); len(b) != 1 || acked != 4 || gap != nil {
 		t.Fatalf("ack 4: %d %d %v", len(b), acked, gap)
 	}
 	// a panel restored from a backup taken at seq 2
-	_, b, acked, gap, _ = j.PendingGap(2, ep)
+	_, b, acked, gap, bc, _ := j.PendingGap(2, ep)
+	if bc[7] != 500 {
+		t.Fatalf("batch cum: %v", bc)
+	}
 	if len(b) != 1 || acked != 4 || gap[7] != 500 {
 		t.Fatalf("restored panel: %d %d %v", len(b), acked, gap)
 	}

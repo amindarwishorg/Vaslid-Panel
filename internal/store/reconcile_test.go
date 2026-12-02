@@ -17,22 +17,25 @@ func TestReconcileUsageGap(t *testing.T) {
 	n, _ := s.CreateNode(ctx, NodeInput{Name: "n", Address: "n.example.com", AgentPort: 62050, UsageRatio: 1})
 	u, _ := s.CreateUser(ctx, UserInput{Username: "gap_user", DataLimitGB: 100}, 0)
 	v, _ := s.CreateUser(ctx, UserInput{Username: "idle_user", DataLimitGB: 100}, 0)
+	w, _ := s.CreateUser(ctx, UserInput{Username: "old_user", DataLimitGB: 100}, 0)
 	batch := func(seq, up, down int64) contract.UsageBatch {
 		return contract.UsageBatch{Seq: seq, At: 1, Entries: []contract.UsageEntry{{UserID: u.ID, Protocol: "vless", Up: up, Down: down}}}
 	}
 	var cum int64
 	for seq := int64(1); seq <= 3; seq++ {
-		if _, err := s.IngestUsage(ctx, n.ID, "E1", []contract.UsageBatch{batch(seq, 100, 900)}); err != nil {
+		cum += 1000
+		if _, err := s.IngestUsageCum(ctx, n.ID, "E1", []contract.UsageBatch{batch(seq, 100, 900)}, map[int64]int64{u.ID: cum}); err != nil {
 			t.Fatal(err)
 		}
-		cum += 1000
-		s.SaveCounters(ctx, n.ID, "E1", map[int64]contract.UserCounter{u.ID: {Cum: cum}, v.ID: {Cum: 5000}})
 	}
-	// the backup is taken here (this database); the original panel goes on
-	// collecting batches 4..6 (3 x 1000 bytes), then the panel is restored
+	// the counters the node reports are not the reference: one stale report
+	// (as after a panel outage: the user was not active in the last 30 s)
+	s.SaveCounters(ctx, n.ID, "E1", map[int64]contract.UserCounter{u.ID: {Cum: 0}, v.ID: {Cum: 5000}})
+	// the backup is taken here; the original panel collects batches 4..6
+	// (3 x 1000 bytes), then this database is restored
 	cum += 3000
 	b7 := batch(7, 200, 300)
-	gap := map[int64]int64{u.ID: cum + 500, v.ID: 5000}
+	gap := map[int64]int64{u.ID: cum + 500, v.ID: 5000, w.ID: 9999}
 	r, err := s.ReconcileUsageGap(ctx, n.ID, "E1", 6, gap, []contract.UsageBatch{b7})
 	if err != nil {
 		t.Fatal(err)
@@ -40,7 +43,7 @@ func TestReconcileUsageGap(t *testing.T) {
 	if r.Users != 1 || r.Bytes != 3000 {
 		t.Fatalf("gap charge: %+v", r)
 	}
-	if _, err := s.IngestUsage(ctx, n.ID, "E1", []contract.UsageBatch{b7}); err != nil {
+	if _, err := s.IngestUsageCum(ctx, n.ID, "E1", []contract.UsageBatch{b7}, map[int64]int64{u.ID: cum + 500}); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := s.GetUser(ctx, u.ID)
@@ -51,8 +54,11 @@ func TestReconcileUsageGap(t *testing.T) {
 	if r, _ := s.ReconcileUsageGap(ctx, n.ID, "E1", 6, gap, nil); r.Users != 0 {
 		t.Fatalf("charged twice: %+v", r)
 	}
-	if idle, _ := s.GetUser(ctx, v.ID); idle.UsedBytes != 0 {
-		t.Fatalf("idle user charged %d", idle.UsedBytes)
+	// users without a reference (no batch charged by v1.0.2 yet) are never charged
+	for _, id := range []int64{v.ID, w.ID} {
+		if x, _ := s.GetUser(ctx, id); x.UsedBytes != 0 {
+			t.Fatalf("user %d charged %d without a reference", id, x.UsedBytes)
+		}
 	}
 	// another journal epoch: nothing (the epoch change path handles it)
 	if r, _ := s.ReconcileUsageGap(ctx, n.ID, "E2", 99, gap, nil); r.Users != 0 {

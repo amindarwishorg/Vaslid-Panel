@@ -24,6 +24,13 @@ type IngestResult struct {
 // counter, so the quota is shared across the whole network. The node's usage
 // ratio (ضریب مصرف) multiplies what is counted.
 func (s *Store) IngestUsage(ctx context.Context, nodeID int64, epoch string, batches []contract.UsageBatch) (*IngestResult, error) {
+	return s.IngestUsageCum(ctx, nodeID, epoch, batches, nil)
+}
+
+// IngestUsageCum is IngestUsage that also records, in the same transaction,
+// each user's counter through the batches (contract.UsageResponse.BatchCum):
+// the reference point for ReconcileUsageGap.
+func (s *Store) IngestUsageCum(ctx context.Context, nodeID int64, epoch string, batches []contract.UsageBatch, batchCum map[int64]int64) (*IngestResult, error) {
 	res := &IngestResult{}
 	sort.Slice(batches, func(i, j int) bool { return batches[i].Seq < batches[j].Seq })
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
@@ -108,6 +115,18 @@ func (s *Store) IngestUsage(ctx context.Context, nodeID int64, epoch string, bat
 		}
 		if res.MaxSeq > 0 {
 			if _, err := tx.ExecContext(ctx, `UPDATE nodes SET last_usage_seq=MAX(last_usage_seq,?) WHERE id=?`, res.MaxSeq, nodeID); err != nil {
+				return err
+			}
+		}
+		for uid, cum := range batchCum {
+			if cum < 0 {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO node_user_policy(node_id,user_id,epoch,charged_cum,updated_at) SELECT ?,?,?,?,0 WHERE EXISTS(SELECT 1 FROM users WHERE id=?)
+				ON CONFLICT(node_id,user_id) DO UPDATE SET charged_cum=excluded.charged_cum, epoch=excluded.epoch,
+				cum=CASE WHEN node_user_policy.epoch=excluded.epoch THEN node_user_policy.cum ELSE 0 END,
+				byte_limit=CASE WHEN node_user_policy.epoch=excluded.epoch THEN node_user_policy.byte_limit ELSE -1 END`,
+				nodeID, uid, epoch, cum, uid); err != nil {
 				return err
 			}
 		}
@@ -542,8 +561,14 @@ func (s *Store) ReconcileUsageGap(ctx context.Context, nodeID int64, epoch strin
 		if epoch != curEpoch || ackedSeq <= lastSeq {
 			return nil
 		}
+		// the reference is the counter through the batches this database
+		// charged (charged_cum, written with them); the counters the node
+		// reports are not (they come only for users active in the last 30 s,
+		// and a real test double-charged 300 MiB collected after an outage).
+		// Users without a reference are not charged: undercharging is
+		// preferred to charging twice.
 		saved := map[int64]int64{}
-		rows, err := tx.QueryContext(ctx, `SELECT user_id,cum FROM node_user_policy WHERE node_id=? AND epoch=?`, nodeID, epoch)
+		rows, err := tx.QueryContext(ctx, `SELECT user_id,charged_cum FROM node_user_policy WHERE node_id=? AND epoch=? AND charged_cum>=0`, nodeID, epoch)
 		if err != nil {
 			return err
 		}
@@ -579,7 +604,11 @@ func (s *Store) ReconcileUsageGap(ctx context.Context, nodeID int64, epoch strin
 		}
 		sort.Slice(uids, func(i, j int) bool { return uids[i] < uids[j] })
 		for _, uid := range uids {
-			missing := gapCum[uid] - saved[uid] - incoming[uid]
+			ref, known := saved[uid]
+			if !known {
+				continue
+			}
+			missing := gapCum[uid] - ref - incoming[uid]
 			if missing <= 0 {
 				continue
 			}

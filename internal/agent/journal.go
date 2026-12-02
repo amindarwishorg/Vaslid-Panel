@@ -135,14 +135,14 @@ func (j *Journal) Record(entries []contract.UsageEntry, base map[string][2]int64
 // Pending marks all batches as sent and returns them, after dropping those
 // acknowledged (seq <= ack).
 func (j *Journal) Pending(ack int64, ackEpoch string) (string, []contract.UsageBatch, error) {
-	epoch, out, _, _, err := j.PendingGap(ack, ackEpoch)
+	epoch, out, _, _, _, err := j.PendingGap(ack, ackEpoch)
 	return epoch, out, err
 }
 
 // PendingGap is Pending plus the restore gap: the highest sequence ever
 // acknowledged and, when ack is below it (a panel restored from an older
 // backup), every user's cumulative counter from the same snapshot.
-func (j *Journal) PendingGap(ack int64, ackEpoch string) (string, []contract.UsageBatch, int64, map[int64]int64, error) {
+func (j *Journal) PendingGap(ack int64, ackEpoch string) (string, []contract.UsageBatch, int64, map[int64]int64, map[int64]int64, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if ackEpoch != j.Epoch {
@@ -171,7 +171,19 @@ func (j *Journal) PendingGap(ack int64, ackEpoch string) (string, []contract.Usa
 		j.Batches[i].Sent = true
 		out = append(out, j.Batches[i].UsageBatch)
 	}
-	return j.Epoch, out, acked, gap, j.saveLocked()
+	// Cum covers exactly the recorded batches (updated in the same save),
+	// so for the users of the returned batches it is their counter through
+	// the last of them
+	var batchCum map[int64]int64
+	for _, b := range out {
+		for _, e := range b.Entries {
+			if batchCum == nil {
+				batchCum = map[int64]int64{}
+			}
+			batchCum[e.UserID] = j.Cum[e.UserID]
+		}
+	}
+	return j.Epoch, out, acked, gap, batchCum, j.saveLocked()
 }
 
 // Baseline returns a copy of the persisted counter baselines.

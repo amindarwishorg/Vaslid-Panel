@@ -506,7 +506,7 @@ func (m *Manager) collectUsage(ctx context.Context, n *store.Node) {
 		}
 	}
 	if len(u.Batches) > 0 || u.Epoch != fresh.UsageEpoch {
-		res, err := m.S.IngestUsage(ctx, n.ID, u.Epoch, u.Batches)
+		res, err := m.S.IngestUsageCum(ctx, n.ID, u.Epoch, u.Batches, u.BatchCum)
 		if err != nil {
 			m.Log.Error("ingest", "node", n.Name, "err", err)
 			return
