@@ -24,17 +24,14 @@ const (
 	PPTPRange   = "10.74.0.10-10.74.3.250"
 )
 
-// hostAccess answers "may user U use host H" with the group rule.
-func hostAccess(h *store.Host, userGroups map[int64]bool) bool {
-	if len(h.GroupIDs) == 0 {
-		return true
+// hostAccess answers "may user U use host H": the host access rule
+// (Public / Assigned to groups / Ungrouped = nobody) and, for a core bound
+// to a dedicated IP on the host's node, ownership of that IP.
+func (sn *Snapshot) hostAccess(h *store.Host, u *store.User, userGroups map[int64]bool, nodeID int64) bool {
+	if !h.UsableBy(userGroups) {
+		return false
 	}
-	for _, g := range h.GroupIDs {
-		if userGroups[g] {
-			return true
-		}
-	}
-	return false
+	return sn.IPs.MayUse(h.CoreID, nodeID, u.ID)
 }
 
 func hostOnNode(h *store.Host, nodeID int64) bool { return h.NodeID == nil || *h.NodeID == nodeID }
@@ -116,6 +113,8 @@ type Snapshot struct {
 	Cores       []*store.Core
 	DNS         []string
 	Env         Env
+	// IPs: dedicated IPs (nil = no pool anywhere: v1.0.0 behaviour)
+	IPs *IPView
 }
 
 // LoadSnapshot reads everything required to render node states.
@@ -138,7 +137,11 @@ func LoadSnapshot(ctx context.Context, s *store.Store, env Env) (*Snapshot, erro
 			dns = append(dns, d)
 		}
 	}
-	sn := &Snapshot{Users: users, Hosts: hosts, Cores: cores, DNS: dns, Env: env, ProxyHeader: s.Setting(ctx, store.SetXrayProxyHeader)}
+	ipv, err := LoadIPView(ctx, s, cores)
+	if err != nil {
+		return nil, err
+	}
+	sn := &Snapshot{Users: users, Hosts: hosts, Cores: cores, DNS: dns, Env: env, ProxyHeader: s.Setting(ctx, store.SetXrayProxyHeader), IPs: ipv}
 	if s.Setting(ctx, store.SetSpeedScope) == "total" {
 		sn.SpeedShared = true
 		sn.ActiveNodes, err = SpeedActiveNodes(ctx, s)
@@ -164,7 +167,7 @@ func (sn *Snapshot) authorized(nodeID int64) map[authKey][]*store.User {
 			ug[g] = true
 		}
 		for _, h := range sn.Hosts {
-			if !hostOnNode(h, nodeID) || !hostAccess(h, ug) {
+			if !hostOnNode(h, nodeID) || !sn.hostAccess(h, u, ug, nodeID) {
 				continue
 			}
 			k := authKey{core: h.CoreID}
@@ -192,7 +195,7 @@ func (sn *Snapshot) accessible(nodeID int64) map[int64]bool {
 			ug[g] = true
 		}
 		for _, h := range sn.Hosts {
-			if hostOnNode(h, nodeID) && hostAccess(h, ug) {
+			if hostOnNode(h, nodeID) && sn.hostAccess(h, u, ug, nodeID) {
 				out[u.ID] = true
 				break
 			}
@@ -251,6 +254,9 @@ func (sn *Snapshot) BuildNodeState(nodeID, revision int64) *contract.NodeState {
 				ci := contract.XrayInbound{CoreID: c.ID, Tag: ib.Tag, Protocol: ib.Protocol, Port: ib.Port, Transport: ib.Transport, Security: ib.Security,
 					SNI: ib.Config.SNI, ALPN: ib.Config.ALPN, Path: ib.Config.Path, HostHeader: ib.Config.HostHeader, ServiceName: ib.Config.ServiceName,
 					SSMethod: ib.Config.SSMethod, SSServerKey: ib.Secrets["ss_server_key"], Users: []contract.XrayUser{}}
+				if b := sn.IPs.BoundIP(c.ID, nodeID); b != nil {
+					ci.Listen = b.LocalIP
+				}
 				switch ib.Security {
 				case "reality":
 					ci.Reality = &contract.Reality{PrivateKey: ib.Secrets["reality_private_key"], Dest: ib.Config.RealityDest, ServerNames: []string{ib.Config.SNI}, ShortIDs: ib.Config.ShortIDs}
@@ -290,6 +296,9 @@ func (sn *Snapshot) BuildNodeState(nodeID, revision int64) *contract.NodeState {
 			var wc WireGuardConfig
 			json.Unmarshal(c.Config, &wc)
 			spec := contract.WireGuardSpec{CoreID: c.ID, Port: wc.Port, MTU: wc.MTU, PrivateKey: c.Secrets["private_key"], Address: WireGuardServerIP(wc.Subnet), Peers: []contract.WGPeer{}}
+			if b := sn.IPs.BoundIP(c.ID, nodeID); b != nil {
+				spec.BindIP = b.LocalIP
+			}
 			for _, u := range auth[authKey{c.ID, 0}] {
 				ip, err := WireGuardPeerIP(wc.Subnet, u.ID)
 				if err != nil {
@@ -304,6 +313,9 @@ func (sn *Snapshot) BuildNodeState(nodeID, revision int64) *contract.NodeState {
 			json.Unmarshal(c.Config, &hc)
 			spec := contract.Hysteria2Spec{CoreID: c.ID, Port: hc.Port, ObfsPassword: c.Secrets["obfs_password"], BandwidthMbps: hc.BandwidthMbps,
 				TLS: contract.TLSSource{Mode: "inline", Domain: hc.SNI, CertPEM: c.Secrets["cert_pem"], KeyPEM: c.Secrets["key_pem"]}, Users: []contract.HyUser{}}
+			if b := sn.IPs.BoundIP(c.ID, nodeID); b != nil {
+				spec.Listen = b.LocalIP
+			}
 			if hc.TLSMode == "acme" {
 				if d := sn.hysteriaDomain(c.ID, nodeID); d != "" {
 					spec.TLS = contract.TLSSource{Mode: "acme", Domain: d}
@@ -354,6 +366,7 @@ func (sn *Snapshot) BuildNodeState(nodeID, revision int64) *contract.NodeState {
 		sort.Slice(xs.Inbounds, func(i, j int) bool { return xs.Inbounds[i].Tag < xs.Inbounds[j].Tag })
 		st.Xray = xs
 	}
+	st.IPPool = sn.poolSpec(nodeID)
 	// Speed limits cover every user with access to this node, enabled or
 	// not: cutting off a speed-limited user then only removes its clients
 	// (live xray update) instead of changing the shaped outbounds/rules,
@@ -369,9 +382,17 @@ func (sn *Snapshot) BuildNodeState(nodeID, revision int64) *contract.NodeState {
 
 // PortConflicts checks whether activating the given cores together on one
 // node would bind the same port twice, or run two cores of a protocol that
-// only supports one instance per node.
-func PortConflicts(cores []*store.Core) error {
-	used := map[string]string{}
+// only supports one instance per node. All cores listen on every address.
+func PortConflicts(cores []*store.Core) error { return PortConflictsBound(cores, nil) }
+
+// PortConflictsBound is PortConflicts with dedicated-IP bindings: bindIP
+// returns the local address a core listens on ("" = every address). One
+// port may be used by several cores bound to different addresses; a core on
+// every address conflicts with any other user of the port. WireGuard's
+// kernel socket always listens on every address, whatever the binding.
+func PortConflictsBound(cores []*store.Core, bindIP func(coreID int64) string) error {
+	type use struct{ core, bind string }
+	used := map[string][]use{}
 	single := map[string]string{}
 	for _, c := range cores {
 		switch c.Protocol {
@@ -382,14 +403,21 @@ func PortConflicts(cores []*store.Core) error {
 			single[c.Protocol] = c.Name
 			continue // 500/4500 are shared by the strongSwan daemon
 		}
+		bind := ""
+		if bindIP != nil && c.Protocol != contract.ProtoWireGuard {
+			bind = bindIP(c.ID)
+		}
 		a, _ := Adapter(c.Protocol)
 		for _, p := range a.Ports(c) {
-			if other, ok := used[p]; ok && other != c.Name {
-				return verr("پورت %s بین هسته‌های %s و %s تداخل دارد", p, other, c.Name)
-			} else if ok {
-				return verr("پورت %s در هسته %s تکراری است", p, c.Name)
+			for _, u := range used[p] {
+				if u.core == c.Name {
+					return verr("پورت %s در هسته %s تکراری است", p, c.Name)
+				}
+				if u.bind == "" || bind == "" || u.bind == bind {
+					return verr("پورت %s بین هسته‌های %s و %s تداخل دارد", p, u.core, c.Name)
+				}
 			}
-			used[p] = c.Name
+			used[p] = append(used[p], use{c.Name, bind})
 		}
 	}
 	return nil

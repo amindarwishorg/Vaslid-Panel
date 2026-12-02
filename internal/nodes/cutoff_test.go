@@ -77,7 +77,7 @@ func TestCutOffPushesStateBeforeKick(t *testing.T) {
 		ids = append(ids, n.ID)
 	}
 	s.SetCoreNodes(ctx, wc.ID, ids)
-	s.SaveHost(ctx, &store.Host{Remark: "wg", Address: "1.1.1.1", Protocol: "wireguard", CoreID: wc.ID})
+	s.SaveHost(ctx, &store.Host{Remark: "wg", Address: "1.1.1.1", Protocol: "wireguard", CoreID: wc.ID, Public: true})
 	u, _ := s.CreateUser(ctx, store.UserInput{Username: "quota_user"}, 0)
 	// connected on both nodes (users without a known session are not kicked:
 	// the agents end those sessions themselves)
@@ -174,7 +174,7 @@ func TestSharedSpeedLimitSplit(t *testing.T) {
 	n1, _ := s.CreateNode(ctx, store.NodeInput{Name: "n1", Address: "n1.example.com", AgentPort: 62050, UsageRatio: 1})
 	n2, _ := s.CreateNode(ctx, store.NodeInput{Name: "n2", Address: "n2.example.com", AgentPort: 62050, UsageRatio: 1})
 	s.SetCoreNodes(ctx, wc.ID, []int64{n1.ID, n2.ID})
-	s.SaveHost(ctx, &store.Host{Remark: "wg", Address: "1.1.1.1", Protocol: "wireguard", CoreID: wc.ID})
+	s.SaveHost(ctx, &store.Host{Remark: "wg", Address: "1.1.1.1", Protocol: "wireguard", CoreID: wc.ID, Public: true})
 	u, _ := s.CreateUser(ctx, store.UserInput{Username: "speedy", SpeedLimitMbps: 10}, 0)
 	limits := func() (int, int) {
 		sn, err := protocols.LoadSnapshot(ctx, s, protocols.Env{})

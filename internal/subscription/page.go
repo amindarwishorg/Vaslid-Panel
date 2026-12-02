@@ -14,6 +14,7 @@ import (
 
 	"rsc.io/qr"
 
+	"github.com/amindarwishorg/vaslid-panel/internal/protocols"
 	"github.com/amindarwishorg/vaslid-panel/internal/store"
 )
 
@@ -31,6 +32,15 @@ func Load(ctx context.Context, s *store.Store, u *store.User) (*Context, error) 
 	if err != nil {
 		return nil, err
 	}
+	ipv, err := protocols.LoadIPView(ctx, s, cores)
+	if err != nil {
+		return nil, err
+	}
+	byID := map[int64]*store.Core{}
+	for _, co := range cores {
+		byID[co.ID] = co
+	}
+	hosts = ipv.FilterHosts(u, hosts, byID)
 	c := &Context{User: u, Hosts: hosts, Cores: map[int64]*store.Core{}, Inbounds: map[int64]*store.Inbound{}, Nodes: map[int64]*store.Node{},
 		ServerName: s.Setting(ctx, store.SetServerName), Loc: s.Loc, Now: s.Now()}
 	for _, d := range strings.Split(s.Setting(ctx, store.SetDNS), ",") {

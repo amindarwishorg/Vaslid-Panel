@@ -626,12 +626,21 @@ func (s *Store) DeleteUsers(ctx context.Context, ids []int64) (int, error) {
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	res, err := s.DB.ExecContext(ctx, `DELETE FROM users WHERE id IN (`+placeholders(len(ids))+`)`, int64Args(ids)...)
-	if err != nil {
-		return 0, err
-	}
-	n, _ := res.RowsAffected()
-	return int(n), nil
+	var n int64
+	err := s.Tx(ctx, func(tx *sql.Tx) error {
+		// dedicated IPs go back to the pool (after the nodes applied the
+		// state without the user), never to another user directly
+		if err := s.ReleaseUserIPs(ctx, tx, ids, "system"); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id IN (`+placeholders(len(ids))+`)`, int64Args(ids)...)
+		if err != nil {
+			return err
+		}
+		n, _ = res.RowsAffected()
+		return nil
+	})
+	return int(n), err
 }
 
 // ResetUserCredentials rotates the subscription token and every protocol

@@ -41,19 +41,22 @@ func (s *Server) listGroups(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	// "بدون گروه": users without a group and hosts that are public.
+	// "بدون گروه": users without a group; public and ungrouped hosts.
 	var noGroupUsers int
 	s.S.DB.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM users u WHERE NOT EXISTS(SELECT 1 FROM user_groups g WHERE g.user_id=u.id)`).Scan(&noGroupUsers)
 	hosts, _ := s.S.ListHosts(r.Context(), "")
-	public := []int64{}
+	public, ungrouped := []int64{}, []int64{}
 	cores := map[int64]bool{}
 	for _, h := range hosts {
-		if len(h.GroupIDs) == 0 {
+		switch h.Access() {
+		case store.AccessPublic:
 			public = append(public, h.ID)
 			cores[h.CoreID] = true
+		case store.AccessUngrouped:
+			ungrouped = append(ungrouped, h.ID)
 		}
 	}
-	writeJSON(w, 200, map[string]any{"groups": gs, "ungrouped": map[string]any{"user_count": noGroupUsers, "public_host_ids": public, "core_count": len(cores)}})
+	writeJSON(w, 200, map[string]any{"groups": gs, "ungrouped": map[string]any{"user_count": noGroupUsers, "public_host_ids": public, "ungrouped_host_ids": ungrouped, "core_count": len(cores)}})
 }
 
 func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
@@ -144,7 +147,19 @@ func (s *Server) listHosts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	counts, _ := s.S.HostCounts(r.Context())
-	writeJSON(w, 200, map[string]any{"hosts": hs, "counts": counts})
+	st := s.hostStatuses(r.Context(), hs)
+	type hostView struct {
+		*store.Host
+		Access      string `json:"access"`
+		State       string `json:"state"`
+		StateDetail string `json:"state_detail"`
+	}
+	out := make([]hostView, 0, len(hs))
+	for _, h := range hs {
+		v := st[h.ID]
+		out = append(out, hostView{h, h.Access(), v[0], v[1]})
+	}
+	writeJSON(w, 200, map[string]any{"hosts": out, "counts": counts})
 }
 
 func (s *Server) saveHost(w http.ResponseWriter, r *http.Request) {
@@ -161,6 +176,19 @@ func (s *Server) saveHost(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.ID = id
+	}
+	// origin is server-owned: a client cannot mark a host automatic, and an
+	// edit of an automatic host's connection settings protects it from later
+	// syncs (access, enable/disable and sort are not "customizing")
+	h.Origin, h.AutoKey, h.Customized = "manual", "", false
+	if h.ID != 0 {
+		old, err := s.S.GetHost(r.Context(), h.ID)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		h.Origin, h.AutoKey = old.Origin, old.AutoKey
+		h.Customized = old.Customized || (old.Origin == "auto" && !store.SameHostSettings(old, &h))
 	}
 	out, err := s.S.SaveHost(r.Context(), &h)
 	if err != nil {
@@ -339,6 +367,7 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "node_updated", n.Name, n.Address)
+	s.autoHosts(r.Context(), s.coresOnNode(r.Context(), id), false)
 	// spec: after editing, the connection is checked again
 	res, _ := s.Nodes.SyncNow(r.Context(), id)
 	n, _ = s.S.GetNode(r.Context(), id)
@@ -650,10 +679,16 @@ func (s *Server) deleteCore(w http.ResponseWriter, r *http.Request) {
 
 // checkCoreNodes validates port conflicts on every node the core runs on
 // (nodeIDs overrides the activation set being proposed).
-func (s *Server) checkCoreNodes(ctx context.Context, core *store.Core, nodeIDs []int64) error {
+func (s *Server) checkCoreNodes(ctx context.Context, core *store.Core, nodeIDs []int64, proposed ...map[string]int64) error {
 	all, err := s.S.ListCores(ctx, "")
 	if err != nil {
 		return err
+	}
+	ipLocal := map[int64]string{}
+	if ips, err := s.S.ListNodeIPs(ctx, 0); err == nil {
+		for _, ip := range ips {
+			ipLocal[ip.ID] = ip.LocalIP
+		}
 	}
 	if nodeIDs == nil {
 		for _, n := range core.Nodes {
@@ -673,7 +708,25 @@ func (s *Server) checkCoreNodes(ctx context.Context, core *store.Core, nodeIDs [
 				}
 			}
 		}
-		if err := protocols.PortConflicts(set); err != nil {
+		bindIP := func(coreID int64) string {
+			if coreID == core.ID && len(proposed) > 0 && proposed[0] != nil {
+				if v, ok := proposed[0][strconvI(nid)]; ok {
+					return ipLocal[v]
+				}
+			}
+			for _, c := range all {
+				if c.ID != coreID {
+					continue
+				}
+				for _, cn := range c.Nodes {
+					if cn.NodeID == nid && cn.IPID != nil {
+						return ipLocal[*cn.IPID]
+					}
+				}
+			}
+			return ""
+		}
+		if err := protocols.PortConflictsBound(set, bindIP); err != nil {
 			n, _ := s.S.GetNode(ctx, nid)
 			name := strconvI(nid)
 			if n != nil {
@@ -713,6 +766,8 @@ func (s *Server) setCoreNodes(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		NodeIDs []int64 `json:"node_ids"`
+		// optional: node id -> pool IP id (0 = shared addresses)
+		IPBindings map[string]int64 `json:"ip_bindings"`
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, err)
@@ -723,7 +778,16 @@ func (s *Server) setCoreNodes(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if err := s.checkCoreNodes(r.Context(), c, in.NodeIDs); err != nil {
+	active := map[string]bool{}
+	for _, n := range in.NodeIDs {
+		active[strconvI(n)] = true
+	}
+	for k := range in.IPBindings {
+		if !active[k] {
+			delete(in.IPBindings, k) // a binding needs the activation
+		}
+	}
+	if err := s.checkCoreNodes(r.Context(), c, in.NodeIDs, in.IPBindings); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -731,7 +795,13 @@ func (s *Server) setCoreNodes(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	s.audit(r, "core_nodes", c.Name, fmt.Sprint(in.NodeIDs))
+	if err := s.applyCoreBindings(r.Context(), c, in.IPBindings); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.audit(r, "core_nodes", c.Name, fmt.Sprint(in.NodeIDs, in.IPBindings))
+	// hosts for the new activations (Ungrouped: no access until assigned)
+	s.autoHosts(r.Context(), []int64{id}, true)
 	s.changed(r)
 	// apply right away so the UI can show the connection result quickly
 	for _, nid := range in.NodeIDs {
@@ -808,6 +878,7 @@ func (s *Server) saveInbound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "inbound_saved", c.Name+"/"+out.Tag, out.Protocol+"/"+out.Transport+"/"+out.Security)
+	s.autoHosts(r.Context(), []int64{c.ID}, true)
 	s.changed(r)
 	writeJSON(w, 200, out)
 }
@@ -828,6 +899,7 @@ func (s *Server) deleteInbound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "inbound_deleted", strconvI(iid), "")
+	s.autoHosts(r.Context(), []int64{id}, false)
 	s.changed(r)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
@@ -1079,4 +1151,70 @@ func (s *Server) installReport(w http.ResponseWriter, r *http.Request) {
 	s.S.SetInstallError(r.Context(), nodeID, "installer: "+in.Error)
 	s.S.Audit(r.Context(), "agent", "install_failed", strconv.FormatInt(nodeID, 10), store.CleanReport(in.Error), clientIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// hostStatuses derives each host's state from its core's activation:
+// ready (the core runs on the node(s) and the node is online), pending (not
+// applied yet / node offline), error (apply or service error, core not
+// active on the node, dedicated IP not usable) or disabled. An automatic
+// host is never reported usable before its core is actually running.
+func (s *Server) hostStatuses(ctx context.Context, hs []*store.Host) map[int64][2]string {
+	out := map[int64][2]string{}
+	cores, err := s.S.ListCores(ctx, "")
+	if err != nil {
+		return out
+	}
+	nodes, _ := s.S.ListNodes(ctx)
+	online := map[int64]bool{}
+	for _, n := range nodes {
+		online[n.ID] = n.Status == "online"
+	}
+	ips := map[int64]*store.NodeIP{}
+	if list, err := s.S.ListNodeIPs(ctx, 0); err == nil {
+		for _, ip := range list {
+			ips[ip.ID] = ip
+		}
+	}
+	byCore := map[int64]*store.Core{}
+	for _, c := range cores {
+		byCore[c.ID] = c
+	}
+	for _, h := range hs {
+		if h.Disabled {
+			out[h.ID] = [2]string{"disabled", ""}
+			continue
+		}
+		c := byCore[h.CoreID]
+		if c == nil {
+			out[h.ID] = [2]string{"error", "core missing"}
+			continue
+		}
+		if h.IPID != nil {
+			ip := ips[*h.IPID]
+			if ip == nil || (ip.Status != store.IPAssigned && ip.Status != store.IPAvailable && ip.Status != store.IPReserved) {
+				st := "missing"
+				if ip != nil {
+					st = ip.Status
+				}
+				out[h.ID] = [2]string{"error", "dedicated IP " + st}
+				continue
+			}
+		}
+		state, detail := "error", "core not active on the host's node"
+		for _, cn := range c.Nodes {
+			if h.NodeID != nil && cn.NodeID != *h.NodeID {
+				continue
+			}
+			switch {
+			case cn.Status == "running" && online[cn.NodeID]:
+				state, detail = "ready", ""
+			case cn.Status == "error" && state != "ready":
+				state, detail = "error", cn.Error
+			case state != "ready" && (state != "error" || detail == "core not active on the host's node"):
+				state, detail = "pending", cn.Error
+			}
+		}
+		out[h.ID] = [2]string{state, detail}
+	}
+	return out
 }

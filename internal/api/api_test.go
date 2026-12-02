@@ -353,7 +353,7 @@ func TestEnrollAndSyncWithRealAgent(t *testing.T) {
 	if code, m = h.do("PUT", fmt.Sprintf("/api/cores/%d/nodes", int(coreID)), map[string]any{"node_ids": []int64{nodeID}}, true); code != 200 {
 		t.Fatal(m)
 	}
-	if code, m = h.do("POST", "/api/hosts", map[string]any{"remark": "wg-germany-host", "address": "de.example.com", "protocol": "wireguard", "core_id": coreID, "node_id": nodeID}, true); code != 200 {
+	if code, m = h.do("POST", "/api/hosts", map[string]any{"remark": "wg-germany-host", "address": "de.example.com", "protocol": "wireguard", "core_id": coreID, "node_id": nodeID, "public": true}, true); code != 200 {
 		t.Fatal(m)
 	}
 	u, _ := h.s.CreateUser(ctx, store.UserInput{Username: "wguser", DataLimitGB: 1}, 0)

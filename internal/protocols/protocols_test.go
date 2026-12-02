@@ -212,7 +212,7 @@ func TestBuildNodeStateAccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.SaveHost(ctx, &store.Host{Remark: "wg-any", Address: "1.1.1.1", Protocol: "wireguard", CoreID: wc.ID}); err != nil {
+	if _, err := s.SaveHost(ctx, &store.Host{Remark: "wg-any", Address: "1.1.1.1", Protocol: "wireguard", CoreID: wc.ID, Public: true}); err != nil {
 		t.Fatal(err)
 	}
 	g, _ := s.SaveGroup(ctx, 0, store.GroupInput{Name: "vip", HostIDs: []int64{hx.ID}})

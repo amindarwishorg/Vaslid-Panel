@@ -338,6 +338,17 @@ func (m *Manager) SyncNode(ctx context.Context, n *store.Node) *SyncResult {
 		PublicIP: st.PublicIP, AppliedRevision: applied, Health: st, Seen: true})
 	res.Applied = applied
 	res.Error = applyErr
+	if len(st.IPs) > 0 {
+		obs := make([]store.IPObservation, 0, len(st.IPs))
+		for _, o := range st.IPs {
+			obs = append(obs, store.IPObservation{LocalIP: o.LocalIP, Present: o.Present, Egress: o.Egress, Error: o.Error})
+		}
+		m.S.RecordIPObservations(ctx, n.ID, obs)
+	}
+	if applyErr == "" && applied > 0 {
+		// releases the node has applied: the IP returns to the pool
+		m.S.CompleteIPReleases(ctx, n.ID, applied)
+	}
 	m.collectUsage(ctx, n)
 	go m.geo(context.Background(), n, st.PublicIP)
 	return res
@@ -840,4 +851,14 @@ func (m *Manager) renewCerts(ctx context.Context) {
 			m.Log.Warn("certificate renewal", "node", n.Name, "err", err)
 		}
 	}
+}
+
+// DiscoverIPs asks the agent for the node's local IPv4 addresses (and, on
+// AWS, the public IP associated with each one, from the instance metadata).
+func (m *Manager) DiscoverIPs(ctx context.Context, n *store.Node) (*contract.DiscoverResponse, error) {
+	var out contract.DiscoverResponse
+	if err := m.call(ctx, n, http.MethodGet, "/v1/ips", nil, &out, 20*time.Second); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }

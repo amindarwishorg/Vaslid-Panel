@@ -128,7 +128,17 @@ func (s *Store) SaveGroup(ctx context.Context, id int64, in GroupInput) (*Group,
 			return err
 		}
 		for _, h := range uniq(in.HostIDs) {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO group_hosts(group_id,host_id) SELECT ?,id FROM hosts WHERE id=?`, id, h); err != nil {
+			var pub int
+			if err := tx.QueryRowContext(ctx, `SELECT public FROM hosts WHERE id=?`, h).Scan(&pub); err != nil {
+				continue // host deleted meanwhile
+			}
+			if pub == 1 {
+				// Public and group access are exclusive: putting a public
+				// host in a group would silently take it away from every
+				// other user. The admin changes the host's access first.
+				return errf("هاست عمومی را نمی‌توان به گروه اضافه کرد؛ ابتدا دسترسی هاست را از «عمومی» خارج کنید")
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO group_hosts(group_id,host_id) VALUES(?,?)`, id, h); err != nil {
 				return err
 			}
 		}
@@ -150,7 +160,8 @@ func (s *Store) SaveGroup(ctx context.Context, id int64, in GroupInput) (*Group,
 	return s.GetGroup(ctx, id)
 }
 
-// DeleteGroup deletes a group. Hosts only in this group become public again.
+// DeleteGroup deletes a group. Hosts only in this group become Ungrouped
+// (usable by nobody), never public.
 func (s *Store) DeleteGroup(ctx context.Context, id int64) error {
 	res, err := s.DB.ExecContext(ctx, `DELETE FROM groups WHERE id=?`, id)
 	if err != nil {
@@ -190,6 +201,66 @@ type Host struct {
 	PingAt           *int64  `json:"ping_at"`
 	CreatedAt        int64   `json:"created_at"`
 	GroupIDs         []int64 `json:"group_ids"`
+	// Public: every eligible user may use the host. Mutually exclusive
+	// with groups; a host that is neither public nor in a group is
+	// Ungrouped and usable by nobody (the default of new hosts).
+	Public bool `json:"public"`
+	// Origin is "manual" or "auto" (created when a core was activated on a
+	// node); Customized: an admin edited an automatic host, so syncs keep
+	// its settings. Disabled hosts are in no subscription and grant nothing.
+	Origin     string `json:"origin"`
+	AutoKey    string `json:"-"`
+	Customized bool   `json:"customized"`
+	Disabled   bool   `json:"disabled"`
+	// IPID: the dedicated IP (IP pool) the host belongs to, if any.
+	IPID *int64 `json:"ip_id"`
+}
+
+// Host access modes (derived from Public and GroupIDs).
+const (
+	AccessUngrouped = "ungrouped"
+	AccessPublic    = "public"
+	AccessGroups    = "groups"
+)
+
+// Access returns the host's access mode.
+func (h *Host) Access() string {
+	switch {
+	case h.Public:
+		return AccessPublic
+	case len(h.GroupIDs) > 0:
+		return AccessGroups
+	}
+	return AccessUngrouped
+}
+
+// UsableBy reports whether a user in the given groups may use the host by
+// the access rule (Public: everyone, Assigned: group members, Ungrouped:
+// nobody). Status, quota and dedicated-IP ownership are checked elsewhere.
+func (h *Host) UsableBy(userGroups map[int64]bool) bool {
+	if h.Disabled {
+		return false
+	}
+	if h.Public {
+		return true
+	}
+	for _, g := range h.GroupIDs {
+		if userGroups[g] {
+			return true
+		}
+	}
+	return false
+}
+
+// SameHostSettings reports whether two hosts have the same connection
+// settings (what an automatic host sync would write).
+func SameHostSettings(a, b *Host) bool {
+	eq := func(x, y *int64) bool { return (x == nil && y == nil) || (x != nil && y != nil && *x == *y) }
+	return a.Remark == b.Remark && a.Address == b.Address && a.Protocol == b.Protocol && a.CoreID == b.CoreID &&
+		eq(a.InboundID, b.InboundID) && eq(a.NodeID, b.NodeID) && eq(a.Port, b.Port) && eq(a.IPID, b.IPID) &&
+		a.SNI == b.SNI && a.ALPN == b.ALPN && a.Fingerprint == b.Fingerprint && a.Path == b.Path && a.HostHeader == b.HostHeader &&
+		a.Security == b.Security && a.AllowInsecure == b.AllowInsecure && a.FragmentEnabled == b.FragmentEnabled &&
+		a.FragmentLength == b.FragmentLength && a.FragmentInterval == b.FragmentInterval && a.FragmentPackets == b.FragmentPackets
 }
 
 // HostProtocols are the selectable host protocols.
@@ -324,6 +395,21 @@ func (s *Store) validateHost(ctx context.Context, h *Host) error {
 		h.ALPN, h.Fingerprint, h.Path, h.HostHeader, h.Security = "", "", "", "", ""
 		h.AllowInsecure, h.FragmentEnabled = false, false
 	}
+	if h.IPID != nil {
+		var ipNode int64
+		if err := s.DB.QueryRowContext(ctx, `SELECT node_id FROM node_ips WHERE id=?`, *h.IPID).Scan(&ipNode); err != nil {
+			return errf("IP اختصاصی انتخاب‌شده وجود ندارد")
+		}
+		if h.NodeID == nil || *h.NodeID != ipNode {
+			return errf("هاست IP اختصاصی باید روی نود همان IP باشد")
+		}
+	}
+	if h.Public && len(h.GroupIDs) > 0 {
+		return errf("هاست یا عمومی است یا به گروه اختصاص دارد، نه هر دو")
+	}
+	if h.Origin == "" {
+		h.Origin = "manual"
+	}
 	if h.NodeID != nil {
 		var ok int
 		if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM nodes WHERE id=?`, *h.NodeID).Scan(&ok); err != nil || ok == 0 {
@@ -352,18 +438,20 @@ func splitCSV(s string) []string {
 	return out
 }
 
-const hostCols = `id,remark,address,protocol,core_id,inbound_id,node_id,port,sni,alpn,fingerprint,path,host_header,security,allow_insecure,fragment_enabled,fragment_length,fragment_interval,fragment_packets,sort,last_ping_ms,ping_at,created_at`
+const hostCols = `id,remark,address,protocol,core_id,inbound_id,node_id,port,sni,alpn,fingerprint,path,host_header,security,allow_insecure,fragment_enabled,fragment_length,fragment_interval,fragment_packets,sort,last_ping_ms,ping_at,created_at,public,origin,COALESCE(auto_key,''),customized,disabled,ip_id`
 
 func scanHost(r scanner) (*Host, error) {
 	var h Host
-	var ib, nd, pt, lp, pa sql.NullInt64
-	var ai, fe int
+	var ib, nd, pt, lp, pa, ipid sql.NullInt64
+	var ai, fe, pub, cust, dis int
 	if err := r.Scan(&h.ID, &h.Remark, &h.Address, &h.Protocol, &h.CoreID, &ib, &nd, &pt, &h.SNI, &h.ALPN, &h.Fingerprint, &h.Path, &h.HostHeader, &h.Security,
-		&ai, &fe, &h.FragmentLength, &h.FragmentInterval, &h.FragmentPackets, &h.Sort, &lp, &pa, &h.CreatedAt); err != nil {
+		&ai, &fe, &h.FragmentLength, &h.FragmentInterval, &h.FragmentPackets, &h.Sort, &lp, &pa, &h.CreatedAt,
+		&pub, &h.Origin, &h.AutoKey, &cust, &dis, &ipid); err != nil {
 		return nil, mapErr(err)
 	}
-	h.InboundID, h.NodeID, h.Port, h.LastPingMs, h.PingAt = ptrInt(ib), ptrInt(nd), ptrInt(pt), ptrInt(lp), ptrInt(pa)
+	h.InboundID, h.NodeID, h.Port, h.LastPingMs, h.PingAt, h.IPID = ptrInt(ib), ptrInt(nd), ptrInt(pt), ptrInt(lp), ptrInt(pa), ptrInt(ipid)
 	h.AllowInsecure, h.FragmentEnabled = ai == 1, fe == 1
+	h.Public, h.Customized, h.Disabled = pub == 1, cust == 1, dis == 1
 	h.GroupIDs = []int64{}
 	return &h, nil
 }
@@ -433,32 +521,72 @@ func (s *Store) HostCounts(ctx context.Context) (map[string]int, error) {
 
 // GetHost returns one host.
 func (s *Store) GetHost(ctx context.Context, id int64) (*Host, error) {
-	return scanHost(s.DB.QueryRowContext(ctx, `SELECT `+hostCols+` FROM hosts WHERE id=?`, id))
+	h, err := scanHost(s.DB.QueryRowContext(ctx, `SELECT `+hostCols+` FROM hosts WHERE id=?`, id))
+	if err != nil {
+		return nil, err
+	}
+	h.GroupIDs, err = s.ids(ctx, `SELECT group_id FROM group_hosts WHERE host_id=? ORDER BY group_id`, id)
+	if h.GroupIDs == nil {
+		h.GroupIDs = []int64{}
+	}
+	return h, err
 }
 
-// SaveHost creates (h.ID==0) or updates a host.
+// SaveHost creates (h.ID==0) or updates a host with its access (Public or
+// the given groups; neither = Ungrouped), in one transaction.
 func (s *Store) SaveHost(ctx context.Context, h *Host) (*Host, error) {
 	if err := s.validateHost(ctx, h); err != nil {
 		return nil, err
 	}
 	args := []any{h.Remark, h.Address, h.Protocol, h.CoreID, nullInt(h.InboundID), nullInt(h.NodeID), nullInt(h.Port), h.SNI, h.ALPN, h.Fingerprint, h.Path, h.HostHeader,
-		h.Security, boolInt(h.AllowInsecure), boolInt(h.FragmentEnabled), h.FragmentLength, h.FragmentInterval, h.FragmentPackets, h.Sort}
-	if h.ID == 0 {
-		res, err := s.DB.ExecContext(ctx, `INSERT INTO hosts(remark,address,protocol,core_id,inbound_id,node_id,port,sni,alpn,fingerprint,path,host_header,security,allow_insecure,fragment_enabled,fragment_length,fragment_interval,fragment_packets,sort,created_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, append(args, s.now())...)
-		if err != nil {
-			return nil, err
+		h.Security, boolInt(h.AllowInsecure), boolInt(h.FragmentEnabled), h.FragmentLength, h.FragmentInterval, h.FragmentPackets, h.Sort,
+		boolInt(h.Public), boolInt(h.Customized), boolInt(h.Disabled), nullInt(h.IPID)}
+	err := s.Tx(ctx, func(tx *sql.Tx) error {
+		if h.ID == 0 {
+			var autoKey any
+			if h.AutoKey != "" {
+				autoKey = h.AutoKey
+			}
+			res, err := tx.ExecContext(ctx, `INSERT INTO hosts(remark,address,protocol,core_id,inbound_id,node_id,port,sni,alpn,fingerprint,path,host_header,security,allow_insecure,fragment_enabled,fragment_length,fragment_interval,fragment_packets,sort,public,customized,disabled,ip_id,origin,auto_key,created_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, append(args, h.Origin, autoKey, s.now())...)
+			if mapErr(err) == ErrConflict {
+				return ErrConflict
+			}
+			if err != nil {
+				return err
+			}
+			h.ID, _ = res.LastInsertId()
+		} else {
+			res, err := tx.ExecContext(ctx, `UPDATE hosts SET remark=?,address=?,protocol=?,core_id=?,inbound_id=?,node_id=?,port=?,sni=?,alpn=?,fingerprint=?,path=?,host_header=?,security=?,allow_insecure=?,fragment_enabled=?,fragment_length=?,fragment_interval=?,fragment_packets=?,sort=?,public=?,customized=?,disabled=?,ip_id=? WHERE id=?`,
+				append(args, h.ID)...)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				return ErrNotFound
+			}
 		}
-		h.ID, _ = res.LastInsertId()
-	} else {
-		res, err := s.DB.ExecContext(ctx, `UPDATE hosts SET remark=?,address=?,protocol=?,core_id=?,inbound_id=?,node_id=?,port=?,sni=?,alpn=?,fingerprint=?,path=?,host_header=?,security=?,allow_insecure=?,fragment_enabled=?,fragment_length=?,fragment_interval=?,fragment_packets=?,sort=? WHERE id=?`,
-			append(args, h.ID)...)
-		if err != nil {
-			return nil, err
+		if h.GroupIDs != nil {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM group_hosts WHERE host_id=?`, h.ID); err != nil {
+				return err
+			}
+			for _, g := range uniq(h.GroupIDs) {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO group_hosts(group_id,host_id) SELECT id,? FROM groups WHERE id=?`, h.ID, g); err != nil {
+					return err
+				}
+			}
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return nil, ErrNotFound
+		if h.Public {
+			var n int
+			tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM group_hosts WHERE host_id=?`, h.ID).Scan(&n)
+			if n > 0 {
+				return errf("هاست یا عمومی است یا به گروه اختصاص دارد، نه هر دو")
+			}
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return s.GetHost(ctx, h.ID)
 }
@@ -480,9 +608,11 @@ func (s *Store) SetHostPing(ctx context.Context, id int64, ms *int64) {
 	s.DB.ExecContext(ctx, `UPDATE hosts SET last_ping_ms=?,ping_at=? WHERE id=?`, nullInt(ms), s.now(), id)
 }
 
-// AccessibleHosts implements the group access rule: a host assigned to no
-// group is public (every user); a host assigned to one or more groups is
-// visible only to members of those groups.
+// AccessibleHosts implements the host access rule: Public hosts are for
+// every user, hosts assigned to groups only for members of those groups,
+// Ungrouped and disabled hosts for nobody. (v1.0.0 treated a host without a
+// group as public; migration 0007 made those hosts explicitly Public.)
+// Dedicated-IP ownership is checked by the caller (IPOwnerFilter).
 func (s *Store) AccessibleHosts(ctx context.Context, userGroupIDs []int64) ([]*Host, error) {
 	all, err := s.ListHosts(ctx, "")
 	if err != nil {
@@ -494,15 +624,8 @@ func (s *Store) AccessibleHosts(ctx context.Context, userGroupIDs []int64) ([]*H
 	}
 	out := []*Host{}
 	for _, h := range all {
-		if len(h.GroupIDs) == 0 {
+		if h.UsableBy(mine) {
 			out = append(out, h)
-			continue
-		}
-		for _, g := range h.GroupIDs {
-			if mine[g] {
-				out = append(out, h)
-				break
-			}
 		}
 	}
 	return out, nil

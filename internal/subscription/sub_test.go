@@ -50,7 +50,7 @@ func setup(t *testing.T) *fixture {
 	}
 	for _, ib := range ibs {
 		id := ib.ID
-		h := &store.Host{Remark: "{USERNAME}-{PROTOCOL}-{NODE_NAME}", Address: "de.example.com", Protocol: ib.Protocol, CoreID: xc.ID, InboundID: &id, NodeID: &n.ID}
+		h := &store.Host{Remark: "{USERNAME}-{PROTOCOL}-{NODE_NAME}", Address: "de.example.com", Protocol: ib.Protocol, CoreID: xc.ID, InboundID: &id, NodeID: &n.ID, Public: true}
 		if ib.Tag == "vw" {
 			h.FragmentEnabled, h.FragmentLength, h.FragmentInterval = true, "40-60", "10-20"
 			p := int64(443)
@@ -71,7 +71,7 @@ func setup(t *testing.T) *fixture {
 			t.Fatal(err)
 		}
 		s.SetCoreNodes(ctx, core.ID, []int64{n.ID})
-		if _, err := s.SaveHost(ctx, &store.Host{Remark: proto + "-host", Address: "de.example.com", Protocol: proto, CoreID: core.ID, NodeID: &n.ID}); err != nil {
+		if _, err := s.SaveHost(ctx, &store.Host{Remark: proto + "-host", Address: "de.example.com", Protocol: proto, CoreID: core.ID, NodeID: &n.ID, Public: true}); err != nil {
 			t.Fatal(err)
 		}
 	}

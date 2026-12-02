@@ -290,32 +290,79 @@ func TestGroupAccessRule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mk := func(name string) *Host {
-		h, err := s.SaveHost(ctx, &Host{Remark: name, Address: "1.2.3.4", Protocol: "wireguard", CoreID: core.ID, NodeID: &n.ID})
+	mk := func(name string, public bool) *Host {
+		h, err := s.SaveHost(ctx, &Host{Remark: name, Address: "1.2.3.4", Protocol: "wireguard", CoreID: core.ID, NodeID: &n.ID, Public: public})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return h
 	}
-	public, private := mk("public"), mk("private")
-	g, _ := s.SaveGroup(ctx, 0, GroupInput{Name: "g1", HostIDs: []int64{private.ID}})
+	public, private, fresh := mk("public", true), mk("private", false), mk("fresh", false)
+	if fresh.Access() != AccessUngrouped || public.Access() != AccessPublic {
+		t.Fatalf("access: fresh=%s public=%s", fresh.Access(), public.Access())
+	}
+	g, err := s.SaveGroup(ctx, 0, GroupInput{Name: "g1", HostIDs: []int64{private.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := func(hs []*Host) map[int64]bool {
+		m := map[int64]bool{}
+		for _, h := range hs {
+			m[h.ID] = true
+		}
+		return m
+	}
 	outsider, _ := s.AccessibleHosts(ctx, nil)
-	if len(outsider) != 1 || outsider[0].ID != public.ID {
-		t.Fatalf("non-member must only see public host: %+v", outsider)
+	if o := ids(outsider); len(o) != 1 || !o[public.ID] {
+		t.Fatalf("non-member must only see the public host (never the ungrouped one): %v", o)
 	}
 	member, _ := s.AccessibleHosts(ctx, []int64{g.ID})
-	if len(member) != 2 {
-		t.Fatalf("member must see public + group host: %d", len(member))
+	if m := ids(member); len(m) != 2 || !m[public.ID] || !m[private.ID] || m[fresh.ID] {
+		t.Fatalf("member must see public + group host, not the ungrouped one: %v", m)
 	}
+	// a public host cannot also be put in a group (would narrow it silently)
+	if _, err := s.SaveGroup(ctx, 0, GroupInput{Name: "g2", HostIDs: []int64{public.ID}}); err == nil {
+		t.Fatal("public host accepted in a group")
+	}
+	if _, err := s.SaveHost(ctx, &Host{ID: private.ID, Remark: "private", Address: "1.2.3.4", Protocol: "wireguard", CoreID: core.ID, NodeID: &n.ID, Public: true}); err == nil {
+		t.Fatal("host in a group made public without leaving its groups")
+	}
+	// deleting the last group makes the host Ungrouped, never public
 	s.DeleteGroup(ctx, g.ID)
 	again, _ := s.AccessibleHosts(ctx, nil)
-	if len(again) != 2 {
-		t.Fatal("host in no group must become public again")
+	if a := ids(again); len(a) != 1 || a[private.ID] {
+		t.Fatalf("host whose group was deleted must be usable by nobody: %v", a)
+	}
+	if h, _ := s.GetHost(ctx, private.ID); h.Access() != AccessUngrouped {
+		t.Fatalf("access after group delete: %s", h.Access())
+	}
+	// public -> groups through the host form: old public access ends
+	g3, _ := s.SaveGroup(ctx, 0, GroupInput{Name: "g3"})
+	pub2 := *public
+	pub2.Public, pub2.GroupIDs = false, []int64{g3.ID}
+	if _, err := s.SaveHost(ctx, &pub2); err != nil {
+		t.Fatal(err)
+	}
+	if o := ids(must(s.AccessibleHosts(ctx, nil))); len(o) != 0 {
+		t.Fatalf("former public host still visible to non-members: %v", o)
+	}
+	// disabled hosts grant nothing
+	pub2.Disabled = true
+	s.SaveHost(ctx, &pub2)
+	if m := ids(must(s.AccessibleHosts(ctx, []int64{g3.ID}))); len(m) != 0 {
+		t.Fatalf("disabled host visible: %v", m)
 	}
 	gl, _ := s.ListGroups(ctx)
-	if len(gl) != 0 {
+	if len(gl) != 1 {
 		t.Fatal("group not deleted")
 	}
+}
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
 }
 
 func TestDeviceLimitOnSubscription(t *testing.T) {

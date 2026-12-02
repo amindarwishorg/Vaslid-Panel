@@ -69,6 +69,9 @@ type NodeState struct {
 	PPTP       *PPTPSpec       `json:"pptp,omitempty"`
 	// Limits applied by the agent's shaper (Mbps, 0 = unlimited) keyed by user id.
 	SpeedLimits map[int64]int `json:"speed_limits,omitempty"`
+	// IPPool: the node's dedicated IPs (v1.0.1, agent feature "ippool").
+	// Absent on nodes without a pool: behaviour is exactly v1.0.0's.
+	IPPool *IPPoolSpec `json:"ip_pool,omitempty"`
 }
 
 // ---- Xray ----
@@ -108,6 +111,9 @@ type XrayInbound struct {
 	// it has no users (see agent.ssPlaceholderKey).
 	SSPlaceholder string     `json:"ss_placeholder,omitempty"`
 	Users         []XrayUser `json:"users"`
+	// Listen: local address of the dedicated IP the core is bound to
+	// ("" = all addresses).
+	Listen string `json:"listen,omitempty"`
 }
 
 // Reality server parameters.
@@ -146,6 +152,10 @@ type WireGuardSpec struct {
 	PrivateKey string   `json:"private_key"`
 	Address    string   `json:"address"` // server address with prefix, e.g. 10.66.0.1/16
 	Peers      []WGPeer `json:"peers"`
+	// BindIP: local address of the dedicated IP the core is bound to. The
+	// kernel socket listens on every address; the agent's firewall accepts
+	// the port only on this one.
+	BindIP string `json:"bind_ip,omitempty"`
 }
 
 // WGPeer is a user's peer.
@@ -165,6 +175,9 @@ type Hysteria2Spec struct {
 	BandwidthMbps int       `json:"bandwidth_mbps"` // 0 = unlimited
 	TLS           TLSSource `json:"tls"`
 	Users         []HyUser  `json:"users"`
+	// Listen: local address of the dedicated IP the core is bound to; the
+	// core then also sends its traffic from it ("" = shared).
+	Listen string `json:"listen,omitempty"`
 }
 
 // HyUser is a hysteria2 credential.
@@ -244,6 +257,10 @@ type Status struct {
 	Services        []ServiceStatus `json:"services"`
 	System          SystemStats     `json:"system"`
 	Warnings        []string        `json:"warnings,omitempty"`
+	// Features the agent supports beyond contract v1 (e.g. "ippool").
+	Features []string `json:"features,omitempty"`
+	// IPs: the node's view of its pool addresses (feature "ippool").
+	IPs []IPObservation `json:"ips,omitempty"`
 }
 
 // ServiceStatus describes a data-plane daemon.
@@ -395,4 +412,58 @@ type PingResult struct {
 	Target string `json:"target"`
 	RTTms  int64  `json:"rtt_ms"`
 	Error  string `json:"error,omitempty"`
+}
+
+// IPPoolSpec is a node's IP pool: dedicated public IPs and the local
+// address each maps to on the node.
+type IPPoolSpec struct {
+	IPs []PoolIP `json:"ips"`
+}
+
+// PoolIP is one pool address.
+//   - Owner (user id, 0 = none) is the only user whose traffic may leave
+//     from LocalIP, and Owner's traffic on this node may leave only from it.
+//   - Active: the owner's egress is in effect. An owner whose IP is not
+//     active is held off the node (fail-closed): its packets are dropped,
+//     never sent from the node's shared address.
+//   - Ingress: "port/proto" accepted on LocalIP (the cores bound to it and,
+//     with IPsec, the shared IPsec/PPP daemons). Everything else to LocalIP
+//     is dropped, so other users cannot dial in on the owner's address.
+type PoolIP struct {
+	ID       int64    `json:"id"`
+	LocalIP  string   `json:"local_ip"`
+	PublicIP string   `json:"public_ip"`
+	Owner    int64    `json:"owner,omitempty"`
+	Active   bool     `json:"active"`
+	IPsec    bool     `json:"ipsec,omitempty"`
+	Ingress  []string `json:"ingress,omitempty"`
+}
+
+// IPObservation is what the agent sees of one pool address.
+type IPObservation struct {
+	LocalIP string `json:"local_ip"`
+	Present bool   `json:"present"`
+	Egress  string `json:"egress,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
+// LocalAddr is an IPv4 address configured on the node (pool discovery).
+type LocalAddr struct {
+	Iface    string `json:"iface"`
+	LocalIP  string `json:"local_ip"`
+	Prefix   int    `json:"prefix"`
+	Primary  bool   `json:"primary"`
+	PublicIP string `json:"public_ip,omitempty"` // AWS: associated Elastic/public IP from IMDS
+	Provider string `json:"provider,omitempty"`  // "aws" when read from IMDS
+	ENI      string `json:"eni,omitempty"`
+	Instance string `json:"instance,omitempty"`
+	Region   string `json:"region,omitempty"`
+}
+
+// DiscoverResponse answers GET /v1/ips.
+type DiscoverResponse struct {
+	Addrs []LocalAddr `json:"addrs"`
+	// AWS limits read from IMDS when available (0 = unknown)
+	InstanceType string `json:"instance_type,omitempty"`
+	Note         string `json:"note,omitempty"`
 }

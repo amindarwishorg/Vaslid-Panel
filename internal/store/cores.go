@@ -29,6 +29,10 @@ type CoreNode struct {
 	NodeID int64  `json:"node_id"`
 	Status string `json:"status"`
 	Error  string `json:"error"`
+	// IPID: the pool IP the core is bound to on this node (nil = the node's
+	// shared addresses). A bound core listens on that IP's local address and
+	// only the IP's owner is authorized on it.
+	IPID *int64 `json:"ip_id"`
 }
 
 // Inbound is an xray inbound belonging to an xray core.
@@ -127,17 +131,19 @@ func (s *Store) ListCores(ctx context.Context, protocol string) ([]*Core, error)
 		idx[c.ID] = c
 	}
 	rows.Close()
-	nr, err := s.DB.QueryContext(ctx, `SELECT core_id,node_id,status,error FROM core_nodes ORDER BY node_id`)
+	nr, err := s.DB.QueryContext(ctx, `SELECT core_id,node_id,status,error,ip_id FROM core_nodes ORDER BY node_id`)
 	if err != nil {
 		return nil, err
 	}
 	for nr.Next() {
 		var cid int64
 		var cn CoreNode
-		if err := nr.Scan(&cid, &cn.NodeID, &cn.Status, &cn.Error); err != nil {
+		var ipid sql.NullInt64
+		if err := nr.Scan(&cid, &cn.NodeID, &cn.Status, &cn.Error, &ipid); err != nil {
 			nr.Close()
 			return nil, err
 		}
+		cn.IPID = ptrInt(ipid)
 		if c := idx[cid]; c != nil {
 			c.Nodes = append(c.Nodes, cn)
 		}
