@@ -128,7 +128,8 @@ type Agent struct {
 	l2tpSlots    map[string]int // dedicated L2TP instances: local address -> slot
 	guardCleared bool           // rollback guard chains removed (rollbackguard.go)
 	fenceMu      sync.Mutex     // panel instance fencing (fence.go)
-	hookToken    string         // PPP hooks' secret (HookHeaderFile)
+
+	hookToken string // PPP hooks' secret (HookHeaderFile)
 
 	wg   *WGCollector
 	swan *SwanCollector

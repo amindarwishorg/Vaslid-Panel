@@ -1,5 +1,48 @@
 # Security review
 
+## v1.0.2 round (2026-12-02)
+
+Three independent review passes, each by a reviewer agent that did not write
+the code under review (backend/API; agent, contract and network; installers,
+web UI and supply chain), plus real-server tests (test-evidence.md, session
+9). These are the project's own reviews, **not an external penetration
+test**; nothing here claims the product cannot be broken.
+
+| # | Severity | Finding | Fix | Test |
+|---|---|---|---|---|
+| 53 | Critical | IKEv2/XAuth SAs were read from `swanctl --list-sas` text; a client-chosen IKE ID (quotes, newlines) could make the line read as another user's EAP identity: usage, device leases and kicks of the wrong user, a disabled user's SA kept, egress through another owner's dedicated IP. | SAs listed through VICI (structured fields); identity only from the EAP/XAuth identity (the IKE ID only on the EAP/XAuth connections, where charon omits an equal EAP ID); text fallback validates `^u\d+$` and the full line. | `TestSwanListSAsVICIIdentity`; real IKEv2/XAuth on both nodes |
+| 54 | High | L2TP `ipcp-accept-remote/local`: a client could take another user's tunnel address (WireGuard peer, PPP, IPsec VIP), intercept its return traffic or take its dedicated egress mapping. | Options removed; the address is checked against the daemon's (or slot's) range at admission; an address claimed by two sessions is dropped. | `TestPPPHookHardening`; real L2TP shared and dedicated |
+| 55 | High | Login: Argon2id (64 MiB) per attempt without a concurrency bound, IPv6 limiter per address, unbounded username written to the audit log (memory/disk exhaustion before authentication). | 4 concurrent checks (429 beyond), 4 KiB body, length limits, IPv6 /64 key, audit actor/target bounded. | API tests |
+| 56 | Medium | PPP sessions could spoof source addresses of other mapped tunnel addresses (loose reverse-path filter). | Strict `rp_filter` on every PPP interface in ip-pre-up. | hook test; real PPP |
+| 57 | Medium | Xray served an owner held off locally (address missing, the main address) through the shared address until the panel reacted. | Such owners are routed to `block` in Xray at once. | `go test ./internal/agent` |
+| 58 | Medium | Tunnel clients (WireGuard, IPsec, PPP) could reach the provider's private networks and each other. | FORWARD drops pools → private/CGNAT/loopback/link-local before the pool accepts. | real iptables test (CI root) |
+| 59 | Medium | Subscription device records (User-Agent, X-Hwid) unbounded: a leaked link could fill the disk. | Fields truncated; at most 100 records per user (most recent kept). | store tests |
+| 60 | Medium | Failed logins of anybody locked the owner out (per-user bucket counted every attempt). | Per-user bucket counts failures; a correct password (and 2FA) still logs in; per-source limit kept. | API tests |
+| 61 | Medium | Non-owner admins could make cores copy the panel's own TLS key to nodes (`tls_mode=panel`, IKEv2 `cert_source=panel`). | Owner only. | API |
+| 62 | Medium | Hysteria2 was built from a movable git tag. | Build refuses any commit but the reviewed one. | release workflow |
+| 63 | Medium | A panel restored from a backup and the panel it came from could drive the same nodes (stale state pushed, usage split). | Panel instance fencing (generation per restore, 409 for older/other instances, take-over above the reported generation). | `TestPanelInstanceFencing`; real migration with DNS switch and take-back |
+| 64 | Medium | An older agent on an IP-pool node (rollback) would MASQUERADE shared users through a dedicated IP, accept anybody on dedicated IPs and keep stale chains; v1.0.1 agents would admit per-IP L2TP sessions unchecked. | Rollback guard before every agent start. | `TestRealRollbackGuard` (CI root, netns); real rollback rc → v1.0.1 → v1.0.0 (+reboot) → rc with traffic |
+| 65 | Low | Host check / host ping could probe the panel's network (non-owner admins). | Non-owners: public destinations only (checked on the resolved address at connect); ping: public only. | API |
+| 66 | Low | TOTP with an empty (undecryptable) secret verified any code computed with an empty key. | Fails closed; restore checks that the master key opens the database. | auth + backup tests |
+| 67 | Low | Activity log readable by every admin (terminal commands, failed logins). | Admins without *settings* see their own entries only. | API |
+| 68 | Low | Stored SSH secrets reused after the node address or host key changed. | Cleared on address change; a new host key needs the secret again. | store |
+| 69 | Low | Enabling 2FA with a stolen session (no password), code not burned; password checks of signed-in admins not rate limited. | Password required, code burned, 10 checks / 10 min per admin through the login slots. | `TestTwoFactorLogin` |
+| 70 | Low | PPP hook endpoint on 127.0.0.1 unauthenticated (any local process could map addresses). | Root-only header file read by the hooks (`curl -H @file`). | `TestPPPHookHardening` |
+| 71 | Low | Stale PPP session files (pppd killed without ip-down) kept their mapping. | Only sessions whose interface exists are live. | agent tests |
+| 72 | Low | ip-up fallback (ip-pre-up.d skipped by an admin's `.local`) skipped the pool admission. | Same admission at ip-up. | `TestL2TPDedicatedInstances` |
+| 73 | Low | GitHub token header file outside the trap-cleaned directory (left in /tmp when interrupted). | Inside it; token file must be root 600; 401 → clear message. | real node (invalid token, mode 644) |
+| 74 | Low | Enrolment token on the installer's command line (`ps`, SSH `bash -c`). | Environment (`VASLID_ENROLL_TOKEN`) and SSH stdin. | real panel SSH install (AWS) |
+| 75 | Low | GitHub token readable by the internet-facing panel service. | `InaccessiblePaths` in the panel unit. | unit file |
+| 76 | Low | Release build restored workflow caches. | No caches in `release.yml`. | workflow |
+| 77 | Low | Old pre-restore copies (master key, CA key) never pruned; restore checked the schema from the manifest only. | 3 newest kept; real schema of the staged database checked. | backup tests |
+| 78 | Medium | Usage reconciliation after a restore first used the 30 s counter report as reference and charged 300 MiB twice in a real test. | Reference = counter through the charged batches, stored with them. | `TestReconcileUsageGap`; real migration and take-back |
+
+Open (documented in known-gaps.md): the release workflow should run in a
+GitHub environment with required reviewers and tag protection (repository
+settings, owner decision); the subscription page's CSRF key is the CA
+certificate (no impact: the token is required); the session cookie is marked
+Secure only when the panel itself terminates TLS.
+
 ## v1.0.1 round (2026-12-02)
 
 The project's own review (not an external audit) of the v1.0.1 changes,

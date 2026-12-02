@@ -1,0 +1,187 @@
+package nodes
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/amindarwishorg/vaslid-panel/internal/contract"
+	"github.com/amindarwishorg/vaslid-panel/internal/protocols"
+	"github.com/amindarwishorg/vaslid-panel/internal/store"
+)
+
+// Post-restore review (v1.0.2).
+//
+// A backup is a picture of the past: users disabled, deleted or whose links
+// were reset after it come back with a restore, and so do dedicated IPs
+// that changed owner since. The nodes still hold the state they applied
+// last (the newer one). Before a restored panel pushes anything to a node it
+// compares that node's digests (contract.AppliedDigest: per-user credential
+// digests and pool owners, no secrets) with its own state:
+//   - a user whose credentials differ (reset after the backup) is disabled:
+//     the backup's credentials are the revoked ones;
+//   - a user the restored panel serves but no reviewed node serves any more
+//     (revoked or deleted after the backup) is disabled;
+//   - a dedicated IP whose owner differs is disabled (old owner held off).
+// Every action is in the activity log; the admin re-enables consciously.
+// Users absent from the backup (created after it) are not restored at all.
+
+// RestoreReviewWindow bounds the review: nodes not reached within it are
+// skipped (the review then finishes with the nodes reached).
+const RestoreReviewWindow = 2 * time.Hour
+
+type reviewState struct {
+	Started  int64          `json:"started"`
+	BackupAt int64          `json:"backup_at"` // creation time of the restored backup
+	Done    []int64        `json:"done"`    // nodes reviewed
+	Present map[int64]bool `json:"present"` // served by a reviewed node
+	Missing map[int64]bool `json:"missing"` // expected by this panel, absent on a reviewed node
+}
+
+func (m *Manager) loadReview(ctx context.Context) (*reviewState, bool) {
+	v := m.S.Setting(ctx, store.SetRestoreReview)
+	if v == "" {
+		return nil, false
+	}
+	var r reviewState
+	if json.Unmarshal([]byte(v), &r) != nil || r.Started == 0 {
+		// marker of a fresh restore ({"backup_at":...}): start now
+		r.Started = time.Now().Unix()
+	}
+	if r.Present == nil {
+		r.Present = map[int64]bool{}
+	}
+	if r.Missing == nil {
+		r.Missing = map[int64]bool{}
+	}
+	return &r, true
+}
+
+func (m *Manager) saveReview(ctx context.Context, r *reviewState) {
+	b, _ := json.Marshal(r)
+	m.S.SetSetting(ctx, store.SetRestoreReview, string(b))
+}
+
+// restoreReview runs once per node after a restore, before the first push.
+func (m *Manager) restoreReview(ctx context.Context, n *store.Node) {
+	m.reviewMu.Lock()
+	defer m.reviewMu.Unlock()
+	r, pending := m.loadReview(ctx)
+	if !pending {
+		return
+	}
+	for _, id := range r.Done {
+		if id == n.ID {
+			m.finishReview(ctx, r, false)
+			return
+		}
+	}
+	var d contract.AppliedDigest
+	if err := m.call(ctx, n, http.MethodGet, "/v1/applied", nil, &d, 15*time.Second); err != nil {
+		m.Log.Warn("post-restore review: node digest unavailable", "node", n.Name, "err", err)
+		if strings.Contains(err.Error(), "HTTP 404") { // agent older than v1.0.2: nothing to compare
+			r.Done = append(r.Done, n.ID)
+			m.saveReview(ctx, r)
+		}
+		return
+	}
+	r.Done = append(r.Done, n.ID)
+	// only a state the node applied after the backup tells what changed
+	// since (a node offline before the backup holds an older one; agents
+	// restarted since report no time and are compared too: their state is
+	// the newest they have)
+	newer := d.AppliedAt == 0 || r.BackupAt == 0 || d.AppliedAt >= r.BackupAt
+	if d.Revision > 0 && newer { // the node has applied a state: compare
+		env := protocols.Env{}
+		if m.Env != nil {
+			env = m.Env()
+		}
+		sn, err := protocols.LoadSnapshot(ctx, m.S, env)
+		if err != nil {
+			return
+		}
+		mine := sn.BuildNodeState(n.ID, 1)
+		want := contract.UserDigests(mine)
+		var reset []int64
+		for uid, dg := range want {
+			got, ok := d.Users[uid]
+			switch {
+			case !ok:
+				r.Missing[uid] = true
+			case got != dg:
+				reset = append(reset, uid)
+				r.Present[uid] = true
+			default:
+				r.Present[uid] = true
+			}
+		}
+		if len(reset) > 0 {
+			m.holdUsers(ctx, reset, "credentials changed after the backup on node "+n.Name+" (link reset): the restored ones are revoked")
+		}
+		owners := contract.PoolOwners(mine)
+		ips, _ := m.S.ListNodeIPs(ctx, n.ID)
+		for _, ip := range ips {
+			want, inMine := owners[ip.LocalIP]
+			got, onNode := d.PoolOwners[ip.LocalIP]
+			if inMine && onNode && want != got && want != 0 && ip.Status != store.IPDisabled {
+				if _, err := m.S.SetNodeIPDisabled(ctx, ip.ID, true, "restore-review"); err == nil {
+					m.S.Audit(ctx, "system", "restore_review_ip", ip.PublicIP, fmt.Sprintf("owner %d in the backup, %d on node %s: IP disabled until the admin decides", want, got, n.Name), "")
+				}
+			}
+		}
+	}
+	m.saveReview(ctx, r)
+	m.finishReview(ctx, r, false)
+}
+
+// finishReview ends the review when every enrolled node was reviewed or the
+// window passed: users served by no reviewed node are disabled.
+func (m *Manager) finishReview(ctx context.Context, r *reviewState, force bool) {
+	ns, _ := m.S.ListNodes(ctx)
+	done := map[int64]bool{}
+	for _, id := range r.Done {
+		done[id] = true
+	}
+	all := true
+	for _, n := range ns {
+		if n.Enrolled && !done[n.ID] {
+			all = false
+		}
+	}
+	if !all && !force && time.Since(time.Unix(r.Started, 0)) < RestoreReviewWindow {
+		return
+	}
+	var gone []int64
+	for uid := range r.Missing {
+		if !r.Present[uid] {
+			gone = append(gone, uid)
+		}
+	}
+	sort.Slice(gone, func(i, j int) bool { return gone[i] < gone[j] })
+	if len(gone) > 0 && len(r.Done) > 0 {
+		m.holdUsers(ctx, gone, "served by no node any more (disabled or deleted after the backup)")
+	}
+	m.S.SetSetting(ctx, store.SetRestoreReview, "")
+	m.S.Audit(ctx, "system", "restore_review_done", "", fmt.Sprintf("%d nodes compared, %d users held for review", len(r.Done), len(gone)), "")
+}
+
+func (m *Manager) holdUsers(ctx context.Context, uids []int64, why string) {
+	if len(uids) == 0 {
+		return
+	}
+	if _, err := m.S.SetForcedStatus(ctx, uids, store.StatusDisabled); err != nil {
+		m.Log.Error("post-restore review", "err", err)
+		return
+	}
+	ids := make([]string, len(uids))
+	for i, u := range uids {
+		ids[i] = strconv.FormatInt(u, 10)
+	}
+	m.S.Audit(ctx, "system", "restore_review_users", strings.Join(ids, ","), "disabled: "+why, "")
+	m.S.BumpRevisions(ctx, nil)
+}

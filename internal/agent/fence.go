@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Panel instance fencing (v1.0.2).
@@ -103,4 +104,23 @@ func (a *Agent) fenceHandler(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// markPanelApply records when the panel last pushed a state (not the
+// re-apply of the stored state at a restart): a restored panel compares
+// only node states newer than its backup (nodes/restorereview.go).
+func (a *Agent) markPanelApply() {
+	writeFileAtomic(filepath.Join(a.Cfg.DataDir, "panel-apply-at"), []byte(strconv.FormatInt(time.Now().Unix(), 10)), 0o600)
+}
+
+func (a *Agent) panelApplyTime() time.Time {
+	b, err := os.ReadFile(filepath.Join(a.Cfg.DataDir, "panel-apply-at"))
+	if err != nil {
+		return time.Time{}
+	}
+	v, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	if err != nil || v <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(v, 0)
 }

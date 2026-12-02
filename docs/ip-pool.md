@@ -1,4 +1,4 @@
-# IP Pool — dedicated user IPs (v1.0.1)
+# IP Pool — dedicated user IPs (v1.0.1, extended in v1.0.2)
 
 A node can have several public IPv4 addresses. Each address can be given to
 **one user**: that user's VPN traffic on the node leaves the internet from
@@ -44,7 +44,7 @@ ip_events                                history of every pool operation
 | WireGuard | SNAT of the owner's fixed peer address | a bound core's port is accepted only on its address |
 | IKEv2, IPsec XAuth | SNAT of the session's virtual IP, mapped when the session comes up | an SA that dialed another owner's address is not mapped (no traffic) and terminated |
 | PPTP | SNAT of the session address, mapped in `ip-pre-up` before the interface carries traffic | session refused (the dialed address is read from `pptpctrl`'s TCP 1723 socket) |
-| L2TP/IPsec | SNAT of the session address (as PPTP) | **dial the node's main address**: xl2tpd's kernel data socket sends from the main address, so a session on a dedicated address never comes up (verified); owners still leave from their own IP |
+| L2TP/IPsec | v1.0.2: one `xl2tpd` per dedicated address (`vaslid-xl2tpd@<slot>`, bound to it, own /26 of 10.71.0.0/16); the owner dials its own IP and leaves from it (the shared xl2tpd moves to the main address) | only the owner is admitted on its address's daemon; nodes with an older agent serve L2TP on the main address only (their per-IP L2TP hosts are hidden) |
 
 Fail-closed rules (all verified on a real EC2 node, see test-evidence.md):
 
@@ -66,6 +66,31 @@ Fail-closed rules (all verified on a real EC2 node, see test-evidence.md):
 - Proxied/tunnelled users cannot reach the instance metadata service
   (169.254.0.0/16), the node itself or private ranges (tested via WireGuard
   and Xray: no answer). The test instance uses IMDSv2 with hop limit 1.
+
+### v1.0.2 additions
+
+- **Several network interfaces**: a dedicated address on another interface
+  than the default route (AWS: a second ENI once the first one's IPv4
+  limit is reached; t4g.small/t3.small hold 4 per ENI) gets its own routing
+  table (`2000+ifindex`), a `from <address>` rule for the node's own
+  traffic (Xray `sendThrough`, Hysteria2) and a routing mark (mangle
+  `VASLID-ROUTE`) for tunnelled owners, whose SNAT then leaves through that
+  interface. Verified on AWS (ip4 on ens6): every protocol from its IP.
+- **Same port on the dedicated IP and the shared address** (Xray,
+  Hysteria2): when a bound core uses a port that a shared core also uses,
+  the agent makes the shared listener bind the main address only (agent
+  feature `shared-main-listen`; older agents keep the port conflict check).
+  WireGuard's kernel socket always takes every address, so WireGuard ports
+  stay unique per node.
+- **Rollback guard**: `/usr/local/lib/vaslid/agent-guard.sh` runs before
+  every agent start (systemd drop-in), so also before an older agent after a
+  rollback. For an agent without the IP pool (v1.0.0) it removes the newer
+  agent's pool chains, SNATs every VPN client pool (and anything from a
+  dedicated address) to the main address and closes the dedicated addresses
+  to new connections; for v1.0.1 it stops the per-IP L2TP daemons. The panel
+  holds owners off a node whose agent lacks the pool and keeps the
+  ownership; when a v1.0.2 agent starts again the guard removes itself and
+  the pool is restored (tested with traffic, including a reboot on v1.0.0).
 
 ## 3. Panel workflow
 

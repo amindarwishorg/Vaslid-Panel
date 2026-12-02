@@ -16,6 +16,10 @@ import (
 // reached.
 const SetPanelInstance = "panel_instance"
 
+// SetRestoreReview: non-empty after a restore until every node was compared
+// with this panel's state (nodes.restoreReview).
+const SetRestoreReview = "restore_review"
+
 // PanelInstance returns the instance, creating generation 1 on first use.
 func (s *Store) PanelInstance(ctx context.Context) (string, error) {
 	if v := s.Setting(ctx, SetPanelInstance); v != "" {

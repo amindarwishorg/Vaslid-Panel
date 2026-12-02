@@ -434,6 +434,12 @@ func (s *Staged) prepare(p Paths) error {
 		tx.Rollback()
 		return fmt.Errorf("panel instance: %w", err)
 	}
+	// compare with the nodes' newer state before pushing anything
+	marker := fmt.Sprintf(`{"backup_at":%d}`, s.Manifest.CreatedAt)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO settings(key,value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, store.SetRestoreReview, marker); err != nil {
+		tx.Rollback()
+		return fmt.Errorf("restore review: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}

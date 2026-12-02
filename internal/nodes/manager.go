@@ -62,6 +62,7 @@ type Manager struct {
 	// sent on every agent request
 	instance atomic.Value
 	seenGen  int64 // newest generation a refusing node reported (under mu)
+	reviewMu sync.Mutex
 }
 
 // ErrSuperseded: the agent is held by another panel instance (fencing).
@@ -350,6 +351,11 @@ func (m *Manager) SyncNode(ctx context.Context, n *store.Node) *SyncResult {
 	}
 	res.Latency = time.Since(start).Milliseconds()
 	res.Online = true
+	// after a restore: compare with the node's applied state before this
+	// panel pushes anything to it (restorereview.go)
+	if m.S.Setting(ctx, store.SetRestoreReview) != "" {
+		m.restoreReview(ctx, n)
+	}
 	m.mu.Lock()
 	prevVer, known := m.agentVers[n.ID]
 	if prevVer != st.AgentVersion { // updated agent: try the policy channel again
