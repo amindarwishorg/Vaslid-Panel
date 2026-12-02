@@ -160,7 +160,7 @@ func Stage(r io.Reader, maxBytes int64) (*Staged, error) {
 		}
 		if err != nil {
 			os.RemoveAll(dir)
-			return nil, errors.New("فایل بکاپ خراب است")
+			return nil, errors.New("فایل بکاپ ناقص یا خراب است (ناتمام دانلود شده؟)")
 		}
 		name := filepath.Clean(h.Name)
 		if h.Typeflag == tar.TypeReg && strings.HasPrefix(name, "pki/") && strings.Contains(name, ".pre-restore-") && !strings.Contains(name[4:], "/") && !strings.Contains(name, "..") {
@@ -186,6 +186,8 @@ func Stage(r io.Reader, maxBytes int64) (*Staged, error) {
 		total += n
 		if err == nil && total > maxBytes {
 			err = errors.New("حجم بازشده بکاپ بیش از حد مجاز است")
+		} else if err != nil {
+			err = errors.New("فایل بکاپ ناقص یا خراب است (ناتمام دانلود شده؟)")
 		}
 		if err != nil {
 			os.RemoveAll(dir)
