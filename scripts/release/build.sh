@@ -119,6 +119,9 @@ scripts/release/render.sh scripts/update-panel.sh dist/update-panel.sh VERSION="
 one() { # pinned one-liner: download, verify, run
   echo "( f=\$(mktemp) || exit 1; if ! curl -fsSL --proto '=https' --tlsv1.2 https://github.com/$REPO/releases/download/$V/$1 -o \"\$f\"; then echo 'Vaslid: could not download $1' >&2; r=1; elif ! echo \"$(sha "dist/$1")  \$f\" | sha256sum -c - >/dev/null 2>&1; then echo 'Vaslid: $1 checksum mismatch - not running it' >&2; r=1; else bash \"\$f\" $2; r=\$?; fi; rm -f \"\$f\"; exit \$r )"
 }
+onepriv() { # private repository: the token is read from /etc/vaslid/github-token (asked once, never echoed or on a command line)
+  echo "( umask 077; install -d -m 700 /etc/vaslid; [ -s /etc/vaslid/github-token ] || { read -rsp 'GitHub token (Contents: read): ' T </dev/tty; printf '%s' \"\$T\" > /etc/vaslid/github-token; T=; echo; }; h=\$(mktemp); f=\$(mktemp); IFS= read -r t < /etc/vaslid/github-token; printf 'Authorization: Bearer %s\\n' \"\$t\" > \"\$h\"; t=; id=\$(curl -fsS -H @\"\$h\" https://api.github.com/repos/$REPO/releases/tags/$V | python3 -c 'import json,sys; print(next(str(a[\"id\"]) for a in json.load(sys.stdin)[\"assets\"] if a[\"name\"]==\"$1\"))'); curl -fsSL -H @\"\$h\" -H 'Accept: application/octet-stream' -o \"\$f\" https://api.github.com/repos/$REPO/releases/assets/\$id; rm -f \"\$h\"; if echo \"$(sha "dist/$1")  \$f\" | sha256sum -c - >/dev/null 2>&1; then bash \"\$f\" $2; r=\$?; else echo 'Vaslid: $1 checksum mismatch - not running it' >&2; r=1; fi; rm -f \"\$f\"; exit \$r )"
+}
 PRE=""
 case "$V" in *-*) PRE="> **Pre-release** — not production-ready until every gate in docs/release-readiness.md is green." ;; esac
 # the CHANGELOG section of this version ("## [0.1.0-alpha.4] ...") up to the next version
@@ -161,13 +164,24 @@ $(one update-panel.sh "")
 $(one update-node.sh "--version $V")
 \`\`\`
 
+## Private repository
+If this repository is private, create a fine-grained GitHub token with **Contents: read** on this repository only. The commands below ask for it once and keep it in \`/etc/vaslid/github-token\` (root, mode 600); it is never echoed, never on a command line and never sent to the panel or the nodes' VPN services. Panel and nodes keep working without GitHub after installation; remove the file whenever you like.
+\`\`\`bash
+# panel install / update
+$(onepriv install.sh "")
+$(onepriv update-panel.sh "")
+# node update (node install: the panel's install command, after placing the token file on the node)
+$(onepriv update-node.sh "--version $V")
+\`\`\`
+"Update via agent" from the panel downloads from the public release URL; for a private repository update nodes with SSH → Update or the command above.
+
 SHA256SUMS is attached; every installer pins the sha256 of the bundles of this release.
 Each command above verifies its installer before running it; nothing is downloaded from outside this release except Ubuntu packages.
 
 ## After installing
 1. Log in with the URL, username and password printed on the install terminal (recovery: \`vaslid-panel admin reset-password admin\`).
 2. Nodes → add a node → install it (command or SSH with the host-key fingerprint).
-3. Cores → create the protocols and tick the nodes; Hosts → one host per node with that node's domain.
+3. Cores → create the protocols and tick the nodes: the hosts are created automatically and start **Ungrouped** (usable by nobody); in Hosts make them **Public** or assign them to groups.
 4. Users → create users and share the subscription link.
 
 Guides: [Persian admin guide](https://github.com/$REPO/blob/$V/docs/admin-guide-fa.md) · [README](https://github.com/$REPO/blob/$V/README.md) · [Known gaps](https://github.com/$REPO/blob/$V/docs/known-gaps.md) · [Changelog](https://github.com/$REPO/blob/$V/CHANGELOG.md)

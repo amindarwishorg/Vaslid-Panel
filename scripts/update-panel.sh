@@ -5,6 +5,7 @@ set -Eeuo pipefail
 
 VERSION="@VERSION@"
 REPO="@REPO@"
+GH_TOKEN_FILE="/etc/vaslid/github-token"
 SHA_AMD64="@SHA_PANEL_AMD64@"
 SHA_ARM64="@SHA_PANEL_ARM64@"
 
@@ -14,7 +15,7 @@ die() { printf '%s\n' "${c_red}Vaslid error:${c_rst} $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die "run as root"
 case "$VERSION" in @*) die "unreleased template; use update-panel.sh from a GitHub release" ;; esac
 BUNDLE=""
-while [ $# -gt 0 ]; do case "$1" in --bundle) BUNDLE="${2:-}"; shift 2 ;; *) shift ;; esac; done
+while [ $# -gt 0 ]; do case "$1" in --bundle) BUNDLE="${2:-}"; shift 2 ;; --github-token-file) GH_TOKEN_FILE="${2:-}"; shift 2 ;; *) shift ;; esac; done
 BIN=/usr/local/bin/vaslid-panel
 [ -x "$BIN" ] || die "Vaslid panel is not installed (use install.sh)"
 case "$(uname -m)" in x86_64|amd64) ARCH=amd64; SHA="$SHA_AMD64" ;; aarch64|arm64) ARCH=arm64; SHA="$SHA_ARM64" ;; *) die "unsupported arch" ;; esac
@@ -24,11 +25,36 @@ info "current version $CUR, target $VERSION"
 
 # progress meter only on a terminal (panel SSH jobs and logs get errors only)
 if [ -t 2 ]; then CURL_PROGRESS=--progress-bar; else CURL_PROGRESS=-sS; fi
+
+# --- private repositories -------------------------------------------------
+# With a GitHub token (fine-grained, "Contents: read" on this repository
+# only) in /etc/vaslid/github-token (root, mode 600) or --github-token-file,
+# release assets are fetched through the GitHub API. The token never appears
+# on a command line, in a URL or in the output: a shell builtin reads it into
+# a mode-600 header file that curl reads (-H @file), and curl does not send
+# it on to the storage host the API redirects to. The sha256 pin below still
+# decides whether anything is installed.
+fetch_asset() { # NAME OUT
+  local name="$1" out="$2" hdr id t=""
+  if [ ! -s "$GH_TOKEN_FILE" ]; then
+    curl -fL $CURL_PROGRESS --proto '=https' --tlsv1.2 --retry 3 -o "$out" "https://github.com/$REPO/releases/download/$VERSION/$name"
+    return
+  fi
+  command -v python3 >/dev/null || die "python3 is required to download from a private repository"
+  hdr="$(mktemp)"; chmod 600 "$hdr"
+  IFS= read -r t < "$GH_TOKEN_FILE" || [ -n "$t" ]
+  printf 'Authorization: Bearer %s\n' "$t" > "$hdr"; t=""
+  id="$(curl -fsS --proto '=https' --tlsv1.2 -H @"$hdr" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$REPO/releases/tags/$VERSION" 2>/dev/null \
+    | python3 -c 'import json,sys; n=sys.argv[1]; print(next((str(a["id"]) for a in json.load(sys.stdin).get("assets",[]) if a.get("name")==n),""))' "$name" 2>/dev/null)" || id=""
+  if [ -z "$id" ]; then rm -f "$hdr"; echo "Vaslid: release $VERSION or asset $name not found with the token (repository access?)" >&2; return 1; fi
+  curl -fL $CURL_PROGRESS --proto '=https' --tlsv1.2 --retry 3 -H @"$hdr" -H 'Accept: application/octet-stream' -o "$out" "https://api.github.com/repos/$REPO/releases/assets/$id"
+  local rc=$?; rm -f "$hdr"; return $rc
+}
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 if [ -n "$BUNDLE" ]; then
   cp "$BUNDLE" "$tmp/panel.tgz" || die "bundle not found: $BUNDLE"
 else
-  curl -fL $CURL_PROGRESS --proto '=https' --tlsv1.2 --retry 3 -o "$tmp/panel.tgz" "https://github.com/$REPO/releases/download/$VERSION/vaslid-panel-linux-$ARCH.tar.gz" || die "download failed"
+  fetch_asset "vaslid-panel-linux-$ARCH.tar.gz" "$tmp/panel.tgz" || die "download failed"
 fi
 echo "$SHA  $tmp/panel.tgz" | sha256sum -c - >/dev/null 2>&1 || die "checksum mismatch - aborting"
 tar -xzf "$tmp/panel.tgz" -C "$tmp"
