@@ -32,7 +32,9 @@ func TestRealNetfilterAcceptsRenderedRules(t *testing.T) {
 		Egress:      map[string]string{"10.66.0.8": "172.31.0.10", "10.73.0.4": "172.31.0.11", "10.73.0.5": EgressShared, "10.71.0.12": EgressDrop},
 		StrictPools: strictPools,
 		PoolIngress: []PoolIngress{{LocalIP: "172.31.0.10", Ports: []string{"443/tcp", "8443/udp", "500/udp", "4500/udp", "1723/tcp", "gre"}, IPsec: true}},
-		WGBind:      []WGBind{{Port: 51820, BindIP: "172.31.0.10"}}}
+		WGBind:      []WGBind{{Port: 51820, BindIP: "172.31.0.10"}},
+		// v1.0.2: a dedicated address on a second interface
+		NICs: []NICRoute{{Iface: "lo", Index: 3, Gateway: "172.31.16.1", Locals: []string{"172.31.0.11"}}}, EgressIface: map[string]string{"172.31.0.11": "lo"}}
 	f := filepath.Join(t.TempDir(), "rules")
 	os.WriteFile(f, []byte(RenderIPTables(p)), 0o600)
 	out, err := exec.Command(bin, "--test", "--noflush", f).CombinedOutput()

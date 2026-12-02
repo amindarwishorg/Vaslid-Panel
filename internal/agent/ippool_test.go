@@ -545,3 +545,57 @@ func TestJournalRestoreGap(t *testing.T) {
 		t.Fatalf("restored panel: %d %d %v", len(b), acked, gap)
 	}
 }
+
+// Dedicated IPs on a second interface (AWS: second ENI) get policy routing:
+// a table per interface, "from" rules for the node's own traffic, a mark for
+// tunnelled owners, and their SNAT leaves through that interface.
+func TestMultiNICRouting(t *testing.T) {
+	addrs := parseIPAddr("2: ens5    inet 172.31.26.200/20 brd 172.31.31.255 scope global dynamic ens5\n2: ens5    inet 172.31.18.183/20 brd 172.31.31.255 scope global secondary ens5\n3: ens6    inet 172.31.20.10/20 brd 172.31.31.255 scope global ens6\n3: ens6    inet 172.31.20.11/20 brd 172.31.31.255 scope global secondary ens6\n")
+	idx := map[string]int{"ens5": 2, "ens6": 3}
+	routes := nicRoutes(addrs, "ens5", []string{"172.31.18.183", "172.31.20.10", "172.31.20.11", "172.31.99.9"}, func(i string) int { return idx[i] }, subnetGateway)
+	if len(routes) != 1 || routes[0].Iface != "ens6" || routes[0].Gateway != "172.31.16.1" || strings.Join(routes[0].Locals, ",") != "172.31.20.10,172.31.20.11" || routes[0].Table() != 2003 || routes[0].Mark() != 0x30000003 {
+		t.Fatalf("routes: %+v", routes)
+	}
+	p := NetPlan{MainIface: "ens5", Pools: []string{"10.66.0.0/16"}, SharedSrc: "172.31.26.200", NICs: routes,
+		EgressIface: map[string]string{"172.31.20.10": "ens6", "172.31.20.11": "ens6"},
+		Egress:      map[string]string{"10.66.0.8": "172.31.20.10", "10.66.0.9": "172.31.18.183"}}
+	r := RenderIPTables(p)
+	for _, want := range []string{
+		"-A VASLID-EGRESS -s 10.66.0.8/32 -o ens6 -j SNAT --to-source 172.31.20.10",
+		"-A VASLID-EGRESS -s 10.66.0.9/32 -o ens5 -j SNAT --to-source 172.31.18.183",
+		"-A VASLID-ROUTE -s 10.66.0.8/32 -j MARK --set-mark 0x30000003",
+	} {
+		if !strings.Contains(r, want+"\n") {
+			t.Fatalf("missing %q:\n%s", want, r)
+		}
+	}
+	if strings.Contains(r, "-A VASLID-ROUTE -s 10.66.0.9/32") {
+		t.Fatal("an address on the main interface needs no routing mark")
+	}
+	// kernel state: our rules reconciled, others untouched
+	fr := &FakeRunner{Outputs: map[string][]byte{"ip -4 rule show": []byte("0:\tfrom all lookup local\n1400:\tfrom all fwmark 0x30000009 lookup 2009\n1500:\tfrom 172.31.20.99 lookup 2003\n32766:\tfrom all lookup main\n")}}
+	n := &Netfilter{Runner: fr}
+	n.applyNICRoutes(context.Background(), routes)
+	calls := strings.Join(fr.Calls, "\n")
+	for _, want := range []string{
+		"ip -4 route replace default via 172.31.16.1 dev ens6 onlink table 2003",
+		"ip -4 rule add pref 1400 fwmark 0x30000003 lookup 2003",
+		"ip -4 rule add pref 1500 from 172.31.20.10 lookup 2003",
+		"ip -4 rule add pref 1500 from 172.31.20.11 lookup 2003",
+		"ip -4 rule del pref 1400 fwmark 0x30000009 lookup 2009",
+		"ip -4 rule del pref 1500 from 172.31.20.99 lookup 2003",
+	} {
+		if !strings.Contains(calls, want) {
+			t.Fatalf("missing %q:\n%s", want, calls)
+		}
+	}
+	if strings.Contains(calls, "lookup main") || strings.Contains(calls, "lookup local") {
+		t.Fatal("touched a rule the agent does not own")
+	}
+	// the interface leaves the pool: its table is flushed
+	fr.Calls = nil
+	n.applyNICRoutes(context.Background(), nil)
+	if !strings.Contains(strings.Join(fr.Calls, "\n"), "ip -4 route flush table 2003") {
+		t.Fatalf("stale table: %v", fr.Calls)
+	}
+}

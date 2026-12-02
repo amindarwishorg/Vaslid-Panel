@@ -305,6 +305,20 @@ func (a *Agent) applyPool(ctx context.Context, st *contract.NodeState, plan *Net
 			plan.WGBind = append(plan.WGBind, WGBind{Port: w.Port, BindIP: w.BindIP})
 		}
 	}
+	// dedicated addresses on another interface (second ENI): policy routing
+	var locals []string
+	for _, ip := range st.IPPool.IPs {
+		if ip.LocalIP != mainSrc && net.ParseIP(ip.LocalIP) != nil {
+			locals = append(locals, ip.LocalIP)
+		}
+	}
+	plan.NICs = nicRoutes(a.localAddrs(ctx), plan.MainIface, locals, func(i string) int { return a.ifIndex(ctx, i) }, func(x ifAddr) string { return a.ifGateway(ctx, x) })
+	plan.EgressIface = map[string]string{}
+	for _, r := range plan.NICs {
+		for _, l := range r.Locals {
+			plan.EgressIface[l] = r.Iface
+		}
+	}
 	if !p.active {
 		return
 	}
