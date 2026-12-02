@@ -271,3 +271,21 @@ internal/protocols/protocols_test.go, `sub` = internal/subscription/sub_test.go,
 | V-MON-01 | Node capacity from measured values (sessions, load, disk, rates, pool) | api nodeCapacity, Nodes.vue | api tests | VERIFIED |
 | V-PRIV-01 | Install/update from a private repository; token never on argv | installers fetch_asset, release notes | local API download test | VERIFIED (download path); full private install not run (repository is public) |
 | V-UP-01 | Upgrade, rollback, roll forward with real data | updaters, setup | real (session 8) | VERIFIED_REAL |
+
+## W. v1.0.2 requirements (owner's v1.0.2 prompt)
+
+| ID | Requirement | Status | Evidence |
+|---|---|---|---|
+| W-01 | L2TP/IPsec ingress and egress on the owner's dedicated IP; others refused | VERIFIED_REAL | `TestL2TPDedicatedInstances`; session 9 (Hetzner fip1, AWS ip1/ip4) |
+| W-02 | Dedicated IPs on a second network interface | VERIFIED_REAL | `TestMultiNICRouting`; AWS ip4 on ens6, all protocols |
+| W-03 | IP capacity 1 → 2 → 4 without reinstalling the node, no artificial limit | VERIFIED_REAL | AWS 1 then 4 IPs; slots up to 1008 for L2TP, no fixed count elsewhere |
+| W-04 | Same port on dedicated and shared addresses where supported (Xray, Hysteria2) | VERIFIED_REAL | `TestSharedListenerMovesToMainAddress`, `TestPortConflictsBound`; Hetzner 443/8444 |
+| W-05 | Safe node rollback with an IP pool (no leak, owners held, ownership kept, restored on upgrade) | VERIFIED_REAL | `TestRealRollbackGuard`; Hetzner rc→v1.0.1→v1.0.0(+reboot)→rc |
+| W-06 | Two panels never drive the same nodes (fencing) and take-over | VERIFIED_REAL | `TestPanelInstanceFencing`, `TestRaisePanelInstanceAbove`; migration test |
+| W-07 | Usage after an old-backup restore charged once | VERIFIED_REAL | `TestReconcileUsageGap`, `TestJournalRestoreGap`; migration + take-back |
+| W-08 | Revoked/reset users and changed IP owners not brought back by a restore | VERIFIED_REAL | `TestPostRestoreReview`; rc.6 test panel |
+| W-09 | Backup integrity and interrupted restore | VERIFIED_REAL | `TestRestoreSafeguards`; tampered/truncated archives on a real panel |
+| W-10 | Accounting accuracy per protocol and condition, no repeatable overshoot | VERIFIED_REAL | session 9 accounting table; `TestRecentNodeKeepsMostOfTheRest`, `TestHeldIdleNodeNotBoosted` |
+| W-11 | Hiddify: official engine and app | VERIFIED_REAL (emulator) | session 9; physical phone not tested |
+| W-12 | Private repository install/update without making the repository public | PARTIAL | API path and failure handling real; full install needs the owner's fine-grained token |
+| W-13 | Security review findings fixed with regression tests | VERIFIED | security-review.md items 53–78 |
