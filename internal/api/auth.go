@@ -64,6 +64,7 @@ func (s *Server) routes(m *http.ServeMux) {
 	// nodes
 	m.HandleFunc("GET /api/nodes", s.listNodes)
 	m.HandleFunc("POST /api/nodes", need(auth.PermNodes, s.createNode))
+	m.HandleFunc("POST /api/nodes/takeover", ownerOnly(s.takeOverNodes))
 	m.HandleFunc("GET /api/nodes/{id}", need(auth.PermNodes, s.getNode))
 	m.HandleFunc("PUT /api/nodes/{id}", need(auth.PermNodes, s.updateNode))
 	m.HandleFunc("DELETE /api/nodes/{id}", need(auth.PermNodes, s.deleteNode))

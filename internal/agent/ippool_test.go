@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -405,3 +407,46 @@ func TestApplyInstallsRollbackGuard(t *testing.T) {
 		t.Fatalf("state: %v\n%s", err, b)
 	}
 }
+
+func TestPanelInstanceFencing(t *testing.T) {
+	a, _ := testAgent(t)
+	os.MkdirAll(a.Cfg.DataDir, 0o700)
+	check := func(v string, want bool) {
+		t.Helper()
+		if ok, why := a.fenceCheck(v); ok != want {
+			t.Fatalf("%q: got %v (%s)", v, ok, why)
+		}
+	}
+	check("", true)                        // panel older than v1.0.2
+	check("1.AAAAAAAAAAAAAAAAAAAA", true)  // first panel seen
+	check("1.AAAAAAAAAAAAAAAAAAAA", true)  // same panel
+	check("1.BBBBBBBBBBBBBBBBBBBB", false) // a copy restored from the same backup
+	check("2.CCCCCCCCCCCCCCCCCCCC", true)  // restored panel (newer generation) takes over
+	check("1.AAAAAAAAAAAAAAAAAAAA", false) // the old panel is locked out
+	check("2.CCCCCCCCCCCCCCCCCCCC", true)
+	check("3;rm -rf /", false)               // malformed
+	check("99999999999.CCCCCCCCCCCC", false) // generation out of range
+	// persisted across agent restarts
+	b, _ := testAgentAt(t, a.Cfg)
+	if ok, _ := b.fenceCheck("1.AAAAAAAAAAAAAAAAAAAA"); ok {
+		t.Fatal("fence not persisted")
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/v1/status", nil)
+	req.Header.Set(PanelInstanceHeader, "1.AAAAAAAAAAAAAAAAAAAA")
+	a.fenceHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })).ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "panel_superseded") {
+		t.Fatalf("handler: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func testAgentAt(t *testing.T, cfg Config) (*Agent, *FakeRunner) {
+	r := &FakeRunner{Outputs: map[string][]byte{}}
+	a, err := New(cfg, r, slogDiscard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a, r
+}
+
+func slogDiscard() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }

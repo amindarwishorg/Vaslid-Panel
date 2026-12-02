@@ -126,7 +126,8 @@ type Agent struct {
 	poolWarn     []string
 	pppPending   map[string]pppPendingEntry
 	l2tpSlots    map[string]int // dedicated L2TP instances: local address -> slot
-	guardCleared bool           // rollback guard chains removed (guard.go)
+	guardCleared bool           // rollback guard chains removed (rollbackguard.go)
+	fenceMu      sync.Mutex     // panel instance fencing (fence.go)
 
 	wg   *WGCollector
 	swan *SwanCollector

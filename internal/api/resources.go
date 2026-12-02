@@ -337,6 +337,7 @@ func (s *Server) getNode(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"node":        n,
+		"superseded":  n.LastError == nodes.ErrSuperseded.Error(),
 		"today_bytes": s.S.NodeTrafficTotal(ctx, id, 1),
 		"d14_bytes":   s.S.NodeTrafficTotal(ctx, id, 14),
 		"d30_bytes":   s.S.NodeTrafficTotal(ctx, id, 30),
@@ -1269,4 +1270,23 @@ func (s *Server) nodeCapacity(ctx context.Context, n *store.Node) map[string]any
 	}
 	out["advice"] = advice
 	return out
+}
+
+// takeOverNodes raises this panel's instance generation (agent fencing):
+// nodes held by another copy of this panel (restored from the same backup,
+// or the server this panel was migrated from) accept only this one from
+// its next request on.
+func (s *Server) takeOverNodes(w http.ResponseWriter, r *http.Request) {
+	if s.Nodes == nil {
+		badRequest(w, "node manager unavailable")
+		return
+	}
+	v, err := s.Nodes.TakeOver(r.Context())
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+	gen, _, _ := strings.Cut(v, ".")
+	s.audit(r, "nodes_taken_over", "generation "+gen, "")
+	writeJSON(w, 200, map[string]any{"ok": true, "generation": gen})
 }

@@ -8,7 +8,10 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +23,8 @@ import (
 	"time"
 
 	"github.com/amindarwishorg/vaslid-panel/internal/db"
+	"github.com/amindarwishorg/vaslid-panel/internal/secretbox"
+	"github.com/amindarwishorg/vaslid-panel/internal/store"
 	"github.com/amindarwishorg/vaslid-panel/internal/version"
 )
 
@@ -41,6 +46,10 @@ type Manifest struct {
 	Version   string `json:"version"`
 	Schema    int    `json:"schema"`
 	CreatedAt int64  `json:"created_at"`
+	// Files: sha256 of every other file (v1.0.2+; older archives have
+	// none). Detects a truncated or altered member that gzip/tar and the
+	// SQLite integrity check would not (e.g. a cut master key).
+	Files map[string]string `json:"files,omitempty"`
 }
 
 const formatVersion = 1
@@ -70,32 +79,39 @@ func Create(ctx context.Context, d *sql.DB, p Paths, w io.Writer) error {
 		_, err = tw.Write(b)
 		return err
 	}
-	m, _ := json.MarshalIndent(Manifest{Format: formatVersion, Version: version.Version, Schema: schema, CreatedAt: time.Now().Unix()}, "", "  ")
-	tw.WriteHeader(&tar.Header{Name: "manifest.json", Mode: 0o600, Size: int64(len(m)), ModTime: time.Now()})
-	tw.Write(m)
-	if err := add("vaslid.db", snap, 0o600); err != nil {
-		return err
-	}
-	if err := add("master.key", p.MasterKey, 0o600); err != nil {
-		return err
-	}
+	// members first collected, so the manifest (first in the archive) can
+	// carry their checksums
+	type member struct{ name, src string }
+	members := []member{{"vaslid.db", snap}, {"master.key", p.MasterKey}}
 	entries, _ := os.ReadDir(p.PKIDir)
 	for _, e := range entries {
 		// copies left by restores of older versions are not panel state
 		if !e.IsDir() && !strings.Contains(e.Name(), ".pre-restore-") {
-			if err := add("pki/"+e.Name(), filepath.Join(p.PKIDir, e.Name()), 0o600); err != nil {
-				return err
-			}
+			members = append(members, member{"pki/" + e.Name(), filepath.Join(p.PKIDir, e.Name())})
 		}
 	}
 	if p.ACMEDir != "" {
 		entries, _ := os.ReadDir(p.ACMEDir)
 		for _, e := range entries {
 			if e.Type().IsRegular() && safeACMEName(e.Name()) {
-				if err := add("acme/"+e.Name(), filepath.Join(p.ACMEDir, e.Name()), 0o600); err != nil {
-					return err
-				}
+				members = append(members, member{"acme/" + e.Name(), filepath.Join(p.ACMEDir, e.Name())})
 			}
+		}
+	}
+	sums := map[string]string{}
+	for _, mb := range members {
+		h, err := fileSHA256(mb.src)
+		if err != nil {
+			return err
+		}
+		sums[mb.name] = h
+	}
+	m, _ := json.MarshalIndent(Manifest{Format: formatVersion, Version: version.Version, Schema: schema, CreatedAt: time.Now().Unix(), Files: sums}, "", "  ")
+	tw.WriteHeader(&tar.Header{Name: "manifest.json", Mode: 0o600, Size: int64(len(m)), ModTime: time.Now()})
+	tw.Write(m)
+	for _, mb := range members {
+		if err := add(mb.name, mb.src, 0o600); err != nil {
+			return err
 		}
 	}
 	if err := tw.Close(); err != nil {
@@ -191,16 +207,46 @@ func Stage(r io.Reader, maxBytes int64) (*Staged, error) {
 		os.RemoveAll(dir)
 		return nil, fmt.Errorf("این بکاپ از نسخه جدیدتر پنل (schema v%d) است؛ ابتدا پنل را آپدیت کنید", m.Schema)
 	}
+	if m.Files != nil {
+		for name := range seen {
+			if name == "manifest.json" {
+				continue
+			}
+			want, listed := m.Files[name]
+			got, err := fileSHA256(filepath.Join(dir, name))
+			if !listed || err != nil || got != want {
+				os.RemoveAll(dir)
+				return nil, fmt.Errorf("بکاپ دستکاری شده یا خراب است (checksum %s)", name)
+			}
+		}
+		for name := range m.Files {
+			if !seen[name] {
+				os.RemoveAll(dir)
+				return nil, fmt.Errorf("بکاپ ناقص است (%s وجود ندارد)", name)
+			}
+		}
+	}
 	// Integrity check of the database file.
 	d, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "vaslid.db")+"?mode=ro")
-	if err == nil {
-		var res string
-		err = d.QueryRow(`PRAGMA integrity_check`).Scan(&res)
+	if err != nil {
+		os.RemoveAll(dir)
+		return nil, err
+	}
+	var res string
+	err = d.QueryRow(`PRAGMA integrity_check`).Scan(&res)
+	if err != nil || res != "ok" {
 		d.Close()
-		if err != nil || res != "ok" {
-			os.RemoveAll(dir)
-			return nil, errors.New("دیتابیس داخل بکاپ سالم نیست")
-		}
+		os.RemoveAll(dir)
+		return nil, errors.New("دیتابیس داخل بکاپ سالم نیست")
+	}
+	// The master key must open the database's secrets: a backup whose key
+	// does not belong to its database would restore a panel that cannot
+	// decrypt any user, node or core secret.
+	err = checkMasterKey(d, filepath.Join(dir, "master.key"))
+	d.Close()
+	if err != nil {
+		os.RemoveAll(dir)
+		return nil, err
 	}
 	return &Staged{Dir: dir, Manifest: m}, nil
 }
@@ -211,9 +257,34 @@ func Stage(r io.Reader, maxBytes int64) (*Staged, error) {
 // manual rollback. Found on a real server: keeping the copies next to the
 // originals (pki/ca.key.pre-restore-...) put them into every later backup and
 // restore, nesting and multiplying old CA keys.
-func (s *Staged) Install(p Paths) error {
+func (s *Staged) Install(p Paths) (err error) {
 	ts := time.Now().Format("20060102-150405.000")
 	preDir := filepath.Join(filepath.Dir(p.DBPath), "pre-restore-"+ts)
+	if err := s.prepare(p); err != nil {
+		return err
+	}
+	// Interrupted restore (crash, power loss, disk full half-way): the
+	// marker names the previous state; RecoverInterrupted puts it back on
+	// the next start, and a failure here puts it back at once. A database
+	// from the backup with the previous master key (or the reverse) would
+	// start a panel that cannot open any secret.
+	marker := markerPath(p)
+	os.MkdirAll(filepath.Dir(p.DBPath), 0o700)
+	if err := os.WriteFile(marker, []byte(preDir), 0o600); err != nil {
+		return fmt.Errorf("restore marker: %w", err)
+	}
+	defer func() {
+		if err != nil {
+			if rerr := rollbackFrom(p, preDir); rerr != nil {
+				err = fmt.Errorf("%w; the previous state could not be put back automatically (%v): it is in %s", err, rerr, preDir)
+				return
+			}
+			os.Remove(marker)
+			err = fmt.Errorf("%w (the previous state was put back)", err)
+			return
+		}
+		os.Remove(marker)
+	}()
 	keep := func(path, rel string) error {
 		if _, err := os.Stat(path); err != nil {
 			return nil
@@ -292,4 +363,150 @@ func (s *Staged) Install(p Paths) error {
 		}
 	}
 	return os.RemoveAll(s.Dir)
+}
+
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// checkMasterKey opens one sealed secret of the database with the key.
+func checkMasterKey(d *sql.DB, keyPath string) error {
+	b, err := os.ReadFile(keyPath)
+	if err != nil {
+		return err
+	}
+	k, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(b)))
+	if err != nil || len(k) != 32 {
+		return errors.New("کلید اصلی داخل بکاپ خراب است")
+	}
+	box, err := secretbox.New(k)
+	if err != nil {
+		return err
+	}
+	var sealed string
+	for _, q := range []string{`SELECT secret FROM users WHERE secret<>'' LIMIT 1`, `SELECT secrets FROM cores WHERE secrets<>'' LIMIT 1`} {
+		if d.QueryRow(q).Scan(&sealed) == nil && sealed != "" {
+			break
+		}
+	}
+	if sealed == "" {
+		return nil // nothing sealed yet (fresh panel)
+	}
+	if _, err := box.Open(sealed); err != nil {
+		return errors.New("کلید اصلی بکاپ با دیتابیس آن مطابقت ندارد (بکاپ ترکیبی یا دستکاری‌شده)")
+	}
+	return nil
+}
+
+func markerPath(p Paths) string { return filepath.Join(filepath.Dir(p.DBPath), "restore-in-progress") }
+
+// prepare checks the staged database's real schema, makes room and raises
+// the panel instance generation in the staged database, so the restored
+// panel takes the nodes over from the panel the backup came from (agent
+// fencing; see store.RaisePanelInstanceTx).
+func (s *Staged) prepare(p Paths) error {
+	ctx := context.Background()
+	dbFile := filepath.Join(s.Dir, "vaslid.db")
+	d, err := sql.Open("sqlite", "file:"+dbFile)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	if v, err := db.CurrentVersion(ctx, d); err == nil && v > db.LatestVersion() {
+		return fmt.Errorf("این بکاپ از نسخه جدیدتر پنل (schema v%d) است؛ ابتدا پنل را آپدیت کنید", v)
+	}
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	if _, err := store.RaisePanelInstanceTx(ctx, tx); err != nil {
+		tx.Rollback()
+		return fmt.Errorf("panel instance: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	d.Close()
+	// room for the new files next to the kept previous state
+	var need int64
+	filepath.Walk(s.Dir, func(_ string, fi os.FileInfo, err error) error {
+		if err == nil && !fi.IsDir() {
+			need += fi.Size()
+		}
+		return nil
+	})
+	if free, ok := freeBytes(filepath.Dir(p.DBPath)); ok && free < need+64<<20 {
+		return fmt.Errorf("فضای دیسک کافی نیست: %d MB لازم است، %d MB آزاد است", (need+64<<20)>>20, free>>20)
+	}
+	return nil
+}
+
+// rollbackFrom puts the files kept in preDir back.
+func rollbackFrom(p Paths, preDir string) error {
+	put := func(rel, dst string) error {
+		src := filepath.Join(preDir, rel)
+		b, err := os.ReadFile(src)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		os.MkdirAll(filepath.Dir(dst), 0o700)
+		tmp := dst + ".rollback"
+		if err := os.WriteFile(tmp, b, 0o600); err != nil {
+			return err
+		}
+		return os.Rename(tmp, dst)
+	}
+	for _, sfx := range []string{"-wal", "-shm"} {
+		os.Remove(p.DBPath + sfx)
+	}
+	if err := put("vaslid.db", p.DBPath); err != nil {
+		return err
+	}
+	if err := put("master.key", p.MasterKey); err != nil {
+		return err
+	}
+	entries, _ := os.ReadDir(filepath.Join(preDir, "pki"))
+	for _, e := range entries {
+		if err := put(filepath.Join("pki", e.Name()), filepath.Join(p.PKIDir, e.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RecoverInterrupted runs before the panel opens its database: a restore
+// that did not finish is rolled back to the state before it. It reports
+// whether it did so.
+func RecoverInterrupted(p Paths) (bool, error) {
+	b, err := os.ReadFile(markerPath(p))
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	preDir := strings.TrimSpace(string(b))
+	if filepath.Dir(preDir) != filepath.Dir(p.DBPath) || !strings.HasPrefix(filepath.Base(preDir), "pre-restore-") {
+		return false, fmt.Errorf("invalid restore marker %s", markerPath(p))
+	}
+	if _, err := os.Stat(preDir); err != nil {
+		os.Remove(markerPath(p)) // nothing was moved yet
+		return false, nil
+	}
+	if err := rollbackFrom(p, preDir); err != nil {
+		return false, err
+	}
+	return true, os.Remove(markerPath(p))
 }

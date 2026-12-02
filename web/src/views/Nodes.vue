@@ -1,6 +1,6 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
-import { get, post, put, del, act, confirmBox, streamJob, toast } from '../lib/api.js'
+import { get, post, put, del, act, confirmBox, session, streamJob, toast } from '../lib/api.js'
 import { t, lang } from '../lib/i18n.js'
 import { formatBytes, toFa, ago, duration, pct } from '../lib/format.js'
 import { formatJalali } from '../lib/jalali.js'
@@ -28,6 +28,13 @@ onBeforeUnmount(() => clearInterval(timer))
 function select(id) { selId.value = id; detail.value = null; syncMsg.value = null; load() }
 
 const n = computed(() => detail.value?.node)
+// fencing: the node is held by another instance of this panel (agent 409)
+const superseded = computed(() => !!detail.value?.superseded)
+async function takeOver() {
+  if (!(await confirmBox(t('این پنل مدیر همه نودها می‌شود و نمونه دیگر پنل دیگر نمی‌تواند نودها را کنترل کند. ادامه می‌دهید؟')))) return
+  try { await act(() => post("/api/nodes/takeover"), t('نودها در اختیار این پنل قرار گرفتند')) } catch { return }
+  load()
+}
 const health = computed(() => n.value?.health || {})
 const statusText = (s) => ({ online: t('آنلاین'), offline: t('آفلاین'), error: t('خطا'), pending: t('در انتظار نصب') }[s] || s)
 const dotClass = (s) => (s === 'online' ? 'on' : s === 'error' || s === 'pending' ? 'warn' : 'off')
@@ -145,6 +152,10 @@ async function runJob(kind) {
           <span class="badge" data-testid="node-status" :class="'b-' + n.status"><span class="dot" :class="dotClass(n.status)"></span> {{ statusText(n.status) }}</span>
         </div>
         <div class="alert bad" v-if="n.last_error">{{ t('دلیل خطا') }}: {{ n.last_error }}</div>
+        <div class="alert" data-testid="node-superseded" v-if="superseded && session.admin?.is_owner" style="margin-top:6px">
+          {{ t('فقط اگر این پنل باید مدیر نودها باشد (مثلاً پنل جدید پس از انتقال)، نودها را در اختیار بگیرید. پنل دیگر از آن پس توسط نودها رد می‌شود.') }}
+          <button class="danger" data-testid="node-takeover" style="margin-top:8px" @click="takeOver">{{ t('در اختیار گرفتن نودها') }}</button>
+        </div>
         <div class="alert bad" v-if="n.install_error && n.status !== 'online'">{{ t('آخرین خطای نصب') }} ({{ toFa(formatJalali(n.install_error_at, true)) }}): <span class="ltr">{{ n.install_error }}</span></div>
         <div class="row" style="margin-top:10px">
           <button data-testid="node-sync" @click="sync" :disabled="syncMsg?.busy">⟳ {{ t('همگام‌سازی') }}</button>

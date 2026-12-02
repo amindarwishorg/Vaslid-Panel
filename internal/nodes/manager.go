@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/amindarwishorg/vaslid-panel/internal/certs"
@@ -57,6 +58,37 @@ type Manager struct {
 	devSent map[int64]string // device leases last confirmed per node (JSON)
 	kick    chan struct{}
 	geoDone map[int64]string
+	// instance is this panel's fencing identity (store.PanelInstance),
+	// sent on every agent request
+	instance atomic.Value
+}
+
+// ErrSuperseded: the agent is held by another panel instance (fencing).
+var ErrSuperseded = errors.New("این نود توسط نمونه دیگری از پنل مدیریت می‌شود (پنلی که بعد از این پنل از بکاپ بازیابی شده، یا نسخه دیگری از همین پنل). اگر این پنل باید مدیر نودها باشد، در صفحه نودها «در اختیار گرفتن نودها» را بزنید")
+
+// PanelInstance returns (and caches) this panel's instance.
+func (m *Manager) PanelInstance(ctx context.Context) string {
+	if v, ok := m.instance.Load().(string); ok && v != "" {
+		return v
+	}
+	v, err := m.S.PanelInstance(ctx)
+	if err != nil {
+		return ""
+	}
+	m.instance.Store(v)
+	return v
+}
+
+// TakeOver raises this panel's generation: every node this panel reaches
+// from now on refuses the other instance.
+func (m *Manager) TakeOver(ctx context.Context) (string, error) {
+	v, err := m.S.RaisePanelInstance(ctx)
+	if err != nil {
+		return "", err
+	}
+	m.instance.Store(v)
+	m.Trigger()
+	return v, nil
 }
 
 // NewManager creates a manager.
@@ -113,6 +145,9 @@ func (m *Manager) call(ctx context.Context, n *store.Node, method, path string, 
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if inst := m.PanelInstance(ctx); inst != "" {
+		req.Header.Set("X-Vaslid-Panel-Instance", inst)
+	}
 	c := m.client(n.ID)
 	if v, ok := ctx.Value(clientKey{}).(*http.Client); ok {
 		c = v
@@ -126,8 +161,12 @@ func (m *Manager) call(ctx context.Context, n *store.Node, method, path string, 
 	if resp.StatusCode/100 != 2 {
 		var e struct {
 			Error string `json:"error"`
+			Code  string `json:"code"`
 		}
 		json.Unmarshal(raw, &e)
+		if resp.StatusCode == http.StatusConflict && e.Code == "panel_superseded" {
+			return ErrSuperseded
+		}
 		return fmt.Errorf("agent HTTP %d: %s", resp.StatusCode, e.Error)
 	}
 	if out != nil {
@@ -283,7 +322,11 @@ func (m *Manager) SyncNode(ctx context.Context, n *store.Node) *SyncResult {
 	start := time.Now()
 	var st contract.Status
 	if err := m.call(ctx, n, http.MethodGet, "/v1/status", nil, &st, 6*time.Second); err != nil {
-		m.S.UpdateNodeHealth(ctx, n.ID, store.NodeHealthUpdate{Status: "offline", Error: err.Error()})
+		status := "offline"
+		if errors.Is(err, ErrSuperseded) {
+			status = "error"
+		}
+		m.S.UpdateNodeHealth(ctx, n.ID, store.NodeHealthUpdate{Status: status, Error: err.Error()})
 		m.S.CloseNodeSessions(ctx, n.ID)
 		res.Error = err.Error()
 		return res
