@@ -1,125 +1,315 @@
-<!doctype html>
-<html lang="fa" dir="rtl">
+{{define "t"}}<span data-l="fa">{{.Fa}}</span><span data-l="en" lang="en">{{.En}}</span>{{end}}{{define "i"}}<svg class="i" aria-hidden="true"><use href="#i-{{.}}"/></svg>{{end}}<!doctype html>
+<html lang="{{.Lang}}" dir="{{.Dir}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
 <meta name="referrer" content="no-referrer">
-<title>اشتراک {{.User.Username}}</title>
-<style nonce="{{.Nonce}}">
-:root{--bg:#f4f6fb;--card:#fff;--fg:#172033;--muted:#667085;--line:#e4e7ec;--brand:#2f6bff;--ok:#12b76a;--warn:#f79009;--bad:#f04438;--chip:#eef2ff}
-@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b26;--fg:#e6e9f0;--muted:#98a2b3;--line:#262f3f;--brand:#6c94ff;--chip:#1d2740}}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.7 Vazirmatn,Tahoma,"Segoe UI",system-ui,sans-serif;padding:16px;padding-bottom:40px}
-.wrap{max-width:860px;margin:0 auto}
-.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:14px}
-h1{font-size:20px;margin:0 0 4px}
-h2{font-size:16px;margin:0 0 10px}
-.muted{color:var(--muted);font-size:13px}
-.badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:600;background:var(--chip)}
-.b-active{color:var(--ok)}.b-limited,.b-expired,.b-disabled{color:var(--bad)}.b-on_hold{color:var(--warn)}
-.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-top:12px}
-.stat{background:var(--bg);border-radius:12px;padding:10px 12px}
-.stat b{display:block;font-size:17px}
-.bar{height:8px;background:var(--line);border-radius:8px;overflow:hidden;margin-top:12px}
-.bar i{display:block;height:100%;background:var(--brand)}
-.item{border-top:1px solid var(--line);padding:12px 0}
-.item:first-of-type{border-top:0;padding-top:0}
-.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.remark{font-weight:600;word-break:break-word}
-code,pre{direction:ltr;text-align:left;font:12.5px/1.5 ui-monospace,Menlo,Consolas,monospace;background:var(--bg);border-radius:10px;display:block;padding:10px;overflow:auto;white-space:pre-wrap;word-break:break-all;margin:8px 0}
-button,.btn{appearance:none;border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:10px;padding:7px 14px;font:inherit;font-size:13px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px;min-height:36px}
-.primary{background:var(--brand);border-color:var(--brand);color:#fff}
-.danger{color:var(--bad)}
-.qr{width:180px;max-width:60vw;margin:8px 0;background:#fff;border-radius:10px;padding:6px}
-details summary{cursor:pointer;color:var(--brand);font-size:13px}
-.note{font-size:12px;color:var(--warn)}
-.toast{position:fixed;inset-inline:16px;bottom:16px;max-width:420px;margin:auto;background:var(--fg);color:var(--bg);padding:10px 14px;border-radius:12px;text-align:center;opacity:0;transition:.2s;pointer-events:none}
-.toast.on{opacity:1}
-.empty{color:var(--muted);text-align:center;padding:20px}
+<meta name="color-scheme" content="light dark">
+<title>{{.Username}} · Vaslid</title>
+<link rel="icon" type="image/svg+xml" href="{{.Favicon}}">
+<link rel="apple-touch-icon" href="{{.TouchIcon}}">
+<script nonce="{{.Nonce}}">(function(h){try{var s=localStorage,l=s.getItem('vaslid.sub.lang'),t=s.getItem('vaslid.sub.theme');if(l==='fa'||l==='en'){h.lang=l;h.dir=l==='fa'?'rtl':'ltr'}if(t==='light'||t==='dark')h.setAttribute('data-theme',t)}catch(e){}})(document.documentElement)</script>
+<style nonce="{{.Nonce}}">{{.TokensCSS}}
+{{.FontsCSS}}
+html[lang=fa] [data-l=en],html[lang=en] [data-l=fa]{display:none!important}
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+body{margin:0;min-height:100vh;color:var(--brand-text);font:15px/1.65 var(--font-ui);background:var(--brand-bg);-webkit-font-smoothing:antialiased;overflow-x:hidden}
+body::before{content:"";position:fixed;inset:0 0 auto;height:320px;z-index:-1;pointer-events:none;background:radial-gradient(90% 100% at 50% 0,color-mix(in srgb,var(--brand-primary) 13%,transparent),transparent 70%)}
+h1,h2,h3,p{margin:0}
+a{color:var(--brand-primary)}
+button,summary,a{-webkit-tap-highlight-color:transparent}
+.sr{position:absolute!important;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.sprite{position:absolute;width:0;height:0;overflow:hidden}
+.g1{stop-color:var(--brand-gradient-start)}.g2{stop-color:var(--brand-gradient-end)}
+.i{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+:focus-visible{outline:2px solid var(--brand-focus);outline-offset:2px}
+.top{display:flex;align-items:center;justify-content:space-between;gap:12px;max-width:1120px;margin:0 auto;padding:max(10px,env(safe-area-inset-top)) 16px 4px}
+.logo{display:flex;align-items:center;color:var(--brand-text)}
+.logo svg{height:30px;width:auto;display:block}
+.logo svg>path:first-of-type,.logo svg>circle:first-of-type{stroke:url(#vg)}
+.logo svg>circle:nth-of-type(2){fill:var(--brand-accent)}
+.tools{display:flex;gap:6px}
+.ib{display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;border-radius:12px;border:1px solid var(--brand-border);background:var(--brand-surface);color:var(--brand-text);font:600 13px/1 var(--font-ui);cursor:pointer;box-shadow:var(--shadow-sm);transition:background var(--duration),transform var(--duration-fast)}
+.ib:hover{background:var(--brand-surface-2)}.ib:active{transform:scale(.95)}
+.ib [data-l=fa]{font-family:var(--font-en)}.ib [data-l=en]{font-family:var(--font-fa);font-size:15px}
+.i-sun{display:none}
+:root[data-theme=dark] .i-sun{display:block}:root[data-theme=dark] .i-moon{display:none}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) .i-sun{display:block}:root:not([data-theme=light]) .i-moon{display:none}}
+.wrap{max-width:1120px;margin:0 auto;padding:8px 16px calc(24px + env(safe-area-inset-bottom));display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
+.card{background:var(--brand-surface);border:1px solid var(--brand-border);border-radius:20px;padding:18px;box-shadow:var(--shadow-sm);min-width:0;animation:rise .45s var(--easing) both}
+.wrap>:nth-child(2){animation-delay:40ms}.wrap>:nth-child(3){animation-delay:80ms}.wrap>:nth-child(4){animation-delay:120ms}.wrap>:nth-child(n+5){animation-delay:160ms}
+@keyframes rise{from{opacity:0;transform:translateY(8px)}}
+.card>h2,.h2{display:flex;align-items:center;gap:10px;font-size:16px;font-weight:700;margin-bottom:6px}
+.h2 .i,.card>h2 .i{color:var(--brand-primary)}
+.muted{color:var(--brand-muted);font-size:13.5px}
+.lead{margin-bottom:14px}
+.who{display:flex;align-items:center;gap:12px}
+.av{width:48px;height:48px;border-radius:15px;flex:none;display:grid;place-items:center;font:700 20px/1 var(--font-en);color:#fff;background:var(--brand-gradient);box-shadow:0 6px 16px -6px color-mix(in srgb,var(--brand-gradient-end) 70%,transparent)}
+.who-t{min-width:0;flex:1}
+.who h1{font:700 19px/1.3 var(--font-en);overflow-wrap:anywhere}
+.pill{display:inline-flex;align-items:center;gap:7px;padding:5px 12px;border-radius:var(--radius-pill);font-size:12.5px;font-weight:600;white-space:nowrap;background:var(--brand-surface-2);color:var(--brand-muted)}
+.dot{width:8px;height:8px;border-radius:50%;background:currentColor}
+.st-active{color:var(--brand-success);background:color-mix(in srgb,var(--brand-success) 12%,transparent)}
+.st-active .dot{animation:pulse 2.2s ease-out infinite}
+.st-on_hold{color:var(--brand-primary);background:var(--brand-primary-soft)}
+.st-limited,.st-expired{color:var(--brand-danger);background:color-mix(in srgb,var(--brand-danger) 11%,transparent)}
+.st-disabled{color:var(--brand-muted)}
+@keyframes pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,currentColor 55%,transparent)}70%,100%{box-shadow:0 0 0 7px transparent}}
+.note{display:flex;gap:10px;align-items:flex-start;margin-top:14px;padding:12px 14px;border-radius:14px;font-size:13.5px;line-height:1.7;background:var(--brand-surface-2);color:var(--brand-text)}
+.note .i{margin-top:2px}
+.n-limited,.n-expired{background:color-mix(in srgb,var(--brand-danger) 9%,transparent)}.n-limited .i,.n-expired .i{color:var(--brand-danger)}
+.n-on_hold{background:var(--brand-primary-soft)}.n-on_hold .i{color:var(--brand-primary)}
+.n-disabled .i{color:var(--brand-muted)}
+.n-warn{background:color-mix(in srgb,var(--brand-warning) 10%,transparent)}.n-warn .i{color:var(--brand-warning)}
+.usage{margin-top:18px}
+.u-top{display:flex;align-items:flex-end;justify-content:space-between;gap:12px}
+.lbl{font-size:12.5px;color:var(--brand-muted);font-weight:500}
+.big{font-size:30px;font-weight:800;line-height:1.2;letter-spacing:-.01em;display:flex;align-items:center;gap:8px}
+.big .i{width:30px;height:30px;color:var(--brand-primary);stroke-width:2.2}
+.pct{font:700 15px/1 var(--font-ui);padding:8px 11px;border-radius:12px;background:var(--brand-surface-2)}
+.bar{height:10px;margin-top:14px;border-radius:99px;background:var(--brand-surface-2);overflow:hidden}
+.bar i{display:block;height:100%;border-radius:inherit;background:var(--brand-gradient);width:{{.Percent}}%;min-width:{{if .Percent}}6px{{else}}0{{end}};transform-origin:left;animation:fill .9s var(--easing) .15s both}
+[dir=rtl] .bar i{transform-origin:right;margin-inline-start:0}
+.lv-warn i{background:var(--brand-warning)}.lv-bad i{background:var(--brand-danger)}
+@keyframes fill{from{transform:scaleX(0)}}
+.legend{display:flex;justify-content:space-between;gap:12px;margin-top:10px;font-size:13px;color:var(--brand-muted)}
+.legend b{color:var(--brand-text);font-weight:600}
+.stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:16px}
+.stat{padding:12px;border-radius:14px;background:var(--brand-surface-2);min-width:0}
+.stat .ic{width:32px;height:32px;border-radius:10px;display:grid;place-items:center;background:var(--brand-surface);color:var(--brand-primary);margin-bottom:8px}
+.stat .ic .i{width:18px;height:18px}
+.stat b{display:block;font-size:15px;font-weight:700;line-height:1.4;overflow-wrap:anywhere}
+.stat small{display:block;font-size:12px;color:var(--brand-muted);line-height:1.5}
+.t-warn .ic{color:var(--brand-warning)}.t-bad .ic{color:var(--brand-danger)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:0 16px;border-radius:14px;border:1px solid var(--brand-border);background:var(--brand-surface);color:var(--brand-text);font:600 14px/1.2 var(--font-ui);text-decoration:none;cursor:pointer;transition:background var(--duration),border-color var(--duration),transform var(--duration-fast),box-shadow var(--duration);user-select:none;-webkit-user-select:none}
+.btn:hover{background:var(--brand-surface-2)}
+.btn:active{transform:scale(.98)}
+.btn.pri{background:var(--brand-primary);border-color:transparent;color:var(--brand-primary-contrast);box-shadow:0 8px 20px -10px var(--brand-primary)}
+.btn.pri:hover{background:var(--brand-primary-hover)}
+.btn.wide{width:100%}
+.btn .ok{display:none}.btn.done .ok{display:block}.btn.done .cp{display:none}
+.btn.done{border-color:var(--brand-success)}
+.btn.pri.done{background:var(--brand-success);color:var(--brand-status-contrast)}
+.btn.sm{min-height:44px;padding:0 13px;font-size:13px;border-radius:12px}
+.field{direction:ltr;text-align:left;font:13px/1.6 var(--font-mono);padding:12px 14px;border-radius:14px;background:var(--brand-surface-2);border:1px dashed var(--brand-border);word-break:break-all;margin-bottom:12px;user-select:all;-webkit-user-select:all}
+.stack{display:grid;gap:10px}
+summary{list-style:none;cursor:pointer}summary::-webkit-details-marker{display:none}
+.chev{transition:transform var(--duration) var(--easing)}
+details[open]>summary .chev{transform:rotate(180deg)}
+.qr{display:grid;justify-items:center;gap:8px;padding:16px;margin-top:10px;border-radius:16px;background:var(--brand-surface-2);animation:fade .25s var(--easing)}
+.qr svg{width:min(240px,100%);height:auto;display:block;border-radius:12px;background:#fff;padding:8px;box-shadow:var(--shadow-sm)}
+.qr p{font-size:12.5px;color:var(--brand-muted);text-align:center}
+@keyframes fade{from{opacity:0;transform:translateY(-4px)}}
+.quick{margin-top:16px;padding-top:16px;border-top:1px solid var(--brand-border)}
+.quick .lbl{display:block;margin-bottom:8px}
+.qgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}
+.apps{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:8px}
+.app{display:flex;gap:12px;align-items:flex-start;padding:12px;border-radius:16px;border:1px solid var(--brand-border)}
+.app.sug{border-color:color-mix(in srgb,var(--brand-primary) 45%,var(--brand-border));background:color-mix(in srgb,var(--brand-primary-soft) 55%,transparent)}
+.mono{width:40px;height:40px;border-radius:12px;flex:none;display:grid;place-items:center;font:700 16px/1 var(--font-en);color:var(--brand-primary);background:var(--brand-primary-soft)}
+.app-t{min-width:0;flex:1}
+.app-n{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font:600 15px/1.4 var(--font-en)}
+.sec{display:inline-block;align-self:flex-start;width:fit-content;margin:2px 0 8px;font:600 11.5px/1 var(--font-ui);padding:5px 9px;border-radius:99px;background:var(--brand-surface-2);color:var(--brand-muted)}
+.sec-ok{color:#0e7a4d;background:color-mix(in srgb,#12b76a 14%,transparent)}.sec-warn{color:#9a5b00;background:color-mix(in srgb,#f79009 16%,transparent)}.sec-bad{color:#b42318;background:color-mix(in srgb,#f04438 14%,transparent)}
+.tag{font:600 11px/1 var(--font-ui);padding:4px 8px;border-radius:99px;background:var(--brand-primary);color:var(--brand-primary-contrast)}
+.plats{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.plat{display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:0 12px;border-radius:12px;background:var(--brand-surface-2);color:var(--brand-text);text-decoration:none;font:500 13px/1 var(--font-en);transition:background var(--duration)}
+.plat .i{width:16px;height:16px;color:var(--brand-primary)}
+.plat:hover{background:var(--brand-primary-soft)}
+.plat.me{background:var(--brand-primary-soft);color:var(--brand-primary);font-weight:600}
+.steps{list-style:none;margin:10px 0 0;padding:0;display:grid;gap:14px;counter-reset:s}
+.steps li{display:grid;grid-template-columns:32px minmax(0,1fr);gap:12px;align-items:start;counter-increment:s}
+.steps li::before{content:counter(s);width:32px;height:32px;border-radius:10px;display:grid;place-items:center;font:700 14px/1 var(--font-ui);background:var(--brand-primary-soft);color:var(--brand-primary)}
+:lang(fa) .steps li::before{content:counter(s,persian)}
+.steps b{display:block;font-size:14.5px}
+.steps span{font-size:13.5px;color:var(--brand-muted)}
+.count{font:600 12px/1 var(--font-ui);padding:5px 9px;border-radius:99px;background:var(--brand-surface-2);color:var(--brand-muted)}
+.grp{border:1px solid var(--brand-border);border-radius:16px;margin-top:10px;overflow:hidden}
+.grp>summary{display:flex;align-items:center;gap:10px;min-height:52px;padding:0 14px;font:600 15px/1 var(--font-en);transition:background var(--duration)}
+.grp>summary:hover{background:var(--brand-surface-2)}
+.grp>summary .chev{margin-inline-start:auto;color:var(--brand-muted)}
+.grp[open]>summary{border-bottom:1px solid var(--brand-border)}
+.gb{animation:fade .25s var(--easing)}
+.item{padding:14px;display:grid;gap:10px;min-width:0}
+.item+.item{border-top:1px solid var(--brand-border)}
+.ih{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 12px;min-width:0}
+.rm{font-weight:600;overflow-wrap:anywhere;min-width:0}
+.addr{font:12.5px/1.5 var(--font-mono);color:var(--brand-muted);overflow-wrap:anywhere}
+.lnk{display:block;direction:ltr;text-align:left;font:12px/1.5 var(--font-mono);color:var(--brand-muted);background:var(--brand-surface-2);padding:8px 10px;border-radius:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+pre{margin:0;font:12.5px/1.6 var(--font-mono);background:var(--brand-surface-2);padding:10px 12px;border-radius:10px;white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext;text-align:start}
+.acts{display:flex;flex-wrap:wrap;gap:8px}
+.acts details[open]{flex-basis:100%}
+.acts details>summary{display:inline-flex}
+.warn{display:flex;gap:8px;font-size:12.5px;line-height:1.7;color:var(--brand-warning)}
+.warn .i{width:16px;height:16px;margin-top:3px}
+.empty{text-align:center;padding:26px 18px}
+.empty .i{width:36px;height:36px;color:var(--brand-muted);margin-bottom:8px}
+.dz>summary{display:flex;align-items:center;gap:10px;min-height:44px;font-weight:600}
+.dz>summary .i:first-child{color:var(--brand-danger)}
+.dz>summary .chev{margin-inline-start:auto;color:var(--brand-muted)}
+.dz p{margin:6px 0 12px}
+.btn.dng{color:var(--brand-danger);border-color:color-mix(in srgb,var(--brand-danger) 45%,var(--brand-border))}
+.btn.dng:hover{background:color-mix(in srgb,var(--brand-danger) 8%,transparent)}
+.foot{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;font-size:12.5px;color:var(--brand-muted);padding:4px 4px 0}
+.foot .pw{display:inline-flex;align-items:center;gap:6px;font-family:var(--font-en)}
+.foot svg{width:16px;height:16px}
+.toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));z-index:9;display:flex;align-items:center;gap:8px;max-width:min(92vw,440px);padding:12px 16px;border-radius:14px;background:var(--brand-text);color:var(--brand-bg);font-size:14px;line-height:1.6;box-shadow:var(--shadow-lg);opacity:0;pointer-events:none;transform:translate(-50%,12px);transition:opacity var(--duration),transform var(--duration) var(--easing)}
+.toast.on{opacity:1;transform:translate(-50%,0)}
+.toast.ok::before,.toast.bad::before{content:"";width:8px;height:8px;border-radius:50%;flex:none;background:var(--brand-success)}
+.toast.bad::before{background:var(--brand-danger)}
+@media (min-width:600px){.wrap{padding-top:12px;gap:16px}.card{padding:22px}.stats{grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}.big{font-size:34px}}
+@media (min-width:600px) and (max-width:959px){.wrap{max-width:680px}.top{max-width:680px}}
+@media (min-width:960px){.wrap{grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);grid-template-areas:"hero connect" "apps connect" "apps howto" "configs configs" "reset reset" "foot foot";align-items:start}
+.hero{grid-area:hero}.connect{grid-area:connect}.applist{grid-area:apps}.howto{grid-area:howto}.configs{grid-area:configs}.dzc{grid-area:reset}.foot{grid-area:foot}
+.configs .gl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 12px;align-items:start}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
-<div class="wrap">
-  <div class="card">
-    <div class="row" style="justify-content:space-between">
-      <div><h1>{{.User.Username}}</h1><span class="badge b-{{.StatusKey}}">{{.Status}}</span></div>
+<svg class="sprite" aria-hidden="true" focusable="false"><defs><linearGradient id="vg" x1="6" y1="7" x2="42" y2="41" gradientUnits="userSpaceOnUse"><stop offset="0" class="g1"/><stop offset="1" class="g2"/></linearGradient></defs>
+<symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></symbol>
+<symbol id="i-qr" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 14h3v3h-3zM20 14v.01M17 20h4v-3M14 20v.01"/></symbol>
+<symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/></symbol>
+<symbol id="i-open" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-8.5 8.5M18 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/></symbol>
+<symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6 6 6M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/></symbol>
+<symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.6A8 8 0 1 1 9.4 4a6.5 6.5 0 0 0 10.6 10.6z"/></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/></symbol>
+<symbol id="i-cal" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+<symbol id="i-speed" viewBox="0 0 24 24"><path d="M4.5 17.5a8.5 8.5 0 1 1 15 0"/><path d="M12 15l4-5.5"/><circle cx="12" cy="15.5" r="1.2"/></symbol>
+<symbol id="i-phone" viewBox="0 0 24 24"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M11 18h2"/></symbol>
+<symbol id="i-chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+<symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.6v.01"/></symbol>
+<symbol id="i-reset" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.6-5.9L4 8.5M4 4v4.5h4.5"/></symbol>
+<symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4.2 4.2 0 0 0 6 0l3-3a4.2 4.2 0 0 0-6-6l-1 1M14 10a4.2 4.2 0 0 0-6 0l-3 3a4.2 4.2 0 0 0 6 6l1-1"/></symbol>
+<symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3.5l8.5 4.5-8.5 4.5L3.5 8z"/><path d="M3.5 12.5l8.5 4.5 8.5-4.5M3.5 16.5 12 21l8.5-4.5"/></symbol>
+<symbol id="i-apps" viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="2"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="2"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="2"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="2"/></symbol>
+<symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.6 9.4a2.5 2.5 0 1 1 3.6 2.3c-.7.4-1.2.9-1.2 1.7v.4M12 16.8v.01"/></symbol>
+<symbol id="i-inf" viewBox="0 0 24 24"><path d="M12 12c-2-2.6-3.6-4-5.6-4a4 4 0 0 0 0 8c2 0 3.6-1.4 5.6-4zm0 0c2 2.6 3.6 4 5.6 4a4 4 0 0 0 0-8c-2 0-3.6 1.4-5.6 4z"/></symbol>
+</svg>
+<header class="top">
+  <span class="logo">{{.Logo}}</span>
+  <div class="tools">
+    <button class="ib" id="lang" type="button"><span class="sr">{{template "t" (lt "تغییر زبان به انگلیسی" "Switch language to Persian")}}</span><span data-l="fa" aria-hidden="true">EN</span><span data-l="en" aria-hidden="true">فا</span></button>
+    <button class="ib" id="theme" type="button"><span class="sr">{{template "t" (lt "تغییر پوسته روشن و تیره" "Toggle light and dark theme")}}</span>{{template "i" "moon"}}{{template "i" "sun"}}</button>
+  </div>
+</header>
+<main class="wrap" id="main">
+  <section class="card hero" aria-labelledby="who">
+    <div class="who">
+      <div class="av" aria-hidden="true">{{.Initial}}</div>
+      <div class="who-t"><h1 id="who"><bdi>{{.Username}}</bdi></h1>{{if .ServerName}}<p class="muted"><bdi>{{.ServerName}}</bdi></p>{{end}}</div>
+      <span class="pill st-{{.StatusKey}}" id="status"><i class="dot" aria-hidden="true"></i>{{template "t" .Status}}</span>
+    </div>
+    {{if not .StatusInfo.Empty}}<div class="note n-{{.StatusKey}}" role="status">{{template "i" "info"}}<p>{{template "t" .StatusInfo}}</p></div>{{end}}
+    <div class="usage">
+      {{if .Unlimited}}
+      <div class="u-top"><div><div class="lbl">{{template "t" (lt "حجم" "Data")}}</div><div class="big" id="remaining">{{template "i" "inf"}}{{template "t" .Remaining}}</div></div></div>
+      <div class="legend"><span>{{template "t" (lt "مصرف شده" "Used")}} <b id="used"><bdi>{{template "t" .Used}}</bdi></b></span></div>
+      {{else}}
+      <div class="u-top"><div><div class="lbl">{{template "t" (lt "باقی‌مانده" "Remaining")}}</div><div class="big" id="remaining"><bdi>{{template "t" .Remaining}}</bdi></div></div><div class="pct" id="pct"><span data-l="fa">{{.PercentL.Fa}}٪</span><span data-l="en">{{.PercentL.En}}%</span></div></div>
+      <div class="bar lv-{{.Level}}" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{.Percent}}"><i></i></div>
+      <div class="legend"><span>{{template "t" (lt "مصرف شده" "Used")}} <b id="used"><bdi>{{template "t" .Used}}</bdi></b></span><span>{{template "t" (lt "حجم کل" "Total")}} <b id="limit"><bdi>{{template "t" .Limit}}</bdi></b></span></div>
+      {{end}}
     </div>
     <div class="stats">
-      <div class="stat"><span class="muted">مصرف شده</span><b>{{.Used}}</b></div>
-      <div class="stat"><span class="muted">باقی‌مانده</span><b>{{.Remaining}}</b></div>
-      <div class="stat"><span class="muted">حجم کل</span><b>{{.Limit}}</b></div>
-      <div class="stat"><span class="muted">زمان باقی‌مانده</span><b>{{.DaysLeft}}</b>{{if .ExpireDate}}<span class="muted">تا {{.ExpireDate}}</span>{{end}}{{if .OnHold}}<span class="muted">شمارش از اولین اتصال</span>{{end}}</div>
+      <div class="stat t-{{.TimeLevel}}"><div class="ic">{{template "i" "clock"}}</div><div class="lbl">{{template "t" (lt "زمان باقی‌مانده" "Time left")}}</div><b id="days">{{template "t" .TimeLeft}}</b>{{if not .TimeSub.Empty}}<small>{{template "t" .TimeSub}}</small>{{end}}</div>
+      {{if not .StartDate.Empty}}<div class="stat"><div class="ic">{{template "i" "cal"}}</div><div class="lbl">{{template "t" .StartLabel}}</div><b id="start">{{template "t" .StartDate}}</b></div>{{end}}
+      {{if not .Speed.Empty}}<div class="stat"><div class="ic">{{template "i" "speed"}}</div><div class="lbl">{{template "t" (lt "سقف سرعت" "Speed limit")}}</div><b id="speed">{{template "t" .Speed}}</b></div>{{end}}
+      {{if not .Devices.Empty}}<div class="stat"><div class="ic">{{template "i" "phone"}}</div><div class="lbl">{{template "t" (lt "سقف دستگاه" "Device limit")}}</div><b id="devices">{{template "t" .Devices}}</b></div>{{end}}
+      {{if .Dedicated}}<div class="stat"><div class="ic">{{template "i" "speed"}}</div><div class="lbl">{{template "t" (lt "IP اختصاصی شما" "Your dedicated IP")}}</div><b id="dedicated" dir="ltr">{{range $i, $v := .Dedicated}}{{if $i}}<br>{{end}}<bdi>{{$v}}</bdi>{{end}}</b></div>{{end}}
     </div>
-    {{if gt .Percent 0}}<div class="bar"><i style="width:{{.Percent}}%"></i></div>{{end}}
-  </div>
+  </section>
 
-  <div class="card">
-    <h2>لینک اشتراک کامل</h2>
-    <code id="sub">{{.SubURL}}</code>
-    <div class="row">
-      <button class="primary" data-copy="sub">کپی لینک اشتراک</button>
-      <details><summary>QR</summary><div class="qr">{{qr .SubURL}}</div></details>
+  <section class="card connect" aria-labelledby="h-sub">
+    <h2 id="h-sub">{{template "i" "link"}}{{template "t" (lt "لینک اشتراک" "Subscription link")}}</h2>
+    <p class="muted lead">{{template "t" (lt "این لینک را یک بار در اپ وارد کنید؛ همه سرورها با آن اضافه و خودکار به‌روز می‌شوند." "Add this link to your app once; it brings in every server and keeps them up to date.")}}</p>
+    <div class="field" id="sub-url">{{.SubURL}}</div>
+    <div class="stack">
+      <button class="btn pri wide" type="button" data-copy="sub-url" id="copy-sub"><svg class="i cp" aria-hidden="true"><use href="#i-copy"/></svg><svg class="i ok" aria-hidden="true"><use href="#i-check"/></svg>{{template "t" (lt "کپی لینک اشتراک" "Copy subscription link")}}</button>
+      <details id="qr-sub"{{if .Desktop}} open{{end}}><summary class="btn wide">{{template "i" "qr"}}{{template "t" (lt "کد QR" "QR code")}}<svg class="i chev" aria-hidden="true"><use href="#i-chev"/></svg></summary>
+        <div class="qr">{{qr .SubURL}}<p>{{template "t" (lt "با اپ روی گوشی اسکن کنید" "Scan it with the app on your phone")}}</p></div></details>
     </div>
-  </div>
+    {{$deep := false}}{{range .Apps}}{{if .Deep}}{{$deep = true}}{{end}}{{end}}
+    {{if $deep}}<div class="quick"><span class="lbl">{{template "t" (lt "افزودن مستقیم به اپ (اگر نصب است)" "Add straight to an installed app")}}</span>
+      <div class="qgrid">{{range .Apps}}{{if .Deep}}<a class="btn" href="{{.Deep}}" data-open data-app="{{.Key}}">{{template "i" "open"}}{{.Name}}</a>{{end}}{{end}}</div></div>{{end}}
+  </section>
 
-  {{range .Groups}}{{$g := .}}
-  <div class="card">
-    <h2>{{.Title}}</h2>
-    {{range $i, $it := .Items}}
-    <div class="item">
-      <div class="remark">{{$it.Remark}}</div>
-      <div class="muted" dir="ltr" style="text-align:right">{{$it.Address}}{{if $it.Port}}:{{$it.Port}}{{end}}</div>
-      {{if $it.Link}}
-        <code id="l-{{$it.HostID}}">{{$it.Link}}</code>
-        <div class="row">
-          <button class="primary" data-copy="l-{{$it.HostID}}">کپی لینک</button>
-          <details><summary>QR</summary><div class="qr">{{qr $it.Link}}</div></details>
+  <section class="card applist" aria-labelledby="h-apps">
+    <h2 id="h-apps">{{template "i" "apps"}}{{template "t" (lt "اپلیکیشن‌ها" "Apps")}}</h2>
+    <p class="muted">{{template "t" (lt "یکی از این اپ‌ها را از منبع رسمی آن نصب کنید." "Install one of these apps from its official source.")}}</p>
+    <ul class="apps">{{range .Apps}}
+      <li class="app{{if .Suggested}} sug{{end}}"><span class="mono" aria-hidden="true">{{.Initial}}</span><div class="app-t">
+        <div class="app-n">{{.Name}}{{if .Suggested}}<span class="tag">{{template "t" (lt "مناسب دستگاه شما" "For your device")}}</span>{{end}}</div>
+        <div class="plats">{{range .Links}}<a class="plat{{if eq .Platform $.Platform}} me{{end}}" href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{template "i" "down"}}{{.Label}}</a>{{end}}</div>
+      </div></li>{{end}}
+    </ul>
+  </section>
+
+  <section class="card howto" aria-labelledby="h-how">
+    <h2 id="h-how">{{template "i" "help"}}{{template "t" (lt "راهنمای اتصال" "How to connect")}}</h2>
+    <ol class="steps">
+      <li><div><b>{{template "t" (lt "اپ را نصب کنید" "Install an app")}}</b><span>{{template "t" (lt "یکی از اپ‌های فهرست را برای دستگاهتان نصب کنید." "Pick an app from the list for your device.")}}</span></div></li>
+      <li><div><b>{{template "t" (lt "اشتراک را اضافه کنید" "Add your subscription")}}</b><span>{{template "t" (lt "دکمه افزودن مستقیم را بزنید، یا لینک را کپی کنید و در اپ «وارد کردن از کلیپ‌بورد» را بزنید، یا کد QR را اسکن کنید." "Tap a direct-add button, or copy the link and use \"Import from clipboard\" in the app, or scan the QR code.")}}</span></div></li>
+      <li><div><b>{{template "t" (lt "وصل شوید" "Connect")}}</b><span>{{template "t" (lt "یک سرور را انتخاب کنید و اتصال را بزنید. اگر سروری کار نکرد، اشتراک را در اپ به‌روزرسانی کنید." "Choose a server and connect. If one stops working, update the subscription in the app.")}}</span></div></li>
+    </ol>
+  </section>
+
+  <section class="card configs" aria-labelledby="h-cfg">
+    <h2 id="h-cfg">{{template "i" "layers"}}{{template "t" (lt "کانفیگ‌های جداگانه" "Individual configs")}}{{if .Configs}} <span class="count" id="cfg-count"><span data-l="fa">{{fa .Configs}}</span><span data-l="en">{{.Configs}}</span></span>{{end}}</h2>
+    {{if .Groups}}<p class="muted">{{template "t" (lt "فقط وقتی لازم است که اپ شما لینک اشتراک را نمی‌پذیرد یا یک سرور خاص می‌خواهید." "Only needed when your app does not take the subscription link, or you want one server.")}}</p>
+    <div class="gl">{{range .Groups}}{{$g := .}}
+      <details class="grp" data-proto="{{.Protocol}}"><summary>{{.Title}} <span class="count"><span data-l="fa">{{fa (len .Items)}}</span><span data-l="en">{{len .Items}}</span></span><svg class="i chev" aria-hidden="true"><use href="#i-chev"/></svg></summary>
+        <div class="gb">{{range .Items}}{{$it := .}}
+          <article class="item">
+            <div class="ih"><bdi class="rm" dir="auto">{{.Remark}}</bdi><bdi class="addr" dir="ltr">{{.AddrStr}}</bdi></div>
+            {{if .SecLvl}}<span class="sec sec-{{.SecLvl}}">{{template "t" .SecL}}</span>{{end}}
+            {{if and .Link (ne $g.Kind "wireguard")}}<code class="lnk" id="l-{{.HostID}}">{{.Link}}</code>{{end}}
+            {{if .Text}}{{if eq .Text .TextEn}}<pre id="t-{{.HostID}}" dir="ltr">{{.Text}}</pre>{{else}}<pre id="t-{{.HostID}}-fa" data-l="fa" dir="auto">{{.Text}}</pre><pre id="t-{{.HostID}}-en" data-l="en" dir="ltr">{{.TextEn}}</pre>{{end}}{{end}}
+            <div class="acts">
+              {{if and .Link (ne $g.Kind "wireguard")}}<button class="btn sm" type="button" data-copy="l-{{.HostID}}"><svg class="i cp" aria-hidden="true"><use href="#i-copy"/></svg><svg class="i ok" aria-hidden="true"><use href="#i-check"/></svg>{{template "t" (lt "کپی لینک" "Copy link")}}</button>{{end}}
+              {{if .Text}}<button class="btn sm" type="button" data-copy="t-{{.HostID}}"><svg class="i cp" aria-hidden="true"><use href="#i-copy"/></svg><svg class="i ok" aria-hidden="true"><use href="#i-check"/></svg>{{if eq $g.Kind "wireguard"}}{{template "t" (lt "کپی کانفیگ" "Copy config")}}{{else}}{{template "t" (lt "کپی مشخصات" "Copy details")}}{{end}}</button>{{end}}
+              {{range .Files}}<a class="btn sm" href="{{$.FileBase}}/{{$it.HostID}}/{{.Kind}}" download="{{.Name}}">{{template "i" "down"}}<bdi>.{{.Kind | ext}}</bdi></a>{{end}}
+              {{if and .Link (ne $g.Kind "wireguard")}}<details><summary class="btn sm">{{template "i" "qr"}}QR</summary><div class="qr">{{qr .Link}}</div></details>{{end}}
+              {{if eq $g.Kind "wireguard"}}<details><summary class="btn sm">{{template "i" "qr"}}QR</summary><div class="qr">{{qr .Text}}<p>{{template "t" (lt "برای اپ WireGuard" "For the WireGuard app")}}</p></div></details>{{end}}
+            </div>
+            {{range .NotesL}}<p class="warn">{{template "i" "info"}}<span>{{template "t" .}}</span></p>{{end}}
+          </article>{{end}}
         </div>
-      {{end}}
-      {{if $it.Text}}
-        {{if eq $g.Kind "wireguard"}}<div class="muted">متن کانفیگ برای وارد کردن در WireGuard، v2box یا Hiddify:</div>{{end}}
-        <pre id="t-{{$it.HostID}}">{{$it.Text}}</pre>
-        <div class="row"><button data-copy="t-{{$it.HostID}}">کپی متن</button>
-        {{if eq $g.Kind "wireguard"}}<details><summary>QR برای اپ WireGuard</summary><div class="qr">{{qr $it.Text}}</div></details>{{end}}
-        </div>
-      {{end}}
-      {{if $it.Files}}<div class="row" style="margin-top:8px">
-        {{range $it.Files}}<a class="btn" href="{{$.FileBase}}/{{$it.HostID}}/{{.Kind}}" download="{{.Name}}">دانلود {{.Name}}</a>{{end}}
-      </div>{{end}}
-      {{range $it.Notes}}<div class="note">{{.}}</div>{{end}}
+      </details>{{end}}
     </div>
-    {{end}}
-  </div>
-  {{else}}
-  <div class="card empty">{{if eq .StatusKey "active"}}هنوز سرویسی برای شما فعال نشده است.{{else}}اشتراک شما در حال حاضر {{.Status}} است.{{end}}</div>
-  {{end}}
+    {{else}}<div class="empty" id="no-configs">{{template "i" "info"}}<p class="muted">{{if .Allowed}}{{template "t" (lt "هنوز سرویسی برای شما فعال نشده است." "No service has been set up for you yet.")}}{{else}}{{template "t" (lt "تا وقتی اشتراک شما فعال نیست، کانفیگی نمایش داده نمی‌شود." "Configs are not shown while your subscription is not active.")}}{{end}}</p></div>{{end}}
+  </section>
 
-  <div class="card">
-    <h2>بازنشانی کلید دسترسی</h2>
-    <p class="muted">با بازنشانی، همه لینک‌ها و کانفیگ‌های فعلی شما از کار می‌افتند و لینک‌های جدید ساخته می‌شوند. لینک جدید اشتراک را حتماً ذخیره کنید.</p>
-    <form method="post" action="{{.ResetURL}}" id="reset">
-      <input type="hidden" name="csrf" value="{{.CSRF}}">
-      <button class="danger" type="submit">بازنشانی کلید دسترسی</button>
-    </form>
-  </div>
-</div>
-<div class="toast" id="toast">کپی شد</div>
+  <section class="card dzc">
+    <details class="dz"><summary>{{template "i" "reset"}}<span>{{template "t" (lt "بازنشانی کلید دسترسی" "Reset access key")}}</span><svg class="i chev" aria-hidden="true"><use href="#i-chev"/></svg></summary>
+      <p class="muted">{{template "t" (lt "با بازنشانی، همه لینک‌ها و کانفیگ‌های فعلی شما از کار می‌افتند و لینک‌های جدید ساخته می‌شوند. لینک جدید اشتراک را حتماً ذخیره کنید." "Resetting stops all your current links and configs and creates new ones. Make sure to save the new subscription link.")}}</p>
+      <form method="post" action="{{.ResetURL}}" id="reset"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="btn dng" type="submit">{{template "i" "reset"}}{{template "t" (lt "بازنشانی کلید دسترسی" "Reset access key")}}</button></form>
+    </details>
+  </section>
+
+  <footer class="foot"><span>{{template "t" (lt "آخرین به‌روزرسانی:" "Last updated:")}} <bdi id="updated">{{template "t" .Updated}}</bdi></span><span class="pw"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M11.83 14.78L24 40 38 11" fill="none" stroke="url(#vg)" stroke-width="6.4" stroke-linejoin="round"/><circle cx="10" cy="11" r="4.2" fill="none" stroke="url(#vg)" stroke-width="3.6"/><circle cx="38" cy="11" r="6" fill="var(--brand-accent)"/></svg>Vaslid</span></footer>
+</main>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script nonce="{{.Nonce}}">
 (function(){
-  var t=document.getElementById('toast');
-  function toast(m){t.textContent=m;t.classList.add('on');setTimeout(function(){t.classList.remove('on')},1600)}
-  function copy(text){
-    if(navigator.clipboard&&window.isSecureContext){return navigator.clipboard.writeText(text)}
-    var a=document.createElement('textarea');a.value=text;a.style.position='fixed';a.style.opacity='0';document.body.appendChild(a);a.select();
-    try{document.execCommand('copy')}finally{document.body.removeChild(a)}return Promise.resolve()
-  }
-  document.querySelectorAll('[data-copy]').forEach(function(b){
-    b.addEventListener('click',function(){var el=document.getElementById(b.getAttribute('data-copy'));copy(el.textContent.trim()).then(function(){toast('کپی شد')},function(){toast('کپی ناموفق بود')})})
-  });
-  document.getElementById('reset').addEventListener('submit',function(e){
-    if(!confirm('همه لینک‌های شما تغییر می‌کند. مطمئن هستید؟')){e.preventDefault()}
-  });
+var d=document,h=d.documentElement,T=d.getElementById('toast'),tt;
+var M={copied:['کپی شد','Copied'],fail:['کپی نشد؛ متن انتخاب شد، آن را دستی کپی کنید.','Could not copy. The text is selected; copy it manually.'],unsup:['مرورگر شما کپی خودکار را پشتیبانی نمی‌کند؛ متن انتخاب شد، آن را دستی کپی کنید.','This browser cannot copy automatically. The text is selected; copy it manually.'],open:['در حال باز کردن اپ… اگر باز نشد، ابتدا اپ را نصب کنید.','Opening the app… If nothing happens, install it first.'],reset:['همه لینک‌ها و کانفیگ‌های فعلی شما از کار می‌افتند. ادامه می‌دهید؟','All your current links and configs will stop working. Continue?']};
+function tr(k){return M[k][h.lang==='en'?1:0]}
+function save(k,v){try{localStorage.setItem('vaslid.sub.'+k,v)}catch(e){}}
+function toast(k,c){T.textContent=tr(k);T.className='toast on'+(c?' '+c:'');clearTimeout(tt);tt=setTimeout(function(){T.className='toast'+(c?' '+c:'')},2800)}
+function pick(el){try{var r=d.createRange();r.selectNodeContents(el);var s=getSelection();s.removeAllRanges();s.addRange(r)}catch(e){}}
+function legacy(t){if(!(d.queryCommandSupported&&d.queryCommandSupported('copy')))return null;var a=d.createElement('textarea'),ok=false;a.value=t;a.setAttribute('readonly','');a.className='sr';d.body.appendChild(a);a.select();try{a.setSelectionRange(0,t.length);ok=d.execCommand('copy')}catch(e){}d.body.removeChild(a);return ok}
+function copy(b){var id=b.getAttribute('data-copy'),el=d.getElementById(id)||d.getElementById(id+'-'+h.lang);if(!el)return;var t=el.textContent.trim();
+function ok(){toast('copied','ok');b.classList.add('done');setTimeout(function(){b.classList.remove('done')},1800)}
+function bad(){var r=legacy(t);if(r){ok();return}pick(el);toast(r===null?'unsup':'fail','bad')}
+if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(t).then(ok,bad)}else{bad()}}
+d.addEventListener('click',function(e){var b=e.target.closest('[data-copy]');if(b){copy(b);return}if(e.target.closest('[data-open]'))toast('open')});
+d.getElementById('lang').addEventListener('click',function(){var l=h.lang==='fa'?'en':'fa';h.lang=l;h.dir=l==='fa'?'rtl':'ltr';save('lang',l)});
+d.getElementById('theme').addEventListener('click',function(){var t=h.getAttribute('data-theme'),dk=t?t==='dark':matchMedia('(prefers-color-scheme: dark)').matches;t=dk?'light':'dark';h.setAttribute('data-theme',t);save('theme',t)});
+d.getElementById('reset').addEventListener('submit',function(e){if(!confirm(tr('reset')))e.preventDefault()});
 })();
 </script>
 </body>

@@ -96,6 +96,13 @@ const (
 	// independently (2 nodes = up to 2x); "total" = the limit is shared: it is
 	// split across the nodes where the user currently has sessions.
 	SetSpeedScope = "speed_limit_scope"
+	// SetXrayProxyHeader: name of a secret request header that a trusted
+	// reverse proxy/CDN adds; only then is X-Forwarded-For taken as the
+	// client address on WebSocket inbounds. Empty (default) = trust nobody.
+	SetXrayProxyHeader = "xray_proxy_header"
+	// SetSubShowIP: "1" (default) shows a user its own dedicated IPs on its
+	// subscription page, "0" hides them.
+	SetSubShowIP = "sub_show_dedicated_ip"
 )
 
 // DefaultSettings are written on first start.

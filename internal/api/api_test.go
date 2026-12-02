@@ -353,7 +353,7 @@ func TestEnrollAndSyncWithRealAgent(t *testing.T) {
 	if code, m = h.do("PUT", fmt.Sprintf("/api/cores/%d/nodes", int(coreID)), map[string]any{"node_ids": []int64{nodeID}}, true); code != 200 {
 		t.Fatal(m)
 	}
-	if code, m = h.do("POST", "/api/hosts", map[string]any{"remark": "wg-germany-host", "address": "de.example.com", "protocol": "wireguard", "core_id": coreID, "node_id": nodeID}, true); code != 200 {
+	if code, m = h.do("POST", "/api/hosts", map[string]any{"remark": "wg-germany-host", "address": "de.example.com", "protocol": "wireguard", "core_id": coreID, "node_id": nodeID, "public": true}, true); code != 200 {
 		t.Fatal(m)
 	}
 	u, _ := h.s.CreateUser(ctx, store.UserInput{Username: "wguser", DataLimitGB: 1}, 0)
@@ -651,5 +651,23 @@ func TestAuditAndPasswordChange(t *testing.T) {
 	}
 	if h.login("owner", "owner-password-2", "") != 200 {
 		t.Fatal("new password rejected")
+	}
+}
+
+// The trusted-proxy header must be a secret-looking token, never a header
+// clients or common proxies send themselves.
+func TestTrustedProxyHeaderValidation(t *testing.T) {
+	h := newHarness(t)
+	h.login("owner", "owner-password-1", "")
+	for _, bad := range []string{"X-Forwarded-For", "cf-connecting-ip", "X-Real-IP", "short", "bad header!"} {
+		if code, _ := h.do("PUT", "/api/settings", map[string]any{"xray_proxy_header": bad}, true); code != 400 {
+			t.Fatalf("%q accepted (%d)", bad, code)
+		}
+	}
+	if code, m := h.do("PUT", "/api/settings", map[string]any{"xray_proxy_header": "X-My-Cdn-Secret-1234"}, true); code != 200 {
+		t.Fatalf("valid header refused: %d %v", code, m)
+	}
+	if code, _ := h.do("PUT", "/api/settings", map[string]any{"xray_proxy_header": ""}, true); code != 200 {
+		t.Fatal("clearing the header (trust nobody) refused")
 	}
 }

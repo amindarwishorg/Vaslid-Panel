@@ -1,5 +1,6 @@
 // API client: same-origin fetch with the session cookie and CSRF header.
 import { reactive } from 'vue'
+import { t } from './i18n.js'
 
 export const session = reactive({ admin: null, csrf: '', loaded: false })
 export const toasts = reactive([])
@@ -46,8 +47,33 @@ export async function loadSession() {
     const d = await get('/auth/me', { silent: true })
     session.admin = d.admin
     session.csrf = d.csrf
-  } catch { session.admin = null }
+  } catch (e) {
+    // Only a 401 means "logged out". A network error or a 5xx during a
+    // reload (panel restarting, slow link) must not throw a valid session
+    // away: retry a few times before giving up.
+    if (e instanceof ApiError && e.status === 401) session.admin = null
+    else if ((loadSession.tries = (loadSession.tries || 0) + 1) <= 3) {
+      await new Promise((r) => setTimeout(r, 700 * loadSession.tries))
+      return loadSession()
+    } else session.admin = null
+  }
+  loadSession.tries = 0
   session.loaded = true
+}
+
+// One session check shared by the router guard and the app shell: the
+// guard of the first navigation after a page reload waits for it instead of
+// seeing "no admin yet" and redirecting a logged-in admin to the login page.
+let sessionPromise = null
+export function ensureSession() {
+  if (!sessionPromise) sessionPromise = loadSession()
+  return sessionPromise
+}
+export function resetSession() { session.admin = null; session.csrf = ''; sessionPromise = Promise.resolve() }
+
+/** Only same-app hash paths are valid post-login targets. */
+export function safeReturnPath(r) {
+  return typeof r === 'string' && r.startsWith('/') && !r.startsWith('//') && !r.startsWith('/login') ? r : '/'
 }
 
 export const can = (perm) => !!session.admin && (session.admin.is_owner || (session.admin.permissions || []).includes(perm))
@@ -72,7 +98,7 @@ export async function copyText(text) {
       a.value = text; a.style.position = 'fixed'; a.style.opacity = '0'
       document.body.appendChild(a); a.select(); document.execCommand('copy'); document.body.removeChild(a)
     }
-    toast(document.documentElement.lang === 'en' ? 'Copied' : 'کپی شد')
+    toast(t('کپی شد'))
   } catch { toast('copy failed', 'error') }
 }
 

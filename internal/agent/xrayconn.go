@@ -343,3 +343,14 @@ func ParseXrayAccessConns(b []byte) map[string]int64 {
 	}
 	return out
 }
+
+// snapshotKeys returns the known "ip|port" keys.
+func (t *xrayConnTracker) snapshotKeys() map[string]bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make(map[string]bool, len(t.conns))
+	for k := range t.conns {
+		out[k] = true
+	}
+	return out
+}

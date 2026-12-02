@@ -120,35 +120,35 @@ const protoTitle = { vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan', shadowsoc
       <button @click="view = 'main'">{{ t('بستن') }}</button>
     </template>
   </Modal>
-  <Modal v-else :title="u?.username || '…'" @close="emit('close')">
+  <Modal v-else :title="u?.username || '…'" data-testid="user-detail" @close="emit('close')">
     <div v-if="!u" class="empty">…</div>
     <div v-else class="stack">
-      <div class="row between"><span class="badge" :class="'b-' + u.status">{{ statusLabel(u.status) }}</span><span class="muted small">{{ ago(u.last_online_at) }}</span></div>
+      <div class="row between"><span class="badge" data-testid="ud-status" :class="'b-' + u.status">{{ statusLabel(u.status) }}</span><span class="muted small" data-testid="ud-last-online">{{ ago(u.last_online_at) }}</span></div>
       <div class="grid g2">
-        <div class="card stat"><div class="label">{{ t('مصرف شده') }}</div><div class="value ltr" style="font-size:18px">{{ formatBytes(u.used_bytes) }}</div>
-          <div class="sub">{{ t('باقی‌مانده') }}: <span class="ltr">{{ remaining === null ? t('نامحدود') : formatBytes(remaining) }}</span></div>
+        <div class="card stat"><div class="label">{{ t('مصرف شده') }}</div><div class="value ltr" style="font-size:18px" data-testid="ud-used">{{ formatBytes(u.used_bytes) }}</div>
+          <div class="sub">{{ t('باقی‌مانده') }}: <span class="ltr" data-testid="ud-remaining">{{ remaining === null ? t('نامحدود') : formatBytes(remaining) }}</span></div>
           <div class="bar" v-if="u.data_limit" :class="{ bad: pct(u.used_bytes, u.data_limit) >= 90 }"><i :style="{ width: pct(u.used_bytes, u.data_limit) + '%' }"></i></div></div>
-        <div class="card stat"><div class="label">{{ t('روزهای باقی‌مانده') }}</div><div class="value" style="font-size:18px">{{ u.days_left < 0 ? t('نامحدود') : toFa(u.days_left) }}</div>
-          <div class="sub" v-if="u.expire_at">{{ toFa(formatJalali(u.expire_at)) }}</div><div class="sub" v-else-if="u.on_hold">{{ t('شمارش از اولین اتصال') }}</div></div>
-        <div class="card stat"><div class="label">{{ t('سقف دستگاه') }}</div><div class="value" style="font-size:18px">{{ toFa(u.active_devices) }} / {{ u.device_limit ? toFa(u.device_limit) : '∞' }}</div><div class="sub">{{ t('ثبت‌شده') }}: {{ toFa(u.devices_count) }}</div></div>
-        <div class="card stat"><div class="label">{{ t('محدودیت سرعت') }}</div><div class="value" style="font-size:18px">{{ u.speed_limit_mbps ? toFa(u.speed_limit_mbps) + ' Mbps' : t('نامحدود') }}</div></div>
+        <div class="card stat"><div class="label">{{ t('روزهای باقی‌مانده') }}</div><div class="value" style="font-size:18px" data-testid="ud-days-left">{{ u.days_left < 0 ? t('نامحدود') : toFa(u.days_left) }}</div>
+          <div class="sub" data-testid="ud-expire" v-if="u.expire_at">{{ toFa(formatJalali(u.expire_at)) }}</div><div class="sub" v-else-if="u.on_hold">{{ t('شمارش از اولین اتصال') }}</div></div>
+        <div class="card stat"><div class="label">{{ t('سقف دستگاه') }}</div><div class="value" style="font-size:18px" data-testid="ud-devices">{{ toFa(u.active_devices) }} / {{ u.device_limit ? toFa(u.device_limit) : '∞' }}</div><div class="sub">{{ t('ثبت‌شده') }}: {{ toFa(u.devices_count) }}</div></div>
+        <div class="card stat"><div class="label">{{ t('محدودیت سرعت') }}</div><div class="value" style="font-size:18px" data-testid="ud-speed">{{ u.speed_limit_mbps ? toFa(u.speed_limit_mbps) + ' Mbps' : t('نامحدود') }}</div></div>
       </div>
-      <div class="small">{{ t('ساخته شده در') }}: {{ toFa(formatJalali(u.created_at, true)) }}</div>
-      <div class="small">{{ t('گروه‌ها ') }}: <span v-if="!groupNames.length" class="muted">{{ t('بدون گروه') }}</span><span v-for="g in groupNames" :key="g" class="badge">{{ g }}</span></div>
-      <div class="small" v-if="u.note">{{ t('یادداشت') }}: {{ u.note }}</div>
+      <div class="small" data-testid="ud-created">{{ t('ساخته شده در') }}: {{ toFa(formatJalali(u.created_at, true)) }}</div>
+      <div class="small" data-testid="ud-groups">{{ t('گروه‌ها ') }}: <span v-if="!groupNames.length" class="muted">{{ t('بدون گروه') }}</span><span v-for="g in groupNames" :key="g" class="badge">{{ g }}</span></div>
+      <div class="small" data-testid="ud-note" v-if="u.note">{{ t('یادداشت') }}: {{ u.note }}</div>
       <div>
         <div class="small" style="margin-bottom:4px">{{ t('لینک اشتراک') }}</div>
-        <div class="row" style="flex-wrap:nowrap"><code class="box" style="flex:1;margin:0">{{ u.sub_url }}</code><Copy :text="u.sub_url" /></div>
+        <div class="row" style="flex-wrap:nowrap"><code class="box" style="flex:1;margin:0" data-testid="ud-sub-url">{{ u.sub_url }}</code><Copy :text="u.sub_url" /></div>
       </div>
     </div>
     <template #footer v-if="u">
-      <button @click="openLinks">🔗 {{ t('لینک‌ها') }}</button>
-      <button @click="openDevices">📱 {{ t('دستگاه‌ها') }}</button>
-      <button @click="view = 'edit'">✎ {{ t('ویرایش') }}</button>
-      <button @click="resetUsage">↺ {{ t('صفر کردن مصرف') }}</button>
-      <button @click="resetLinks">⟳ {{ t('ریست لینک‌ها') }}</button>
-      <button :class="u.status === 'disabled' ? '' : 'danger'" @click="toggleDisable">{{ u.status === 'disabled' ? t('فعال کردن') : t('غیرفعال کردن') }}</button>
-      <button class="danger solid" @click="remove">{{ t('حذف کاربر') }}</button>
+      <button data-testid="ud-links" @click="openLinks">🔗 {{ t('لینک‌ها') }}</button>
+      <button data-testid="ud-devices-btn" @click="openDevices">📱 {{ t('دستگاه‌ها') }}</button>
+      <button data-testid="ud-edit" @click="view = 'edit'">✎ {{ t('ویرایش') }}</button>
+      <button data-testid="ud-reset-usage" @click="resetUsage">↺ {{ t('صفر کردن مصرف') }}</button>
+      <button data-testid="ud-reset-links" @click="resetLinks">⟳ {{ t('ریست لینک‌ها') }}</button>
+      <button data-testid="ud-toggle-status" :class="u.status === 'disabled' ? '' : 'danger'" @click="toggleDisable">{{ u.status === 'disabled' ? t('فعال کردن') : t('غیرفعال کردن') }}</button>
+      <button class="danger solid" data-testid="ud-delete" @click="remove">{{ t('حذف کاربر') }}</button>
     </template>
   </Modal>
 </template>

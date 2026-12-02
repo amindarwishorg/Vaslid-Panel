@@ -1,3 +1,5 @@
+import { t } from './i18n.js'
+
 // Jalali (Solar Hijri) <-> Gregorian conversion (jalaali-js algorithm),
 // identical to internal/jalali on the server.
 const breaks = [-61, 9, 38, 199, 426, 686, 756, 818, 1111, 1181, 1210, 1635, 2060, 2097, 2192, 2262, 2324, 2394, 2456, 3178]
@@ -59,8 +61,17 @@ export const toJalali = (gy, gm, gd) => d2j(g2d(gy, gm, gd))
 export const toGregorian = (jy, jm, jd) => d2g(j2d(jy, jm, jd))
 export const isLeap = (jy) => jalCal(jy).leap === 0
 export const monthLength = (jy, jm) => (jm <= 6 ? 31 : jm <= 11 ? 30 : isLeap(jy) ? 30 : 29)
-export const monthNames = ['فروردین', 'اردیبهشت', 'خرداد', 'تیر', 'مرداد', 'شهریور', 'مهر', 'آبان', 'آذر', 'دی', 'بهمن', 'اسفند']
-export const weekDays = ['ش', 'ی', 'د', 'س', 'چ', 'پ', 'ج']
+const faMonths = ['فروردین', 'اردیبهشت', 'خرداد', 'تیر', 'مرداد', 'شهریور', 'مهر', 'آبان', 'آذر', 'دی', 'بهمن', 'اسفند']
+const faWeek = ['ش', 'ی', 'د', 'س', 'چ', 'پ', 'ج']
+// Arrays whose items follow the selected language (read lazily, so they are
+// reactive in templates).
+const localized = (list) => {
+  const a = list.slice()
+  list.forEach((x, i) => Object.defineProperty(a, i, { get: () => t(x), enumerable: true }))
+  return a
+}
+export const monthNames = localized(faMonths)
+export const weekDays = localized(faWeek)
 
 const pad = (n) => String(n).padStart(2, '0')
 

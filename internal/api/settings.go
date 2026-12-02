@@ -26,7 +26,18 @@ import (
 var editableSettings = map[string]bool{
 	store.SetPanelDomain: true, store.SetPanelPath: true, store.SetSubDomain: true, store.SetSubPath: true,
 	store.SetACMEEmail: true, store.SetGeoIP: true, store.SetServerName: true, store.SetDNS: true,
-	store.SetSpeedScope: true,
+	store.SetSpeedScope: true, store.SetXrayProxyHeader: true, store.SetSubShowIP: true,
+}
+
+// proxyHeaderRe: an HTTP header name (token) long enough to be a secret.
+var proxyHeaderRe = regexp.MustCompile(`^[A-Za-z0-9-]{12,64}$`)
+
+// publicForwardedHeaders are set by clients or common proxies: trusting one of
+// them would let anybody forge the client address.
+var publicForwardedHeaders = map[string]bool{
+	"x-forwarded-for": true, "x-real-ip": true, "forwarded": true, "cf-connecting-ip": true,
+	"true-client-ip": true, "x-client-ip": true, "x-forwarded-host": true, "x-forwarded-proto": true,
+	"cdn-loop": true, "via": true, "x-original-forwarded-for": true, "fastly-client-ip": true,
 }
 
 var pathRe = regexp.MustCompile(`^/[A-Za-z0-9_-]{0,64}/?$`)
@@ -109,9 +120,21 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
+		case store.SetSubShowIP:
+			if v != "0" && v != "1" {
+				badRequest(w, "نمایش IP اختصاصی باید 0 یا 1 باشد")
+				return
+			}
 		case store.SetSpeedScope:
 			if v != "node" && v != "total" {
 				badRequest(w, "حوزه محدودیت سرعت باید node یا total باشد")
+				return
+			}
+		case store.SetXrayProxyHeader:
+			// a secret header name the trusted proxy/CDN adds (empty = trust no
+			// forwarded address, the default)
+			if v != "" && (!proxyHeaderRe.MatchString(v) || publicForwardedHeaders[strings.ToLower(v)]) {
+				badRequest(w, "نام هدر پراکسی مورد اعتماد باید ۱۲ تا ۶۴ نویسه (حروف، رقم، -) و غیرعمومی باشد")
 				return
 			}
 		case store.SetACMEEmail:
@@ -137,6 +160,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if d := in[store.SetSubDomain]; d != "" && s.TLS != nil {
 		go s.TLS.Obtain(context.Background(), d)
+	}
+	if _, ok := in[store.SetXrayProxyHeader]; ok {
+		s.audit(r, "xray_proxy_header_changed", "", "") // the name itself is a secret
 	}
 	if _, ok := in[store.SetSpeedScope]; ok {
 		s.changed(r) // speed limits are rendered per node: push new states

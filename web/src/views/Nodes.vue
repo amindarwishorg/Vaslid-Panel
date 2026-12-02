@@ -1,12 +1,13 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { get, post, put, del, act, confirmBox, streamJob, toast } from '../lib/api.js'
-import { t } from '../lib/i18n.js'
+import { t, lang } from '../lib/i18n.js'
 import { formatBytes, toFa, ago, duration, pct } from '../lib/format.js'
 import { formatJalali } from '../lib/jalali.js'
 import Modal from '../components/Modal.vue'
 import Copy from '../components/Copy.vue'
 import BarChart from '../components/BarChart.vue'
+import IPPool from '../components/IPPool.vue'
 
 const nodes = ref([])
 const selId = ref(0)
@@ -125,37 +126,37 @@ async function runJob(kind) {
       <div class="card-h"><h2>{{ t('نودها') }}</h2></div>
       <div v-if="!nodes.length" class="empty">{{ t('هنوز نودی اضافه نشده است') }}</div>
       <div class="stack" style="gap:4px">
-        <button v-for="x in nodes" :key="x.id" class="ghost" :class="{ primary: x.id === selId }" style="justify-content:space-between;width:100%" @click="select(x.id)">
-          <span class="row" style="gap:8px"><span class="dot" :class="dotClass(x.status)"></span><b>{{ x.name }}</b></span>
-          <span class="small ltr" style="opacity:.8">{{ x.country_code || '' }} {{ x.address }}</span>
+        <button v-for="x in nodes" :key="x.id" class="ghost" data-testid="node-item" :class="{ primary: x.id === selId }" style="justify-content:space-between;width:100%" @click="select(x.id)">
+          <span class="row" style="gap:8px"><span class="dot" data-testid="node-dot" :class="dotClass(x.status)"></span><b data-testid="node-name">{{ x.name }}</b></span>
+          <span class="small ltr" style="opacity:.8" data-testid="node-addr">{{ x.country_code || '' }} {{ x.address }}</span>
         </button>
       </div>
-      <button class="primary" style="width:100%;margin-top:12px;justify-content:center" @click="openForm()">＋ {{ t('افزودن نود جدید') }}</button>
+      <button class="primary" data-testid="node-add" style="width:100%;margin-top:12px;justify-content:center" @click="openForm()">＋ {{ t('افزودن نود جدید') }}</button>
     </div>
 
     <div class="stack" style="gap:14px" v-if="n">
       <div class="card">
         <div class="card-h">
           <div>
-            <h1>{{ n.name }}</h1>
-            <div class="muted small ltr" style="text-align:start">{{ n.address }}:{{ n.agent_port }} <span v-if="n.public_ip && n.public_ip !== n.address">({{ n.public_ip }})</span></div>
-            <div class="small">{{ n.country || '' }} {{ n.provider ? '— ' + n.provider : '' }}</div>
+            <h1 data-testid="node-title">{{ n.name }}</h1>
+            <div class="muted small ltr" style="text-align:start" data-testid="node-address">{{ n.address }}:{{ n.agent_port }} <span v-if="n.public_ip && n.public_ip !== n.address">({{ n.public_ip }})</span></div>
+            <div class="small" data-testid="node-country">{{ n.country || '' }} {{ n.provider ? '— ' + n.provider : '' }}</div>
           </div>
-          <span class="badge" :class="'b-' + n.status"><span class="dot" :class="dotClass(n.status)"></span> {{ statusText(n.status) }}</span>
+          <span class="badge" data-testid="node-status" :class="'b-' + n.status"><span class="dot" :class="dotClass(n.status)"></span> {{ statusText(n.status) }}</span>
         </div>
         <div class="alert bad" v-if="n.last_error">{{ t('دلیل خطا') }}: {{ n.last_error }}</div>
         <div class="alert bad" v-if="n.install_error && n.status !== 'online'">{{ t('آخرین خطای نصب') }} ({{ toFa(formatJalali(n.install_error_at, true)) }}): <span class="ltr">{{ n.install_error }}</span></div>
         <div class="row" style="margin-top:10px">
-          <button @click="sync" :disabled="syncMsg?.busy">⟳ {{ t('همگام‌سازی') }}</button>
-          <button @click="showInstall">⌨ {{ t('دستور نصب') }}</button>
+          <button data-testid="node-sync" @click="sync" :disabled="syncMsg?.busy">⟳ {{ t('همگام‌سازی') }}</button>
+          <button data-testid="node-install" @click="showInstall">⌨ {{ t('دستور نصب') }}</button>
           <button v-if="n.enrolled" @click="agentUpdate" :title="t('آپدیت با فایل منتشرشده و checksum از طریق ایجنت، بدون نیاز به SSH')">⬆ {{ t('آپدیت از طریق ایجنت') }}</button>
           <button v-if="n.enrolled" @click="rotateCert" :title="t('کلید و گواهی mTLS نود را بدون قطعی عوض می‌کند (خودکار ۶۰ روز پیش از انقضا)')">🔁 {{ t('تعویض گواهی') }}</button>
           <button v-if="n.enrolled" class="danger" @click="revokeCert">⛔ {{ t('ابطال گواهی') }}</button>
-          <button @click="openSSH">🖥 SSH</button>
-          <button @click="openForm(n)">✎ {{ t('ویرایش') }}</button>
-          <button class="danger" @click="remove">🗑 {{ t('حذف') }}</button>
+          <button data-testid="node-ssh" @click="openSSH">🖥 SSH</button>
+          <button data-testid="node-edit" @click="openForm(n)">✎ {{ t('ویرایش') }}</button>
+          <button class="danger" data-testid="node-delete" @click="remove">🗑 {{ t('حذف') }}</button>
         </div>
-        <div v-if="syncMsg && !syncMsg.busy" class="alert" :class="syncMsg.online && !syncMsg.error ? 'ok' : 'bad'" style="margin-top:10px">
+        <div v-if="syncMsg && !syncMsg.busy" data-testid="node-sync-result" class="alert" :class="syncMsg.online && !syncMsg.error ? 'ok' : 'bad'" style="margin-top:10px">
           {{ syncMsg.online ? t('اتصال موفق') + ' (' + toFa(syncMsg.latency_ms) + ' ms)' : t('اتصال ناموفق') }} {{ syncMsg.error ? '— ' + syncMsg.error : '' }}
         </div>
         <div class="muted small" style="margin-top:6px">{{ t('وضعیت هر ۵ ثانیه به‌صورت خودکار بررسی می‌شود') }}</div>
@@ -167,8 +168,17 @@ async function runJob(kind) {
         <div class="card stat"><div class="label">{{ t('آخرین همگام‌سازی') }}</div><div class="value" style="font-size:15px">{{ n.last_sync_at ? toFa(formatJalali(n.last_sync_at, true)) : '—' }}</div><div class="sub">{{ ago(n.last_seen_at) }}</div></div>
         <div class="card stat"><div class="label">{{ t('نسخه Xray') }}</div><div class="value ltr" style="font-size:16px">{{ n.xray_version || '—' }}</div><div class="sub">agent {{ n.agent_version || '—' }}</div><div class="sub" v-if="n.cert_not_after">{{ t('گواهی mTLS تا') }} {{ toFa(formatJalali(n.cert_not_after)) }}</div></div>
         <div class="card stat"><div class="label">{{ t('منابع نود') }}</div>
-          <div class="small">CPU {{ toFa(health.system?.cpu_percent ?? 0) }}٪ ({{ toFa(health.system?.cpu_cores ?? 0) }}) — RAM {{ toFa(pct(health.system?.mem_used, health.system?.mem_total)) }}٪</div>
+          <div class="small">CPU {{ toFa(health.system?.cpu_percent ?? 0) }}{{ t('٪') }} ({{ toFa(health.system?.cpu_cores ?? 0) }}) — RAM {{ toFa(pct(health.system?.mem_used, health.system?.mem_total)) }}{{ t('٪') }}</div>
           <div class="small">{{ t('روشن') }}: {{ duration(health.system?.uptime_sec) }}</div></div>
+        <div class="card stat" data-testid="node-capacity" v-if="detail.capacity"><div class="label">{{ t('ظرفیت و بار فعلی') }}</div>
+          <div class="small">{{ t('کاربران آنلاین') }}: {{ toFa(detail.capacity.active_users) }} — {{ t('نشست‌ها') }}: {{ toFa(detail.capacity.active_sessions) }}</div>
+          <div class="small">{{ t('دیسک') }}: {{ toFa(pct(health.system?.disk_used, health.system?.disk_total)) }}{{ t('٪') }} — Load: <span class="ltr">{{ (health.system?.load1 ?? 0).toFixed(2) }}</span></div>
+          <div class="small">{{ t('دانلود/آپلود لحظه‌ای') }}: <span class="ltr">{{ formatBytes(health.system?.net_rx_rate || 0) }}/s · {{ formatBytes(health.system?.net_tx_rate || 0) }}/s</span></div>
+          <div class="small" v-if="detail.capacity.ip_pool.total">{{ t('IP Pool') }}: {{ toFa(detail.capacity.ip_pool.total) }} — {{ t('آزاد') }} {{ toFa(detail.capacity.ip_pool.available || 0) }} · {{ t('اختصاص‌یافته') }} {{ toFa(detail.capacity.ip_pool.assigned || 0) }}</div></div>
+      </div>
+      <div class="card" v-if="detail.capacity && detail.capacity.advice.length" data-testid="node-advice">
+        <div class="card-h"><h2>{{ t('پیشنهادهای ظرفیت (بر اساس داده اندازه‌گیری‌شده)') }}</h2></div>
+        <div v-for="(a, i) in detail.capacity.advice" :key="i" class="alert" :class="a.level === 'bad' ? 'bad' : ''" style="margin-top:6px">{{ lang === 'en' ? a.en : a.fa }}</div>
       </div>
       <div class="card"><div class="card-h"><h2>{{ t('ترافیک روزانه') }}</h2></div><BarChart :data="detail.daily" /></div>
       <div class="grid g2">
@@ -193,18 +203,19 @@ async function runJob(kind) {
           <div v-if="!(health.services || []).length && !health.apply_error" class="empty">—</div>
         </div>
       </div>
+      <IPPool v-if="n" :node-id="n.id" />
     </div>
     <div v-else class="card empty">{{ t('یک نود انتخاب یا اضافه کنید') }}</div>
 
-    <Modal v-if="form" :title="form.id ? t('ویرایش نود') : t('افزودن نود جدید')" @close="form = null">
+    <Modal v-if="form" data-testid="node-form" :title="form.id ? t('ویرایش نود') : t('افزودن نود جدید')" @close="form = null">
       <form class="form" @submit.prevent="saveForm">
-        <label class="f">{{ t('نام نود') }}<input v-model.trim="form.name" required></label>
-        <label class="f">{{ t('آدرس سرور') }}<input v-model.trim="form.address" class="ltr" required placeholder="1.2.3.4 / node.example.com"></label>
-        <label class="f">{{ t('پورت ایجنت') }}<input v-model="form.agent_port" type="number" min="1" max="65535" class="ltr"></label>
-        <label class="f">{{ t('ضریب مصرف') }}<input v-model="form.usage_ratio" type="number" step="0.1" min="0" class="ltr"><span class="hint">{{ t('مصرف کاربران روی این نود در این عدد ضرب می‌شود') }}</span></label>
-        <div class="alert bad full" v-if="formErr">{{ formErr }}</div>
+        <label class="f">{{ t('نام نود') }}<input data-testid="nf-name" v-model.trim="form.name" required></label>
+        <label class="f">{{ t('آدرس سرور') }}<input data-testid="nf-address" v-model.trim="form.address" class="ltr" required placeholder="1.2.3.4 / node.example.com"></label>
+        <label class="f">{{ t('پورت ایجنت') }}<input data-testid="nf-port" v-model="form.agent_port" type="number" min="1" max="65535" class="ltr"></label>
+        <label class="f">{{ t('ضریب مصرف') }}<input data-testid="nf-ratio" v-model="form.usage_ratio" type="number" step="0.1" min="0" class="ltr"><span class="hint">{{ t('مصرف کاربران روی این نود در این عدد ضرب می‌شود') }}</span></label>
+        <div class="alert bad full" data-testid="nf-error" v-if="formErr">{{ formErr }}</div>
       </form>
-      <template #footer><button @click="form = null">{{ t('انصراف') }}</button><button class="primary" @click="saveForm">{{ t('ذخیره') }}</button></template>
+      <template #footer><button @click="form = null">{{ t('انصراف') }}</button><button class="primary" data-testid="nf-save" @click="saveForm">{{ t('ذخیره') }}</button></template>
     </Modal>
 
     <Modal v-if="agentUpd" :title="t('آپدیت نود از طریق ایجنت')" size="wide" @close="agentUpd = null">
@@ -212,30 +223,30 @@ async function runJob(kind) {
       <pre class="box term" v-if="agentUpd.log">{{ agentUpd.log }}</pre>
     </Modal>
 
-    <Modal v-if="install" :title="t('دستور نصب نود')" size="wide" @close="install = null">
+    <Modal v-if="install" data-testid="node-install-modal" :title="t('دستور نصب نود')" size="wide" @close="install = null">
       <div class="stack">
         <div class="alert info">{{ t('این دستور را به‌عنوان root در ترمینال سرور نود اجرا کنید. بسته نود از GitHub دانلود، checksum آن بررسی، نصب و با توکن یک‌بارمصرف (اعتبار ۱ ساعت) به‌صورت امن به پنل متصل می‌شود.') }}</div>
-        <pre class="box">{{ install.command }}</pre>
+        <pre class="box" data-testid="install-command">{{ install.command }}</pre>
         <div class="row"><Copy :text="install.command" /></div>
         <div class="small muted">{{ t('پس از اجرا، در «هسته‌ها» پروتکل را انتخاب و این نود را فعال کنید.') }}</div>
         <div class="sep"></div>
         <div class="small">{{ t('دستور آپدیت نود') }}:</div>
-        <pre class="box">{{ install.update_command }}</pre>
+        <pre class="box" data-testid="update-command">{{ install.update_command }}</pre>
         <Copy :text="install.update_command" small />
       </div>
     </Modal>
 
-    <Modal v-if="ssh" title="SSH" size="wide" @close="ssh = null">
+    <Modal v-if="ssh" data-testid="node-ssh-modal" title="SSH" size="wide" @close="ssh = null">
       <div class="tabs">
         <button :class="{ on: ssh.tab === 'install' }" @click="ssh.tab = 'install'">{{ t('نصب خودکار') }}</button>
         <button :class="{ on: ssh.tab === 'update' }" @click="ssh.tab = 'update'">{{ t('آپدیت') }}</button>
         <button :class="{ on: ssh.tab === 'terminal' }" @click="ssh.tab = 'terminal'">{{ t('ترمینال') }}</button>
       </div>
       <div class="form">
-        <label class="f">{{ t('کاربر SSH') }}<input v-model.trim="ssh.username" class="ltr"></label>
-        <label class="f">{{ t('آدرس') }}<input :value="n.address" class="ltr" disabled></label>
-        <label class="f">{{ t('پورت SSH') }}<input v-model="ssh.port" type="number" class="ltr"></label>
-        <label class="f">{{ t('روش ورود') }}<select v-model="ssh.auth_method"><option value="panel_key">{{ t('کلید SSH پنل (پیشنهادی)') }}</option><option value="password">{{ t('رمز عبور') }}</option><option value="key">{{ t('کلید خصوصی') }}</option></select></label>
+        <label class="f">{{ t('کاربر SSH') }}<input data-testid="ssh-username" v-model.trim="ssh.username" class="ltr"></label>
+        <label class="f">{{ t('آدرس') }}<input data-testid="ssh-address" :value="n.address" class="ltr" disabled></label>
+        <label class="f">{{ t('پورت SSH') }}<input data-testid="ssh-port" v-model="ssh.port" type="number" class="ltr"></label>
+        <label class="f">{{ t('روش ورود') }}<select data-testid="ssh-auth" v-model="ssh.auth_method"><option value="panel_key">{{ t('کلید SSH پنل (پیشنهادی)') }}</option><option value="password">{{ t('رمز عبور') }}</option><option value="key">{{ t('کلید خصوصی') }}</option></select></label>
         <div class="full alert info" v-if="ssh.auth_method === 'panel_key' && panelKey">
           {{ t('این خط را یک بار در /root/.ssh/authorized_keys سرور نود قرار دهید (فقط از IP پنل قابل استفاده است):') }}
           <pre class="box ltr" style="white-space:pre-wrap;word-break:break-all">{{ panelKey.authorized_line }}</pre>

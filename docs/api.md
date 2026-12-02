@@ -85,9 +85,10 @@ unless the field name says `_gb` / `_mbps`.
 | POST | /api/groups | groups | `{name, note, host_ids[], user_ids[]}` |
 | GET / PUT / DELETE | /api/groups/{id} | groups | |
 | GET | /api/groups-candidates | groups | `?search=` users to add (default: 100 most recent) |
-| GET | /api/hosts | any | `?protocol=` |
-| POST | /api/hosts | hosts | `{remark, address, protocol, core_id, inbound_id?, node_id?, port?, sni, alpn, fingerprint, path, host_header, security, allow_insecure, fragment_*}` — non-Xray hosts keep only address/node (Hysteria2 also `sni`: its certificate domain) |
+| GET | /api/hosts | any | `?protocol=` — each host also has `access` (`public`\|`groups`\|`ungrouped`), `state` (`ready`\|`pending`\|`error`\|`disabled`), `state_detail`, `origin` (`manual`\|`auto`), `customized` |
+| POST | /api/hosts | hosts | `{remark, address, protocol, core_id, inbound_id?, node_id?, port?, sni, alpn, fingerprint, path, host_header, security, allow_insecure, fragment_*, public, group_ids[]?, disabled, ip_id?}` — non-Xray hosts keep only address/node (Hysteria2 also `sni`: its certificate domain). Access: `public: true` = every eligible user; `group_ids` = members only (exclusive with public); neither = Ungrouped (nobody). Omitting `group_ids` keeps the current groups. Editing an automatic host's connection settings marks it `customized` (never rewritten by syncs) |
 | PUT / DELETE | /api/hosts/{id} | hosts | |
+| POST | /api/hosts/{id}/check | hosts | check a host like a client: DNS (Cloudflare proxy, points to the node?), real TLS handshake with the link's SNI and chain/name verification, insecure/pinned links → `{ok, verified, cloudflare, dns_match, subject, issuer, not_after, issues[]}` |
 
 ### Nodes
 | Method | Path | Perm | Body / notes |
@@ -111,13 +112,24 @@ unless the field name says `_gb` / `_mbps`.
 | POST | /api/nodes/{id}/ssh/exec | nodes | `{command}` → job (terminal) |
 | GET | /api/jobs/{id} | any | Server-Sent Events: live job output, final status |
 
+### IP pool (dedicated user IPs, docs/ip-pool.md)
+| Method | Path | Perm | Body / notes |
+|---|---|---|---|
+| GET | /api/nodes/{id}/ips | nodes | `{ips[], counts{status: n}, total, events[], supported}` — `supported`: the node's agent has the `ippool` feature |
+| POST | /api/nodes/{id}/ips | nodes | `{public_ip, local_ip?, provider: manual\|aws\|hetzner\|other, kind: primary\|secondary\|floating\|routed, region, domain, note, aws_allocation_id, aws_association_id, aws_instance_id, aws_eni_id}` — registers an address (IPv4); `local_ip` empty = the public address is on the interface. Never calls a cloud API |
+| GET | /api/nodes/{id}/ips/discover | nodes | the node's local IPv4 addresses and, on AWS, the associated public IP of each (instance metadata via IMDSv2, no credentials) with `in_pool` |
+| PUT | /api/nodes/{id}/ips/{ipid} | nodes | same body as POST; the addresses of an assigned/releasing/bound IP cannot change |
+| DELETE | /api/nodes/{id}/ips/{ipid} | nodes | remove from the pool (refused while owned, releasing or bound); the cloud address is not touched |
+| POST | /api/nodes/{id}/ips/{ipid}/{action} | nodes | `assign` `{user_id}` (available/reserved only; 409 on a concurrent assignment; one IP per user per node), `release` (→ releasing until the node applied it, then available), `disable`, `enable`, `reserve` |
+| GET | /api/users/{id}/ips | users | dedicated IPs the user owns |
+
 ### Cores (protocols), inbounds, routing
 | Method | Path | Perm | Body / notes |
 |---|---|---|---|
 | GET | /api/cores | any | `?protocol=` |
 | POST | /api/cores | cores | `{name, note, protocol, config{}, secrets{}}` — config per protocol: see `internal/protocols/cores.go` (`HysteriaConfig`, `WireGuardConfig`, `IKEv2Config`...) |
 | GET / PUT / DELETE | /api/cores/{id} | cores | |
-| PUT | /api/cores/{id}/nodes | cores | `{node_ids[]}` activate on nodes (applied immediately) |
+| PUT | /api/cores/{id}/nodes | cores | `{node_ids[], ip_bindings?: {"<node id>": <ip id or 0>}}` activate on nodes (applied immediately); creates the automatic hosts (Ungrouped). Xray/Hysteria2/WireGuard cores can be bound to a pool IP per node (listen there, only its owner) |
 | POST | /api/cores/{id}/inbounds | cores | Xray inbound: `{tag, protocol, transport, security, port, sni, alpn[], fingerprint, path, host_header, service_name, ss_method, tls_mode, reality_dest, reality_private_key, short_ids[]}` |
 | PUT / DELETE | /api/cores/{id}/inbounds/{iid} | cores | |
 | POST | /api/cores/{id}/outbounds | cores | `{tag, link, note}` (share link or WireGuard conf) |

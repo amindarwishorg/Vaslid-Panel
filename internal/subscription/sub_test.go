@@ -50,7 +50,7 @@ func setup(t *testing.T) *fixture {
 	}
 	for _, ib := range ibs {
 		id := ib.ID
-		h := &store.Host{Remark: "{USERNAME}-{PROTOCOL}-{NODE_NAME}", Address: "de.example.com", Protocol: ib.Protocol, CoreID: xc.ID, InboundID: &id, NodeID: &n.ID}
+		h := &store.Host{Remark: "{USERNAME}-{PROTOCOL}-{NODE_NAME}", Address: "de.example.com", Protocol: ib.Protocol, CoreID: xc.ID, InboundID: &id, NodeID: &n.ID, Public: true}
 		if ib.Tag == "vw" {
 			h.FragmentEnabled, h.FragmentLength, h.FragmentInterval = true, "40-60", "10-20"
 			p := int64(443)
@@ -71,7 +71,7 @@ func setup(t *testing.T) *fixture {
 			t.Fatal(err)
 		}
 		s.SetCoreNodes(ctx, core.ID, []int64{n.ID})
-		if _, err := s.SaveHost(ctx, &store.Host{Remark: proto + "-host", Address: "de.example.com", Protocol: proto, CoreID: core.ID, NodeID: &n.ID}); err != nil {
+		if _, err := s.SaveHost(ctx, &store.Host{Remark: proto + "-host", Address: "de.example.com", Protocol: proto, CoreID: core.ID, NodeID: &n.ID, Public: true}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -96,6 +96,11 @@ func TestBuildAllProtocols(t *testing.T) {
 		t.Fatal(err)
 	}
 	items := c.Build()
+	for _, it := range items {
+		if _, ok := securityL[it.Security]; !ok {
+			t.Errorf("%s: no honest security label (%q)", it.Remark, it.Security)
+		}
+	}
 	got := map[string]Item{}
 	for _, it := range items {
 		got[it.Protocol] = it
@@ -176,7 +181,7 @@ func TestBuildAllProtocols(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"sara", "<svg", "بازنشانی کلید دسترسی", "WireGuard", "IKEv2", "PPTP", "10.00 GB"} {
+	for _, want := range []string{"sara", "<svg", "بازنشانی کلید دسترسی", "WireGuard", "IKEv2", "PPTP", "10 GB", "۱۰ گیگابایت"} {
 		if !strings.Contains(string(page), want) {
 			t.Errorf("page missing %q", want)
 		}
@@ -242,4 +247,22 @@ func TestHysteriaACMELink(t *testing.T) {
 		return
 	}
 	t.Fatal("no hysteria2 item")
+}
+
+// The page labels each config with what its link really provides and shows
+// a user its own dedicated IP (only its own, only when allowed).
+func TestPageSecurityLabelsAndDedicatedIP(t *testing.T) {
+	c := &Context{User: &store.User{Username: "u", Status: store.StatusActive}, DedicatedIPs: []string{"198.51.100.10 (ip1.example.com)"}}
+	page, err := c.RenderPage("https://p.example.com/sub/abc", "n", "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(page), "198.51.100.10 (ip1.example.com)") {
+		t.Fatal("dedicated IP not shown")
+	}
+	for sec, lvl := range map[string]string{"tls": "ok", "insecure": "bad", "pinned": "warn", "none": "bad", "reality": "ok", "pptp": "bad"} {
+		if securityL[sec].lvl != lvl {
+			t.Errorf("%s: level %s", sec, securityL[sec].lvl)
+		}
+	}
 }

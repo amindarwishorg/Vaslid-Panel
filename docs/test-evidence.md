@@ -1,5 +1,97 @@
 # Test evidence
 
+## Session 8 — v1.0.1 (2026-12-01/02): upgrade, IP Pool, TLS, XFF, UI
+
+Environment (test only; the production panel was never accessed): panel
+`paneltest.vaslid.com` and node `nodetest.vaslid.com` (Hetzner CX23, both
+rebuilt from the provider's Ubuntu 26.04 image to **Ubuntu 24.04.5**), and an
+AWS EC2 node in eu-north-1 (c7i-flex.large, IMDSv2 required, hop limit 1)
+with **4 Elastic IPs** on 4 secondary private IPs (`ip1…ip4.awstest`, DNS
+only). Client: the panel host (Hiddify core 5.9.15 CLI, Xray 26.3.27,
+strongSwan 5.9.13, xl2tpd, pptp-linux, WireGuard in a network namespace).
+Egress observer: `tests/real/echo` on the Hetzner node (TCP echo, plain UDP
+echo); only the observer's test ports are routed through a tunnel.
+Builds: official pre-releases v1.0.1-rc.1 and rc.2 from the release workflow
+(sha256-pinned commands), dev agents only for intermediate fixes.
+
+### Upgrade from v1.0.0 (real data)
+| Check | Result |
+|---|---|
+| Fresh v1.0.0 panel + v1.0.0 node with synthetic data (7 cores incl. all 7 protocol families, 11 hosts: 5 without group, 6 in group `vip`; 7 users: limits, expiry, speed, device, on-hold, disabled, expired) | installed with the published v1.0.0 commands |
+| Panel update v1.0.0 → rc.1 (official command) | automatic pre-update backup; schema 6 → 7; 5 group-less hosts → `public=1`, 6 grouped unchanged, audit entry *"v1.0.0 hosts without a group made explicitly Public: 5"* |
+| Subscriptions of all 7 users before/after | **identical** (diff empty); admin session kept |
+| v1.0.0 node with the rc.1 panel | online (contract v1); then node update → rc.1 (conntrack installed), all 7 cores running |
+| Data plane on the migrated node (rc.2), Hiddify engine | every config of `u_vip` connects; `u_basic`'s own valid secret on the vip-only Trojan inbound **refused** |
+| Rollback: official v1.0.0 `install.sh --restore <pre-update backup>` | v1.0.0, schema 6, 7 users, subscriptions == baseline, rc.2 node online with the v1.0.0 panel |
+| v1.0.0 restoring an rc.2 backup | refused (*schema v7 is newer*) — but v1.0.0 had stopped the panel first → **fixed in rc.3** (backup checked before anything changes) |
+| Roll forward: rc.2 `install.sh --restore` of the rc.2 backup | schema 7, 12 users, 4 IP owners restored; isolation verified again |
+
+### IP Pool on EC2 (4 Elastic IPs; TCP via the echo service, UDP via the plain UDP echo)
+| Check | Result (rc.2 unless noted) |
+|---|---|
+| Discovery from the panel (agent, IMDSv2, no credentials) | 5 addresses with their Elastic IPs, ENI, region, primary flagged — matches AWS |
+| Xray VLESS-REALITY (bound core per IP, same port 443 on 4 IPs), Trojan-TLS (Let's Encrypt per IP domain), Hysteria2 (bound per IP), shared Xray core | every owner TCP+UDP from **its own IP** on all four; the shared user from the main IP (22/22 checks via the Hiddify engine) |
+| WireGuard (shared core, per-peer SNAT) | 4 owners from their IPs, shared user from the main IP, TCP+UDP |
+| IKEv2 (PSK+EAP), XAuth, PPTP | owners from their IPs whether they dial their own address or the main one; shared users from the main IP |
+| L2TP/IPsec | owners from their IPs when dialing the main address; on a dedicated address the session does not come up (xl2tpd) → documented, no per-IP L2TP hosts |
+| Tampering | own link re-pointed to another owner's address: refused; shared link to an owner's address: refused; another user's UUID on a bound core (via the IP or the main address): refused; IKEv2/XAuth/PPTP with valid credentials on another owner's address: refused (no traffic) |
+| Disable IP / agent without the feature | owner gets nothing on the node, others unaffected; re-enable restores |
+| Release → reassign | `releasing` until the node applied the revision, then reassignable; old owner's dedicated config refused, its shared traffic from the main IP; new owner from the IP |
+| SNAT rule deleted out of band | owner's traffic stops (never the shared IP); restored by the agent in 52 s |
+| Reboot of the node; panel stopped | isolation back after boot without intervention; with the panel stopped the node keeps enforcing |
+| Metadata service / node loopback | no answer through WireGuard or Xray (IMDSv2 token and v1 path, agent hook) |
+| Concurrent load (5 users × 100 MB via Xray) | 51–61 MB/s per user (~2.3 Gbit/s total, 2 vCPU saturated); egress still per user; usage +100.14 MB each (0.14 % protocol overhead) |
+| Agent downgraded to v1.0.0 | owners held off (fail-closed); a shared WireGuard user left from a dedicated IP (old MASQUERADE) → documented: never run a pool node below v1.0.1; after re-upgrade the state is re-rendered (**fixed in rc.3**, found here) |
+
+### Fresh install (rc.3) on rebuilt servers
+| Check | Result |
+|---|---|
+| Both Hetzner servers rebuilt (Ubuntu 24.04.5), panel installed with the published rc.3 command | ✅ Let's Encrypt, secret path, admin printed on the terminal only |
+| Node installed **from the panel over SSH** with the panel's own key (`from="<panel IP>"`) and the pinned host-key fingerprint; live job output | ✅ enrolled, online |
+| Cores activated → automatic hosts (SNI = node domain for Let's Encrypt), states pending → ready after background certificates | ✅ |
+| Hiddify engine: VLESS-REALITY, Trojan-TLS (verified), Hysteria2; WireGuard | ✅ egress from the node, TCP+UDP |
+| EC2 node re-enrolled by the install command; pool discovered, 2 IPs registered and assigned, Xray cores bound (443 on both) | ✅ owners from their own IPs (TCP+UDP); another owner's UUID refused; an unbound core on 443 next to bound ones refused (port conflict) |
+| Agent v1.0.0 → rc.3 after a downgrade | ✅ owners served again automatically (state re-rendered) |
+| rc.3 Xray/Hysteria2 matrix on EC2 (17 checks) | ✅ 17/17 |
+
+### Bugs found by these real tests and fixed
+1. Shared users MASQUERADEd through a dedicated secondary IP (cloud-init lists it first) → SNAT to the main source on pool nodes.
+2. Pool ingress filter dropped TCP 80 → Let's Encrypt failed for the IPs' domains.
+3. Synchronous ACME for 8 domains exceeded the panel's state timeout → background issuance.
+4. TLS-ALPN-01 against a REALITY port 443 failed and looped into the rate limit (one domain without a certificate for 3 h) → HTTP-01 only: issued at the first attempt.
+5. Certificate problems failed the whole apply → IP releases never completed; Hysteria2 skipped its config.
+6. A missing dedicated SNAT rule fell back to the shared NAT → RETURN + drift check.
+7. PPTP sessions on another owner's address were not refused (REMOTE_NUMBER not set) → dialed address from pptpctrl's socket.
+8. After an agent version change the node state was not re-rendered (rc.3).
+9. v1.0.0's restore stopped the panel before refusing a newer backup (rc.3).
+
+### TLS / Hiddify ("Not Secure")
+- With a DNS-only domain and a Let's Encrypt certificate, v1.0.0 and v1.0.1
+  links parse in Hiddify core as TLS enabled, `insecure` false, correct SNI,
+  and connect (8443 WS, 2053 Trojan, 2083 VMess: `openssl s_client
+  -verify_return_error`: Verification OK, TLS 1.3).
+- Insecure display/failures reproduced in their real causes: verification
+  disabled in the link (self/pinned modes, host switch), the node serving a
+  self-signed fallback after a failed order, SNI of another node, Cloudflare
+  proxy; each is now detected by Hosts → *Check connection* (unit test with
+  a self-signed server) and labelled honestly on the subscription page.
+
+### X-Forwarded-For (Xray WebSocket, Hetzner node, rc.2)
+| Case | Address the node attributed to the session |
+|---|---|
+| A: direct, forged `X-Forwarded-For: 198.51.100.50` | 91.107.244.251 (real client) |
+| B: trusted proxy with the secret header (setting) | 198.51.100.50 (forwarded client) |
+| C: proxy without the secret header | 91.107.244.251 (forged value ignored) |
+
+### Automated
+| Suite | Result |
+|---|---|
+| Go (race), real-Xray e2e, rendered iptables/tc via real tools (root) incl. the pool chains | CI green |
+| Playwright functional UI (53 tests, CI job `ui`): users, groups, hosts, nodes, cores, settings, dashboard, access/automatic hosts, IP pool, reload/new tab session, language persistence, subscription page (mobile/desktop × fa/en × light/dark, no horizontal scroll, no external resources, CSP/Referrer/Cache headers) | 53/53 |
+| Web unit tests incl. the translation check (every Persian string has English, no raw Persian in templates) | 10/10 |
+| Private repository download through the GitHub API (token in a 600 header file) | asset downloaded, sha256 == SHA256SUMS, missing asset fails cleanly, no temp files left |
+
+
 ## Session 1 — 2026-11-22 (container: Ubuntu 24.04.5, Go 1.26, Node 22, no systemd)
 
 | Suite | Command | Result |

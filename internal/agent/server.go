@@ -35,6 +35,8 @@ func (a *Agent) Handler() http.Handler {
 		return json.NewDecoder(io.LimitReader(r.Body, 64<<20)).Decode(v)
 	}
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) { write(w, 200, a.Status()) })
+	// IP pool discovery: local IPv4 addresses (+ EC2 associations)
+	mux.HandleFunc("GET /v1/ips", func(w http.ResponseWriter, r *http.Request) { write(w, 200, a.DiscoverIPs(r.Context())) })
 	mux.HandleFunc("PUT /v1/state", func(w http.ResponseWriter, r *http.Request) {
 		var st contract.NodeState
 		if err := read(r, &st); err != nil {

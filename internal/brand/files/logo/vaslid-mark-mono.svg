@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" role="img" aria-label="Vaslid">
+  <title>Vaslid</title>
+  <path d="M11.83 14.78L24 40 38 11" fill="none" stroke="currentColor" stroke-width="6.4" stroke-linejoin="round"/>
+  <circle cx="10" cy="11" r="4.2" fill="none" stroke="currentColor" stroke-width="3.6"/>
+  <circle cx="38" cy="11" r="6" fill="currentColor"/>
+</svg>

@@ -1,10 +1,13 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { session, loadSession, toasts, post, get, can, confirmState } from './lib/api.js'
+import { session, ensureSession, resetSession, toasts, post, get, can, confirmState } from './lib/api.js'
 import { t, lang } from './lib/i18n.js'
 import { formatJalali } from './lib/jalali.js'
 import { toFa } from './lib/format.js'
+// brand (internal/brand/files): mark + wordmark, light and dark variants
+import logoLight from '../../internal/brand/files/logo/vaslid-logo.svg'
+import logoDark from '../../internal/brand/files/logo/vaslid-logo-dark.svg'
 
 const router = useRouter()
 const route = useRoute()
@@ -48,19 +51,22 @@ function toggleNotifs() {
 }
 async function logout() {
   try { await post('/auth/logout') } catch { /* ignore */ }
-  session.admin = null
+  resetSession()
   router.push('/login')
 }
 const actionLabel = (a) => a.replaceAll('_', ' ')
 
 onMounted(async () => {
-  await loadSession()
+  await ensureSession()
+  await router.isReady()
   ready.value = true
-  if (!session.admin && route.path !== '/login') router.replace({ path: '/login', query: { r: route.fullPath } })
   timers.push(setInterval(() => (now.value = new Date()), 1000))
   timers.push(setInterval(loadNotifs, 15000))
   loadNotifs()
-  window.addEventListener('vsl-unauthorized', () => router.push('/login'))
+  // a 401 from any request (session expired, revoked, password changed)
+  window.addEventListener('vsl-unauthorized', () => {
+    if (route.path !== '/login') router.push({ path: '/login', query: { r: route.fullPath } })
+  })
 })
 onBeforeUnmount(() => timers.forEach(clearInterval))
 router.afterEach(() => { menuOpen.value = false; notifOpen.value = false; if (session.admin) loadNotifs() })
@@ -72,30 +78,30 @@ function answer(v) { confirmState.open = false; confirmState.resolve && confirmS
   <router-view v-else-if="route.meta.public" />
   <div v-else class="shell">
     <div v-if="menuOpen" class="backdrop" @click="menuOpen = false"></div>
-    <aside class="side" :class="{ open: menuOpen }">
-      <div class="brand"><i>V</i> Vaslid</div>
+    <aside class="side" data-testid="sidebar" :class="{ open: menuOpen }">
+      <div class="brand" data-testid="brand-logo"><img class="logo logo-light" :src="logoLight" alt="Vaslid" width="132" height="39"><img class="logo logo-dark" :src="logoDark" alt="Vaslid" width="132" height="39"></div>
       <nav class="nav stack" style="gap:2px">
-        <router-link v-for="n in nav" :key="n.to" :to="n.to" :exact-active-class="n.to === '/' ? 'router-link-active' : ''" :class="{ 'router-link-active': n.to !== '/' && route.path.startsWith(n.to) }">
+        <router-link v-for="n in nav" :key="n.to" :data-testid="'nav-' + (n.to === '/' ? 'dashboard' : n.to.slice(1))" :to="n.to" :exact-active-class="n.to === '/' ? 'router-link-active' : ''" :class="{ 'router-link-active': n.to !== '/' && route.path.startsWith(n.to) }">
           <span>{{ n.icon }}</span>{{ t(n.label) }}
         </router-link>
       </nav>
       <div style="margin-top:auto" class="stack">
         <div class="row">
-          <button class="sm" :class="{ primary: lang === 'fa' }" @click="lang = 'fa'">فارسی</button>
-          <button class="sm" :class="{ primary: lang === 'en' }" @click="lang = 'en'">English</button>
+          <button class="sm" data-testid="lang-fa" :class="{ primary: lang === 'fa' }" @click="lang = 'fa'">فارسی</button>
+          <button class="sm" data-testid="lang-en" :class="{ primary: lang === 'en' }" @click="lang = 'en'">English</button>
         </div>
       </div>
     </aside>
     <div class="main">
       <header class="top">
-        <button class="icon menu-btn" @click="menuOpen = true" aria-label="menu">☰</button>
-        <div class="row"><span class="dot on"></span><b>{{ session.admin?.username }}</b></div>
+        <button class="icon menu-btn" data-testid="menu-btn" @click="menuOpen = true" aria-label="menu">☰</button>
+        <div class="row"><span class="dot on"></span><b data-testid="header-user">{{ session.admin?.username }}</b></div>
         <div class="grow"></div>
-        <span class="muted small mono hide-sm" dir="ltr">{{ clock }}</span>
+        <span class="muted small mono hide-sm" dir="ltr" data-testid="header-clock">{{ clock }}</span>
         <div style="position:relative">
           <button class="icon" @click="toggleNotifs" :aria-label="t('اعلان‌ها')">🔔<span v-if="unread" class="badge b-error" style="padding:0 6px">{{ toFa(unread) }}</span></button>
         </div>
-        <button class="danger" @click="logout">{{ t('خروج') }}</button>
+        <button class="danger" data-testid="logout" @click="logout">{{ t('خروج') }}</button>
         <div v-if="notifOpen" class="card notif">
           <div class="card-h"><h3>{{ t('تاریخچه فعالیت') }}</h3><button class="icon ghost" @click="notifOpen = false">✕</button></div>
           <div v-if="!notifs.length" class="empty">—</div>
@@ -109,13 +115,13 @@ function answer(v) { confirmState.open = false; confirmState.resolve && confirmS
       <main class="content"><router-view /></main>
     </div>
   </div>
-  <div class="toasts"><div v-for="x in toasts" :key="x.id" class="toast" :class="x.kind">{{ x.msg }}</div></div>
-  <div v-if="confirmState.open" class="modal-bg" @mousedown.self="answer(false)">
+  <div class="toasts"><div v-for="x in toasts" :key="x.id" class="toast" data-testid="toast" :class="x.kind">{{ x.msg }}</div></div>
+  <div v-if="confirmState.open" class="modal-bg" data-testid="confirm-dialog" @mousedown.self="answer(false)">
     <div class="modal narrow">
-      <div class="modal-b"><p style="margin:0">{{ confirmState.text }}</p></div>
+      <div class="modal-b"><p style="margin:0" data-testid="confirm-text">{{ confirmState.text }}</p></div>
       <div class="modal-f">
-        <button @click="answer(false)">{{ t('انصراف') }}</button>
-        <button :class="confirmState.danger ? 'danger solid' : 'primary'" @click="answer(true)">{{ t('تایید') }}</button>
+        <button data-testid="confirm-cancel" @click="answer(false)">{{ t('انصراف') }}</button>
+        <button data-testid="confirm-ok" :class="confirmState.danger ? 'danger solid' : 'primary'" @click="answer(true)">{{ t('تایید') }}</button>
       </div>
     </div>
   </div>

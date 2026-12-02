@@ -22,3 +22,8 @@ coverage.*
 /var/
 /web/test-results/
 .tools/
+/.claude/
+/tests/ui/screenshots/
+/tests/ui/test-results/
+/tests/ui/playwright-report/
+/tests/ui/.auth/

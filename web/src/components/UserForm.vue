@@ -40,25 +40,25 @@ async function save() {
 }
 </script>
 <template>
-  <Modal :title="u ? t('ویرایش کاربر') + ' ' + u.username : t('ساخت کاربر جدید')" @close="emit('close')">
+  <Modal data-testid="user-form" :title="u ? t('ویرایش کاربر') + ' ' + u.username : t('ساخت کاربر جدید')" @close="emit('close')">
     <form class="form" @submit.prevent="save">
-      <label class="f full">{{ t('نام کاربری') }}<input v-model.trim="f.username" class="ltr" maxlength="32" required pattern="[A-Za-z0-9_]{3,32}"><span class="hint">{{ t('حروف انگلیسی، اعداد و _') }}</span></label>
-      <label class="f">{{ t('حجم (گیگابایت)') }}<input v-model="f.gb" inputmode="decimal" class="ltr" :placeholder="t('نامحدود')"><span class="hint">{{ t('خالی = نامحدود') }}</span></label>
+      <label class="f full">{{ t('نام کاربری') }}<input data-testid="uf-username" v-model.trim="f.username" class="ltr" maxlength="32" required pattern="[A-Za-z0-9_]{3,32}"><span class="hint">{{ t('حروف انگلیسی، اعداد و _') }}</span></label>
+      <label class="f">{{ t('حجم (گیگابایت)') }}<input data-testid="uf-gb" v-model="f.gb" inputmode="decimal" class="ltr" :placeholder="t('نامحدود')"><span class="hint">{{ t('خالی = نامحدود') }}</span></label>
       <label class="f">{{ t('تاریخ انقضا') }}<JalaliDate v-model="f.expire" /><span class="hint">{{ t('خالی = بدون انقضا') }}</span></label>
-      <label class="f">{{ t('محدودیت دستگاه') }}<input v-model="f.devices" type="number" min="0" class="ltr" :placeholder="t('نامحدود')"><span class="hint">{{ t('مجموع دستگاه‌های همزمان در همه پروتکل‌ها') }}</span></label>
-      <label class="f">{{ t('محدودیت سرعت (Mbps)') }}<input v-model="f.speed" type="number" min="0" class="ltr" :placeholder="t('نامحدود')"><span class="hint">{{ t('خالی = سرعت نامحدود') }}</span></label>
+      <label class="f">{{ t('محدودیت دستگاه') }}<input data-testid="uf-devices" v-model="f.devices" type="number" min="0" class="ltr" :placeholder="t('نامحدود')"><span class="hint">{{ t('مجموع دستگاه‌های همزمان در همه پروتکل‌ها') }}</span></label>
+      <label class="f">{{ t('محدودیت سرعت (Mbps)') }}<input data-testid="uf-speed" v-model="f.speed" type="number" min="0" class="ltr" :placeholder="t('نامحدود')"><span class="hint">{{ t('خالی = سرعت نامحدود') }}</span></label>
       <div class="full"><Switch v-model="f.onHold" :label="t('شروع انقضا از اولین اتصال')" /><div class="hint muted small" v-if="f.onHold && !f.expire">{{ t('برای این گزینه تاریخ انقضا را انتخاب کنید؛ مدت آن از اولین اتصال حساب می‌شود') }}</div></div>
-      <label class="f full">{{ t('یادداشت') }}<textarea v-model="f.note" maxlength="1000" style="min-height:60px"></textarea></label>
+      <label class="f full">{{ t('یادداشت') }}<textarea data-testid="uf-note" v-model="f.note" maxlength="1000" style="min-height:60px"></textarea></label>
       <div class="full">
         <div class="small" style="margin-bottom:6px">{{ t('گروه‌ها ') }}</div>
-        <div class="row" v-if="groups?.length"><span v-for="g in groups" :key="g.id" class="chip" :class="{ on: f.groups.includes(g.id) }" @click="toggle(g.id)">{{ g.name }}</span></div>
+        <div class="row" v-if="groups?.length"><span v-for="g in groups" :key="g.id" class="chip" data-testid="uf-group" :class="{ on: f.groups.includes(g.id) }" @click="toggle(g.id)">{{ g.name }}</span></div>
         <div v-else class="muted small">{{ t('هنوز گروهی ساخته نشده است') }}</div>
       </div>
-      <div class="alert bad full" v-if="err">{{ err }}</div>
+      <div class="alert bad full" data-testid="uf-error" v-if="err">{{ err }}</div>
     </form>
     <template #footer>
-      <button @click="emit('close')">{{ t('انصراف') }}</button>
-      <button class="primary" :disabled="busy" @click="save">{{ u ? t('ذخیره') : t('ساخت کاربر') }}</button>
+      <button data-testid="uf-cancel" @click="emit('close')">{{ t('انصراف') }}</button>
+      <button class="primary" data-testid="uf-save" :disabled="busy" @click="save">{{ u ? t('ذخیره') : t('ساخت کاربر') }}</button>
     </template>
   </Modal>
 </template>

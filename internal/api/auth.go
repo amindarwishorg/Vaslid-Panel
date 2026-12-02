@@ -59,6 +59,7 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/hosts", need(auth.PermHosts, s.saveHost))
 	m.HandleFunc("PUT /api/hosts/{id}", need(auth.PermHosts, s.saveHost))
 	m.HandleFunc("DELETE /api/hosts/{id}", need(auth.PermHosts, s.deleteHost))
+	m.HandleFunc("POST /api/hosts/{id}/check", need(auth.PermHosts, s.checkHost))
 
 	// nodes
 	m.HandleFunc("GET /api/nodes", s.listNodes)
@@ -83,6 +84,14 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/settings/panel-ssh-key", need(auth.PermNodes, s.getPanelSSHKey))
 	m.HandleFunc("POST /api/settings/panel-ssh-key/rotate", ownerOnly(s.rotatePanelSSHKey))
 	m.HandleFunc("GET /api/jobs/{id}", s.jobStream)
+	// IP pool (dedicated user IPs)
+	m.HandleFunc("GET /api/nodes/{id}/ips", need(auth.PermNodes, s.listNodeIPs))
+	m.HandleFunc("POST /api/nodes/{id}/ips", need(auth.PermNodes, s.addNodeIP))
+	m.HandleFunc("GET /api/nodes/{id}/ips/discover", need(auth.PermNodes, s.discoverNodeIPs))
+	m.HandleFunc("PUT /api/nodes/{id}/ips/{ipid}", need(auth.PermNodes, s.updateNodeIP))
+	m.HandleFunc("DELETE /api/nodes/{id}/ips/{ipid}", need(auth.PermNodes, s.deleteNodeIP))
+	m.HandleFunc("POST /api/nodes/{id}/ips/{ipid}/{action}", need(auth.PermNodes, s.ipAction))
+	m.HandleFunc("GET /api/users/{id}/ips", need(auth.PermUsers, s.userIPs))
 
 	// cores
 	m.HandleFunc("GET /api/cores", s.listCores)

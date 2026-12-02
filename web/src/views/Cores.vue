@@ -26,11 +26,24 @@ const editing = ref(0)
 const editSecrets = ref({})
 let timer
 
+const pools = ref({}) // node id -> IP pool (dedicated IPs)
 async function load() {
   data.value = await get('/cores')
   nodes.value = await get('/nodes')
 }
-onMounted(async () => { meta.value = await get('/meta'); load(); timer = setInterval(load, 5000) })
+async function loadPools() {
+  for (const n of nodes.value) {
+    try { pools.value[n.id] = (await get(`/nodes/${n.id}/ips`)).ips } catch { pools.value[n.id] = [] }
+  }
+}
+const bindable = (c) => ['xray', 'hysteria2', 'wireguard'].includes(c.protocol)
+async function bindIP(c, nid, ipid) {
+  const ids = c.nodes.map((n) => n.node_id)
+  await act(() => put(`/cores/${c.id}/nodes`, { node_ids: ids, ip_bindings: { [nid]: Number(ipid) || 0 } }), t('IP هسته روی نود تغییر کرد؛ در حال اعمال…'))
+  load()
+}
+const ipLabel = (ip) => ip.public_ip + (ip.domain ? ' (' + ip.domain + ')' : '') + (ip.owner_name ? ' — ' + ip.owner_name : ' — ' + t('بدون مالک'))
+onMounted(async () => { meta.value = await get('/meta'); await load(); loadPools(); timer = setInterval(load, 5000) })
 onBeforeUnmount(() => clearInterval(timer))
 function pick(p) { sel.value = p; localStorage.setItem('vsl_core_tab', p); editing.value = 0; adding.value = false }
 const list = computed(() => data.value.cores.filter((c) => c.protocol === sel.value))
@@ -60,43 +73,55 @@ const statusBadge = (s) => ({ running: 'b-online', error: 'b-error', pending: 'b
 <template>
   <div class="stack" style="gap:14px">
     <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr))">
-      <button v-for="p in protos" :key="p.id" class="card" :style="sel === p.id ? 'border-color:var(--brand);background:var(--brand-soft)' : ''" style="flex-direction:column;align-items:flex-start;gap:2px;min-height:86px;white-space:normal;text-align:start" @click="pick(p.id)">
-        <b style="font-size:16px">{{ p.title }}</b><span class="muted small">{{ p.desc }}</span><span class="badge">{{ toFa(data.counts[p.id] || 0) }} {{ t('هسته') }}</span>
+      <button v-for="p in protos" :key="p.id" class="card" :data-testid="'core-proto-' + p.id" :style="sel === p.id ? 'border-color:var(--brand);background:var(--brand-soft)' : ''" style="flex-direction:column;align-items:flex-start;gap:2px;min-height:86px;white-space:normal;text-align:start" @click="pick(p.id)">
+        <b style="font-size:16px">{{ p.title }}</b><span class="muted small">{{ p.desc }}</span><span class="badge" data-testid="core-proto-count">{{ toFa(data.counts[p.id] || 0) }} {{ t('هسته') }}</span>
       </button>
     </div>
 
     <div class="card">
       <div class="card-h">
-        <h2>{{ protos.find((p) => p.id === sel).title }}</h2>
-        <button class="primary" @click="adding = true">＋ {{ sel === 'xray' ? t('افزودن هسته Xray جدید') : t('افزودن هسته') }}</button>
+        <h2 data-testid="core-list-title">{{ protos.find((p) => p.id === sel).title }}</h2>
+        <button class="primary" data-testid="core-add" @click="adding = true">＋ {{ sel === 'xray' ? t('افزودن هسته Xray جدید') : t('افزودن هسته') }}</button>
       </div>
-      <div v-if="!list.length" class="empty">{{ t('هسته‌ای برای این پروتکل ساخته نشده است') }}</div>
+      <div v-if="!list.length" class="empty" data-testid="cores-empty">{{ t('هسته‌ای برای این پروتکل ساخته نشده است') }}</div>
       <div class="stack">
-        <div v-for="c in list" :key="c.id" class="card" style="background:var(--soft)">
+        <div v-for="c in list" :key="c.id" class="card" style="background:var(--soft)" data-testid="core-item">
           <div class="row between">
             <div>
-              <b>{{ c.name }}</b> <span class="muted small">{{ c.note }}</span>
-              <div class="small" :class="c.nodes.length ? '' : 'muted'">{{ coreNodesText(c) }}</div>
-              <div class="small ltr muted" style="text-align:start">{{ c.ports.join('  ') }}</div>
+              <b data-testid="core-name">{{ c.name }}</b> <span class="muted small" data-testid="core-note">{{ c.note }}</span>
+              <div class="small" data-testid="core-nodes" :class="c.nodes.length ? '' : 'muted'">{{ coreNodesText(c) }}</div>
+              <div class="small ltr muted" style="text-align:start" data-testid="core-ports">{{ c.ports.join('  ') }}</div>
             </div>
             <div class="row">
-              <button class="icon" @click="edit(c)" :title="t('ویرایش')">✎</button>
-              <button class="icon danger" @click="remove(c)" :title="t('حذف')">🗑</button>
+              <button class="icon" data-testid="core-edit" @click="edit(c)" :title="t('ویرایش')">✎</button>
+              <button class="icon danger" data-testid="core-delete" @click="remove(c)" :title="t('حذف')">🗑</button>
             </div>
           </div>
           <div v-if="c.protocol === 'pptp'" class="alert bad small" style="margin-top:8px">⚠ {{ t('PPTP امن نیست: احراز هویت MS-CHAPv2 و رمزنگاری MPPE شکسته شده‌اند و ترافیک قابل شنود است. فقط برای دستگاه‌های قدیمی که پروتکل دیگری ندارند فعال کنید؛ برای کاربران عادی IKEv2، WireGuard یا Xray را انتخاب کنید.') }}</div>
           <div class="sep"></div>
           <div class="small muted" style="margin-bottom:6px">{{ t('با انتخاب هر نود، هسته بلافاصله روی آن فعال می‌شود') }}</div>
           <div class="row">
-            <label v-for="n in nodes" :key="n.id" class="chip" :class="{ on: !!nodeStatus(c, n.id) }">
+            <label v-for="n in nodes" :key="n.id" class="chip" data-testid="core-node-chip" :class="{ on: !!nodeStatus(c, n.id) }">
               <input type="checkbox" :checked="!!nodeStatus(c, n.id)" @change="toggleNode(c, n.id)">
               <span class="dot" :class="n.status === 'online' ? 'on' : 'off'"></span> {{ n.name }}
               <span v-if="nodeStatus(c, n.id)" class="badge" :class="statusBadge(nodeStatus(c, n.id).status)">{{ nodeStatus(c, n.id).status }}</span>
             </label>
             <span v-if="!nodes.length" class="muted small">{{ t('ابتدا در بخش نودها یک نود اضافه کنید') }}</span>
           </div>
+          <div v-if="bindable(c)" class="stack small" style="gap:4px;margin-top:6px" data-testid="core-ip-bindings">
+            <template v-for="cn in c.nodes" :key="cn.node_id">
+              <label class="row" style="gap:6px" v-if="(pools[cn.node_id] || []).length">
+                <span>{{ nodes.find((x) => x.id === cn.node_id)?.name }} — {{ t('IP ورودی و خروجی') }}:</span>
+                <select :value="cn.ip_id || 0" @change="bindIP(c, cn.node_id, $event.target.value)" data-testid="core-ip-select" style="max-width:340px">
+                  <option :value="0">{{ t('IPهای مشترک نود (همه کاربران مجاز)') }}</option>
+                  <option v-for="ip in pools[cn.node_id].filter((x) => x.status !== 'disabled')" :key="ip.id" :value="ip.id" class="ltr">{{ ipLabel(ip) }}</option>
+                </select>
+              </label>
+            </template>
+            <span class="hint" v-if="c.nodes.some((cn) => cn.ip_id)">{{ t('هسته متصل به IP اختصاصی فقط به مالک همان IP سرویس می‌دهد؛ پورت یکسان روی IPهای متفاوت مجاز است.') }}</span>
+          </div>
           <div v-for="cn in c.nodes.filter((x) => x.error)" :key="cn.node_id" class="alert bad small" style="margin-top:6px">{{ nodes.find((x) => x.id === cn.node_id)?.name }}: {{ cn.error }}</div>
-          <div style="margin-top:12px" v-if="editing === c.id">
+          <div style="margin-top:12px" v-if="editing === c.id" data-testid="core-inline-edit">
             <XrayEditor v-if="c.protocol === 'xray'" :core-id="c.id" :meta="meta" @changed="load" @close="editing = 0" />
             <div v-else class="card" style="border-color:var(--brand)">
               <div class="card-h"><h3>✎ {{ c.name }}</h3></div>
@@ -107,13 +132,13 @@ const statusBadge = (s) => ({ running: 'b-online', error: 'b-error', pending: 'b
       </div>
     </div>
 
-    <Modal v-if="adding" :title="sel === 'xray' ? t('افزودن هسته Xray جدید') : t('افزودن هسته') + ' ' + protos.find((p) => p.id === sel).title" @close="adding = false">
+    <Modal v-if="adding" data-testid="core-add-modal" :title="sel === 'xray' ? t('افزودن هسته Xray جدید') : t('افزودن هسته') + ' ' + protos.find((p) => p.id === sel).title" @close="adding = false">
       <div v-if="sel === 'xray'" class="form">
-        <label class="f">{{ t('نام هسته') }}<input v-model.trim="xrayName.name" required></label>
+        <label class="f">{{ t('نام هسته') }}<input data-testid="xray-core-name" v-model.trim="xrayName.name" required></label>
         <label class="f">{{ t('یادداشت') }}<input v-model="xrayName.note"></label>
         <div class="full muted small">{{ t('پس از ساخت، اینباندها، خروجی‌ها و مسیریابی را در همین صفحه تنظیم کنید.') }}</div>
         <div class="alert bad full" v-if="addErr">{{ addErr }}</div>
-        <div class="full row" style="justify-content:flex-end"><button @click="adding = false">{{ t('انصراف') }}</button><button class="primary" @click="createXray">{{ t('ساخت هسته') }}</button></div>
+        <div class="full row" style="justify-content:flex-end"><button @click="adding = false">{{ t('انصراف') }}</button><button class="primary" data-testid="xray-core-create" @click="createXray">{{ t('ساخت هسته') }}</button></div>
       </div>
       <CoreForm v-else :protocol="sel" @cancel="adding = false" @saved="adding = false; load()" />
     </Modal>

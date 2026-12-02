@@ -205,6 +205,7 @@ var (
 	saHeadRe   = regexp.MustCompile(`^(\S+): #(\d+), (\w+), IKEv(\d)`)
 	saRemoteRe = regexp.MustCompile(`^\s+remote\s+'([^']*)'\s+@\s+([^\[\s]+)\[\d+\](?:\s+(EAP|XAuth):\s+'([^']+)')?(?:\s+\[([0-9a-fA-F.:]+)\])?`)
 	saEstRe    = regexp.MustCompile(`^\s+established (\d+)s ago`)
+	saLocalRe  = regexp.MustCompile(`^\s+local\s+'[^']*'\s+@\s+([^\[\s]+)\[\d+\]`)
 	childHead  = regexp.MustCompile(`^\s+(\S+): #(\d+), reqid \d+, (\w+)`)
 	childBytes = regexp.MustCompile(`^\s+(in|out)\s+([0-9a-f]+)[^,]*,\s+(\d+) bytes`)
 	childInst  = regexp.MustCompile(`installed (\d+)s ago`)
@@ -218,6 +219,7 @@ type IKESA struct {
 	RemoteIP  string
 	Identity  string // authenticated user identity (EAP / XAuth, else the IKE ID)
 	VirtualIP string
+	LocalIP   string // node address the client dialed (IP pool ingress check)
 	Children  []ChildSA
 	Age       int64
 }
@@ -276,6 +278,10 @@ func ParseListSAs(out []byte) []IKESA {
 			}
 			if m := saEstRe.FindStringSubmatch(l); m != nil {
 				cur.Age, _ = strconv.ParseInt(m[1], 10, 64)
+				continue
+			}
+			if m := saLocalRe.FindStringSubmatch(l); m != nil {
+				cur.LocalIP = m[1]
 				continue
 			}
 		}

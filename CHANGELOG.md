@@ -5,6 +5,74 @@ All notable changes of Vaslid Panel. Versions follow [semver](https://semver.org
 [docs/release-readiness.md](docs/release-readiness.md)). Every release on GitHub
 carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
 
+## [1.0.1] — 2026-12-02
+
+Upgrade from v1.0.0 keeps every user's access (see *Host access* below);
+nodes on v1.0.0 keep working with a v1.0.1 panel (contract v1), update them
+to use dedicated IPs. Production servers are updated only by their owner.
+
+### Host access (behaviour change, migrated safely)
+- Hosts are **Public** (every eligible user), **assigned to groups**
+  (members only) or **Ungrouped** (nobody). New hosts start Ungrouped;
+  removing a host's last group makes it Ungrouped, never public; public and
+  groups are exclusive. Enforced in the node state (data plane), the API and
+  the subscription — not only in the UI.
+- Migration 0007 (one transaction, runs once): v1.0.0 hosts without a group
+  were public and become explicitly **Public** (count in the audit log);
+  hosts with groups keep them. Verified on a real v1.0.0 panel with data:
+  every user's subscription identical before/after the upgrade.
+
+### Automatic hosts
+- Activating a core on a node creates its hosts (one per Xray inbound, one
+  per other core, one per pool IP for IKEv2/XAuth/PPTP), Ungrouped,
+  idempotent (unique key, race-safe), with the node's/IP's domain as SNI for
+  Let's Encrypt inbounds. An admin's edit marks a host *customized* (never
+  rewritten). Hosts show their state (ready, pending, error, disabled); an
+  automatic host is not offered before its core was applied on the node.
+
+### IP Pool — dedicated user IPs (new, docs/ip-pool.md)
+- Pool per node (public ⇄ local address, AWS ids, domain), discovery via the
+  instance metadata service (IMDSv2, no credentials), assign / release /
+  reserve / disable with history; one owner per IP, one IP per user per node.
+- The node enforces it for every protocol (Xray, Hysteria2, WireGuard, IKEv2,
+  XAuth, L2TP, PPTP): the owner leaves from its IP, nobody else does,
+  fail-closed on every failure (disabled IP, missing address or rule, old
+  agent). Verified on EC2 with 4 Elastic IPs: TCP and UDP egress per user,
+  tampering refused, reboot, panel down, rule deletion, release/reassign.
+- Cores can be bound to a pool IP per node (same port on different IPs).
+
+### TLS / "Not Secure" in Hiddify
+- Reproduced with hiddify-core 5.9.15: with a DNS-only domain and a Let's
+  Encrypt certificate the links are verified TLS and connect. Configs showed
+  insecure or failed when the link disabled verification (self-signed modes,
+  the allowInsecure switch), when the node had fallen back to a self-signed
+  certificate after a failed Let's Encrypt order, when the SNI was another
+  node's domain or the record was Cloudflare-proxied.
+- Let's Encrypt now uses the HTTP-01 challenge only (TLS-ALPN-01 attempts on
+  a REALITY port 443 failed and could loop into the rate limit), in the
+  background (an apply never waits), with the CA's error shown.
+- Hosts → *Check connection*: DNS, Cloudflare proxy, real TLS handshake with
+  the link's SNI, certificate chain and name. TLS links carry a uTLS
+  fingerprint by default. The subscription page shows what each config
+  really provides (verified TLS, REALITY, pinned, no check, no TLS…).
+
+### Fixes
+- Reloading a page or opening the panel in a new tab no longer logs a valid
+  admin out (router guard ran before the session check).
+- Xray WebSocket trusts X-Forwarded-For only from an explicitly configured
+  proxy header (Settings); forged headers are ignored by default.
+- Sessions of revoked users end at the apply (IKEv2, PPP, Hysteria2).
+- Certificate problems no longer fail a whole apply.
+
+### Also
+- English translation complete with a CI check; brand logo, favicon, local
+  Vazirmatn/Inter fonts; redesigned subscription page (mobile first, fa/en,
+  light/dark, local QR, no external resources); node page shows live load
+  and capacity advice from measured values.
+- Install and update from a **private** GitHub repository (fine-grained
+  token, Contents: read; never on a command line).
+- Playwright functional UI tests (53) run in CI.
+
 ## [1.0.0] — 2026-11-24
 
 First stable release, built from the code of release candidate
