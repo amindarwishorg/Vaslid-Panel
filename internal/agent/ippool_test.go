@@ -355,7 +355,6 @@ func TestPoolSharedSourceNeverDedicated(t *testing.T) {
 	}
 }
 
-
 func TestL2TPSlotNet(t *testing.T) {
 	l, r, ok := L2TPSlotNet(1)
 	if !ok || l != "10.71.4.1" || r != "10.71.4.2-10.71.4.62" {

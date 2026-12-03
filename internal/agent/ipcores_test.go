@@ -122,7 +122,7 @@ func TestSwanctlIndependentCores(t *testing.T) {
 		L2TPCores: []contract.L2TPSpec{
 			{CoreID: 41, PSK: "xauthPSK-ip1", Local: "172.31.0.11"},
 			{CoreID: 42, PSK: "l2tpOTHER", Local: "172.31.0.12"}, // conflicts with XAuth 32 on the same address
-			{CoreID: 43, PSK: "nodewide-psk"},                     // node-wide core: answers on the main address only
+			{CoreID: 43, PSK: "nodewide-psk"},                    // node-wide core: answers on the main address only
 		},
 	}
 	out := RenderSwanctl(ss, nil, "172.31.0.5")

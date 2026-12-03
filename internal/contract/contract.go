@@ -16,10 +16,10 @@ import (
 
 // Protocol identifiers (core level).
 const (
-	ProtoXray      = "xray"
-	ProtoIKEv2     = "ikev2"
-	ProtoIPsec     = "ipsec" // IKEv1 XAuth-PSK ("Cisco IPsec")
-	ProtoL2TP      = "l2tp"  // L2TP over IPsec (PSK)
+	ProtoXray  = "xray"
+	ProtoIKEv2 = "ikev2"
+	ProtoIPsec = "ipsec" // IKEv1 XAuth-PSK ("Cisco IPsec")
+	ProtoL2TP  = "l2tp"  // L2TP over IPsec (PSK)
 	// ProtoPPTP: removed in v1.2.0 (insecure). Kept only to read usage
 	// history and old backups; never rendered, never offered.
 	ProtoPPTP      = "pptp"

@@ -45,7 +45,9 @@ func SwanConnCore(conn string) int64 {
 
 // IKEv2CertFile is the swanctl file name of a core's server certificate
 // (in x509/) and key (in private/).
-func IKEv2CertFile(coreID int64) string { return "vaslid-ikev2-" + strconv.FormatInt(coreID, 10) + ".pem" }
+func IKEv2CertFile(coreID int64) string {
+	return "vaslid-ikev2-" + strconv.FormatInt(coreID, 10) + ".pem"
+}
 
 // swanLocalAddrs: the addresses a core's connection answers on. A core
 // bound to an address answers only there. A node-wide core (Local "")

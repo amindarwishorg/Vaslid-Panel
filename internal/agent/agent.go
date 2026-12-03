@@ -1899,4 +1899,3 @@ func (a *Agent) wgRemoveLive(ctx context.Context, iface string, w contract.WireG
 		}
 	}
 }
-

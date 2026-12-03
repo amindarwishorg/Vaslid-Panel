@@ -879,7 +879,6 @@ func (a *Agent) DiscoverIPs(ctx context.Context) contract.DiscoverResponse {
 	return res
 }
 
-
 // ---- L2TP on dedicated IPs (ppp.go: RenderXL2TPDInstance) ----
 
 func (a *Agent) l2tpSlotsPath() string { return filepath.Join(a.Cfg.DataDir, "l2tp-slots.json") }
