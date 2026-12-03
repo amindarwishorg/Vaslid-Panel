@@ -1,5 +1,33 @@
 # Next actions (in order)
 
+## v1.2.0 — in progress (resume point, 2026-12-03)
+
+Branch `dev/v1.2.0`; latest pre-release tag `v1.2.0-rc.3` (rc.1 failed in
+CI, rc.2 published). Read docs/v1.2.0-status.md first.
+
+Done on real servers (test-evidence session 11): upgrade v1.1.0 → rc.2;
+§13 scenario on AWS (all protocols, tamper); targeted revocation 0.3 s;
+Hetzner endpoint model, Floating IP after reboot/networkd restart,
+fail-closed cases; panel rollback rc.2 → v1.1.0 → rc.2; agent rollback to
+v1.1.0 (finding 96, fixed in rc.3).
+
+Open, in order:
+1. rc.3: update the test panel and both nodes; repeat a short §13 check
+   and the agent-rollback check (finding 96) on rc.3.
+2. Upgrade paths from v1.0.0 / v1.0.1 / v1.0.2 / v1.1.0 to rc.3 on the
+   temporary Hetzner server `Vaslid-Mig-Test` (mig1.hztest.vaslid.com):
+   chain done up to v1.1.0; direct jumps with `~/.vaslid-test/mig_back.sh`.
+   Delete the server and its DNS record afterwards.
+3. §24–27 accounting/overshoot at 20/100/500/1000 Mbit/s; cross-node
+   aggregate speed limit (Hetzner + AWS); Hiddify full-subscription check.
+4. Docs: release-readiness, progress, traceability Y rows for §24–31.
+5. PR dev/v1.2.0 → main, CI green, tag v1.2.0, verify the release.
+6. Final environment (§44), cleanup (observer SG rules, vt-echo units,
+   API key vt-session11-revoke), HANDOVER.md (600), Persian report.
+
+AWS API calls need `aws login --profile vaslid-test` (session expired
+2026-12-03 ~22:50 UTC); SSH to the test node works without it.
+
 ## v1.1.0 — released (resume point)
 
 Released from PR dev/v1.1.0 → main. Open for later: physical-phone tests
