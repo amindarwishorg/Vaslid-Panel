@@ -1,4 +1,6 @@
 <script setup>
+// status levels of a host (v1.2.0, §21): each from its own evidence
+const LEVELS = [['configured', 'پیکربندی‌شده'], ['listening', 'در حال گوش دادن'], ['reachable', 'قابل دسترس'], ['authenticated', 'احراز هویت شده'], ['traffic_verified', 'ترافیک تأییدشده']]
 import { ref, computed, onMounted } from 'vue'
 import { get, post, put, del, act, confirmBox, copyText } from '../lib/api.js'
 import { t } from '../lib/i18n.js'
@@ -161,7 +163,13 @@ const pingClass = (ms) => (ms == null ? 'b-offline' : ms < 150 ? 'b-online' : ms
           <div class="small" v-if="checks[h.id] && !checks[h.id].busy" data-testid="host-check-result" style="margin-top:6px">
             <div :class="checks[h.id].ok ? 'good-text' : 'bad-text'">{{ checks[h.id].ok ? t('بدون مشکل') : t('مشکل پیدا شد') }}
               <span v-if="checks[h.id].security === 'tls'" class="ltr"> — TLS {{ checks[h.id].verified ? '✓ ' + (checks[h.id].issuer || '') : '✗' }}</span></div>
-            <ul style="margin:4px 0;padding-inline-start:18px"><li v-for="(i, k) in checks[h.id].issues" :key="k" class="ltr" style="text-align:start">{{ i }}</li></ul>
+            <div class="row" style="gap:4px;flex-wrap:wrap;margin-top:4px" v-if="checks[h.id].levels" data-testid="host-levels">
+              <span v-for="l in LEVELS" :key="l[0]" class="chip small" :data-testid="'lvl-' + l[0]" :data-state="checks[h.id].levels[l[0]]"
+                :style="{ color: checks[h.id].levels[l[0]] === 'yes' ? 'var(--good)' : checks[h.id].levels[l[0]] === 'no' ? 'var(--bad)' : 'var(--muted)' }">
+                {{ checks[h.id].levels[l[0]] === 'yes' ? '✓' : checks[h.id].levels[l[0]] === 'no' ? '✗' : '?' }} {{ t(l[1]) }}</span>
+            </div>
+            <ul style="margin:4px 0;padding-inline-start:18px"><li v-for="(i, k) in checks[h.id].issues" :key="k" class="ltr" style="text-align:start">{{ i }}</li>
+              <li v-for="(i, k) in checks[h.id].levels?.notes || []" :key="'n' + k" class="ltr muted" style="text-align:start">{{ i }}</li></ul>
           </div>
           <div class="row" style="margin-top:8px">
             <button class="sm" data-testid="host-copy" @click="copyText(h.address)" :title="t('کپی آدرس')">⧉ {{ t('کپی آدرس') }}</button>

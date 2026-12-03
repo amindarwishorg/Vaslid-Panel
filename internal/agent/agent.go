@@ -1747,8 +1747,8 @@ func (a *Agent) Loop(ctx context.Context) {
 			a.reshape(ctx)
 		case <-heal.C:
 			a.healXray(ctx)
-			if !a.Cfg.DryRun && a.poolActive() && a.net.PoolDrift(ctx) {
-				a.Log.Warn("ip pool rules changed outside the agent; re-applying")
+			if !a.Cfg.DryRun && a.poolActive() && (a.net.PoolDrift(ctx) || a.poolAddrDrift(ctx)) {
+				a.Log.Warn("ip pool rules or addresses changed outside the agent; re-applying")
 				if err := a.reapply(ctx); err != nil {
 					a.Log.Warn("re-apply after pool drift", "err", err)
 				}

@@ -1,15 +1,16 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -65,7 +66,8 @@ func TestV120MainIPAndIPCoresWithRealAgent(t *testing.T) {
 		"systemctl stop":       nil,
 		"systemctl daemon-rel": nil,
 	}}
-	ag, err := agent.New(loaded, runner, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	alog := &syncBuf{}
+	ag, err := agent.New(loaded, runner, slog.New(slog.NewTextHandler(alog, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,15 +207,12 @@ func TestV120MainIPAndIPCoresWithRealAgent(t *testing.T) {
 		t.Fatalf("owner egress accepted: %v", m)
 	}
 	// releasing IP2 ends A's sessions on IP2 only: no kick of A on the node
-	runner.Calls = nil
 	if code, m := act(ip2, "release", nil); code != 200 {
 		t.Fatal(m)
 	}
 	time.Sleep(500 * time.Millisecond)
-	for _, c := range runner.Calls {
-		if strings.Contains(c, "kick") {
-			t.Fatalf("whole-node kick: %s", c)
-		}
+	if strings.Contains(alog.String(), "msg=kick") {
+		t.Fatal("a v1.2.0 agent must not get a whole-node kick on an IP release (targeted revocation by state)")
 	}
 	if n := sync(); n == nil {
 		t.Fatal("sync")
@@ -246,4 +245,21 @@ func readFile(t *testing.T, p string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+type syncBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuf) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }

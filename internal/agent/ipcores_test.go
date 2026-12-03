@@ -265,3 +265,22 @@ func TestL2TPPerCoreDaemons(t *testing.T) {
 		t.Fatalf("chap %s", chap)
 	}
 }
+
+// §18: an address the agent added (Floating IP) and that disappeared (a
+// networkd restart) is detected by the heal loop.
+func TestPoolAddrDrift(t *testing.T) {
+	a, r := testAgent(t)
+	r.Outputs["ip -o -4 addr show"] = []byte("2: eth0    inet 10.0.0.5/24 scope global eth0\n2: eth0    inet 167.233.177.86/32 scope global eth0\n")
+	if a.poolAddrDrift(context.Background()) {
+		t.Fatal("nothing added yet")
+	}
+	os.MkdirAll(filepath.Dir(a.poolAddedPath()), 0o700)
+	os.WriteFile(a.poolAddedPath(), []byte(`{"167.233.177.86":"167.233.177.86/32 eth0"}`), 0o600)
+	if a.poolAddrDrift(context.Background()) {
+		t.Fatal("address present: no drift")
+	}
+	r.Outputs["ip -o -4 addr show"] = []byte("2: eth0    inet 10.0.0.5/24 scope global eth0\n")
+	if !a.poolAddrDrift(context.Background()) {
+		t.Fatal("missing floating IP not detected")
+	}
+}

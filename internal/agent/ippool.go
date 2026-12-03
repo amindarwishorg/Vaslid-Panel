@@ -272,6 +272,27 @@ func (a *Agent) poolXrayEgress() map[int64]string {
 	return out
 }
 
+// poolAddrDrift: an address the agent added for the pool (a Floating IP,
+// an AWS secondary private IP) is no longer on the node, e.g. removed by a
+// systemd-networkd restart (unattended upgrades). The heal loop re-applies,
+// which adds it again (v1.2.0, §18).
+func (a *Agent) poolAddrDrift(ctx context.Context) bool {
+	added := map[string]string{}
+	if b, err := os.ReadFile(a.poolAddedPath()); err != nil || json.Unmarshal(b, &added) != nil || len(added) == 0 {
+		return false
+	}
+	present := map[string]bool{}
+	for _, x := range a.localAddrs(ctx) {
+		present[x.ip] = true
+	}
+	for ip := range added {
+		if !present[ip] {
+			return true
+		}
+	}
+	return false
+}
+
 // ---- local addresses ----
 
 type ifAddr struct {

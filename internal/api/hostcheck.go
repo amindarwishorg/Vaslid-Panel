@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -59,6 +60,20 @@ type HostCheck struct {
 	NotAfter   int64    `json:"not_after,omitempty"`
 	Issues     []string `json:"issues"`
 	OK         bool     `json:"ok"`
+	// Levels (v1.2.0, §21): how far the host is proven to work, each level
+	// from its own evidence; a later level never implies an earlier one.
+	Levels HostLevels `json:"levels"`
+}
+
+// HostLevels: yes | no | unknown (cannot be decided from the panel), with
+// the evidence in Notes.
+type HostLevels struct {
+	Configured      string   `json:"configured"`       // the core is active on the host's node and applied
+	Listening       string   `json:"listening"`        // the node reports the daemon running with the port open
+	Reachable       string   `json:"reachable"`        // TCP/TLS from the panel; UDP: unknown
+	Authenticated   string   `json:"authenticated"`    // a user session of this protocol on the node in the last 24 h
+	TrafficVerified string   `json:"traffic_verified"` // bytes counted today for this protocol on the node
+	Notes           []string `json:"notes"`
 }
 
 // checkHost: POST /api/hosts/{id}/check — resolves the host address,
@@ -110,6 +125,85 @@ func publicIP(ip net.IP) bool {
 }
 
 func (s *Server) runHostCheck(ctx context.Context, h *store.Host) *HostCheck {
+	res := s.probeHost(ctx, h)
+	res.Levels = s.hostLevels(ctx, h, res)
+	return res
+}
+
+func yesNo(b bool) string {
+	if b {
+		return "yes"
+	}
+	return "no"
+}
+
+// hostLevels computes the status levels of a host on its node (§21).
+func (s *Server) hostLevels(ctx context.Context, h *store.Host, chk *HostCheck) HostLevels {
+	lv := HostLevels{Configured: "no", Listening: "unknown", Reachable: "unknown", Authenticated: "unknown", TrafficVerified: "unknown", Notes: []string{}}
+	c, err := s.S.GetCore(ctx, h.CoreID)
+	if err != nil || h.NodeID == nil {
+		lv.Notes = append(lv.Notes, "host without a core or node")
+		return lv
+	}
+	nodeID := *h.NodeID
+	for _, cn := range c.Nodes {
+		if cn.NodeID == nodeID {
+			lv.Configured = yesNo(cn.Status == "running")
+			if cn.Status != "running" {
+				lv.Notes = append(lv.Notes, "core on node: "+cn.Status+" "+cn.Error)
+			}
+		}
+	}
+	if n, err := s.S.GetNode(ctx, nodeID); err == nil && len(n.Health) > 0 && n.Status == "online" {
+		var st contract.Status
+		if json.Unmarshal(n.Health, &st) == nil {
+			lv.Listening = "no"
+			for _, sv := range st.Services {
+				for _, id := range sv.CoreIDs {
+					if id != c.ID {
+						continue
+					}
+					port := chk.Port
+					if port == 0 && h.Port != nil {
+						port = int(*h.Port)
+					}
+					open := len(sv.Ports) == 0 || port == 0
+					for _, p := range sv.Ports {
+						if strings.HasPrefix(p, strconv.Itoa(port)+"/") {
+							open = true
+						}
+					}
+					if sv.Running && open {
+						lv.Listening = "yes"
+					} else if sv.Error != "" {
+						lv.Notes = append(lv.Notes, sv.Name+": "+sv.Error)
+					}
+				}
+			}
+		}
+	} else {
+		lv.Notes = append(lv.Notes, "node offline: listening state unknown")
+	}
+	switch h.Protocol {
+	case contract.ProtoWireGuard, contract.ProtoHysteria2, contract.ProtoIKEv2, contract.ProtoIPsec, contract.ProtoL2TP:
+		lv.Notes = append(lv.Notes, "UDP: reachability is proven by a real client (authenticated/traffic levels)")
+	default:
+		lv.Reachable = yesNo(chk.Reachable)
+	}
+	proto := c.Protocol
+	if proto == contract.ProtoXray {
+		proto = h.Protocol // xray sessions and usage carry the inbound protocol (vless, trojan...)
+	}
+	since := time.Now().Add(-24 * time.Hour).Unix()
+	var sess, bytes int64
+	s.S.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM conn_sessions WHERE node_id=? AND protocol=? AND rejected=0 AND last_seen>=?`, nodeID, proto, since).Scan(&sess)
+	s.S.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(up+down),0) FROM usage_daily WHERE node_id=? AND protocol=? AND day=?`, nodeID, proto, time.Now().Format("2006-01-02")).Scan(&bytes)
+	lv.Authenticated, lv.TrafficVerified = yesNo(sess > 0), yesNo(bytes > 0)
+	lv.Notes = append(lv.Notes, "authenticated/traffic are per node and protocol ("+proto+"), not per host")
+	return lv
+}
+
+func (s *Server) probeHost(ctx context.Context, h *store.Host) *HostCheck {
 	res := &HostCheck{Address: h.Address, Security: h.Protocol, Issues: []string{}, Resolved: []string{}, NodeIPs: []string{}}
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
