@@ -22,8 +22,7 @@ test('V11-01 new user with "create a group with the same name": group created an
   const f = page.getByTestId('user-form')
   const name = 'u1_' + fx.id
   await f.getByTestId('uf-username').fill(name)
-  await f.getByTestId('uf-create-group').getByText('گروهی با همین نام ساخته شود؟').click()
-  await expect(f.getByTestId('uf-create-group').locator('input[type=checkbox]')).toBeChecked()
+  await f.getByTestId('uf-ng-same').check() // v1.2.0: radio "group named like the user"
   await f.getByTestId('uf-save').click()
   await expect(f).toBeHidden()
   const groups = (await api.get('/groups')).groups

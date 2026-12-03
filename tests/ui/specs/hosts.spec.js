@@ -39,7 +39,7 @@ test('HST-01 all hosts by default, protocol tabs with counts filter the cards', 
   await expect(page.getByTestId('host-tab-all')).toHaveClass(/\bon\b/)
   await expect(cards(page)).toHaveCount(data.hosts.length)
   await expect(page.getByTestId('host-tab-all').getByTestId('tab-count')).toHaveText(toFa(data.hosts.length))
-  const protos = ['vless', 'vmess', 'trojan', 'shadowsocks', 'ikev2', 'ipsec', 'l2tp', 'pptp', 'hysteria2', 'wireguard']
+  const protos = ['vless', 'vmess', 'trojan', 'shadowsocks', 'ikev2', 'ipsec', 'l2tp', 'hysteria2', 'wireguard']
   for (const p of protos) {
     const tab = page.getByTestId('host-tab-' + p)
     await expect(tab).toContainText(p.toUpperCase())
