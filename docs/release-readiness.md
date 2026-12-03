@@ -1,6 +1,27 @@
 # Release readiness
 
-**Status: v1.0.2 — stable release** (gates below; evidence in
+**Status: v1.1.0 — stable release** (gates below; evidence in
+docs/test-evidence.md session 10).
+
+## v1.1.0 gates
+
+| Gate | Result |
+|---|---|
+| CI (Go race, real Xray e2e, real iptables/tc as root, web unit, 56 Playwright) | ✅ |
+| IP access modes isolated on every protocol, tamper refused, fail-closed (agent stopped, NAT flushed, reboot, old agent) | ✅ AWS + Hetzner |
+| IP sync on AWS (EIP/ENI, second ENI) and Hetzner (Floating IP); idempotent | ✅ |
+| Wizard: cores + hosts per IP, group/Ungrouped, idempotent, honest results | ✅ real ip3 and main IPs |
+| Upgrade v1.0.0/1/2 → v1.1.0 keeps links and access; panel rollback with backup | ✅ |
+| Post-restore review covers IP access | ✅ |
+| Clean install of panel and node from the public release; installer failure paths | ✅ |
+| Accounting / overshoot / load measured and documented | ✅ (known-gaps 36, 39, 40) |
+| Security review round v1.1.0 (79–89) fixed with tests | ✅ (internal, not an external pentest) |
+| Release: immutable tags, admin-only tag creation, SHA256SUMS, provenance | ✅ |
+| Physical phones (On Demand, Always-on, kill switch) | ⏳ owner's manual test (known-gaps 46–47) |
+
+
+
+PREVIOUS: **v1.0.2 — stable release** (gates below; evidence in
 [test-evidence.md](test-evidence.md) session 9, limits in
 [known-gaps.md](known-gaps.md), security in [security-review.md](security-review.md)).
 How to upgrade, roll back or migrate a production panel: [upgrade-1.0.2.md](upgrade-1.0.2.md).
