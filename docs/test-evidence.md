@@ -1,5 +1,111 @@
 # Test evidence
 
+## Session 10 — v1.1.0 (2026-12-03): IP access modes, IP sync, wizard, devices, overshoot
+
+Environment: test panel paneltest.vaslid.com (Hetzner, 91.107.244.251; also
+the test client), Hetzner node nodetest (91.107.244.174, Floating IP
+167.233.177.86 = own1), AWS eu-north-1 node t4g.small (main 13.63.157.39 +
+Elastic IPs ip1–ip4, ip4 on a second ENI). Observer (`tests/real/echo`) on
+the Hetzner node for AWS tests (a third host: client = panel host). Builds:
+v1.1.0-rc.1 (published pre-release, workflow) and rc.2 (workflow build
+artifact, installed with `--bundle`; same SHA256SUMS), rc.2+dev1 (panel
+only: idle-node lease cap). Production server and DNS untouched.
+
+### Owner's manual test (reported by the owner, v1.0.2)
+
+After v1.0.2 was released the owner tested two test users on real phones:
+every protocol tested connected and was usable for both users. Device
+models, OS versions and client apps were not reported and are not assumed;
+this is a manual result, not part of the automated tests.
+
+### IP sync (rc.1, real nodes)
+
+| Node | Result | Second run |
+|---|---|---|
+| Hetzner | main 91.107.244.174 added as `primary`/public (source sync); Floating IP row (manual) kept, region `eu-central` and interface filled from the metadata service | unchanged 2 |
+| AWS | main 13.63.157.39 added (IMDSv2); ip1–ip4 kept (manual rows, owners untouched), `elastic`, ENI ids, `ens5`/`ens6` filled | unchanged |
+
+The main IP never reached the agents (VASLID-IPIN on the Hetzner node lists
+only the Floating IP).
+
+### Access modes on AWS (rc.1): ip1 dedicated ded1, ip2 dedicated ded2,
+ip3 selected {ded3, ded4}, ip4 selected {ded3} (later public)
+
+Xray (REALITY, TLS), Hysteria2 through Hiddify core; TCP and UDP egress seen
+by the observer:
+
+| User | main-IP cores | ip3 cores | ip4 cores |
+|---|---|---|---|
+| ded3 (member of ip3 and ip4) | 13.63.157.39 | 13.63.243.249 | 51.20.221.254 |
+| ded4 (member of ip3) | 13.63.157.39 | 13.63.243.249 | not in its subscription |
+| shared1 | 13.63.157.39 | not listed | not listed |
+| ded1 (dedicated ip1) | 86.112.0.33 (own IP) | not listed | not listed |
+
+Tamper (own credentials on configs of an address the user may not use):
+shared1 and ded4 on ip4 REALITY, ded1 on ip3 REALITY, shared1/ded4 on ip3/ip4
+Hysteria2, shared1's main-core config dialled at the ip3/ip4 address — all
+REFUSED; control (ded3 on ip4) 51.20.221.254.
+
+Tunnels: IKEv2 ded3→ip3 13.63.243.249, ded3→ip4 51.20.221.254, ded4→ip3
+13.63.243.249; ded4→ip4 and ded1→ip3 authenticate but get no address and no
+traffic. XAuth ded3→ip3 13.63.243.249; ded4→ip4 gets an address, no traffic.
+L2TP (per-address xl2tpd, also for shared addresses) ded3→ip4 51.20.221.254,
+ded4→ip3 13.63.243.249; ded4→ip4 refused.
+
+Public ip4: shared1 and ded4 leave from 51.20.221.254 on REALITY, Trojan
+and Hysteria2; ded1 (owner of a dedicated IP) gets no ip4 host and is
+refused with its own UUID.
+
+Live member removal: ded4 removed from ip3 during a 2 MB/s download — the
+transfer stopped 6.5 s after the API call returned, no egress afterwards.
+
+Fail-closed: agent stopped — Xray on ip3 still 13.63.243.249 (running
+config), Hysteria2 refused (auth needs the agent), a new IKEv2 session gets
+no traffic; never the main IP. `iptables -t nat -F VASLID-EGRESS` under a
+live IKEv2 session on ip3: traffic dropped at once (no egress, never the
+main IP), the agent logged "ip pool rules changed outside the agent;
+re-applying" and restored the rules 60 s later. Reboot of the EC2 node:
+ded3 ip3/ip4/main, shared1 main/ip4, ded1 ip1 and IKEv2 ded3→ip3 identical
+to before.
+
+### Wizard (rc.1, ip3)
+
+Job output: IP and node checks, DNS ip3.awstest → 13.63.243.249, access
+kept (selected), cores trojan-tcp-reality (8443), vless-ws-tls (9443),
+vmess-grpc-tls (10443), WireGuard created bound to ip3, 1 host each,
+Ungrouped, node applied revision 218, every core `running`. The TCP checks
+reported the new ports unreachable: the AWS security group does not open
+them (rc.2 reports such items as `warn` with that reason; UDP hosts are no
+longer probed with TCP). Ungrouped hosts in no subscription; after
+`POST /api/hosts/bulk-access {mode: public}` they are listed for ded3 and
+ded4 only (not shared1, not ded1).
+
+### Bug found and fixed (rc.1 → rc.2)
+
+A user with a speed limit could not use a core bound to a shared address:
+the live xray update added the routing rule for the user's
+`ipout-<address>-u<id>` outbound but not the outbound ("non existing
+outTag" in xray's log). Fixed in the per-user outbound set
+(`isUserOutbound`), regression test; rc.2 verified on the node.
+
+### Quota overshoot (rc.2 / rc.2+dev1, AWS node, single stream, Hiddify core)
+
+| Quota | Speed limit | Measured | Client got | Panel | Note |
+|---|---|---|---|---|---|
+| 100 MiB | 20 Mbit/s | 18.6 | −1.32 MiB | −1.30 MiB | rc.2: cut before the end (idle node's slice), user active |
+| 100 MiB | 100 Mbit/s | 92.5 | −0.86 MiB | −0.84 MiB | rc.2, same |
+| 100 MiB | 20 Mbit/s | 18.8 | −1.01 MiB | −0.99 MiB | dev1: idle node keeps ≤ 1 MiB; reconnect gets the rest |
+| 100 MiB | 100 Mbit/s | 92.6 | +2.27 MiB | +2.28 MiB | dev1, limited |
+| 300 MiB | 500 Mbit/s | 394 | +4.85 MiB | +4.87 MiB | dev1, limited |
+| 300 MiB | unlimited | 869 | +16.10 MiB | +16.12 MiB | dev1, limited |
+
+Client and panel agree within 0.04 MiB (no lost or double-counted bytes).
+The overshoot is the transfer during detection (agent log: 9.9 MB past the
+ceiling at detection at 869 Mbit/s, cut 12 ms): ≈ rate × 0.1–0.15 s. Two
+nodes at once (Xray clients, 2000 MiB): the stream on the node holding only
+the idle slice was cut after 40 MB at 190 MB/s and the panel moved the quota
+there afterwards (one reconnect); the other stream completed, nothing lost.
+
 ## Session 9 — v1.0.2 (2026-12-02/03): L2TP per IP, second ENI, rollback guard, fencing, restore, accounting, security
 
 Environment (test only; the production panel 91.107.182.86 and its nodes
