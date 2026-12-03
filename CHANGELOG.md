@@ -5,6 +5,52 @@ All notable changes of Vaslid Panel. Versions follow [semver](https://semver.org
 [docs/release-readiness.md](docs/release-readiness.md)). Every release on GitHub
 carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
 
+## [1.2.0] — unreleased
+
+Upgrade from v1.0.0, v1.0.1, v1.0.2 or v1.1.0: update the panel first, then
+the nodes. Database schema 12; agent feature `ip-cores`. Guide:
+[docs/upgrade-1.2.0.md](docs/upgrade-1.2.0.md). Model: docs/ip-pool.md §10.
+
+### Every IP is independent, the main IP included
+- Ownership modes for every IPv4 of a node, the main one included:
+  available, dedicated, selected users, public, disabled (operational
+  states separate). The main IP's management plane (agent API, SSH, ACME)
+  is never filtered.
+- **Endpoint egress**: a session leaves from the IP it connected to; a user
+  may own several dedicated IPs and use shared and public IPs at the same
+  time (main → A, IP2 → B, IP3 → A+C, IP4 public ⇒ A: main, IP3, IP4; B:
+  IP2, IP4; C: IP3, IP4). Nodes with dedicated owners keep the v1.1.0 model
+  after the upgrade (switch per node in the IP pool).
+- **One core per node + IP + protocol + variant**: IKEv2, XAuth and L2TP are
+  separate strongSwan connections per IP (own identity, certificate, PSK);
+  L2TP has one xl2tpd per IP. Existing shared IPsec cores are split per IP
+  by the upgrade (same port, PSK and identity). L2TP and XAuth on one IP
+  share the PSK (IKEv1), different IPs have independent PSKs.
+- IKEv2 certificate source `acme` (Let's Encrypt for the IP's domain).
+- **Targeted revocation**: losing an IP ends only the sessions on that IP
+  (IPsec connection, L2TP daemon, Hysteria2 core, Xray inbound); sessions on
+  other IPs stay.
+- Addresses the agent added (Floating IP, secondary private IP) are added
+  again when they disappear (networkd restart).
+
+### Panel
+- IP pool without manual refresh (updates while an IP is releasing, on tab
+  focus, every 15 s; one action per IP at a time).
+- IP wizard: main-IP modes, select all valid combinations, the reason for
+  every unavailable option, REALITY SNI default `www.apple.com`, group
+  picker (last five, search), only the selected IP's cores and hosts;
+  ends with the provider firewall ports and ready AWS/Hetzner commands.
+- New core form: Node → IP → protocol/variant → group in one step (a failed
+  step leaves nothing behind).
+- New user: no group / group with the username / group with a custom name /
+  join existing groups (search, last five, several) — atomic.
+- Host check status levels: Configured, Listening, Reachable,
+  Authenticated, Traffic verified (each from its own evidence).
+
+### Removed
+- **PPTP** (insecure): cores, hosts, UI, wizard, installers, release bundle.
+  Usage history kept; the node updater removes a Vaslid-managed pptpd.
+
 ## [1.1.0] — 2026-12-03
 
 Upgrade from v1.0.0, v1.0.1 or v1.0.2 keeps every user's links, credentials,
