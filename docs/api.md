@@ -64,7 +64,7 @@ unless the field name says `_gb` / `_mbps`.
 |---|---|---|---|
 | GET | /api/users | users | `?status=&search=&group=<id>\|none&page=&per_page=` |
 | GET | /api/users/summary | users | counts per status, top consumers, expiring soon |
-| POST | /api/users | users | `{username, data_limit_gb, expire_at?, device_limit, speed_limit_mbps, note, on_hold, group_ids[]}` (0 = unlimited) |
+| POST | /api/users | users | `{username, data_limit_gb, expire_at?, device_limit, speed_limit_mbps, note, on_hold, group_ids[], create_group?, group_name?}` (0 = unlimited). `create_group`: also create a group (named `group_name`, default the username) and join it, in the same transaction (an existing group name is refused; nothing is created). |
 | POST | /api/users/bulk | users | `{prefix, count, start_from, data_limit_gb, expire_at?, group_ids[], device_limit, speed_limit_mbps, on_hold, note}` |
 | POST | /api/users/actions | users | `{ids[] \| all + filter{status,group,search}, action: "delete" \| "status:active\|disabled\|..."}` |
 | GET | /api/users/{id} | users | user, groups, devices, online sessions |
@@ -124,6 +124,7 @@ unless the field name says `_gb` / `_mbps`.
 | POST | /api/nodes/{id}/ips/sync | nodes | v1.1.0 IP sync: reads every address of the node (AWS: public IP per private address from IMDSv2; Hetzner: metadata service) and adds new addresses (`source` sync, available), refreshes known ones, marks vanished ones `missing_since` (row and history kept); never overwrites admin fields or creates duplicates. `{result{added[], updated[], missing[], back[], unchanged, skipped[], errors[], synced_at}, note, instance_type}` |
 | POST | /api/nodes/{id}/ips/bulk | nodes | `{ids[], action: release\|disable\|enable\|access, access?, user_ids?}` (≤ 500) — one result per IP `{results[{id, ip, ok, error}]}` |
 | GET | /api/ips | nodes | every pool IP of every node with `node_name` (search and filters in the UI) |
+| POST | /api/nodes/{id}/egress-mode | nodes | v1.2.0: `{owner_egress}` — `false` = endpoint model (every IP independent, the main IP included; a session leaves from the IP it connected to; needs an agent with `ip-cores`), `true` = the v1.1.0 model (an owner leaves from its own IP on every core; refused while a user owns two IPs of the node or the main IP is not public). The IP list (`GET /api/nodes/{id}/ips`) reports `endpoint`, `ip_cores`, `owner_egress`. |
 | GET | /api/ip-wizard/options | nodes | the Xray variants the code supports `{id, protocol, transport, security, needs_domain, insecure}`, Shadowsocks methods, other protocols, default REALITY SNI |
 | POST | /api/nodes/{id}/ips/{ipid}/provision | nodes | automatic cores & hosts for one IP: `{access: keep\|dedicated\|selected\|public, user_ids[], xray[], shadowsocks[], hysteria2, wireguard, ikev2, ipsec, l2tp, pptp, group_id, reality_sni}` → 202 `{job}`; progress lines on `GET /api/jobs/{job}`, the last line `RESULT [items]` (`{key, core, core_id, created, hosts[], status: ok\|error\|skipped\|pending, error, checks[]}`). Idempotent (cores keyed by IP + variant) |
 | GET | /api/nodes/{id}/ips/discover | nodes | the node's local IPv4 addresses and, on AWS, the associated public IP of each (instance metadata via IMDSv2, no credentials) with `in_pool` |
@@ -136,7 +137,7 @@ unless the field name says `_gb` / `_mbps`.
 | Method | Path | Perm | Body / notes |
 |---|---|---|---|
 | GET | /api/cores | any | `?protocol=` |
-| POST | /api/cores | cores | `{name, note, protocol, config{}, secrets{}}` — config per protocol: see `internal/protocols/cores.go` (`HysteriaConfig`, `WireGuardConfig`, `IKEv2Config`...) |
+| POST | /api/cores | cores | `{name, note, protocol, config{}, secrets{}, placement?{node_id, ip_id, group_id}}` — config per protocol: see `internal/protocols/cores.go` (`HysteriaConfig`, `WireGuardConfig`, `IKEv2Config`: `cert_source` panel/self/custom/acme). v1.2.0 `placement` (new cores only): activate on the node, bind to the IP (0 = main/shared), create the hosts and add them to the group (0 = Ungrouped) in the same request; a failed step deletes the new core. PPTP is refused (removed in v1.2.0). |
 | GET / PUT / DELETE | /api/cores/{id} | cores | |
 | PUT | /api/cores/{id}/nodes | cores | `{node_ids[], ip_bindings?: {"<node id>": <ip id or 0>}}` activate on nodes (applied immediately); creates the automatic hosts (Ungrouped). Xray/Hysteria2/WireGuard cores can be bound to a pool IP per node (listen there, only its owner) |
 | POST | /api/cores/{id}/inbounds | cores | Xray inbound: `{tag, protocol, transport, security, port, sni, alpn[], fingerprint, path, host_header, service_name, ss_method, tls_mode, reality_dest, reality_private_key, short_ids[]}` |
