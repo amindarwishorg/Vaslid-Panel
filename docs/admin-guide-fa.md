@@ -44,7 +44,7 @@
 | WireGuard | پورت UDP و MTU؛ هر کاربر IP ثابت دارد. |
 | IKEv2 | حالت «گواهی + نام کاربری/رمز» (iOS/macOS با فایل پروفایل، اندروید با strongSwan، ویندوز). نام کاربری `u<شماره کاربر>` است. |
 | IPsec (XAuth) و L2TP/IPsec | کلید مشترک PSK؛ اگر هر دو روی یک نود فعال‌اند PSK یکسان باشد. |
-| PPTP | **منسوخ و ناامن**؛ فقط برای دستگاه‌های قدیمی. |
+| PPTP | در v1.2.0 **حذف شد** (ناامن)؛ تاریخچه مصرف آن باقی می‌ماند. |
 
 ## ۵. هاست، گروه، کاربر
 - **هاست**: آدرسی که در لینک کاربر قرار می‌گیرد، با نام نمایشی پویا (`{USERNAME}`، `{DAYS_LEFT}`، ...). برای هر نود هاست جداگانه بسازید.
@@ -90,7 +90,7 @@
 
 ## ۱۱. فایل‌ها و سرویس‌ها
 - پنل: سرویس `vaslid-panel`، برنامه `/usr/local/bin/vaslid-panel`، تنظیمات `/etc/vaslid/`، داده `/var/lib/vaslid/` (دیتابیس، بکاپ‌ها).
-- نود: سرویس `vaslid-agent` (و `vaslid-xray`، `vaslid-hysteria@<id>`، `strongswan`، `xl2tpd`، `pptpd`، `wg-quick@vsl<id>`)، برنامه‌ها `/usr/local/lib/vaslid/bin/`، تنظیمات `/etc/vaslid-agent/`، داده `/var/lib/vaslid-agent/`.
+- نود: سرویس `vaslid-agent` (و `vaslid-xray`، `vaslid-hysteria@<id>`، `strongswan`، `xl2tpd`، `wg-quick@vsl<id>`)، برنامه‌ها `/usr/local/lib/vaslid/bin/`، تنظیمات `/etc/vaslid-agent/`، داده `/var/lib/vaslid-agent/`.
 
 ## ۱۲. تغییرات نسخه v1.0.2
 - **L2TP روی IP اختصاصی:** صاحب IP اختصاصی برای L2TP/IPsec به IP خودش وصل می‌شود و ترافیکش از همان IP خارج می‌شود. برای هر IP اختصاصی یک سرویس جدا (`vaslid-xl2tpd@<شماره>`) اجرا می‌شود و فقط صاحب آن IP پذیرفته می‌شود. هاست L2TP هر IP خودکار و «بدون گروه» ساخته می‌شود؛ آن را عمومی کنید یا به گروه بدهید.
