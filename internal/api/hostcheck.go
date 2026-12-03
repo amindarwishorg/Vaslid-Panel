@@ -197,7 +197,7 @@ func (s *Server) hostLevels(ctx context.Context, h *store.Host, chk *HostCheck) 
 	since := time.Now().Add(-24 * time.Hour).Unix()
 	var sess, bytes int64
 	s.S.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM conn_sessions WHERE node_id=? AND protocol=? AND rejected=0 AND last_seen>=?`, nodeID, proto, since).Scan(&sess)
-	s.S.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(up+down),0) FROM usage_daily WHERE node_id=? AND protocol=? AND day=?`, nodeID, proto, time.Now().Format("2006-01-02")).Scan(&bytes)
+	s.S.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(up+down),0) FROM usage_daily WHERE node_id=? AND protocol=? AND day=?`, nodeID, proto, s.S.Day(time.Now())).Scan(&bytes)
 	lv.Authenticated, lv.TrafficVerified = yesNo(sess > 0), yesNo(bytes > 0)
 	lv.Notes = append(lv.Notes, "authenticated/traffic are per node and protocol ("+proto+"), not per host")
 	return lv
