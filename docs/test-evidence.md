@@ -1,5 +1,70 @@
 # Test evidence
 
+## Session 11 — v1.2.0 (2026-12-03): every IP independent, per-IP cores, PPTP removed
+
+Environment: test panel paneltest.vaslid.com (Hetzner, also the test
+client), Hetzner node nodetest (Floating IP 167.233.177.86), AWS eu-north-1
+node t4g.small (main 13.63.157.39, ip1 86.112.0.33, ip2 13.61.70.13, ip3
+13.63.243.249, ip4 51.20.221.254). Observer (`tests/real/echo`) on the
+Hetzner node. Build: **v1.2.0-rc.2** (published pre-release from the
+workflow; SHA256SUMS and provenance verified; rc.1's build had failed on a
+test data race and was not published). Production server and DNS untouched.
+
+### Upgrade v1.1.0 → rc.2 (real panel and both nodes, official commands)
+- Panel: pre-update backup, schema 12, healthy. Every one of the 8 test
+  users' subscriptions **byte-identical** before/after (sha256 of the sorted
+  link list; 41–49 links each).
+- Migration on real data: the shared IKEv2/XAuth/L2TP cores were split into
+  14 per-IP cores (`xauth-hz · ip3.awstest…`, `l2tp-hz · fip1.hztest…`, …;
+  same port/PSK/identity); PPTP core and its 7 hosts removed; both nodes
+  kept the v1.1.0 egress model (`owner_egress`, they had dedicated owners).
+- Nodes: updater removed pptpd ("removing pptpd …"), agent rc.2; charon
+  shows one connection per IP (`vaslid-l2tp-37..40`, `vaslid-xauth-28..31`,
+  `vaslid-ikev2-32..34`). All 40 core activations `running` after the node
+  update. Finding: while a node still ran agent v1.1.0 the split cores were
+  shown `pending` (the old agent serves them through one union connection);
+  fixed after rc.2 (`TestLegacyAgentSharesIPsecCoreStatus`).
+- Kept v1.1.0 model after the upgrade: ded3 main/ip3/ip4 as before, ded2
+  (dedicated ip2) leaves from 13.61.70.13 on every AWS core, own1 from its
+  Floating IP on every Hetzner core.
+
+### §13 combined access (AWS node switched to the endpoint model)
+`tests/real/ippool/v120_scenario.sh`: users scA/scB/scC; main → A
+(released, confirmed by the node, dedicated), ip2 → B, ip3 → {A, C}, ip4
+public, ip1 available; IP wizard on main, ip2, ip3, ip4 (REALITY, Trojan-TLS
+with the IP's domain, Hysteria2, WireGuard, IKEv2, XAuth, L2TP). The agent
+API and SSH on the main address kept working while it was dedicated. The
+wizard created only the selected IP's cores and hosts, reused the split
+per-IP IPsec cores, and ended with the ports and `aws ec2
+authorize-security-group-ingress` commands; 2053/udp (Hysteria2) was the
+one port the test security group lacked and was opened from that output.
+The agent's pool: main owner A, ip2 owner B, ip3 selected [A, C], ip4
+public, ip1 inactive.
+
+**Xray + Hysteria2, TCP and UDP egress seen by the observer** (139
+configs, no failure):
+
+| User | main 13.63.157.39 | ip2 13.61.70.13 | ip3 13.63.243.249 | ip4 51.20.221.254 | ip1 (available) |
+|---|---|---|---|---|---|
+| A | 10 configs | not in subscription | 9 | 6 | never |
+| B | not in subscription | 6 | not in subscription | 6 | never |
+| C | not in subscription | not in subscription | 9 | 6 | never |
+
+**IKEv2** (EAP, certificate; client trusts the ISRG roots like a phone's
+system store): A main/ip3/ip4, B ip2/ip4, C ip3/ip4 — each up with TCP and
+UDP egress from that IP; every other combination has no profile in the
+user's subscription.
+
+**Tamper** (`v120_tamper.sh`, own credentials): C's and B's UUID on the main
+core, B's on ip3's core, C's on ip2's core, A's main link dialled at ip2 and
+at ip1, B's ip4 link at ip3 and at main, A's ip3 link at ip1 — all
+**REFUSED**; baselines A main 13.63.157.39, B ip4 51.20.221.254. IKEv2 with
+an own profile dialled at another IP (A→ip2, B→ip3, C→main, A→ip1,
+B→main): A→ip2 and B→main refused at authentication; the others complete
+EAP (charon's EAP secrets are global) and the agent terminates the SA
+20–60 ms after establishment ("IPsec session refused: terminating … not
+authorized on this core"); no traffic in any case.
+
 ## Session 10 — v1.1.0 (2026-12-03): IP access modes, IP sync, wizard, devices, overshoot
 
 Environment: test panel paneltest.vaslid.com (Hetzner, 91.107.244.251; also
