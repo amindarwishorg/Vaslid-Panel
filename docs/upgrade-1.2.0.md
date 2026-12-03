@@ -70,7 +70,12 @@ a v1.2.0 panel gets the compatible state (above), fail-closed:
   dedicated IP, or from the main IP while the main IP's mode allows it;
 - a user owning a dedicated pool IP that the old agent cannot serve is
   refused on the whole node (v1.1.0 rule: never through another address).
-The v1.1.0 node installer installs `pptpd` again, but no PPTP core exists.
+The v1.1.0 node updater installs `pptpd` again, but no PPTP core exists,
+so its configuration stays the package default. Updating such a node to
+v1.2.0 again leaves that package installed but **disabled and stopped**
+(the updater removes only a pptpd configuration marked as Vaslid's; an
+unmarked one may be the admin's own). Remove it by hand if wanted:
+`apt-get purge pptpd bcrelay` (tested on the AWS node, rc.3).
 
 ## 3. Backup and restore
 
