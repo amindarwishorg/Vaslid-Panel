@@ -95,7 +95,19 @@ by *Update via agent* (AWS) and installed through the panel's SSH install
 token", nothing changed; token file mode 644 → refused. A full install from
 a private repository was not tested (no fine-grained token; see known-gaps 38).
 
-Harness defects found and fixed while testing (not product bugs): IKEv2
+**Final release v1.0.2** (installed with the four official commands:
+install.sh and install-node.sh on a clean server, update-panel.sh on the test
+panel, update-node.sh on both nodes): smoke test of every test user: shared1
+Hetzner and AWS main (REALITY, Hysteria2), own1 on the floating IP (REALITY,
+Hysteria2), ded1…ded4 each from its own Elastic IP (REALITY, Trojan-TLS),
+ded2 WireGuard, IKEv2, XAuth and L2TP (slot 2) from 13.61.70.13. SHA256SUMS
+and build provenance (release.yml at refs/tags/v1.0.2) verified for all 8
+assets.
+
+Harness defects found and fixed while testing (not product bugs): a client
+xl2tpd left by an interrupted run kept its tunnel to another dedicated IP
+(the new L2TP session was refused there; the node dropped the plaintext
+packets correctly); IKEv2
 test assumed PSK mode; XAuth test used two traffic selectors; observer on
 the client host; 30 s client lifetime; subscription fetched while the panel
 was down; a shell `read` without `-r` changed host remarks; re-enable with

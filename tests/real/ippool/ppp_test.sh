@@ -37,6 +37,11 @@ probe() { # SRC -> "TCP=.. UDP=.."
   local tcp udp; tcp=$(curl -s --max-time 8 --interface "$1" http://$ECHO:18080/ | tr -d '\n')
   udp=$(python3 -c "import socket; u=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); u.bind(('$1',0)); u.settimeout(5); u.sendto(b'x',('$ECHO',18054)); print(u.recvfrom(64)[0].decode().strip())" 2>/dev/null)
   printf 'TCP=%-15s UDP=%s' "${tcp:-FAIL}" "${udp:-FAIL}"; }
+# a client daemon left by an interrupted earlier run shares UDP 1701 and
+# keeps its old tunnel (real test: a new L2TP session landed on another
+# dedicated IP's daemon and was refused): start clean, clean up on exit
+pkill -x xl2tpd 2>/dev/null; pkill -x pptp 2>/dev/null
+trap 'pkill -x xl2tpd 2>/dev/null; pkill -x pptp 2>/dev/null' EXIT
 case $P in
 xauth)
   cat > /etc/swanctl/conf.d/vt-x.conf <<CONF
