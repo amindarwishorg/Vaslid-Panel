@@ -92,6 +92,30 @@ At boot the FIP Hysteria2 process failed once with "bind: cannot assign
 requested address" (it started before the agent added the address) and
 was running 2 s later (agent apply); no user-visible effect after boot.
 
+### §34 Rollback (test panel and AWS node)
+Panel (rc.2, schema 12): backup of the current state kept outside the
+backup directory; published v1.1.0 binary (SHA256SUMS checked) started on
+the schema-12 database: **refused** ("database schema v12 is newer than
+this binary (v11)"), database unchanged (users 11, cores 51 before/after).
+`setup --restore` of the automatic pre-update backup with v1.1.0: healthy,
+v1.1.0 data back (shared IPsec cores, the PPTP core, 8 users); both nodes
+online with rc.2 agents under the v1.1.0 panel, all cores running; Xray and
+Hysteria2 egress checked (own1 from its FIP on every core, v1.1.0 model;
+shared1 from the main IP). Forward again: rc.2 binary + restore of the
+schema-12 backup: healthy, 11 users, per-IP cores and AWS IP modes intact.
+Observed and documented (upgrade-1.2.0.md §2): the nodes refused the
+restored panel until **take over nodes** (split-brain guard), and the
+post-restore review then disabled every user and the dedicated IPs whose
+state had changed on the nodes meanwhile (re-enabled by hand).
+
+Node (AWS) rolled back to agent v1.1.0 with the v1.2.0 panel while the
+main IP was dedicated to A: **finding 96** — the panel's compatible state
+refused A on the whole node and served every other user on the node-wide
+cores (A's main address). No traffic left that way in the test (the users
+were held by the review at the time), but the state was wrong. Fixed in
+rc.3 (main IP mode kept on node-wide cores and on the merged IPsec
+connection; `TestLegacyAgentKeepsMainIPMode`).
+
 ### §26 Targeted revocation (C removed from ip3 while connected to ip3 and ip4)
 `v120_revoke.sh`: two downloads at once through the same node's Xray (ip3
 REALITY via hiddify-core, ip4 REALITY via the Xray client), observer
