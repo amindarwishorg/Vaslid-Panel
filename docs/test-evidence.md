@@ -99,7 +99,7 @@ the v1.1.0 binary started on the same data directory (migrations
 
 | From | Links before / after | Result |
 |---|---|---|
-| v1.0.0 (schema 6) | 30 / 30 | identical except `fp=chrome` on TLS links (the v1.0.1 default, as in the v1.0.2 upgrade) |
+| v1.0.0 (schema 6) | 31 / 31 | identical except `fp=chrome` on TLS links (the v1.0.1 default, as in the v1.0.2 upgrade) |
 | v1.0.1 (schema 7) | 7 / 7 | byte-identical |
 | v1.0.2 (schema 9) | 7 / 7 | byte-identical |
 
