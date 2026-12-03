@@ -88,6 +88,35 @@ the live xray update added the routing rule for the user's
 outTag" in xray's log). Fixed in the per-user outbound set
 (`isUserOutbound`), regression test; rc.2 verified on the node.
 
+### Upgrade paths to v1.1.0 (local, same binaries' API; macOS builds of the tags)
+
+Each old panel (built from its tag) was seeded through its own API: two
+nodes, all protocols, public hosts, a "vip" group, and the v1.0.0 way of
+giving a user a dedicated server — a second node whose host belongs only to
+the group `g_dedi` with one user. Every user's subscription was recorded,
+the v1.1.0 binary started on the same data directory (migrations
+0008–0011 / 0010–0011), and the subscriptions recorded again:
+
+| From | Links before / after | Result |
+|---|---|---|
+| v1.0.0 (schema 6) | 30 / 30 | identical except `fp=chrome` on TLS links (the v1.0.1 default, as in the v1.0.2 upgrade) |
+| v1.0.1 (schema 7) | 7 / 7 | byte-identical |
+| v1.0.2 (schema 9) | 7 / 7 | byte-identical |
+
+The dedicated-node host stays visible only to `u_dedi` after every upgrade
+(group-based isolation kept; nothing becomes public). The real test panel
+went v1.0.2 → rc.1 → rc.2 with the updater's automatic backups.
+
+### Post-restore review with access modes (rc.2+dev1, real test panel)
+
+Backup taken; then ip3 lost a member (selected {ded3, ded4} → {ded3}) and
+ip4 changed public → selected {ded3}; the node applied both. Restoring the
+backup: the restored panel compared the node's digest (new `pool_access`)
+and disabled both IPs with audit entries `restore_review_ip` ("access
+"selected:[7 8]" in the backup, "selected:[7]" on node …" and "access
+"public" in the backup, "selected:[7]" …"); the usage collected after the
+backup was charged once (`usage_reconciled`, 592 bytes).
+
 ### Quota overshoot (rc.2 / rc.2+dev1, AWS node, single stream, Hiddify core)
 
 | Quota | Speed limit | Measured | Client got | Panel | Note |
