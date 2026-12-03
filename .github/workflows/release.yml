@@ -66,8 +66,8 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     # environment "release" (repository settings): only tags v* may deploy
-    # to it and a required reviewer (the owner) approves every publication,
-    # so a pushed tag alone never publishes a release (v1.1.0)
+    # to it (v1.1.0). The owner decided against a required reviewer, so a
+    # tag pushed by an admin (tag rulesets) publishes after CI and tests.
     environment: release
     permissions:
       contents: write

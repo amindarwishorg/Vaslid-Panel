@@ -49,9 +49,11 @@ Limitation**, **Not Supported**, **Requires Manual Device Test** or
 48. **Device identity** (subscription devices) is what the app sends
    (User-Agent, HWID) and can be forged; the device limit is a sharing
    deterrent. OS versions are shown only when the client states them.
-49. **Release approval**: the publish job waits for the owner's approval
-   (GitHub environment `release`); releases cannot be published without
-   the owner.
+49. **Release publication**: the publish job runs in the GitHub
+   environment `release` (tags `v*` only). By the owner's decision there is
+   no required reviewer: a `v*` tag pushed by an admin (tag rulesets)
+   publishes after the build, tests, SHA256SUMS and provenance. Tags stay
+   immutable.
 
 ### Status of the listed limitations (v1.1.0)
 

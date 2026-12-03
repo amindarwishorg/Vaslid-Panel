@@ -310,6 +310,6 @@ internal/protocols/protocols_test.go, `sub` = internal/subscription/sub_test.go,
 | X-14 | Overshoot measured at 20/100/500/unlimited, one and two nodes, multi-stream | VERIFIED_REAL | session 10 table; known-gaps 39–40 |
 | X-15 | Upgrade from v1.0.0/v1.0.1/v1.0.2 without changing access (incl. v1.0.0 group-based dedicated nodes) | VERIFIED (local tag builds) + real test panel v1.0.2→rc | session 10 upgrade table |
 | X-16 | Post-restore review covers IP access changes | VERIFIED_REAL | session 10 restore on the test panel |
-| X-17 | Release security: immutable tags, approval before publishing | VERIFIED_REAL | rulesets active; rc.2 publish waited for the reviewer |
+| X-17 | Release security: immutable tags, admin-only tag creation, publish only from v* tags | VERIFIED_REAL | rulesets active (push showed the bypass for an admin); reviewer gate tested on rc.2, removed by the owner |
 | X-18 | Security review of the new code, findings fixed with tests | VERIFIED | security-review.md items 79–87 (internal, not independent) |
 | X-19 | Hiddify: all configs of a test user import and connect | VERIFIED_REAL (emulator) | 44/44 working, own1; physical phone not used |

@@ -60,9 +60,8 @@ Update the panel first, then the nodes. Database schema 11; agent feature
   hosts).
 
 ### Release security
-- Tag rulesets (v* tags immutable; created by admins only) and the publish
-  job behind the `release` environment with the owner as required
-  reviewer.
+- Tag rulesets (v* tags immutable; created by admins only); the publish
+  job runs in the `release` environment (tags `v*` only).
 
 ## [1.0.2] — 2026-12-02
 

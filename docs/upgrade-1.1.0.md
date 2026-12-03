@@ -52,6 +52,6 @@ re-enables or changes it (real test, docs/test-evidence.md session 10).
 
 ## 4. Release approval
 
-v1.1.0 releases are published only after the owner approves the
-`release` environment in GitHub Actions (repository rulesets also keep
-every `v*` tag immutable). See docs/known-gaps.md item 49.
+Releases are published by the workflow in the `release` environment
+(tags `v*` only); repository rulesets keep every `v*` tag immutable and
+let only admins create them. See docs/known-gaps.md item 49.
