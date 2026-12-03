@@ -1,10 +1,13 @@
 package api
 
 import (
+	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
@@ -62,9 +65,32 @@ func isBrowser(r *http.Request) bool {
 
 // subCSRF binds the reset form to the token (the page is public; the token is the credential).
 func (s *Server) subCSRF(tok string) string {
-	m := hmac.New(sha256.New, s.CA.CertPEM)
+	m := hmac.New(sha256.New, s.subCSRFKey())
 	m.Write([]byte("sub-reset:" + tok))
 	return hex.EncodeToString(m.Sum(nil))[:32]
+}
+
+// subCSRFKey is a random secret of this panel for the subscription page's
+// form tokens (v1.1.0; before: the node CA certificate, which is not
+// secret). Created on first use, kept in the settings (backups carry it).
+func (s *Server) subCSRFKey() []byte {
+	s.subKeyMu.Lock()
+	defer s.subKeyMu.Unlock()
+	if s.subKey != nil {
+		return s.subKey
+	}
+	ctx := context.Background()
+	v := s.S.Setting(ctx, store.SetSubCSRFKey)
+	if len(v) < 64 {
+		b := make([]byte, 32)
+		rand.Read(b)
+		v = hex.EncodeToString(b)
+		if err := s.S.SetSetting(ctx, store.SetSubCSRFKey, v); err != nil {
+			slog.Default().Error("sub csrf key", "err", err)
+		}
+	}
+	s.subKey = []byte(v)
+	return s.subKey
 }
 
 // subscription serves /sub/<token>[/json|/reset|/file/<host>/<kind>].

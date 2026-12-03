@@ -47,3 +47,46 @@ func TestWizardAndBulkRBAC(t *testing.T) {
 		t.Fatalf("plain user creation must still work: %d", code)
 	}
 }
+
+// Behind a TLS-terminating proxy: headers count only from trusted proxies.
+func TestTrustedProxyHeaders(t *testing.T) {
+	old := trustedProxies
+	defer func() { trustedProxies = old }()
+	trustedProxies = parseCIDRs("127.0.0.1, 10.0.0.0/8")
+	if !requestSecureFrom(false, "127.0.0.1:5555", "https") || requestSecureFrom(false, "203.0.113.9:5555", "https") || requestSecureFrom(false, "127.0.0.1:5555", "http") {
+		t.Fatal("X-Forwarded-Proto must count only from a trusted proxy")
+	}
+	if got := forwardedClient("127.0.0.1:1", "198.51.100.66, 203.0.113.7, 10.1.2.3"); got != "203.0.113.7" {
+		t.Fatalf("right-most untrusted entry expected, got %q", got)
+	}
+	if got := forwardedClient("203.0.113.9:1", "198.51.100.66"); got != "" {
+		t.Fatal("header from an untrusted peer must be ignored")
+	}
+	if got := forwardedClient("127.0.0.1:1", "not-an-ip"); got != "" {
+		t.Fatal("malformed header must be ignored")
+	}
+	trustedProxies = nil
+	if requestSecureFrom(false, "127.0.0.1:1", "https") || forwardedClient("127.0.0.1:1", "1.2.3.4") != "" {
+		t.Fatal("default: no proxy trusted")
+	}
+}
+
+// The subscription form key is random per panel and never returned by the
+// settings API.
+func TestSubCSRFKeySecret(t *testing.T) {
+	h := newHarness(t)
+	k1 := h.srv.subCSRF("tok")
+	if k1 == "" || k1 == h.srv.subCSRF("other") {
+		t.Fatal("token must depend on the subscription token")
+	}
+	if string(h.srv.subCSRFKey()) == string(h.srv.CA.CertPEM) || len(h.srv.subCSRFKey()) < 64 {
+		t.Fatal("key must be a dedicated random secret")
+	}
+	if h.login("owner", "owner-password-1", "") != 200 {
+		t.Fatal("login")
+	}
+	_, m := h.do("GET", "/api/settings", nil, false)
+	if st, ok := m["settings"].(map[string]any); !ok || st["sub_csrf_key"] != nil {
+		t.Fatalf("settings API must not return the key: %v", m["settings"])
+	}
+}

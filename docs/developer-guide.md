@@ -196,3 +196,16 @@ Only `web/` changes: views, components, `style.css`, `lib/i18n.js` (both
 languages). Keep `lib/api.js` as the only place that talks to the server, keep
 the 390 px layout working (`tests/ui/mobile.js`) and run `tests/ui/smoke.js`
 against a local binary (`make build`). No Go change is needed for a redesign.
+
+## Running the panel behind a TLS-terminating proxy (v1.1.0)
+
+`VASLID_TLS=off` serves plain HTTP on `VASLID_LISTEN` for a reverse proxy
+that terminates TLS. Forwarded headers are ignored unless the proxy is
+listed:
+
+| Variable | Meaning |
+|---|---|
+| `VASLID_TRUSTED_PROXIES` | comma-separated IPs/CIDRs of the proxy (e.g. `127.0.0.1`). Only from these peers: `X-Forwarded-Proto: https` → session cookie `Secure` and HSTS; client address = right-most `X-Forwarded-For` entry that is not a trusted proxy (rate limits, audit log, devices). |
+| `VASLID_COOKIE_SECURE=1` | always mark the session cookie `Secure` (a proxy that sends no `X-Forwarded-Proto`). |
+
+Without them nothing forwarded is trusted (a client cannot spoof its address).
