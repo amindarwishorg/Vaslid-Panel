@@ -92,6 +92,28 @@ At boot the FIP Hysteria2 process failed once with "bind: cannot assign
 requested address" (it started before the agent added the address) and
 was running 2 s later (agent apply); no user-visible effect after boot.
 
+### §34 Upgrade paths to rc.3 (temporary Hetzner CX23 `Vaslid-Mig-Test`, mig1.hztest.vaslid.com)
+Published installers/updaters only (SHA256SUMS checked each time); installer
+output kept in a root-only log (credentials never printed). Data seeded on
+v1.0.0 (5 users with limits/groups/device limit, 2 groups, a node, one core
+per protocol incl. PPTP, hosts) and on v1.0.1 (main + 2 pool IPs, IKEv2/
+XAuth/PPTP hosts per IP created by v1.0.1, IKEv2/L2TP hosts on pool IPs
+with groups). A snapshot (users with limits, groups and token hashes;
+groups; cores; hosts with core and groups) compared after every step.
+
+| Path | Result |
+|---|---|
+| v1.0.0 → v1.0.1 → v1.0.2 → v1.1.0 (chain) | every step healthy; snapshot unchanged at each step |
+| v1.1.0 → rc.3 (end of chain) | healthy, schema 12; users/groups unchanged; PPTP core + 5 hosts removed; IKEv2/XAuth/L2TP split into 5 per-IP cores; every IPsec host kept (remark, groups) on its IP's core; main-IP hosts on the original cores; audit `migration_pptp_removed`, `migration_ip_cores` |
+| v1.0.0 → rc.3 (direct, from v1.0.0's pre-update backup) | healthy; only PPTP removed (1 core, 1 host); `migration_hosts_public` (v1.0.0 hosts without a group made public, as in v1.0.1) |
+| v1.0.1 → rc.3 (direct) | same result as the chain |
+| v1.0.2 → rc.3 (direct) | same result as the chain |
+
+Going back to each older version used its own binary and `setup --restore`
+of its pre-update backup; the restored data equalled that version's
+snapshot every time. Not covered here: dedicated-IP ownership (needs an
+enrolled agent; covered on the real nodes, v1.1.0 → rc.2 above).
+
 ### §34 Rollback (test panel and AWS node)
 Panel (rc.2, schema 12): backup of the current state kept outside the
 backup directory; published v1.1.0 binary (SHA256SUMS checked) started on
