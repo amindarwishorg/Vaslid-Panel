@@ -34,14 +34,21 @@ type xrayApplied struct {
 	Spec     contract.XraySpec          `json:"spec"`
 	Kicks    map[string]json.RawMessage `json:"kicks"`
 	Shaped   []int64                    `json:"shaped,omitempty"` // users with a shaped outbound
-	// UserOut: per-user outbounds of the running xray (shaped-*, egress-*)
+	// UserOut: per-user outbounds of the running xray (shaped-*, egress-*,
+	// ipout-*-u*)
 	UserOut []string `json:"user_out,omitempty"`
 }
 
 // isUserOutbound: per-user outbounds (speed limit, dedicated IP egress)
 // are added/removed live; everything else is in the skeleton.
+//
+// v1.1.0: "ipout-<address>-u<id>" (a shaped user on inbounds bound to a
+// shared pool address) is per-user too. Found on a real node: it was left
+// out, so a live update added the routing rule but not the outbound and
+// xray dropped the user's traffic ("non existing outTag").
 func isUserOutbound(tag string) bool {
-	return strings.HasPrefix(tag, "shaped-") || strings.HasPrefix(tag, "egress-")
+	return strings.HasPrefix(tag, "shaped-") || strings.HasPrefix(tag, "egress-") ||
+		strings.HasPrefix(tag, "ipout-") && strings.Contains(tag, "-u")
 }
 
 // XrayUserOutbounds lists the per-user outbound tags of a rendered config.

@@ -118,6 +118,19 @@ func TestXrayInboundEgress(t *testing.T) {
 	if o := out["ipout-172_31_0_11-"+contract.UserEmail(21)]; o == nil || o["sendThrough"] != "172.31.0.11" {
 		t.Fatal("shaped user on the address lost its own outbound")
 	}
+	// the shaped user's outbound on the shared address is applied live like
+	// every per-user outbound (regression: rule without its outbound)
+	uo := XrayUserOutbounds(b)
+	found := false
+	for _, tag := range uo {
+		found = found || tag == "ipout-172_31_0_11-"+contract.UserEmail(21)
+		if tag == "ipout-172_31_0_11" {
+			t.Fatal("the address outbound belongs to the skeleton, not to a user")
+		}
+	}
+	if !found {
+		t.Fatalf("per-user outbounds %v", uo)
+	}
 	js := string(b)
 	iDrop := strings.Index(js, `"off"`)
 	if iDrop < 0 || !strings.Contains(js, `"inboundTag": [

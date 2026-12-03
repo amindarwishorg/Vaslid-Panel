@@ -181,3 +181,91 @@ Restoring never touches cloud resources. Migration 0007 creates the tables
 - Verify egress: from a client, `curl` an echo service through the VPN and
   compare with the IP Pool table (tests/real/echo is the observer used in the
   release tests).
+
+## 9. v1.1.0: access modes, IP sync, automatic cores
+
+Persian summary: در v1.1.0 هر IP یک موجودیت مستقل با سه حالت دسترسی است:
+«اختصاصی» (یک کاربر، مثل قبل)، «اشتراکی برای کاربران منتخب» (مجموعه‌ای از
+کاربران) و «عمومی» (همه کاربران مجاز به‌جز صاحبان IP اختصاصی همان نود). در حالت
+اشتراکی/عمومی هر کس از طریق همان IP وصل شود از همان IP خارج می‌شود. IP اصلی نود
+همیشه عمومی است. «همگام‌سازی IPهای نود» همه آدرس‌ها را از نود می‌خواند و
+«ایجاد خودکار Coreها» برای هر IP هسته و هاست می‌سازد.
+
+### 9.1 Model
+
+```
+node_ips.access        dedicated | selected | public   (independent of status)
+node_ips.status        available | reserved | assigned | releasing | error | disabled
+node_ip_users(ip,user) the users of a selected IP (deleted users leave every set)
+node_ips.kind          primary | secondary | elastic | floating | routed | manual
+node_ips.source        manual | sync;  iface, last_seen_at, missing_since
+cores.auto_key         core created by the IP wizard (IP + variant)
+```
+
+- **Dedicated**: unchanged from v1.0.1/v1.0.2 (one owner, every protocol
+  of the owner on the node leaves from it, nobody else uses it).
+- **Selected**: the users in the set may use the address. Whoever connects
+  *through* the address (a core bound to it, an IPsec/PPP session that
+  dialed it) leaves from it (ingress = egress); elsewhere they leave as
+  before. An owner of a dedicated IP can be put in a set explicitly.
+- **Public**: every user allowed by the hosts' groups, except owners of a
+  dedicated IP on that node (they always leave from their own IP).
+- **Main IP** (`kind primary`, found by the sync): always public, managed
+  in the panel only (hosts, automatic cores); it is never sent to agents as
+  a pool address, so an older agent or the rollback guard can never treat
+  it as dedicated. Restricting who uses it is done with host groups.
+- **Transitions** (all transactional, audited in `ip_events`):
+  free → dedicated (`assign`), free → selected/public (`access`),
+  selected ⇄ public and member changes live (removed users' sessions end at
+  once), anything → free only through `release` → `releasing` until the
+  node applied the revision without it → `available`. A dedicated IP never
+  becomes shared (or someone else's) without that release.
+- **Agents**: selected/public need the agent feature `ip-access` (v1.1.0).
+  On older agents those IPs are inactive: nobody is served on them
+  (fail-closed); dedicated IPs keep working.
+
+### 9.2 What the node enforces for shared addresses
+
+| Protocol | Ingress = egress on a selected/public address |
+|---|---|
+| Xray (all variants), Shadowsocks | the bound core listens only there with only the allowed users; a routing rule per bound inbound sends its traffic through an outbound bound to the address (shaped users keep their shaper mark); an inbound on an address out of service is blocked |
+| Hysteria2 | bound core: listen and `bindIPv4` on the address, only allowed users |
+| WireGuard | a core bound to the address: its peers are SNATed to it; nobody while it is out of service |
+| IKEv2, IPsec XAuth | the session is mapped by the address it dialed: allowed user → SNAT to that address; anyone else → not mapped (dropped) and terminated |
+| L2TP/IPsec | one `xl2tpd` per address in service (also shared ones); only allowed users are admitted |
+| PPTP | the dialed address is read from the control connection; same rule |
+
+A free pool address (available/reserved/disabled/error) accepts no session
+at all; a dedicated owner held off the node is refused everywhere.
+
+### 9.3 IP sync
+
+Nodes → IP Pool → **Sync node IPs** (`POST /api/nodes/{id}/ips/sync`):
+the agent lists every IPv4 address of the node; on AWS it reads the public
+address associated with each private one, the ENI and the instance from
+IMDSv2; on Hetzner it reads the server and region from the metadata
+service. No provider credentials anywhere (none in the agent, none in the
+panel). New addresses are added `available` (usable by nobody until the
+admin decides); known ones are refreshed (only empty fields are filled; an
+Elastic IP re-associated to an unused synced address is followed, on an
+address in use it is only reported); vanished ones get `missing_since`
+and an event, never deleted. Real runs: Hetzner (main + Floating IP) and
+AWS (main + 4 Elastic IPs on two ENIs, `ens5`/`ens6`), second run
+unchanged (docs/test-evidence.md, session 10).
+
+### 9.4 Automatic cores and hosts (wizard)
+
+IP Pool → **⚡ Create cores automatically** on any IP (main included):
+users and access mode → protocols (every Xray protocol/transport/security
+combination the code supports, Shadowsocks methods, Hysteria2, WireGuard,
+IKEv2, XAuth, L2TP, PPTP) → group. It runs as a job with live progress:
+IP and DNS checks, access, one core per variant bound to the IP with free
+ports on that address (TLS variants only with a domain whose A record is
+the IP; REALITY default SNI `www.apple.com`), the node's IKEv2/XAuth/L2TP/
+PPTP daemon reused or created, hosts (Ungrouped unless a group is
+chosen), apply, the core status on the node and a client-like check of
+every TCP host. Idempotent (cores keyed by IP + variant). Items are
+reported `ok`, `warn` (running on the node but the port is not reachable
+from the internet or the certificate is not valid yet), `skipped` or
+`error`. The manual way (Cores page) stays; there every protocol can now
+be bound to an IP.
