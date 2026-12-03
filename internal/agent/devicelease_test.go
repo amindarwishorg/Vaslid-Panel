@@ -86,3 +86,48 @@ func TestHysteriaLoginDeviceLimit(t *testing.T) {
 		t.Fatal("second device admitted")
 	}
 }
+
+// A device-limit block (10 min) ends as soon as the admin removes or raises
+// the limit (real finding: the refused device still got no traffic after
+// the limit was removed); an unchanged limit keeps it.
+func TestDeviceKicksLiftedWhenLimitLoosened(t *testing.T) {
+	a, _ := testAgent(t)
+	ctx := context.Background()
+	if err := a.Apply(ctx, sampleState()); err != nil {
+		t.Fatal(err)
+	}
+	a.SetPolicy(ctx, contract.Policy{DevicesSet: true, Devices: map[int64]contract.DeviceLease{7: {Limit: 1}, 8: {Limit: 1}, 9: {Limit: 1}}})
+	a.Kick(ctx, contract.KickRequest{UserID: 7, Protocol: "vless", DeviceKey: "ip:2.2.2.2"})
+	a.Kick(ctx, contract.KickRequest{UserID: 8, Protocol: contract.ProtoWireGuard, DeviceKey: "wg:k"})
+	a.Kick(ctx, contract.KickRequest{UserID: 9, Protocol: contract.ProtoHysteria2, DeviceKey: "hy2ip:3.3.3.3"})
+	blocked := func() (x, w, h bool) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		_, x = a.kickedXray["7|2.2.2.2"]
+		_, w = a.kickedUsers[8]
+		_, h = a.kickedHy["9|3.3.3.3"]
+		return
+	}
+	if x, w, h := blocked(); !x || !w || !h {
+		t.Fatalf("kicks not recorded: %v %v %v", x, w, h)
+	}
+	// same limits (a later push with other devices): blocks stay
+	a.SetPolicy(ctx, contract.Policy{DevicesSet: true, Devices: map[int64]contract.DeviceLease{7: {Limit: 1, Others: []string{"ip:5.5.5.5"}}, 8: {Limit: 1}, 9: {Limit: 1}}})
+	if x, w, h := blocked(); !x || !w || !h {
+		t.Fatal("an unchanged limit lifted a block")
+	}
+	// a policy without device leases changes nothing
+	a.SetPolicy(ctx, contract.Policy{})
+	if x, w, h := blocked(); !x || !w || !h {
+		t.Fatal("a policy without device leases lifted a block")
+	}
+	// 8 raised to 2, 9 limit removed: their blocks end; 7 still limited to 1
+	a.SetPolicy(ctx, contract.Policy{DevicesSet: true, Devices: map[int64]contract.DeviceLease{7: {Limit: 1}, 8: {Limit: 2}}})
+	if x, w, h := blocked(); !x || w || h {
+		t.Fatalf("after raise/remove: xray(7)=%v wg(8)=%v hy(9)=%v, want true false false", x, w, h)
+	}
+	a.SetPolicy(ctx, contract.Policy{DevicesSet: true, Devices: map[int64]contract.DeviceLease{}})
+	if x, _, _ := blocked(); x {
+		t.Fatal("limit removed: xray block kept")
+	}
+}

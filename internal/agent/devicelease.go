@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,15 +33,53 @@ const (
 	deviceCheckEvery  = 500 * time.Millisecond
 )
 
-// setDeviceLeases stores the leases of a policy update.
-func (a *Agent) setDeviceLeases(p contract.Policy) {
+// setDeviceLeases stores the leases of a policy update. It reports whether
+// device-limit blocks were lifted (the data planes must be applied again).
+func (a *Agent) setDeviceLeases(p contract.Policy) bool {
 	if !p.DevicesSet {
-		return
+		return false
 	}
 	a.mu.Lock()
+	defer a.mu.Unlock()
+	old := a.devLeases
 	a.devLeases = p.Devices
 	a.devAt = time.Now()
-	a.mu.Unlock()
+	return a.liftDeviceKicksLocked(old, p.Devices)
+}
+
+// liftDeviceKicksLocked ends the device-limit blocks (10 min) of users whose
+// limit was removed or raised: the admin's change takes effect at once.
+// Real finding (v1.2.0): with the limit removed, the refused device still
+// got no traffic for the rest of the 10 minutes. The panel's device leases
+// list every user with a limit, so a user missing from them has none.
+// a.mu must be held.
+func (a *Agent) liftDeviceKicksLocked(old, cur map[int64]contract.DeviceLease) bool {
+	loosened := func(uid int64) bool {
+		n, ok := cur[uid]
+		if !ok || n.Limit <= 0 {
+			return true
+		}
+		o, had := old[uid]
+		return had && o.Limit > 0 && n.Limit > o.Limit
+	}
+	lifted := false
+	for uid := range a.kickedUsers {
+		if loosened(uid) {
+			delete(a.kickedUsers, uid)
+			lifted = true
+		}
+	}
+	for _, m := range []map[string]kick{a.kickedXray, a.kickedHy} {
+		for key := range m {
+			id, _, _ := strings.Cut(key, "|")
+			uid, err := strconv.ParseInt(id, 10, 64)
+			if err == nil && loosened(uid) {
+				delete(m, key)
+				lifted = true
+			}
+		}
+	}
+	return lifted
 }
 
 // deviceAdmitLocked decides whether identity may be a device of uid now and
