@@ -104,7 +104,7 @@ type ProvisionItem struct {
 	CoreID  int64    `json:"core_id,omitempty"`
 	Created bool     `json:"created"`
 	Hosts   []int64  `json:"hosts"`
-	Status  string   `json:"status"` // ok | error | skipped | pending
+	Status  string   `json:"status"` // ok | warn (runs, not reachable yet) | error | skipped | pending
 	Error   string   `json:"error,omitempty"`
 	Checks  []string `json:"checks,omitempty"`
 }
@@ -373,6 +373,17 @@ func (s *Server) runProvision(ctx context.Context, j *jobs.Job, nodeID, ipID int
 			if err != nil {
 				continue
 			}
+			switch h.Protocol {
+			case contract.ProtoWireGuard, contract.ProtoHysteria2, contract.ProtoIKEv2, contract.ProtoIPsec, contract.ProtoL2TP:
+				// UDP: an unanswered probe proves nothing; only DNS is checked
+				line := h.Address + ": UDP (reachability is tested by a real client, not from the panel)"
+				if isHostname(h.Address) {
+					addrs, _ := net.DefaultResolver.LookupHost(ctx, h.Address)
+					line += " dns=" + strings.Join(addrs, ",")
+				}
+				it.Checks = append(it.Checks, line)
+				continue
+			}
 			chk := s.runHostCheck(ctx, h)
 			line := fmt.Sprintf("%s:%d dns=%v reachable=%v", h.Address, chk.Port, chk.DNSMatch, chk.Reachable)
 			if chk.Security == "tls" {
@@ -382,9 +393,22 @@ func (s *Server) runProvision(ctx context.Context, j *jobs.Job, nodeID, ipID int
 				line += " — " + strings.Join(chk.Issues, "؛ ")
 			}
 			it.Checks = append(it.Checks, line)
+			if it.Status == "ok" && (!chk.Reachable || chk.Security == "tls" && !chk.Verified) {
+				// the core runs on the node but clients cannot use it yet
+				it.Status = "warn"
+				if !chk.Reachable {
+					it.Error = fmt.Sprintf("هسته روی نود اجرا می‌شود اما پورت %d از اینترنت در دسترس نیست: فایروال ارائه‌دهنده (مثلاً Security Group در AWS) را برای این پورت باز کنید", chk.Port)
+				} else {
+					it.Error = "گواهی TLS هنوز معتبر نیست (صدور گواهی Let's Encrypt چند دقیقه طول می‌کشد؛ پورت 80 باید باز باشد)"
+				}
+			}
 		}
 		mark := "✓"
-		if it.Status != "ok" {
+		switch it.Status {
+		case "warn":
+			mark = "⚠"
+		case "ok":
+		default:
 			mark = "✗"
 		}
 		say("%s %s: %s %s", mark, it.Core, it.Status, it.Error)

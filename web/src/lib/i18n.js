@@ -12,6 +12,7 @@ if (typeof document !== 'undefined') watchEffect(() => {
 })
 
 export const en = {
+  'اجرا شد، در دسترس نیست': 'Running, not reachable',
   'نام دستگاه (خالی = حذف نام)': 'Device name (empty = remove the name)',
   'اتصال‌های فعال این دستگاه قطع شود؟ (دستگاه می‌تواند دوباره وصل شود؛ برای جلوگیری، آن را حذف کنید یا سقف دستگاه را کم کنید)': 'End this device\'s live connections? (It can connect again; to keep it out, delete it or lower the device limit.)',
   'اتصال قطع شد': 'Disconnected',

@@ -60,8 +60,8 @@ async function run() {
     }, () => { running.value = false; emit('done') })
   } catch (e) { err.value = e.message }
 }
-const badge = (s) => ({ ok: 'b-online', error: 'b-offline', skipped: 'b-pending', pending: 'b-pending' }[s] || '')
-const stLabel = (s) => t({ ok: 'اجرا شد', error: 'خطا', skipped: 'رد شد', pending: 'در انتظار نود' }[s] || s)
+const badge = (s) => ({ ok: 'b-online', warn: 'b-pending', error: 'b-offline', skipped: 'b-pending', pending: 'b-pending' }[s] || '')
+const stLabel = (s) => t({ ok: 'اجرا شد', warn: 'اجرا شد، در دسترس نیست', error: 'خطا', skipped: 'رد شد', pending: 'در انتظار نود' }[s] || s)
 </script>
 <template>
   <Modal :title="t('ایجاد خودکار Coreها') + ' — ' + ip.public_ip" size="wide" data-testid="ip-wizard" @close="emit('close')">
