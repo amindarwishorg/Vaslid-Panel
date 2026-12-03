@@ -81,7 +81,7 @@ func TestApplyRendersEveryProtocol(t *testing.T) {
 		t.Fatal(hy)
 	}
 	sw := read(filepath.Join(root, "etc/swanctl/conf.d/vaslid.conf"))
-	for _, want := range []string{"vaslid-ikev2 {", "auth = eap-mschapv2", "vaslid-ikev2-psk {", "vaslid-xauth {", "auth = xauth", "vaslid-l2tp {", "mode = transport", `id = "u7"`, `secret = "pw7"`, "addrs = 10.73.0.0/16"} {
+	for _, want := range []string{"vaslid-ikev2-4 {", "auth = eap-mschapv2", "vaslid-ikev2psk-4 {", "vaslid-xauth-5 {", "auth = xauth", "vaslid-l2tp-6 {", "mode = transport", "certs = vaslid-ikev2-4.pem", `id = "u7"`, `secret = "pw7"`, "addrs = 10.73.0.0/16"} {
 		if !strings.Contains(sw, want) {
 			t.Errorf("swanctl missing %q", want)
 		}
@@ -90,12 +90,13 @@ func TestApplyRendersEveryProtocol(t *testing.T) {
 		t.Error("identical IKEv1 PSKs must be emitted once")
 	}
 	chap := read(filepath.Join(root, "etc/ppp/chap-secrets"))
-	if !strings.Contains(chap, "\"u7\"\tvaslid-l2tp\t\"pw7\"") || !strings.Contains(chap, "\"u7\"\tvaslid-pptp\t\"pw7\"") {
+	if !strings.Contains(chap, "\"u7\"\tvaslid-l2tp\t\"pw7\"") || strings.Contains(chap, "vaslid-pptp") {
 		t.Fatal(chap)
 	}
-	pc := read(filepath.Join(root, "etc/pptpd.conf"))
-	if !strings.Contains(pc, "remoteip 10.74.0.10-254,10.74.1.1-20") {
-		t.Fatal(pc)
+	// PPTP was removed in v1.2.0: a state from an older panel that still
+	// carries it never configures pptpd
+	if _, err := os.Stat(filepath.Join(root, "etc/pptpd.conf")); err == nil {
+		t.Fatal("pptpd configured")
 	}
 	if fi, _ := os.Stat(filepath.Join(root, "etc/ppp/ip-up.d/vaslid")); fi == nil || fi.Mode()&0o100 == 0 {
 		t.Fatal("ppp hook not executable")
@@ -286,18 +287,18 @@ func TestPPPCollector(t *testing.T) {
 	if d["l2tp"][9] != [2]int64{200, 200} || len(s) != 0 {
 		t.Fatalf("final delta %v", d)
 	}
-	os.WriteFile(filepath.Join(live, "ppp1.json"), []byte(`{"iface":"ppp1","user":"u9","param":"vaslid-pptp","start":5,"pid":"77"}`), 0o644)
+	os.WriteFile(filepath.Join(live, "ppp1.json"), []byte(`{"iface":"ppp1","user":"u9","param":"vaslid-l2tp","start":5,"pid":"77"}`), 0o644)
 	os.MkdirAll(filepath.Join(sys, "ppp1"), 0o755)
 	// a stale session file: PID 77 now belongs to another process
 	p.Proc = filepath.Join(dir, "proc")
 	os.MkdirAll(filepath.Join(p.Proc, "77"), 0o755)
 	os.WriteFile(filepath.Join(p.Proc, "77", "comm"), []byte("sshd\n"), 0o644)
-	p.Kick(context.Background(), 9, "pptp", "")
+	p.Kick(context.Background(), 9, "l2tp", "")
 	if r.Called("kill -TERM 77") {
 		t.Fatal("killed a process that is not pppd")
 	}
 	os.WriteFile(filepath.Join(p.Proc, "77", "comm"), []byte("pppd\n"), 0o644)
-	p.Kick(context.Background(), 9, "pptp", "")
+	p.Kick(context.Background(), 9, "l2tp", "")
 	if !r.Called("kill -TERM 77") {
 		t.Fatal("kick did not kill pppd")
 	}
@@ -518,12 +519,31 @@ func TestXrayOnlineIPv6AndProtocol(t *testing.T) {
 // Regression (real node): a PPP session that starts after the last Apply
 // must be shaped on the next collection cycle (PPTP ran at 42 Mbit/s with a
 // 5 Mbit/s limit).
-// Regression (real node): pptpd must not override ipparam, or the PPP hook
-// never sees PPTP sessions.
-func TestPPTPDKeepsIPParam(t *testing.T) {
-	conf, opts := RenderPPTPD(&contract.PPTPSpec{LocalIP: "10.74.0.1", Range: "10.74.0.10-10.74.0.20"})
-	if !strings.Contains(conf, "\nnoipparam\n") || !strings.Contains(opts, "ipparam vaslid-pptp") {
-		t.Fatalf("%s\n%s", conf, opts)
+// v1.2.0: PPTP removed. An agent update stops and deletes the pptpd an
+// older agent configured; an admin's own pptpd is left alone.
+func TestPPTPRemovedOnUpdate(t *testing.T) {
+	a, r := testAgent(t)
+	os.MkdirAll(filepath.Join(a.Cfg.SysRoot, "etc/ppp"), 0o755)
+	os.WriteFile(a.Cfg.sys("/etc/pptpd.conf"), []byte("# Managed by vaslid-agent. Do not edit.\noption /etc/ppp/pptpd-options\n"), 0o644)
+	os.WriteFile(a.Cfg.sys("/etc/ppp/pptpd-options"), []byte("name vaslid-pptp\n"), 0o644)
+	a.Cfg.DryRun = false
+	a.Apply(context.Background(), sampleState())
+	if _, err := os.Stat(a.Cfg.sys("/etc/pptpd.conf")); err == nil {
+		t.Fatal("vaslid pptpd.conf kept")
+	}
+	if !r.Called("systemctl disable --now pptpd") {
+		t.Fatalf("pptpd not stopped: %v", r.Calls)
+	}
+	b, _ := testAgent(t)
+	os.MkdirAll(filepath.Join(b.Cfg.SysRoot, "etc"), 0o755)
+	os.WriteFile(b.Cfg.sys("/etc/pptpd.conf"), []byte("localip 192.168.0.1\n"), 0o644)
+	b.Apply(context.Background(), sampleState())
+	if _, err := os.Stat(b.Cfg.sys("/etc/pptpd.conf")); err != nil {
+		t.Fatal("an admin's own pptpd.conf was removed")
+	}
+	// the PPP hook refuses a pptp session (no daemon of Vaslid serves it)
+	if b.pppAdmit("u7", "vaslid-pptp") {
+		t.Fatal("pptp session admitted")
 	}
 }
 
@@ -533,7 +553,7 @@ func TestReshapeShapesLateSessions(t *testing.T) {
 	a.Apply(ctx, sampleState())
 	live := a.Cfg.sys(PPPLiveDir)
 	os.MkdirAll(live, 0o755)
-	os.WriteFile(filepath.Join(live, "ppp3.json"), []byte(`{"iface":"ppp3","user":"u7","param":"vaslid-pptp","start":5,"pid":"77"}`), 0o644)
+	os.WriteFile(filepath.Join(live, "ppp3.json"), []byte(`{"iface":"ppp3","user":"u7","param":"vaslid-l2tp","start":5,"pid":"77"}`), 0o644)
 	os.MkdirAll(filepath.Join(a.ppp.SysNet, "ppp3"), 0o755)
 	n := len(r.Calls)
 	a.reshape(ctx)
@@ -815,11 +835,11 @@ func TestPPPAdmissionFailClosed(t *testing.T) {
 			t.Fatalf("%s not installed: %v", f, err)
 		}
 	}
-	if !a.pppAdmit("u7") {
+	if !a.pppAdmit("u7", "vaslid-l2tp") {
 		t.Fatal("allowed user refused")
 	}
 	for _, bad := range []string{"u99", "x", "", "u7;rm"} {
-		if a.pppAdmit(bad) {
+		if a.pppAdmit(bad, "vaslid-l2tp") {
 			t.Fatalf("unknown peer %q admitted", bad)
 		}
 	}
@@ -827,11 +847,11 @@ func TestPPPAdmissionFailClosed(t *testing.T) {
 	a.SetPolicy(ctx, contract.Policy{Full: true, Epoch: epoch, ByteLimits: map[int64]int64{7: 10}})
 	a.journal.Record([]contract.UsageEntry{{UserID: 7, Protocol: "l2tp", Down: 20}}, nil, time.Now())
 	a.evalHolds(ctx)
-	if a.pppAdmit("u7") {
+	if a.pppAdmit("u7", "vaslid-l2tp") {
 		t.Fatal("held user admitted")
 	}
 	b, _ := testAgent(t) // no state yet (fresh start): refuse
-	if b.pppAdmit("u7") {
+	if b.pppAdmit("u7", "vaslid-l2tp") {
 		t.Fatal("admitted without a state")
 	}
 }

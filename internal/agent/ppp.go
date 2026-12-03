@@ -23,7 +23,7 @@ const (
 // Hook scripts installed by the agent (static: no state is templated in).
 const pppIPUp = `#!/bin/sh
 # Managed by vaslid-agent: record PPP session for accounting.
-case "$6" in vaslid-l2tp|vaslid-l2tp-[0-9]*|vaslid-pptp) ;; *) exit 0 ;; esac
+case "$6" in vaslid-l2tp|vaslid-l2tp-[0-9]*) ;; *) exit 0 ;; esac
 user=$(printf '%s' "$PEERNAME" | tr -cd 'A-Za-z0-9_')
 iface=$(printf '%s' "$1" | tr -cd 'A-Za-z0-9')
 mkdir -p /run/vaslid/ppp
@@ -55,7 +55,7 @@ exit 0
 // (second line, e.g. when an admin's ip-pre-up.local skips the .d scripts).
 const pppIPPreUp = `#!/bin/sh
 # Managed by vaslid-agent: admission before the PPP interface comes up.
-case "$6" in vaslid-l2tp|vaslid-l2tp-[0-9]*|vaslid-pptp) ;; *) exit 0 ;; esac
+case "$6" in vaslid-l2tp|vaslid-l2tp-[0-9]*) ;; *) exit 0 ;; esac
 user=$(printf '%s' "$PEERNAME" | tr -cd 'A-Za-z0-9_')
 iface=$(printf '%s' "$1" | tr -cd 'A-Za-z0-9')
 # strict reverse-path filter: the client may only send from the address it
@@ -82,7 +82,7 @@ exit 0
 
 const pppIPDown = `#!/bin/sh
 # Managed by vaslid-agent: final byte counters of a PPP session.
-case "$6" in vaslid-l2tp|vaslid-l2tp-[0-9]*|vaslid-pptp) ;; *) exit 0 ;; esac
+case "$6" in vaslid-l2tp|vaslid-l2tp-[0-9]*) ;; *) exit 0 ;; esac
 iface=$(printf '%s' "$1" | tr -cd 'A-Za-z0-9')
 mkdir -p /run/vaslid/ppp-done
 if [ -f "/run/vaslid/ppp/$iface.json" ]; then
@@ -108,22 +108,25 @@ func pppProto(param string) string {
 	return contract.ProtoL2TP
 }
 
-// RenderChapSecrets renders /etc/ppp/chap-secrets for L2TP and PPTP users.
-func RenderChapSecrets(l2tp *contract.L2TPSpec, pptp *contract.PPTPSpec, blocked map[int64]bool) string {
+// RenderChapSecrets renders /etc/ppp/chap-secrets for the users of every
+// L2TP core (one line per user: the password is the same on every core;
+// which daemon a user may use is decided at admission, l2tpUsersFor).
+func RenderChapSecrets(cores []contract.L2TPSpec, blocked map[int64]bool) string {
 	var b strings.Builder
 	b.WriteString("# Managed by vaslid-agent. Do not edit.\n# client\tserver\tsecret\tIP addresses\n")
-	if l2tp != nil {
-		for _, u := range sortedUsers(l2tp.Users) {
-			if !blocked[u.UserID] {
-				fmt.Fprintf(&b, "\"%s\"\tvaslid-l2tp\t\"%s\"\t*\n", u.Name, u.Password)
+	seen := map[int64]bool{}
+	var all []contract.PassUser
+	for _, c := range cores {
+		for _, u := range c.Users {
+			if !seen[u.UserID] {
+				seen[u.UserID] = true
+				all = append(all, u)
 			}
 		}
 	}
-	if pptp != nil {
-		for _, u := range sortedUsers(pptp.Users) {
-			if !blocked[u.UserID] {
-				fmt.Fprintf(&b, "\"%s\"\tvaslid-pptp\t\"%s\"\t*\n", u.Name, u.Password)
-			}
+	for _, u := range sortedUsers(all) {
+		if !blocked[u.UserID] {
+			fmt.Fprintf(&b, "\"%s\"\tvaslid-l2tp\t\"%s\"\t*\n", u.Name, u.Password)
 		}
 	}
 	return b.String()
@@ -236,45 +239,6 @@ func renderL2TPOptions(s *contract.L2TPSpec, param string) string {
 		fmt.Fprintf(&b, "ms-dns %s\n", d)
 	}
 	return b.String()
-}
-
-// pptpRemoteRange converts a-b dotted range into pptpd syntax per /24 block.
-func pptpRemoteRange(r string) string {
-	from, to, _ := strings.Cut(r, "-")
-	fp, tp := strings.Split(from, "."), strings.Split(to, ".")
-	if len(fp) != 4 || len(tp) != 4 {
-		return r
-	}
-	f3, _ := strconv.Atoi(fp[2])
-	t3, _ := strconv.Atoi(tp[2])
-	f4, _ := strconv.Atoi(fp[3])
-	t4, _ := strconv.Atoi(tp[3])
-	parts := []string{}
-	for c := f3; c <= t3; c++ {
-		lo, hi := 1, 254
-		if c == f3 {
-			lo = f4
-		}
-		if c == t3 {
-			hi = t4
-		}
-		parts = append(parts, fmt.Sprintf("%s.%s.%d.%d-%d", fp[0], fp[1], c, lo, hi))
-	}
-	return strings.Join(parts, ",")
-}
-
-// RenderPPTPD renders pptpd.conf and pptpd-options.
-func RenderPPTPD(s *contract.PPTPSpec) (conf, options string) {
-	// noipparam: pptpd otherwise passes "ipparam <client IP>" to pppd, which
-	// overrides "ipparam vaslid-pptp" below; the accounting hook then ignored
-	// every PPTP session (no usage, no shaping, no kick) on a real node.
-	conf = fmt.Sprintf("# Managed by vaslid-agent. Do not edit.\noption /etc/ppp/pptpd-options\nnoipparam\nlocalip %s\nremoteip %s\n", s.LocalIP, pptpRemoteRange(s.Range))
-	var b strings.Builder
-	b.WriteString("# Managed by vaslid-agent. Do not edit.\nname vaslid-pptp\nipparam vaslid-pptp\nrefuse-pap\nrefuse-chap\nrefuse-mschap\nrequire-mschap-v2\nrequire-mppe-128\nproxyarp\nnodefaultroute\nlock\nnobsdcomp\nnovj\nnovjccomp\nnologfd\nmtu 1400\nmru 1400\n")
-	for _, d := range s.DNS {
-		fmt.Fprintf(&b, "ms-dns %s\n", d)
-	}
-	return conf, b.String()
 }
 
 // PPPCollector accounts L2TP/PPTP sessions from the hook spool + interface counters.

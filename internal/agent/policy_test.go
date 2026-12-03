@@ -22,7 +22,9 @@ func usersOf(st *contract.NodeState) (xray, wg, hy, ike int) {
 	for _, h := range st.Hysteria2 {
 		hy += len(h.Users)
 	}
-	return xray, wg, hy, len(st.StrongSwan.IKEv2.Users)
+	ss := st.StrongSwan.Clone()
+	ss.Normalize()
+	return xray, wg, hy, len(ss.IKEv2Cores[0].Users)
 }
 
 // Byte leases: the node holds a user locally the moment its cumulative

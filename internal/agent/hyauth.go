@@ -145,7 +145,7 @@ func (a *Agent) hyAuthHandler() http.Handler {
 		}
 		// only a real PPP interface name (the hooks pass pppd's), so local
 		// callers cannot fill the device memory with made-up sessions
-		ok := pppIfaceRe.MatchString(q.Get("iface")) && a.pppAdmit(q.Get("user"))
+		ok := pppIfaceRe.MatchString(q.Get("iface")) && q.Get("proto") != "vaslid-pptp" && a.pppAdmit(q.Get("user"), q.Get("proto"))
 		// the tunnel address must come from the daemon's own range: L2TP
 		// clients could once propose any address (ipcp-accept-remote) and
 		// take another user's mapping (security review)
@@ -156,9 +156,6 @@ func (a *Agent) hyAuthHandler() http.Handler {
 		if ok {
 			if uid, isUser := contract.ParseUserEmail(q.Get("user")); isUser {
 				proto := contract.ProtoL2TP
-				if q.Get("proto") == "vaslid-pptp" {
-					proto = contract.ProtoPPTP
-				}
 				ok = a.deviceAdmit(uid, contract.DeviceIdentity(proto, "ppp:"+q.Get("iface"), ""))
 			}
 		}
@@ -291,38 +288,25 @@ func (a *Agent) hyShape(limits map[int64]int) map[int64]HyShaped {
 	return out
 }
 
-// pppAdmit decides whether a new L2TP/PPTP session of peer name user (u7)
-// may stay up: the user must be in the current L2TP or PPTP state, not held
-// by its byte lease and not blocked by a kick.
-func (a *Agent) pppAdmit(user string) bool {
+// pppAdmit decides whether a new L2TP session of peer name user (u7) on
+// the daemon with ipparam param may stay up: the user must be a user of
+// that daemon's L2TP core, not held by its byte lease and not blocked by a
+// kick.
+func (a *Agent) pppAdmit(user, param string) bool {
 	uid, ok := contract.ParseUserEmail(user)
 	if !ok {
 		return false
 	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.held[uid] {
-		return false
-	}
-	if k, blocked := a.kickedUsers[uid]; blocked && time.Now().Before(k.until) {
-		return false
-	}
+	held := a.held[uid]
+	k, kicked := a.kickedUsers[uid]
 	st := a.state
-	if st == nil {
+	a.mu.Unlock()
+	if held || (kicked && time.Now().Before(k.until)) || st == nil {
 		return false
 	}
-	known := false
-	if l := l2tpOf(st); l != nil {
-		for _, u := range l.Users {
-			known = known || u.UserID == uid
-		}
-	}
-	if st.PPTP != nil {
-		for _, u := range st.PPTP.Users {
-			known = known || u.UserID == uid
-		}
-	}
-	return known
+	users, known := a.l2tpUsersFor(st, param)
+	return known && users[uid]
 }
 
 // triggerReshape asks the agent loop for an immediate reshape (non-blocking).
@@ -377,12 +361,9 @@ func (a *Agent) pppAddrOK(proto, ip string) bool {
 	if st == nil {
 		return false
 	}
-	switch proto {
-	case "vaslid-pptp":
-		return st.PPTP != nil && ipInRange(st.PPTP.Range, ip)
-	case "vaslid-l2tp":
-		l := l2tpOf(st)
-		return l != nil && ipInRange(l.Range, ip)
+	if proto == "vaslid-l2tp" {
+		shared, _ := splitL2TP(l2tpCores(st), a.poolSharedSrc())
+		return shared != nil && ipInRange(shared.Range, ip)
 	}
 	return false
 }

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"github.com/amindarwishorg/vaslid-panel/internal/contract"
 	"net"
 	"path/filepath"
 	"regexp"
@@ -40,7 +41,7 @@ const FeatureAgentGuard = "agent-guard-1"
 
 // Features lists the capabilities of this agent build.
 func Features() []string {
-	return []string{FeatureIPPool, FeatureL2TPPool, FeatureAgentGuard, FeatureSharedMainListen, FeatureIPAccess}
+	return []string{FeatureIPPool, FeatureL2TPPool, FeatureAgentGuard, FeatureSharedMainListen, FeatureIPAccess, contract.FeatureIPCores}
 }
 
 const (

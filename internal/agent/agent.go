@@ -185,6 +185,7 @@ func New(cfg Config, r Runner, log *slog.Logger) (*Agent, error) {
 	if b, err := os.ReadFile(filepath.Join(cfg.DataDir, "state.json")); err == nil {
 		var st contract.NodeState
 		if json.Unmarshal(b, &st) == nil {
+			normalizeState(&st)
 			a.state = &st
 		}
 	}
@@ -270,9 +271,24 @@ func (a *Agent) active(ctx context.Context, unit string) bool {
 	return err == nil && strings.TrimSpace(string(out)) == "active"
 }
 
+// normalizeState converts a state from any panel version into the form
+// this agent works with: IPsec cores in lists (v1.2.0), no PPTP (removed
+// in v1.2.0; a pptpd configured by an older agent is stopped by applyPPP).
+func normalizeState(st *contract.NodeState) {
+	if st == nil {
+		return
+	}
+	st.StrongSwan.Normalize()
+	if st.StrongSwan != nil && st.StrongSwan.Empty() {
+		st.StrongSwan = nil
+	}
+	st.PPTP = nil
+}
+
 // Apply renders and activates a desired state. Every protocol is applied
 // independently so one failing daemon does not block the others.
 func (a *Agent) Apply(ctx context.Context, orig *contract.NodeState) error {
+	normalizeState(orig)
 	a.applyMu.Lock()
 	defer a.applyMu.Unlock()
 	return a.applyLocked(ctx, orig)
@@ -296,6 +312,7 @@ func (a *Agent) reapply(ctx context.Context) error {
 
 // applyLocked is Apply with applyMu held.
 func (a *Agent) applyLocked(ctx context.Context, orig *contract.NodeState) error {
+	normalizeState(orig)
 	st := a.effectiveState(orig) // byte-lease holds and shared speed shares
 	a.mu.Lock()
 	blockedUsers := map[int64]bool{}
@@ -367,9 +384,11 @@ func (a *Agent) applyLocked(ctx context.Context, orig *contract.NodeState) error
 	a.mu.Unlock()
 	// users this state no longer serves: end their IKEv2/PPP/Hysteria2
 	// sessions now (xray was handled in applyXray)
-	if gone := a.usersGone(a.lastEff, st); len(gone) > 0 {
+	gone := a.usersGone(a.lastEff, st)
+	if len(gone) > 0 {
 		a.endSessions(ctx, a.lastEff, gone)
 	}
+	a.endScoped(ctx, a.lastEff, st, gone)
 	a.lastEff = st
 	if len(errs) > 0 {
 		return errors.New(strings.Join(errs, "; "))
@@ -567,6 +586,7 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 		// them from the inbound does not end their open connections, so
 		// read their live source IPs first and close those sockets after
 		gone := xrayUsersGone(&prev.Spec, &spec)
+		scoped := xrayInboundsLeft(&prev.Spec, &spec)
 		a.xconn.read() // connections accepted since the last read
 		live := a.xrayLiveIPs(ctx, &contract.NodeState{Xray: &prev.Spec}, gone)
 		if err := a.xrayLive(ctx, rt, prev, &spec, kicks, userOut, cfg, certFor); err != nil {
@@ -577,6 +597,7 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 			a.xrayLiveUpdates++
 			a.mu.Unlock()
 			a.killXrayUsers(ctx, &prev.Spec, gone, "", live)
+			a.killXrayScoped(ctx, &prev.Spec, scoped)
 		}
 	default:
 		a.systemctl(ctx, "enable", "vaslid-xray")
@@ -815,47 +836,79 @@ func (a *Agent) applyHysteria(ctx context.Context, st *contract.NodeState, block
 func (a *Agent) applyStrongSwan(ctx context.Context, st *contract.NodeState, blocked map[int64]bool, plan *NetPlan) error {
 	confPath := a.Cfg.sys("/etc/swanctl/conf.d/vaslid.conf")
 	ss := st.StrongSwan
-	if ss == nil || (ss.IKEv2 == nil && ss.XAuth == nil && ss.L2TP == nil) {
+	if ss.Empty() {
 		if _, err := os.Stat(confPath); err == nil {
 			os.Remove(confPath)
 			if !a.Cfg.DryRun {
 				a.Runner.Run(ctx, "swanctl", "--load-all", "--clear")
 			}
 		}
+		a.cleanIKEv2Certs(nil)
 		return nil
 	}
-	if ss.IKEv2 != nil && ss.IKEv2.Mode == "cert" {
-		if _, err := writeFileAtomic(a.Cfg.sys("/etc/swanctl/x509/vaslid-ikev2.pem"), []byte(ss.IKEv2.CertPEM), 0o644); err != nil {
+	certPart := ""
+	keep := map[string]bool{}
+	for _, k := range sortedIKEv2(ss.IKEv2Cores) {
+		if k.Mode != "cert" {
+			continue
+		}
+		certPEM, keyPEM := k.CertPEM, k.KeyPEM
+		if k.ACMEDomain != "" {
+			// a Let's Encrypt certificate for the core's own domain, once
+			// issued (until then the inline one, usually self-signed)
+			if c, key, ok := a.acmeCertFor(ctx, k.ACMEDomain, k.Local); ok {
+				certPEM, keyPEM = c, key
+			}
+		}
+		f := IKEv2CertFile(k.CoreID)
+		keep[f] = true
+		// leaf in x509/, intermediates in x509ca/: charon sends the
+		// issuer chain it can build (iOS does not fetch intermediates)
+		leaf, chain := splitPEMChain(certPEM)
+		if leaf == "" {
+			leaf = certPEM
+		}
+		for i, c := range chain {
+			cf := strings.TrimSuffix(f, ".pem") + "-ca" + strconv.Itoa(i) + ".pem"
+			keep[cf] = true
+			if _, err := writeFileAtomic(a.Cfg.sys("/etc/swanctl/x509ca/"+cf), []byte(c), 0o644); err != nil {
+				return err
+			}
+		}
+		if _, err := writeFileAtomic(a.Cfg.sys("/etc/swanctl/x509/"+f), []byte(leaf), 0o644); err != nil {
 			return err
 		}
-		if _, err := writeFileAtomic(a.Cfg.sys("/etc/swanctl/private/vaslid-ikev2.pem"), []byte(ss.IKEv2.KeyPEM), 0o600); err != nil {
+		if _, err := writeFileAtomic(a.Cfg.sys("/etc/swanctl/private/"+f), []byte(keyPEM), 0o600); err != nil {
 			return err
 		}
+		certPart += certPEM + keyPEM // a new certificate needs a full load too
 	}
+	a.cleanIKEv2Certs(keep)
+	if bad := IKEv1PSKConflicts(ss); len(bad) > 0 {
+		a.mu.Lock()
+		a.poolWarn = append(a.poolWarn, "IPsec: XAuth and L2TP cores on "+strings.Join(bad, ", ")+" have different PSKs; IKEv1 can use only one PSK per address (the first core's is used)")
+		a.mu.Unlock()
+	}
+	mainOnly := a.poolSharedSrc()
 	// User secrets are synced into charon incrementally (VICI): a full
 	// `swanctl --load-all` with thousands of users took ~15 s on a real node
 	// and ran on every apply, blocking the agent. A full load runs only when
 	// the non-user part (connections, pools, PSKs) changed, after an agent
 	// start, or after a charon restart.
-	want := swanUserSecrets(ss, blocked)
-	baseSS := *ss
-	if ss.IKEv2 != nil {
-		k := *ss.IKEv2
-		k.Users = nil
-		baseSS.IKEv2 = &k
+	want := swanUserSecretsOf(ss, blocked)
+	baseSS := ss.Clone()
+	for i := range baseSS.IKEv2Cores {
+		baseSS.IKEv2Cores[i].Users = nil
 	}
-	if ss.XAuth != nil {
-		x := *ss.XAuth
-		x.Users = nil
-		baseSS.XAuth = &x
+	for i := range baseSS.XAuthCores {
+		baseSS.XAuthCores[i].Users = nil
 	}
-	certPart := ""
-	if ss.IKEv2 != nil {
-		certPart = ss.IKEv2.CertPEM + ss.IKEv2.KeyPEM // a new certificate needs a full load too
+	for i := range baseSS.L2TPCores {
+		baseSS.L2TPCores[i].Users = nil
 	}
-	baseSum := sha256.Sum256([]byte(RenderSwanctl(&baseSS, blocked) + certPart))
+	baseSum := sha256.Sum256([]byte(RenderSwanctl(baseSS, blocked, mainOnly) + certPart))
 	baseHash := hex.EncodeToString(baseSum[:])
-	if _, err := writeFileAtomic(confPath, []byte(RenderSwanctl(ss, blocked)), 0o600); err != nil {
+	if _, err := writeFileAtomic(confPath, []byte(RenderSwanctl(ss, blocked, mainOnly)), 0o600); err != nil {
 		// cannot rewrite the credentials (disk full): sync charon's memory
 		// directly (no file needed) and remove whatever may not log in
 		if a.swanSynced.Load() && !a.Cfg.DryRun {
@@ -867,17 +920,22 @@ func (a *Agent) applyStrongSwan(ctx context.Context, st *contract.NodeState, blo
 		return err
 	}
 	cores := []int64{}
-	if ss.IKEv2 != nil {
-		plan.Pools = append(plan.Pools, ss.IKEv2.Pool)
-		cores = append(cores, ss.IKEv2.CoreID)
+	for _, k := range ss.IKEv2Cores {
+		cores = append(cores, k.CoreID)
 	}
-	if ss.XAuth != nil {
-		plan.Pools = append(plan.Pools, ss.XAuth.Pool)
-		cores = append(cores, ss.XAuth.CoreID)
+	if len(ss.IKEv2Cores) > 0 {
+		plan.Pools = append(plan.Pools, ss.IKEv2Cores[0].Pool)
 	}
-	if ss.L2TP != nil {
-		cores = append(cores, ss.L2TP.CoreID)
+	for _, x := range ss.XAuthCores {
+		cores = append(cores, x.CoreID)
 	}
+	if len(ss.XAuthCores) > 0 {
+		plan.Pools = append(plan.Pools, ss.XAuthCores[0].Pool)
+	}
+	for _, l := range ss.L2TPCores {
+		cores = append(cores, l.CoreID)
+	}
+	sort.Slice(cores, func(i, j int) bool { return cores[i] < cores[j] })
 	plan.Ports = append(plan.Ports, "500/udp", "4500/udp")
 	var err error
 	if !a.active(ctx, "strongswan") {
@@ -901,6 +959,19 @@ func (a *Agent) applyStrongSwan(ctx context.Context, st *contract.NodeState, blo
 	a.swanFailClosed(ctx, st) // also after a load that read a stale file
 	a.setService("strongswan", cores, a.active(ctx, "strongswan"), err, []string{"500/udp", "4500/udp"})
 	return err
+}
+
+// cleanIKEv2Certs removes certificate files of IKEv2 cores no longer on
+// the node (keep nil: all), including the pre-v1.2.0 single file.
+func (a *Agent) cleanIKEv2Certs(keep map[string]bool) {
+	for _, dir := range []string{"/etc/swanctl/x509", "/etc/swanctl/private", "/etc/swanctl/x509ca"} {
+		files, _ := filepath.Glob(a.Cfg.sys(dir + "/vaslid-ikev2*.pem"))
+		for _, f := range files {
+			if !keep[filepath.Base(f)] {
+				os.Remove(f)
+			}
+		}
+	}
 }
 
 // swanFailClosed removes from charon's memory (VICI, no file involved) the
@@ -937,19 +1008,8 @@ func (a *Agent) swanFailClosed(ctx context.Context, want *contract.NodeState) {
 	a.mu.Unlock()
 	allowed := map[string]bool{}
 	if orig != nil && orig.StrongSwan != nil {
-		if k := orig.StrongSwan.IKEv2; k != nil {
-			for _, u := range k.Users {
-				if !blocked[u.UserID] {
-					allowed[SwanSecretID("eap", u.UserID)] = true
-				}
-			}
-		}
-		if x := orig.StrongSwan.XAuth; x != nil {
-			for _, u := range x.Users {
-				if !blocked[u.UserID] {
-					allowed[SwanSecretID("xauth", u.UserID)] = true
-				}
-			}
+		for id := range swanUserSecretsOf(orig.StrongSwan, blocked) {
+			allowed[id] = true
 		}
 	}
 	loaded, err := a.swan.SharedIDs()
@@ -973,6 +1033,25 @@ func (a *Agent) swanFailClosed(ctx context.Context, want *contract.NodeState) {
 	}
 }
 
+// swanCoreAllows: may uid have a session on this vaslid connection? The
+// EAP/XAuth secrets are per user and shared by every connection, so the
+// core a session landed on is checked here (connections without a core id
+// are pre-v1.2.0 names: no per-core check).
+func (a *Agent) swanCoreAllows(conn string, uid int64) bool {
+	core := SwanConnCore(conn)
+	if core == 0 {
+		return true
+	}
+	a.mu.Lock()
+	st := a.state
+	a.mu.Unlock()
+	if st == nil || st.StrongSwan == nil {
+		return false
+	}
+	us, ok := swanCoreUsers(st.StrongSwan)[core]
+	return ok && us[uid]
+}
+
 // swanTerminateHeld ends, on the up event, the IKE SAs of held users and of
 // devices beyond the user's device limit.
 func (a *Agent) swanTerminateHeld(ctx context.Context, sas []IKESA) {
@@ -983,6 +1062,8 @@ func (a *Agent) swanTerminateHeld(ctx context.Context, sas []IKESA) {
 		}
 		why := ""
 		switch {
+		case !a.swanCoreAllows(sa.Conn, uid):
+			why = "not authorized on this core"
 		case a.isHeld(uid):
 			why = "held by its byte lease"
 		case !a.deviceAdmit(uid, contract.DeviceIdentity(swanProto(sa.Conn), fmt.Sprintf("ike:%d", sa.ID), sa.RemoteIP)):
@@ -997,7 +1078,8 @@ func (a *Agent) swanTerminateHeld(ctx context.Context, sas []IKESA) {
 
 func (a *Agent) applyPPP(ctx context.Context, st *contract.NodeState, blocked map[int64]bool, plan *NetPlan) error {
 	var errs []string
-	if _, err := writeFileAtomic(a.Cfg.sys("/etc/ppp/chap-secrets"), []byte(RenderChapSecrets(l2tpOf(st), st.PPTP, blocked)), 0o600); err != nil {
+	cores := l2tpCores(st)
+	if _, err := writeFileAtomic(a.Cfg.sys("/etc/ppp/chap-secrets"), []byte(RenderChapSecrets(cores, blocked)), 0o600); err != nil {
 		return err
 	}
 	if err := a.ensureHookToken(); err != nil {
@@ -1006,16 +1088,25 @@ func (a *Agent) applyPPP(ctx context.Context, st *contract.NodeState, blocked ma
 	writeFileAtomic(a.Cfg.sys("/etc/ppp/ip-pre-up.d/vaslid"), []byte(pppIPPreUp), 0o755)
 	writeFileAtomic(a.Cfg.sys("/etc/ppp/ip-up.d/vaslid"), []byte(pppIPUp), 0o755)
 	writeFileAtomic(a.Cfg.sys("/etc/ppp/ip-down.d/vaslid"), []byte(pppIPDown), 0o755)
-	if l := l2tpOf(st); l != nil {
-		slots := a.l2tpWantSlots(ctx)
-		listen := ""
-		if len(slots) > 0 {
-			listen = a.poolSharedSrc() // the main address: dedicated instances own theirs
+	main := a.poolSharedSrc()
+	if len(cores) > 0 {
+		shared, bound := splitL2TP(cores, main)
+		var slots map[string]int
+		var instSpec func(local string) *contract.L2TPSpec
+		if len(bound) == 0 {
+			// pre-v1.2.0 model: one L2TP core, one daemon per pool address
+			// in service with the same users (owners dial their own IP)
+			slots = a.l2tpWantSlots(ctx)
+			instSpec = func(string) *contract.L2TPSpec { return shared }
+		} else {
+			locals := make([]string, 0, len(bound))
+			for l := range bound {
+				locals = append(locals, l)
+			}
+			slots = a.l2tpSlotsFor(locals)
+			instSpec = func(l string) *contract.L2TPSpec { return bound[l] }
 		}
-		conf, opts := RenderXL2TPD(l, listen)
-		c1, _ := writeFileAtomic(a.Cfg.sys("/etc/xl2tpd/xl2tpd.conf"), []byte(conf), 0o644)
-		c2, _ := writeFileAtomic(a.Cfg.sys("/etc/ppp/options.xl2tpd"), []byte(opts), 0o644)
-		plan.Pools = append(plan.Pools, "10.71.0.0/16") // shared /22 + dedicated slots
+		plan.Pools = append(plan.Pools, "10.71.0.0/16") // shared /22 + per-address slots
 		plan.Ports = append(plan.Ports, "1701/udp")
 		plan.L2TP = true
 		var err error
@@ -1026,55 +1117,122 @@ func (a *Agent) applyPPP(ctx context.Context, st *contract.NodeState, blocked ma
 				err = errors.New("kernel module l2tp_ppp is missing: run `apt-get install linux-modules-extra-$(uname -r)` on the node (or re-run the node installer)")
 			}
 		}
-		if err == nil && a.restartNeeded(ctx, "xl2tpd", c1 || c2, a.Cfg.sys("/etc/xl2tpd/xl2tpd.conf"), a.Cfg.sys("/etc/ppp/options.xl2tpd")) {
-			a.systemctl(ctx, "enable", "xl2tpd")
-			err = a.systemctl(ctx, "restart", "xl2tpd")
+		svcCores := []int64{}
+		for _, c := range cores {
+			svcCores = append(svcCores, c.CoreID)
+		}
+		if shared != nil {
+			listen := ""
+			if len(slots) > 0 {
+				listen = main // the main address: per-address instances own theirs
+			}
+			conf, opts := RenderXL2TPD(shared, listen)
+			c1, _ := writeFileAtomic(a.Cfg.sys("/etc/xl2tpd/xl2tpd.conf"), []byte(conf), 0o644)
+			c2, _ := writeFileAtomic(a.Cfg.sys("/etc/ppp/options.xl2tpd"), []byte(opts), 0o644)
+			if err == nil && a.restartNeeded(ctx, "xl2tpd", c1 || c2, a.Cfg.sys("/etc/xl2tpd/xl2tpd.conf"), a.Cfg.sys("/etc/ppp/options.xl2tpd")) {
+				a.systemctl(ctx, "enable", "xl2tpd")
+				err = a.systemctl(ctx, "restart", "xl2tpd")
+			}
+		} else if a.active(ctx, "xl2tpd") && !a.Cfg.DryRun {
+			a.systemctl(ctx, "disable", "--now", "xl2tpd")
 		}
 		if err != nil {
 			errs = append(errs, "xl2tpd: "+err.Error())
 		}
-		// a failing dedicated instance is a warning of its IP (its owner
-		// cannot use L2TP there: fail-closed), not an apply error of the node
-		a.applyL2TPInstances(ctx, l, slots)
-		a.setService("xl2tpd", []int64{l.CoreID}, a.active(ctx, "xl2tpd"), err, []string{"1701/udp"})
+		// a failing per-address instance is a warning of its IP (nobody
+		// can use L2TP there: fail-closed), not an apply error of the node
+		a.applyL2TPInstances(ctx, instSpec, slots)
+		running := shared == nil || a.active(ctx, "xl2tpd")
+		a.setService("xl2tpd", svcCores, running, err, []string{"1701/udp"})
 	} else {
 		if a.active(ctx, "xl2tpd") && !a.Cfg.DryRun {
 			a.systemctl(ctx, "disable", "--now", "xl2tpd")
 		}
 		a.applyL2TPInstances(ctx, nil, nil)
 	}
-	if p := st.PPTP; p != nil {
-		conf, opts := RenderPPTPD(p)
-		c1, _ := writeFileAtomic(a.Cfg.sys("/etc/pptpd.conf"), []byte(conf), 0o644)
-		c2, _ := writeFileAtomic(a.Cfg.sys("/etc/ppp/pptpd-options"), []byte(opts), 0o644)
-		plan.Pools = append(plan.Pools, "10.74.0.0/22")
-		plan.Ports = append(plan.Ports, "1723/tcp", "gre")
-		if !a.Cfg.DryRun {
-			a.Runner.Run(ctx, "modprobe", "nf_conntrack_pptp")
-		}
-		var err error
-		if a.restartNeeded(ctx, "pptpd", c1 || c2, a.Cfg.sys("/etc/pptpd.conf"), a.Cfg.sys("/etc/ppp/pptpd-options")) {
-			a.systemctl(ctx, "enable", "pptpd")
-			err = a.systemctl(ctx, "restart", "pptpd")
-		}
-		if err != nil {
-			errs = append(errs, "pptpd: "+err.Error())
-		}
-		a.setService("pptpd", []int64{p.CoreID}, a.active(ctx, "pptpd"), err, []string{"1723/tcp"})
-	} else if a.active(ctx, "pptpd") && !a.Cfg.DryRun {
-		a.systemctl(ctx, "disable", "--now", "pptpd")
-	}
+	a.removePPTP(ctx)
 	if len(errs) > 0 {
 		return errors.New(strings.Join(errs, "; "))
 	}
 	return nil
 }
 
-func l2tpOf(st *contract.NodeState) *contract.L2TPSpec {
-	if st.StrongSwan == nil {
+// removePPTP stops and removes a pptpd configured by an agent before
+// v1.2.0 (PPTP was removed from Vaslid: insecure). Once, idempotent.
+func (a *Agent) removePPTP(ctx context.Context) {
+	conf := a.Cfg.sys("/etc/pptpd.conf")
+	b, err := os.ReadFile(conf)
+	if err != nil || !strings.Contains(string(b), "Managed by vaslid-agent") {
+		return
+	}
+	if !a.Cfg.DryRun {
+		a.systemctl(ctx, "disable", "--now", "pptpd")
+	}
+	os.Remove(conf)
+	os.Remove(a.Cfg.sys("/etc/ppp/pptpd-options"))
+	a.Log.Info("PPTP removed (pptpd stopped and its configuration deleted; Vaslid v1.2.0 does not offer PPTP)")
+}
+
+// l2tpCores: the node's L2TP cores (state normalized).
+func l2tpCores(st *contract.NodeState) []contract.L2TPSpec {
+	if st == nil || st.StrongSwan == nil {
 		return nil
 	}
-	return st.StrongSwan.L2TP
+	return sortedL2TP(st.StrongSwan.L2TPCores)
+}
+
+// splitL2TP separates the node-wide L2TP core (Local "" or the main
+// address: the shared xl2tpd) from the cores bound to other addresses (one
+// xl2tpd each).
+func splitL2TP(cores []contract.L2TPSpec, main string) (*contract.L2TPSpec, map[string]*contract.L2TPSpec) {
+	var shared *contract.L2TPSpec
+	bound := map[string]*contract.L2TPSpec{}
+	for i := range cores {
+		c := &cores[i]
+		if c.Local == "" || c.Local == main {
+			if shared == nil {
+				shared = c
+			}
+			continue
+		}
+		if _, ok := bound[c.Local]; !ok {
+			bound[c.Local] = c
+		}
+	}
+	return shared, bound
+}
+
+// l2tpUsersFor: users of the L2TP daemon a session reached (its pppd
+// ipparam). ok false: unknown daemon. With the pre-v1.2.0 model (no core
+// bound to an address) every L2TP user is known on every daemon; the IP
+// pool admission then decides per address.
+func (a *Agent) l2tpUsersFor(st *contract.NodeState, param string) (map[int64]bool, bool) {
+	cores := l2tpCores(st)
+	shared, bound := splitL2TP(cores, a.poolSharedSrc())
+	set := func(c *contract.L2TPSpec) (map[int64]bool, bool) {
+		if c == nil {
+			return nil, false
+		}
+		m := map[int64]bool{}
+		for _, u := range c.Users {
+			m[u.UserID] = true
+		}
+		return m, true
+	}
+	if param == "vaslid-l2tp" {
+		return set(shared)
+	}
+	if l2tpParamSlot(param) == 0 {
+		return nil, false // not an L2TP daemon of Vaslid (e.g. a pptpd)
+	}
+	if len(bound) == 0 {
+		return set(shared) // per-address daemons of the pre-v1.2.0 model
+	}
+	local, ok := a.l2tpSlotAddr(param)
+	if !ok {
+		return nil, false
+	}
+	return set(bound[local])
 }
 
 // ---- collection ----
@@ -1149,7 +1307,7 @@ func (a *Agent) CollectOnce(ctx context.Context) error {
 	if len(st.Hysteria2) > 0 {
 		sessions = append(sessions, a.hySessions(hyOnline)...)
 	}
-	if ss := st.StrongSwan; ss != nil && (ss.IKEv2 != nil || ss.XAuth != nil) {
+	if ss := st.StrongSwan; ss != nil && (len(ss.IKEv2Cores) > 0 || len(ss.XAuthCores) > 0) {
 		if d, s, _, err := a.swan.Collect(ctx, now); err == nil {
 			for p, m := range d {
 				add(p, m)
@@ -1274,18 +1432,15 @@ func servedUsers(st *contract.NodeState) map[int64]bool {
 		}
 	}
 	if ss := st.StrongSwan; ss != nil {
-		if ss.IKEv2 != nil {
-			pass(ss.IKEv2.Users)
+		for _, k := range ss.IKEv2Cores {
+			pass(k.Users)
 		}
-		if ss.XAuth != nil {
-			pass(ss.XAuth.Users)
+		for _, x := range ss.XAuthCores {
+			pass(x.Users)
 		}
-		if ss.L2TP != nil {
-			pass(ss.L2TP.Users)
+		for _, l := range ss.L2TPCores {
+			pass(l.Users)
 		}
-	}
-	if st.PPTP != nil {
-		pass(st.PPTP.Users)
 	}
 	return out
 }
@@ -1514,7 +1669,7 @@ func (a *Agent) Loop(ctx context.Context) {
 		go a.swan.Monitor(ctx, func() bool {
 			a.mu.Lock()
 			defer a.mu.Unlock()
-			return a.state != nil && a.state.StrongSwan != nil && (a.state.StrongSwan.IKEv2 != nil || a.state.StrongSwan.XAuth != nil)
+			return a.state != nil && a.state.StrongSwan != nil && (len(a.state.StrongSwan.IKEv2Cores) > 0 || len(a.state.StrongSwan.XAuthCores) > 0)
 		})
 	}
 	a.healXray(ctx) // the running xray may predate this agent (crash, update)
@@ -1745,22 +1900,3 @@ func (a *Agent) wgRemoveLive(ctx context.Context, iface string, w contract.WireG
 	}
 }
 
-// swanUserSecrets are the EAP and XAuth secrets charon must hold.
-func swanUserSecrets(ss *contract.StrongSwanSpec, blocked map[int64]bool) map[string]SwanSecret {
-	out := map[string]SwanSecret{}
-	if k := ss.IKEv2; k != nil {
-		for _, u := range k.Users {
-			if !blocked[u.UserID] {
-				out[SwanSecretID("eap", u.UserID)] = SwanSecret{Type: "EAP", Owner: u.Name, Secret: u.Password}
-			}
-		}
-	}
-	if x := ss.XAuth; x != nil {
-		for _, u := range x.Users {
-			if !blocked[u.UserID] {
-				out[SwanSecretID("xauth", u.UserID)] = SwanSecret{Type: "XAUTH", Owner: u.Name, Secret: u.Password}
-			}
-		}
-	}
-	return out
-}

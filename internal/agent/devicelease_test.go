@@ -64,8 +64,8 @@ func TestDeviceAdmission(t *testing.T) {
 	if !c.deviceAdmit(7, "l2tp|ppp:ppp1") {
 		t.Fatal("the user's own ppp reconnect was taken for a second device")
 	}
-	os.WriteFile(filepath.Join(live, "ppp2.json"), []byte(`{"iface":"ppp2","user":"u7","param":"vaslid-pptp"}`), 0o644)
-	if c.deviceAdmit(7, "pptp|ppp:ppp2") {
+	os.WriteFile(filepath.Join(live, "ppp2.json"), []byte(`{"iface":"ppp2","user":"u7","param":"vaslid-l2tp-3"}`), 0o644)
+	if c.deviceAdmit(7, "l2tp|ppp:ppp2") {
 		t.Fatal("a second simultaneous ppp session admitted with limit 1")
 	}
 }

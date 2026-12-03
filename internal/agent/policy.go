@@ -296,28 +296,17 @@ func (a *Agent) effectiveState(st *contract.NodeState) *contract.NodeState {
 		return out
 	}
 	if st.StrongSwan != nil {
-		ss := *st.StrongSwan
-		if ss.IKEv2 != nil {
-			k := *ss.IKEv2
-			k.Users = pass(k.Users)
-			ss.IKEv2 = &k
+		ss := st.StrongSwan.Clone()
+		for i := range ss.IKEv2Cores {
+			ss.IKEv2Cores[i].Users = pass(ss.IKEv2Cores[i].Users)
 		}
-		if ss.XAuth != nil {
-			x := *ss.XAuth
-			x.Users = pass(x.Users)
-			ss.XAuth = &x
+		for i := range ss.XAuthCores {
+			ss.XAuthCores[i].Users = pass(ss.XAuthCores[i].Users)
 		}
-		if ss.L2TP != nil {
-			l := *ss.L2TP
-			l.Users = pass(l.Users)
-			ss.L2TP = &l
+		for i := range ss.L2TPCores {
+			ss.L2TPCores[i].Users = pass(ss.L2TPCores[i].Users)
 		}
-		c.StrongSwan = &ss
-	}
-	if st.PPTP != nil {
-		p := *st.PPTP
-		p.Users = pass(p.Users)
-		c.PPTP = &p
+		c.StrongSwan = ss
 	}
 	return &c
 }
