@@ -24,14 +24,16 @@ by ownership changes.
 | 93 | Low | Targeted Xray cut builds `ss -K` filters from access-log data. | Only addresses matching the access-log regex (`[0-9A-Fa-f:.]` / digits) are used; argv without a shell; port from the panel's state. | `TestXrayScopedCutByInbound` |
 | 94 | Low | Wizard firewall hints print provider commands with stored values (region). | Region validated on input (`^[a-z0-9-]{0,32}$`); placeholders for the security group / firewall; no credentials involved. | `TestCorePortsForProviderFirewall` |
 | 95 | Info | PPTP (MS-CHAPv2/MPPE, broken) removed from the data plane; the updater removes only a Vaslid-managed pptpd. | — | `TestPPTPRemovedOnUpdate` |
+| 96 | Medium | (real finding, agent rollback test) A node whose agent went back to v1.1.0 after its main IP was dedicated: the main IP's ownership was taken as an inactive pool IP (the owner refused on the whole node) while every other user was served on the node-wide cores and the merged IPsec connection, which leave from the owner's main address. | Outside the endpoint model the main IP's mode limits the node-wide cores (owner / members; nobody while free or disabled) and the legacy IPsec union keeps only users leaving from their own active IP or allowed by the main IP. | `TestLegacyAgentKeepsMainIPMode`; real check on the AWS node (session 11) |
 
 Reviewed without change: `create_group` on user creation requires the
 `groups` permission (item 79 pattern); egress-mode switch requires `nodes`
 and refuses states the target model cannot enforce; the IKEv2 `acme`
 source accepts only a domain; the migration copies sealed secrets between
 rows of the same panel (secretbox without associated data: same master key,
-no cross-panel exposure); old agents get the v1.1.0-compatible state and
-never serve per-IP cores on non-main IPs (fail-closed).
+no cross-panel exposure); old agents get the v1.1.0-compatible state
+(per-IP IPsec cores merged into one connection per kind; item 96 limits
+who is in it).
 
 ## v1.1.0 round (2026-12-03)
 
