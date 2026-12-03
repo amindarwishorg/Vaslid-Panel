@@ -117,6 +117,20 @@ and disabled both IPs with audit entries `restore_review_ip` ("access
 "public" in the backup, "selected:[7]" …"); the usage collected after the
 backup was charged once (`usage_reconciled`, 592 bytes).
 
+### v1.1.0 release (2026-12-03)
+
+PR #5 squash-merged (63704f5), main CI green, tag `v1.1.0` (admin bypass of
+the creation ruleset on push) → release workflow → published (not a
+pre-release), 9 assets. `SHA256SUMS` OK for all 8 files; `gh attestation
+verify` OK for all 8 (`refs/tags/v1.1.0`). Tags v1.0.0/v1.0.1/v1.0.2
+unchanged. Test panel and both nodes updated with the official update
+commands. Final smoke (v1.1.0): own1 167.233.177.86, shared1
+91.107.244.174 (Hetzner); ded1 86.112.0.33 and ded2 13.61.70.13 on every
+config (dedicated); ded3 main/ip3/ip4, ded4 main/ip3/ip4, shared1 main/ip4
+(selected and public); IKEv2 ded3 → ip3 13.63.243.249. Temporary AWS
+instances, DNS record and observer rules removed; the 11 DNS records outside
+the test namespace unchanged (hash 72d4020a…).
+
 ### Regression on rc.2/rc.3, Hetzner node (observer on the EC2 node)
 
 own1 (Floating IP 167.233.177.86, dedicated): 25/25 Xray/SS/Hysteria2
