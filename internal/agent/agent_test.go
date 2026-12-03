@@ -1086,3 +1086,34 @@ func TestProxyCannotReachTheNodeItself(t *testing.T) {
 		}
 	}
 }
+
+// An IP on a second interface (AWS second ENI) carries users too: their
+// limits must apply there (real finding: 533 Mbit/s through ens6 with a
+// 40 Mbit/s limit), and the download of both interfaces goes to the one IFB.
+func TestRenderTCShapesEveryEgressInterface(t *testing.T) {
+	p := NetPlan{MainIface: "ens5", IFB: "vslifb0", XrayShape: map[int64]int{2: 40}, VIPShape: map[string]int{"10.73.0.2": 10},
+		NICs: []NICRoute{{Iface: "ens6", Index: 3, Locals: []string{"172.31.18.246"}}, {Iface: "bad;dev", Index: 4}}}
+	tc := RenderTC(p)
+	for _, dev := range []string{"ens5", "ens6"} {
+		for _, want := range []string{
+			"qdisc add dev " + dev + " root handle 1: htb",
+			"class add dev " + dev + " parent 1: classid 1:10 htb rate 40mbit",
+			"filter add dev " + dev + " parent 1: prio 2 protocol all handle 0x10000002 fw flowid 1:10",
+			"filter add dev " + dev + " parent ffff: prio 2 protocol all handle 0x10000002 fw action mirred egress redirect dev vslifb0",
+			"filter add dev " + dev + " parent 1: prio 3 protocol all handle 0x20000001 fw",
+		} {
+			if !strings.Contains(tc, want) {
+				t.Errorf("missing on %s: %q", dev, want)
+			}
+		}
+	}
+	if strings.Count(tc, "qdisc add dev vslifb0 root") != 1 {
+		t.Error("one IFB tree for every interface (one download limit per user)")
+	}
+	if strings.Contains(tc, "bad;dev") {
+		t.Error("an invalid interface name must not reach the tc script")
+	}
+	if got := (NetPlan{MainIface: "eth0"}).shapeIfaces(); len(got) != 1 || got[0] != "eth0" {
+		t.Errorf("single interface: %v", got)
+	}
+}
