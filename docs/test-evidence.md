@@ -92,6 +92,27 @@ At boot the FIP Hysteria2 process failed once with "bind: cannot assign
 requested address" (it started before the agent added the address) and
 was running 2 s later (agent apply); no user-visible effect after boot.
 
+### rc.3 on the test servers
+Panel and both nodes updated with the published rc.3 scripts (checksums
+checked; provenance attestation verified). Before the AWS agent update, the
+rc.3 panel with the **v1.1.0 agent** (finding 96 fix): node-wide main cores
+serve only A; ip2 B; ip3 A, C; ip4 everyone but B (v1.1.0 owner rule);
+merged IPsec connection A, B. Traffic: A main→13.63.157.39, ip3, ip4; B
+ip2; C ip3, ip4; tamper script: every cross-IP attempt REFUSED; C IKEv2 on
+ip3 refused (not in the merged connection; the link is hidden from C since
+the next build). After the agent update to rc.3: endpoint model back (B
+again on ip4), all 55 cores running; the v1.1.0 updater's `pptpd` package
+stayed installed and disabled (default config, not Vaslid-marked) and was
+purged by hand.
+
+**Full subscription in the Hiddify engine (§30)**: own1 has 40 links (12
+VLESS, 12 Trojan, 6 VMess, 4 Shadowsocks, 4 Hysteria2, 2 WireGuard) over
+both nodes: **38/38** through hiddify-core with TCP and UDP egress (23 from
+the Hetzner main IP, 3 from own1's Floating IP, 6 from AWS ip4, 6 VMess from
+the Hetzner main IP) and the 2 WireGuard links through WireGuard tools in a
+namespace (Hetzner main IP, AWS ip4; metadata service unreachable): 40/40.
+Not run in the Hiddify app on a phone.
+
 ### §34 Upgrade paths to rc.3 (temporary Hetzner CX23 `Vaslid-Mig-Test`, mig1.hztest.vaslid.com)
 Published installers/updaters only (SHA256SUMS checked each time); installer
 output kept in a root-only log (credentials never printed). Data seeded on
