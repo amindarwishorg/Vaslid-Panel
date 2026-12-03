@@ -92,6 +92,38 @@ At boot the FIP Hysteria2 process failed once with "bind: cannot assign
 requested address" (it started before the agent added the address) and
 was running 2 s later (agent apply); no user-visible effect after boot.
 
+### §24–25, §27 Accounting, quota overshoot and speed limits (rc.3)
+Client: the test panel host (hiddify-core, one stream, VLESS-REALITY on the
+Hetzner node's main IP); observer on the AWS node (an observer on the node
+itself goes over loopback and bypasses the shaper: not a valid setup).
+`overshoot3.sh` (subscription URL over stdin only).
+
+| Speed limit | Quota | Rate reached (separate 30 s run) | Client got vs quota | Panel vs quota | Client − panel |
+|---|---|---|---|---|---|
+| 20 Mbit/s | 50 MiB | — (shaper: 37.1/40 Mbit/s below) | −0.35 MiB (idle node's ≤ 1 MiB slice; user active, reconnect gets it) | −0.34 MiB | −0.011 MiB |
+| 100 Mbit/s | 200 MiB | — | +0.42 MiB | +0.44 MiB | −0.018 MiB |
+| 500 Mbit/s | 500 MiB | 448 Mbit/s | +10.84 MiB (2.2 %) | +10.86 MiB | −0.020 MiB |
+| 1000 Mbit/s | 1000 MiB | **~620 Mbit/s: the path's maximum** (unlimited: 614) — the limit did not bind | +25.44 MiB (2.5 %) | +25.46 MiB | −0.020 MiB |
+
+Client and panel agree within 0.02 MiB in every case (nothing lost or
+double counted). A real 1000 Mbit/s rate was not reached on this path
+(EXTERNAL LIMITATION; load instances on AWS need the expired AWS session).
+Note: the first runs were split about half/half between the two nodes:
+12,682 bytes charged on the AWS node at its agent update made it "recently
+active" for 15 min (lease design: a node used in the last 15 min keeps a
+proportional share); the table was measured after that window.
+
+**Real finding (fixed, rc.4): speed limits on an IP of a second network
+interface.** own1 with 40 Mbit/s, per-node scope, two downloads at once:
+Hetzner main IP 37.1 Mbit/s, AWS ip4 (second ENI, ens6) **533 Mbit/s** — the
+shaper existed only on the main interface. With the fixed agent (dev build
+of the branch): 37.1 + 37.4 Mbit/s. Security review 97.
+
+**§27 shared limit across nodes** (scope "total", own1 40 Mbit/s, both
+nodes at once, 60 s averages including the ramp from the floor share):
+Hetzner 17.6 + AWS 15.7 = **33.3 Mbit/s** in total (per-node scope: 74.4);
+one node alone 33.7 Mbit/s.
+
 ### rc.3 on the test servers
 Panel and both nodes updated with the published rc.3 scripts (checksums
 checked; provenance attestation verified). Before the AWS agent update, the

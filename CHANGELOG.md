@@ -60,6 +60,11 @@ the nodes. Database schema 12; agent feature `ip-cores`. Guide:
 - Split IPsec cores served by a v1.1.0 agent's merged connection show its
   status instead of staying "pending".
 - The agent logs the scoped Xray cut (inbound, users, connections).
+- Speed limits apply on every interface of a node: an IP on a second
+  network interface (AWS second ENI) was not shaped.
+- An old agent's users outside the merged IPsec connection get no IPsec
+  link (they could not connect with it).
+- "Traffic verified" reads today's usage in the panel's timezone.
 
 ## [1.1.0] — 2026-12-03
 
