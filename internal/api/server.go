@@ -364,3 +364,20 @@ func (s *Server) front(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 	http.StripPrefix(strings.TrimSuffix(panelPath, "/"), s.Web).ServeHTTP(w, r)
 }
+
+// errText is the user-facing text of an error (writeErr's messages), for
+// per-item results of bulk operations.
+func errText(err error) string {
+	var ve *store.ValidationError
+	switch {
+	case errors.As(err, &ve):
+		return ve.Msg
+	case errors.Is(err, store.ErrNotFound):
+		return "مورد یافت نشد"
+	case errors.Is(err, store.ErrConflict):
+		return "تداخل هم‌زمان؛ دوباره تلاش کنید"
+	default:
+		slog.Default().Error("api error", "err", err)
+		return "خطای داخلی سرور"
+	}
+}

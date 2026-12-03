@@ -17,6 +17,20 @@ const access = ref('') // filter: '', public, groups, ungrouped
 const groups = ref([])
 const form = ref(null)
 const err = ref('')
+const nodeF = ref(''), q = ref('')
+// bulk access (v1.1.0): one result per host
+const picked = ref([]), bulkMode = ref('add_group'), bulkGroup = ref(0), bulkRes = ref(null)
+const togglePick = (id) => { const i = picked.value.indexOf(id); i >= 0 ? picked.value.splice(i, 1) : picked.value.push(id) }
+async function bulkApply() {
+  const needsGroup = ['add_group', 'set_group', 'remove_group'].includes(bulkMode.value)
+  if (needsGroup && !bulkGroup.value) { bulkRes.value = { error: t('گروه را انتخاب کنید') }; return }
+  try {
+    const r = await post('/hosts/bulk-access', { ids: picked.value, mode: bulkMode.value, group_id: Number(bulkGroup.value) || 0 })
+    const bad = r.results.filter((x) => !x.ok)
+    bulkRes.value = { ok: r.results.length - bad.length, bad }
+    picked.value = []; load()
+  } catch (e) { bulkRes.value = { error: e.message } }
+}
 
 async function load() {
   data.value = await get('/hosts')
@@ -26,7 +40,8 @@ async function load() {
 }
 onMounted(async () => { meta.value = await get('/meta'); load() })
 
-const shown = computed(() => data.value.hosts.filter((h) => (!tab.value || h.protocol === tab.value) && (!access.value || h.access === access.value)))
+const shown = computed(() => data.value.hosts.filter((h) => (!tab.value || h.protocol === tab.value) && (!access.value || h.access === access.value) &&
+  (!nodeF.value || String(h.node_id) === String(nodeF.value)) && (!q.value || (h.remark + ' ' + h.address).toLowerCase().includes(q.value.toLowerCase()))))
 const accessCount = (a) => data.value.hosts.filter((h) => h.access === a).length
 const stateLabel = (s) => t({ ready: 'آماده', pending: 'در انتظار', error: 'خطا', disabled: 'غیرفعال' }[s] || s)
 const stateClass = (s) => ({ ready: 'b-online', pending: 'b-pending', error: 'b-offline', disabled: 'b-offline' }[s] || '')
@@ -107,14 +122,35 @@ const pingClass = (ms) => (ms == null ? 'b-offline' : ms < 150 ? 'b-online' : ms
         <button v-for="a in ['', 'public', 'groups', 'ungrouped']" :key="a" :data-testid="'host-access-' + (a || 'all')" :class="{ on: access === a }" @click="access = a">
           {{ t({ '': 'همه دسترسی‌ها', public: 'عمومی', groups: 'اختصاص‌یافته به گروه', ungrouped: 'بدون گروه' }[a]) }} <span class="n">{{ toFa(a ? accessCount(a) : total) }}</span></button>
       </div>
+      <div class="row" style="gap:8px;margin:6px 0;flex-wrap:wrap">
+        <input v-model="q" :placeholder="t('جستجو: نام یا آدرس')" style="max-width:240px" data-testid="host-search">
+        <select v-model="nodeF" data-testid="host-node-filter"><option value="">{{ t('همه نودها') }}</option><option v-for="n in nodes" :key="n.id" :value="n.id">{{ n.name }}</option></select>
+        <button class="sm" v-if="shown.length" @click="picked = shown.map((h) => h.id)" data-testid="host-pick-all">{{ t('انتخاب همه موارد نمایش‌داده‌شده') }}</button>
+      </div>
+      <div class="row" style="gap:6px;margin-bottom:8px;flex-wrap:wrap" v-if="picked.length" data-testid="host-bulk">
+        <span class="small">{{ toFa(picked.length) }} {{ t('هاست انتخاب شد') }}</span>
+        <select v-model="bulkMode" data-testid="host-bulk-mode">
+          <option value="add_group">{{ t('افزودن به گروه') }}</option><option value="set_group">{{ t('انتقال به گروه (جایگزینی)') }}</option>
+          <option value="remove_group">{{ t('حذف از گروه') }}</option><option value="ungroup">{{ t('بدون گروه (غیرقابل استفاده)') }}</option><option value="public">{{ t('عمومی') }}</option>
+        </select>
+        <select v-model="bulkGroup" v-if="['add_group', 'set_group', 'remove_group'].includes(bulkMode)" data-testid="host-bulk-group"><option :value="0">{{ t('انتخاب گروه') }}</option><option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name }}</option></select>
+        <button class="sm primary" @click="bulkApply" data-testid="host-bulk-apply">{{ t('اعمال') }}</button>
+        <button class="sm" @click="picked = []">{{ t('لغو انتخاب') }}</button>
+      </div>
+      <div class="alert small" v-if="bulkRes" data-testid="host-bulk-result">
+        <span v-if="bulkRes.error" class="bad-text">{{ bulkRes.error }}</span>
+        <span v-else>{{ t('انجام شد') }}: {{ toFa(bulkRes.ok) }}<span v-for="b in bulkRes.bad" :key="b.id" class="bad-text"> — #{{ b.id }}: {{ b.error }}</span></span>
+        <span class="hint"> {{ t('هاست‌های IP اختصاصی/اشتراکی فقط برای کاربران مجاز همان IP نمایش داده می‌شوند، صرف‌نظر از گروه.') }}</span>
+        <button class="sm" @click="bulkRes = null">✕</button>
+      </div>
       <div v-if="!shown.length" class="empty" data-testid="hosts-empty">{{ t('هاستی وجود ندارد. ابتدا نود و هسته بسازید، سپس هاست اضافه کنید.') }}</div>
       <div class="grid auto">
         <div class="card host-card" v-for="h in shown" :key="h.id" data-testid="host-card">
           <div class="row between">
-            <span class="row" style="gap:6px"><span class="badge" data-testid="host-protocol">{{ h.protocol.toUpperCase() }}</span>
+            <span class="row" style="gap:6px"><input type="checkbox" :checked="picked.includes(h.id)" @change="togglePick(h.id)" data-testid="host-pick"><span class="badge" data-testid="host-protocol">{{ h.protocol.toUpperCase() }}</span>
               <span class="badge" data-testid="host-state" :class="stateClass(h.state)" :title="h.state_detail">{{ stateLabel(h.state) }}</span>
               <span class="badge" v-if="h.origin === 'auto'" data-testid="host-auto" :title="h.customized ? t('ویرایش‌شده توسط مدیر؛ همگام‌سازی آن را بازنویسی نمی‌کند') : ''">{{ t('خودکار') }}{{ h.customized ? ' ✎' : '' }}</span>
-              <span class="badge" v-if="h.ip_id" data-testid="host-dedicated">{{ t('IP اختصاصی') }}</span></span>
+              <span class="badge" v-if="h.ip_id" data-testid="host-dedicated">{{ t('IP Pool') }}</span></span>
             <span class="badge" data-testid="host-ping" :class="pingClass(h.last_ping_ms)">{{ h.last_ping_ms == null ? '—' : toFa(h.last_ping_ms) + ' ms' }}</span>
           </div>
           <div style="margin:8px 0 2px"><b data-testid="host-remark">{{ h.remark }}</b></div>

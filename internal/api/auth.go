@@ -62,6 +62,7 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("PUT /api/hosts/{id}", need(auth.PermHosts, s.saveHost))
 	m.HandleFunc("DELETE /api/hosts/{id}", need(auth.PermHosts, s.deleteHost))
 	m.HandleFunc("POST /api/hosts/{id}/check", need(auth.PermHosts, s.checkHost))
+	m.HandleFunc("POST /api/hosts/bulk-access", need(auth.PermHosts, s.bulkHostAccess))
 
 	// nodes
 	m.HandleFunc("GET /api/nodes", s.listNodes)
@@ -91,6 +92,11 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/nodes/{id}/ips", need(auth.PermNodes, s.listNodeIPs))
 	m.HandleFunc("POST /api/nodes/{id}/ips", need(auth.PermNodes, s.addNodeIP))
 	m.HandleFunc("GET /api/nodes/{id}/ips/discover", need(auth.PermNodes, s.discoverNodeIPs))
+	m.HandleFunc("POST /api/nodes/{id}/ips/sync", need(auth.PermNodes, s.syncNodeIPs))
+	m.HandleFunc("POST /api/nodes/{id}/ips/bulk", need(auth.PermNodes, s.bulkNodeIPs))
+	m.HandleFunc("GET /api/ips", need(auth.PermNodes, s.listAllIPs))
+	m.HandleFunc("GET /api/ip-wizard/options", need(auth.PermNodes, s.wizardOptions))
+	m.HandleFunc("POST /api/nodes/{id}/ips/{ipid}/provision", need(auth.PermNodes, s.provisionIP))
 	m.HandleFunc("PUT /api/nodes/{id}/ips/{ipid}", need(auth.PermNodes, s.updateNodeIP))
 	m.HandleFunc("DELETE /api/nodes/{id}/ips/{ipid}", need(auth.PermNodes, s.deleteNodeIP))
 	m.HandleFunc("POST /api/nodes/{id}/ips/{ipid}/{action}", need(auth.PermNodes, s.ipAction))

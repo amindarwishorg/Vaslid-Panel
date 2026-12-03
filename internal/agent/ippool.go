@@ -731,6 +731,26 @@ func (m *imds) get(ctx context.Context, path string) (string, error) {
 	return strings.TrimSpace(string(b)), nil
 }
 
+// hetznerMeta reads one key of the Hetzner Cloud metadata service (no
+// credentials; plain text values).
+func hetznerMeta(ctx context.Context, c *http.Client, base, key string) (string, error) {
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"/hetzner/v1/metadata/"+key, nil)
+	resp, err := c.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode != 200 {
+		return "", errStatus(resp.StatusCode)
+	}
+	v := strings.TrimSpace(string(b))
+	if strings.ContainsAny(v, "\n<{") || len(v) > 64 {
+		return "", errStatus(0)
+	}
+	return v, nil
+}
+
 type errStatus int
 
 func (e errStatus) Error() string { return "HTTP " + strconv.Itoa(int(e)) }
@@ -755,6 +775,17 @@ func (a *Agent) DiscoverIPs(ctx context.Context) contract.DiscoverResponse {
 	defer cancel()
 	inst, err := m.get(cctx, "instance-id")
 	if err != nil {
+		// Hetzner Cloud: the metadata service names the server; extra
+		// public addresses on the interface are Floating/Primary IPs routed
+		// to it (configured on the OS, as Hetzner requires)
+		if id, herr := hetznerMeta(cctx, m.http, base, "instance-id"); herr == nil && id != "" {
+			region, _ := hetznerMeta(cctx, m.http, base, "region")
+			for i := range res.Addrs {
+				res.Addrs[i].Provider, res.Addrs[i].Region = "hetzner", region
+			}
+			res.Note = "Hetzner Cloud server " + id
+			return res
+		}
 		res.Note = "no EC2 instance metadata (not AWS, or IMDS disabled): public addresses must be entered by hand"
 		return res
 	}

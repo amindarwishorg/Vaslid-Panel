@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/amindarwishorg/vaslid-panel/internal/auth"
 	"github.com/amindarwishorg/vaslid-panel/internal/contract"
 	"github.com/amindarwishorg/vaslid-panel/internal/nodes"
 	"github.com/amindarwishorg/vaslid-panel/internal/store"
@@ -65,12 +66,19 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if in.CreateGroup && !principal(r).Can(auth.PermGroups) {
+		writeJSON(w, 403, map[string]string{"error": "ساخت گروه به دسترسی «گروه‌ها» نیاز دارد"})
+		return
+	}
 	u, err := s.S.CreateUser(r.Context(), in, principal(r).AdminID)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
 	s.audit(r, "user_created", u.Username, "")
+	if in.CreateGroup {
+		s.audit(r, "group_created", u.Username, "with user "+u.Username)
+	}
 	s.changed(r)
 	writeJSON(w, 200, u)
 }

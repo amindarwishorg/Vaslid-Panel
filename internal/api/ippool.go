@@ -39,9 +39,18 @@ func (s *Server) coresOnNode(ctx context.Context, nodeID int64) []int64 {
 	return ids
 }
 
-// bindable: protocols whose core can listen on one dedicated address.
+// bindable: protocols whose core can be bound to one pool IP. Xray,
+// Hysteria2 and WireGuard listen on that address. IKEv2/XAuth/L2TP/PPTP
+// (v1.1.0) run one daemon per node: binding restricts the core to the IP —
+// its hosts point at that IP only and only the users the IP allows are
+// served (the agent maps each session by the address it dialed).
 func bindable(proto string) bool {
-	return proto == contract.ProtoXray || proto == contract.ProtoHysteria2 || proto == contract.ProtoWireGuard
+	switch proto {
+	case contract.ProtoXray, contract.ProtoHysteria2, contract.ProtoWireGuard,
+		contract.ProtoIKEv2, contract.ProtoIPsec, contract.ProtoL2TP, contract.ProtoPPTP:
+		return true
+	}
+	return false
 }
 
 func (s *Server) nodeAndIP(w http.ResponseWriter, r *http.Request) (*store.Node, *store.NodeIP, bool) {
@@ -87,9 +96,20 @@ func (s *Server) listNodeIPs(w http.ResponseWriter, r *http.Request) {
 		counts[ip.Status]++
 	}
 	events, _ := s.S.ListIPEvents(r.Context(), n.ID, 0, 100)
+	syncedAt, syncErr := s.S.NodeIPSyncState(r.Context(), n.ID)
+	var uids []int64
+	for _, ip := range ips {
+		uids = append(uids, ip.UserIDs...)
+	}
 	writeJSON(w, 200, map[string]any{
 		"ips": ips, "counts": counts, "total": len(ips), "events": events,
-		"supported": protocols.NodeHasFeature(n, protocols.FeatureIPPool),
+		"supported":  protocols.NodeHasFeature(n, protocols.FeatureIPPool),
+		"access":     protocols.NodeHasFeature(n, protocols.FeatureIPAccess),
+		"l2tp":       protocols.NodeHasFeature(n, protocols.FeatureL2TPPool),
+		"features":   nodeFeatures(n),
+		"synced_at":  syncedAt,
+		"sync_error": syncErr,
+		"user_names": s.S.UsernamesByIDs(r.Context(), uids),
 	})
 }
 
@@ -188,11 +208,38 @@ func (s *Server) ipAction(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 409, map[string]string{"error": "این IP هم‌زمان به کاربر دیگری اختصاص یافت؛ صفحه را تازه کنید"})
 			return
 		}
+	case "access":
+		var in struct {
+			Access  string  `json:"access"`
+			UserIDs []int64 `json:"user_ids"`
+		}
+		if err := decode(r, &in); err != nil {
+			writeErr(w, err)
+			return
+		}
+		if !protocols.NodeHasFeature(n, protocols.FeatureIPAccess) {
+			badRequest(w, "ایجنت این نود از IP اشتراکی/عمومی پشتیبانی نمی‌کند؛ ابتدا نود را به v1.1.0 یا جدیدتر آپدیت کنید")
+			return
+		}
+		if ip.OSState == "missing" {
+			badRequest(w, "آدرس محلی این IP روی نود تنظیم نشده است؛ ابتدا آن را روی سرور تنظیم و همگام‌سازی کنید")
+			return
+		}
+		var removed []int64
+		out, removed, err = s.S.SetNodeIPAccess(r.Context(), ip.ID, in.Access, in.UserIDs, actor)
+		for _, u := range removed {
+			s.Nodes.Revoke(u) // their sessions on the address end now
+		}
 	case "release":
 		out, err = s.S.ReleaseNodeIP(r.Context(), ip.ID, actor)
 		if err == nil && ip.OwnerUserID != nil {
 			// close the old owner's sessions on the node right away
 			s.Nodes.Revoke(*ip.OwnerUserID)
+		}
+		if err == nil {
+			for _, u := range ip.UserIDs {
+				s.Nodes.Revoke(u)
+			}
 		}
 	case "disable":
 		out, err = s.S.SetNodeIPDisabled(r.Context(), ip.ID, true, actor)
@@ -245,6 +292,155 @@ func (s *Server) discoverNodeIPs(w http.ResponseWriter, r *http.Request) {
 		rows = append(rows, row{a, inPool[a.LocalIP]})
 	}
 	writeJSON(w, 200, map[string]any{"addrs": rows, "instance_type": res.InstanceType, "note": res.Note})
+}
+
+// nodeFeatures: the capabilities the node's agent announced.
+func nodeFeatures(n *store.Node) []string {
+	out := []string{}
+	for _, f := range []string{protocols.FeatureIPPool, protocols.FeatureL2TPPool, protocols.FeatureSharedMainListen, protocols.FeatureIPAccess, "agent-guard-1"} {
+		if protocols.NodeHasFeature(n, f) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// syncNodeIPs: POST /api/nodes/{id}/ips/sync — reads every address of the
+// node (agent; on AWS the associated public IPs from IMDSv2, on Hetzner the
+// server from its metadata service; no provider credentials anywhere) and
+// brings the pool in line (store.SyncNodeIPs: adds, refreshes, marks
+// missing; never deletes or overwrites what the admin entered).
+func (s *Server) syncNodeIPs(w http.ResponseWriter, r *http.Request) {
+	n, _, ok := s.nodeAndIP(w, r)
+	if !ok {
+		return
+	}
+	if !protocols.NodeHasFeature(n, protocols.FeatureIPPool) {
+		badRequest(w, "ایجنت این نود از IP Pool پشتیبانی نمی‌کند؛ ابتدا نود را آپدیت کنید")
+		return
+	}
+	res, err := s.Nodes.DiscoverIPs(r.Context(), n)
+	if err != nil {
+		s.S.DB.ExecContext(r.Context(), `UPDATE nodes SET ip_sync_error=? WHERE id=?`, "node unreachable: "+err.Error(), n.ID)
+		writeJSON(w, 502, map[string]string{"error": "نود در دسترس نیست: " + err.Error()})
+		return
+	}
+	var found []store.SyncAddr
+	for _, a := range res.Addrs {
+		if a.Iface == "(not configured)" {
+			continue // assigned at the provider but not on the OS yet
+		}
+		found = append(found, store.SyncAddr{LocalIP: a.LocalIP, PublicIP: a.PublicIP, Iface: a.Iface, Primary: a.Primary,
+			Provider: a.Provider, ENI: a.ENI, Instance: a.Instance, Region: a.Region})
+	}
+	out, err := s.S.SyncNodeIPs(r.Context(), n.ID, found, principal(r).Username)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.audit(r, "ip_sync", n.Name, fmt.Sprintf("added %d, updated %d, missing %d, back %d, errors %d", len(out.Added), len(out.Updated), len(out.Missing), len(out.Back), len(out.Errors)))
+	if len(out.Added)+len(out.Back) > 0 {
+		s.autoHosts(r.Context(), s.coresOnNode(r.Context(), n.ID), false)
+	}
+	s.changed(r)
+	writeJSON(w, 200, map[string]any{"result": out, "note": res.Note, "instance_type": res.InstanceType})
+}
+
+// listAllIPs: GET /api/ips — every pool IP of every node (search/filter).
+func (s *Server) listAllIPs(w http.ResponseWriter, r *http.Request) {
+	ips, err := s.S.ListNodeIPs(r.Context(), 0)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	nodes, _ := s.S.ListNodes(r.Context())
+	names := map[int64]string{}
+	for _, n := range nodes {
+		names[n.ID] = n.Name
+	}
+	type row struct {
+		*store.NodeIP
+		NodeName string `json:"node_name"`
+	}
+	out := make([]row, 0, len(ips))
+	for _, ip := range ips {
+		out = append(out, row{ip, names[ip.NodeID]})
+	}
+	writeJSON(w, 200, out)
+}
+
+// bulkNodeIPs: POST /api/nodes/{id}/ips/bulk {ids, action} — release,
+// disable, enable or access for many IPs; every item has its own result.
+func (s *Server) bulkNodeIPs(w http.ResponseWriter, r *http.Request) {
+	n, _, ok := s.nodeAndIP(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		IDs     []int64 `json:"ids"`
+		Action  string  `json:"action"`
+		Access  string  `json:"access"`
+		UserIDs []int64 `json:"user_ids"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if len(in.IDs) == 0 || len(in.IDs) > 500 {
+		badRequest(w, "بین ۱ تا ۵۰۰ IP انتخاب کنید")
+		return
+	}
+	actor := principal(r).Username
+	type res struct {
+		ID    int64  `json:"id"`
+		IP    string `json:"ip"`
+		OK    bool   `json:"ok"`
+		Error string `json:"error,omitempty"`
+	}
+	out := []res{}
+	for _, id := range in.IDs {
+		ip, err := s.S.GetNodeIP(r.Context(), id)
+		if err != nil || ip.NodeID != n.ID {
+			out = append(out, res{ID: id, Error: "IP روی این نود نیست"})
+			continue
+		}
+		switch in.Action {
+		case "release":
+			_, err = s.S.ReleaseNodeIP(r.Context(), id, actor)
+			if err == nil {
+				if ip.OwnerUserID != nil {
+					s.Nodes.Revoke(*ip.OwnerUserID)
+				}
+				for _, u := range ip.UserIDs {
+					s.Nodes.Revoke(u)
+				}
+			}
+		case "disable", "enable":
+			_, err = s.S.SetNodeIPDisabled(r.Context(), id, in.Action == "disable", actor)
+		case "access":
+			if !protocols.NodeHasFeature(n, protocols.FeatureIPAccess) {
+				err = &store.ValidationError{Msg: "ایجنت این نود از IP اشتراکی/عمومی پشتیبانی نمی‌کند"}
+				break
+			}
+			var removed []int64
+			_, removed, err = s.S.SetNodeIPAccess(r.Context(), id, in.Access, in.UserIDs, actor)
+			for _, u := range removed {
+				s.Nodes.Revoke(u)
+			}
+		default:
+			badRequest(w, "عملیات نامعتبر است")
+			return
+		}
+		e := ""
+		if err != nil {
+			e = errText(err)
+		}
+		out = append(out, res{ID: id, IP: ip.PublicIP, OK: err == nil, Error: e})
+	}
+	s.audit(r, "ip_bulk_"+in.Action, n.Name, fmt.Sprintf("%d IPs", len(in.IDs)))
+	s.changed(r)
+	go s.Nodes.SyncNow(context.Background(), n.ID)
+	writeJSON(w, 200, map[string]any{"results": out})
 }
 
 // userIPs: GET /api/users/{id}/ips — the dedicated IPs a user owns.

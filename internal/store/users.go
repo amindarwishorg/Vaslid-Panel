@@ -93,6 +93,9 @@ type UserInput struct {
 	Note           string  `json:"note"`
 	OnHold         bool    `json:"on_hold"`
 	GroupIDs       []int64 `json:"group_ids"`
+	// CreateGroup (create only, v1.1.0): also create a group named exactly
+	// like the user and make the user its member, in the same transaction
+	CreateGroup bool `json:"create_group"`
 }
 
 func (in *UserInput) validate(now int64) error {
@@ -226,6 +229,19 @@ func (s *Store) CreateUser(ctx context.Context, in UserInput, createdBy int64) (
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
 		if err := s.checkGroups(ctx, tx, in.GroupIDs); err != nil {
 			return err
+		}
+		if in.CreateGroup {
+			var n int
+			tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM groups WHERE name=?`, in.Username).Scan(&n)
+			if n > 0 {
+				return errf("گروهی با نام «%s» وجود دارد؛ گزینه ساخت گروه را بردارید یا کاربر را به همان گروه اضافه کنید", in.Username)
+			}
+			res, err := tx.ExecContext(ctx, `INSERT INTO groups(name,note,created_at) VALUES(?,?,?)`, in.Username, "created with user "+in.Username, s.now())
+			if err != nil {
+				return mapErr(err)
+			}
+			gid, _ := res.LastInsertId()
+			in.GroupIDs = append(append([]int64{}, in.GroupIDs...), gid)
 		}
 		var err error
 		id, err = s.insertUser(ctx, tx, in, createdBy)
