@@ -41,17 +41,36 @@ IPsec cores on non-main IPs are refused for such nodes with the reason.
 
 ## 2. Rollback
 
-**Panel**: install the previous version with the automatic pre-update
-backup (`--restore`); the older binary refuses schema 12. Effects: the split
-IPsec cores and the deleted PPTP cores come back only as they were in that
-backup (PPTP returns only from a backup taken before the upgrade); changes
-made after the upgrade are lost.
+**Panel** (tested on real servers, rc.2 → v1.1.0 → rc.2): stop the panel,
+install the previous binary and restore the automatic pre-update backup
+(`vaslid-panel setup --restore /var/lib/vaslid/backups/pre-update-<version>-<time>.tar.gz --port <port>`).
+The older binary refuses to start on schema 12 and leaves the database
+untouched. Effects: the split IPsec cores and the deleted PPTP cores come
+back only as they were in that backup (PPTP returns only from a backup
+taken before the upgrade); changes made after the upgrade are lost.
+
+After every restore (rollback, or going forward again by restoring a newer
+backup):
+- the nodes answer the restored panel only after **Nodes → take over
+  nodes** (`POST /api/nodes/takeover`, owner only): a node refuses a panel
+  instance older than the one that managed it last (split-brain guard);
+- the post-restore review compares each node's applied state with the
+  restored database and **disables** users whose credentials or access
+  changed after the backup, and dedicated IPs whose owner changed (activity
+  log `restore_review_users`). Re-enable them consciously. Going back and
+  forth between two backups therefore ends with users held for review.
 
 **Nodes**: run the older release's update-node command. A v1.1.0 agent with
-a v1.2.0 panel gets the compatible state (above). Main-IP dedication and
-per-IP IPsec cores on non-main IPs are not served by an old agent (users of
-those cores are refused, never sent out of another IP: fail-closed). The
-v1.1.0 node installer installs `pptpd` again, but no PPTP core exists.
+a v1.2.0 panel gets the compatible state (above), fail-closed:
+- a main IP that is not public keeps its mode on the node-wide cores (they
+  leave from the main address): dedicated → its owner only, selected →
+  its members, free/disabled → nobody;
+- the per-IP IPsec cores are merged into one connection per kind on every
+  address; a user is in it only if it would leave from its own active
+  dedicated IP, or from the main IP while the main IP's mode allows it;
+- a user owning a dedicated pool IP that the old agent cannot serve is
+  refused on the whole node (v1.1.0 rule: never through another address).
+The v1.1.0 node installer installs `pptpd` again, but no PPTP core exists.
 
 ## 3. Backup and restore
 

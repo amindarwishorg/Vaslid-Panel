@@ -313,3 +313,75 @@ func sortStrings(a []string) {
 		}
 	}
 }
+
+// A node whose agent went back to v1.1.0 (no ip-cores) after the v1.2.0
+// scenario was set up: the main IP keeps its mode on the node-wide cores
+// (they leave from the main address): its owner only, never the other
+// users (finding on the v1.1.0 agent rollback: C and everyone else were
+// served on A's dedicated main IP, and A was refused on the whole node).
+func TestLegacyAgentKeepsMainIPMode(t *testing.T) {
+	ctx := context.Background()
+	f := newCores(t, allFeats...)
+	f.assign(t)
+	legacy := []string{FeatureIPPool, FeatureL2TPPool, FeatureIPAccess}
+	f.s.UpdateNodeHealth(ctx, f.node.ID, store.NodeHealthUpdate{Status: "online", Health: contract.Status{Features: legacy}, Seen: true})
+	sn, err := LoadSnapshot(ctx, f.s, Env{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sn.IPs.Endpoint(f.node.ID) {
+		t.Fatal("legacy agent: not the endpoint model")
+	}
+	may := func(c *store.Core, u *store.User) bool { return sn.IPs.MayUse(c.ID, f.node.ID, u.ID) }
+	want := []struct {
+		core       *store.Core
+		a, b, c, d bool
+	}{
+		{f.x["main"], true, false, false, false}, // dedicated to A
+		{f.ike, true, false, false, false},       // node-wide = the main address
+		{f.x["ip2"], false, true, false, false},  // dedicated to B
+		{f.x["ip3"], true, false, true, false},   // selected A, C
+		{f.x["ip4"], true, false, true, true},    // public (B owns ip2: v1.1.0 owners leave from their IP)
+	}
+	for _, w := range want {
+		got := [4]bool{may(w.core, f.uA), may(w.core, f.uB), may(w.core, f.uC), may(w.core, f.uD)}
+		if got != [4]bool{w.a, w.b, w.c, w.d} {
+			t.Errorf("%s: A,B,C,D = %v, want %v", w.core.Name, got, [4]bool{w.a, w.b, w.c, w.d})
+		}
+	}
+	st := sn.BuildNodeState(f.node.ID, 9)
+	for _, ib := range st.Xray.Inbounds {
+		if ib.Tag != "x-main" {
+			continue
+		}
+		if len(ib.Users) != 1 || ib.Users[0].UserID != f.uA.ID {
+			t.Fatalf("x-main users on a legacy agent: %+v, want only A", ib.Users)
+		}
+	}
+	// the old agent's IPsec union (on every address; non-owners leave from
+	// the main address): the per-IP L2TP cores of ip3 (A, C), ip2 (B) and
+	// ip4 (public) are merged, but C and D would leave from A's main IP
+	if st.StrongSwan == nil || st.StrongSwan.L2TP == nil || len(st.StrongSwan.L2TPCores) != 0 {
+		t.Fatalf("legacy agent: one union L2TP connection expected: %+v", st.StrongSwan)
+	}
+	got := map[int64]bool{}
+	for _, u := range st.StrongSwan.L2TP.Users {
+		got[u.UserID] = true
+	}
+	if !got[f.uA.ID] || !got[f.uB.ID] || got[f.uC.ID] || got[f.uD.ID] {
+		t.Errorf("legacy L2TP union: %v, want A (main owner) and B (own ip2) only", got)
+	}
+	// the main IP released (free): nobody on the node-wide cores
+	if _, err := f.s.ReleaseNodeIP(ctx, f.main.ID, "t"); err != nil {
+		t.Fatal(err)
+	}
+	sn, _ = LoadSnapshot(ctx, f.s, Env{})
+	for _, u := range []*store.User{f.uA, f.uB, f.uC, f.uD} {
+		if sn.IPs.MayUse(f.ike.ID, f.node.ID, u.ID) {
+			t.Errorf("main IP releasing on a legacy agent: %s still served on the node-wide core", u.Username)
+		}
+	}
+	if !sn.IPs.MayUse(f.x["ip4"].ID, f.node.ID, f.uD.ID) {
+		t.Error("public ip4 must stay usable")
+	}
+}

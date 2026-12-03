@@ -357,7 +357,7 @@ func (sn *Snapshot) BuildNodeState(nodeID, revision int64) *contract.NodeState {
 		}
 	}
 	if st.StrongSwan != nil && !sn.IPs.IPCores(nodeID) {
-		st.StrongSwan = legacyStrongSwan(st.StrongSwan)
+		st.StrongSwan = legacyStrongSwan(st.StrongSwan, func(uid int64) bool { return sn.IPs.LegacyUnionAllows(nodeID, uid) })
 	}
 	if xs != nil {
 		sort.Slice(xs.Inbounds, func(i, j int) bool { return xs.Inbounds[i].Tag < xs.Inbounds[j].Tag })
@@ -381,13 +381,13 @@ func (sn *Snapshot) BuildNodeState(nodeID, revision int64) *contract.NodeState {
 // (before v1.2.0: one connection per kind and node, on every address): the
 // first core of each kind with the users of every core of that kind, i.e.
 // exactly what such a node served before the per-IP split.
-func legacyStrongSwan(ss *contract.StrongSwanSpec) *contract.StrongSwanSpec {
+func legacyStrongSwan(ss *contract.StrongSwanSpec, allow func(uid int64) bool) *contract.StrongSwanSpec {
 	union := func(lists ...[]contract.PassUser) []contract.PassUser {
 		seen := map[int64]bool{}
 		out := []contract.PassUser{}
 		for _, l := range lists {
 			for _, u := range l {
-				if !seen[u.UserID] {
+				if !seen[u.UserID] && allow(u.UserID) {
 					seen[u.UserID] = true
 					out = append(out, u)
 				}

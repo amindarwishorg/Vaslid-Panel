@@ -38,17 +38,16 @@ const FeatureIPCores = contract.FeatureIPCores
 type IPView struct {
 	byID    map[int64]*store.NodeIP
 	bind    map[[2]int64]int64         // (core, node) -> ip id
-	owned   map[[2]int64]*store.NodeIP // (node, user) -> IP the user owns there
+	owned   map[[2]int64]*store.NodeIP // (node, user) -> pool IP the user owns there (not the main IP)
 	byNode  map[int64][]*store.NodeIP  // node -> pool
 	proto   map[int64]string           // core -> protocol
 	capable map[int64]bool             // node -> agent supports the pool
 	l2tp    map[int64]bool             // node -> agent serves L2TP on dedicated IPs
 	access  map[int64]bool             // node -> agent supports selected/public IPs
 	// v1.2.0
-	ipCores  map[int64]bool               // node -> agent has independent IP cores
-	endpoint map[int64]bool               // node -> egress by endpoint (ip-cores, not owner_egress)
-	main     map[int64]*store.NodeIP      // node -> its main IP row (nil: not registered)
-	owns     map[[2]int64][]*store.NodeIP // (node, user) -> every IP the user owns there
+	ipCores  map[int64]bool          // node -> agent has independent IP cores
+	endpoint map[int64]bool          // node -> egress by endpoint (ip-cores, not owner_egress)
+	main     map[int64]*store.NodeIP // node -> its main IP row (nil: not registered)
 }
 
 // LoadIPView reads the pools, the core bindings and the node capabilities.
@@ -63,7 +62,7 @@ func LoadIPView(ctx context.Context, s *store.Store, cores []*store.Core) (*IPVi
 	}
 	v := &IPView{byID: map[int64]*store.NodeIP{}, bind: map[[2]int64]int64{}, owned: map[[2]int64]*store.NodeIP{},
 		byNode: map[int64][]*store.NodeIP{}, proto: map[int64]string{}, capable: map[int64]bool{}, l2tp: map[int64]bool{}, access: map[int64]bool{},
-		ipCores: map[int64]bool{}, endpoint: map[int64]bool{}, main: map[int64]*store.NodeIP{}, owns: map[[2]int64][]*store.NodeIP{}}
+		ipCores: map[int64]bool{}, endpoint: map[int64]bool{}, main: map[int64]*store.NodeIP{}}
 	for _, n := range nodes {
 		v.capable[n.ID] = NodeHasFeature(n, FeatureIPPool)
 		v.l2tp[n.ID] = NodeHasFeature(n, FeatureL2TPPool)
@@ -77,12 +76,14 @@ func LoadIPView(ctx context.Context, s *store.Store, cores []*store.Core) (*IPVi
 		if ip.IsMain() {
 			v.main[ip.NodeID] = ip
 		}
-		if ip.OwnerUserID != nil && ip.Access == store.IPAccessDedicated {
+		// ownership of the main IP is not pool ownership: outside the
+		// endpoint model the main address is the node's shared source, and
+		// its mode limits the node-wide cores instead (MayUse)
+		if ip.OwnerUserID != nil && ip.Access == store.IPAccessDedicated && !ip.IsMain() {
 			k := [2]int64{ip.NodeID, *ip.OwnerUserID}
 			if v.owned[k] == nil || ip.ID < v.owned[k].ID {
 				v.owned[k] = ip
 			}
-			v.owns[k] = append(v.owns[k], ip)
 		}
 	}
 	for _, c := range cores {
@@ -219,6 +220,12 @@ func perUserEgress(proto string) bool { return proto != contract.ProtoHysteria2 
 // In the endpoint model (v1.2.0) it is simply: the core's IP (bound IP or
 // the node's main IP) is in service and its mode allows the user. A user's
 // dedicated IPs never hold it off other IPs.
+//
+// Outside the endpoint model a main IP that is not public (only possible
+// when the node's agent was downgraded after the main IP got a v1.2.0 mode)
+// keeps its mode on the node-wide cores, which leave from the main
+// address: its owner or members only, nobody while it is free or disabled
+// (fail-closed: never served to a user the main IP excludes).
 func (v *IPView) MayUse(coreID, nodeID, userID int64) bool {
 	if v == nil {
 		return true
@@ -237,10 +244,34 @@ func (v *IPView) MayUse(coreID, nodeID, userID int64) bool {
 	if b := v.BoundIP(coreID, nodeID); b != nil {
 		return v.active(b) && v.allows(b, userID)
 	}
+	if m := v.main[nodeID]; m != nil && !(m.Access == store.IPAccessPublic && m.Status == store.IPAssigned) {
+		if m.Status != store.IPAssigned || !m.Allows(userID) {
+			return false
+		}
+	}
 	if own != nil && !perUserEgress(v.proto[coreID]) {
 		return false
 	}
 	return true
+}
+
+// LegacyUnionAllows: may an old agent's union IPsec connection (one per
+// kind, on every address) serve the user? Such an agent sends a user out
+// of its own active dedicated pool IP, everyone else out of the main
+// address; with a main IP that is not public (a v1.2.0 mode kept after an
+// agent downgrade) only the users that mode allows may leave from it.
+func (v *IPView) LegacyUnionAllows(nodeID, userID int64) bool {
+	if v == nil {
+		return true
+	}
+	if own := v.OwnedIP(nodeID, userID); own != nil && v.active(own) {
+		return true
+	}
+	m := v.main[nodeID]
+	if m == nil || (m.Access == store.IPAccessPublic && m.Status == store.IPAssigned) {
+		return true
+	}
+	return m.Status == store.IPAssigned && m.Allows(userID)
 }
 
 // poolSpec renders the node's IP pool for the agent.
