@@ -34,7 +34,12 @@ After the update:
 ## 2. Rollback
 
 **Panel**: as in v1.0.2 — install the previous version with the automatic
-pre-update backup (`--restore`); the older binary refuses schema 11.
+pre-update backup (`--restore`); the older binary refuses schema 11
+(tested: rc.3 → v1.0.2 with `pre-update-v1.0.2-*.tar.gz`). Always pass
+`--restore`: a v1.0.x installer run *without* it replaces the binary
+before refusing the newer database, and the panel then does not start
+until you run the v1.1.0 update-panel command again (v1.1.0 and later check
+the database first and change nothing).
 
 **Nodes**: run the older release's update-node command. Dedicated IPs keep
 v1.0.2's rollback guard. **Selected/public IPs need agent v1.1.0**: on an

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/amindarwishorg/vaslid-panel/internal/db"
 	"io"
 	"net"
 	"net/http"
@@ -111,6 +112,13 @@ func setup(args []string) error {
 		f.Close()
 		if err != nil {
 			return fmt.Errorf("backup: %w (nothing was changed)", err)
+		}
+	}
+	// An existing database newer than this binary (a rollback without
+	// --restore): refuse before the binary or the service are touched.
+	if staged == nil {
+		if err := db.CheckNotNewer(d.paths().DBPath); err != nil {
+			return fmt.Errorf("%w — to roll back, run this installer with --restore and the pre-update backup (nothing was changed)", err)
 		}
 	}
 	// Install the binary itself.

@@ -117,6 +117,73 @@ and disabled both IPs with audit entries `restore_review_ip` ("access
 "public" in the backup, "selected:[7]" …"); the usage collected after the
 backup was charged once (`usage_reconciled`, 592 bytes).
 
+### Regression on rc.2/rc.3, Hetzner node (observer on the EC2 node)
+
+own1 (Floating IP 167.233.177.86, dedicated): 25/25 Xray/SS/Hysteria2
+configs, TCP and UDP from 167.233.177.86; shared1: 23/23 from
+91.107.244.174. Tunnels: IKEv2, WireGuard, XAuth, L2TP (per-address
+daemon) of own1 from 167.233.177.86, of shared1 from 91.107.244.174;
+shared1 dialling the Floating IP: IKEv2 no traffic, L2TP refused; metadata
+service unreachable through WireGuard (HTTP 000). PPTP stays off by
+default (not re-run).
+
+Wizard cores on ip3 after opening the AWS security group (TCP 8000–12999):
+trojan-tcp-reality and vless-ws-tls (certificate verified by the client)
+from 13.63.243.249 for ded3; the wizard's WireGuard core bound to ip3:
+ded3 and ded4 from 13.63.243.249, metadata unreachable, shared1 has no
+config.
+
+### Release workflow without a reviewer (owner's decision), rc.3
+
+`v1.1.0-rc.3` tag (admin bypass of the creation ruleset shown on push) →
+build, tests, SHA256SUMS, provenance → published automatically (9 assets).
+Test panel and both nodes updated with the official update commands.
+
+### Clean installs from the public rc.3 release (temporary AWS instances)
+
+- Node: panel's install command (enrolment token via environment) on a
+  fresh Ubuntu 24.04 c7i-flex.large → enrolled, IP sync found the main IP
+  (instance type from IMDSv2), wizard created REALITY 443 + SS-2022 8080 on
+  the main IP in a group, applied, `running`.
+- Panel: official install command + `--domain p1.migtest.vaslid.com` on a
+  fresh m7i-flex.large → healthy, valid Let's Encrypt certificate (checked
+  without `-k`), HSTS, panel only under its secret path.
+- Installer failure paths: wrong pinned sha256 → "install.sh checksum
+  mismatch - not running it" (exit 1); missing release file (404) → "could
+  not download install.sh" (exit 1); truncated panel bundle (`--bundle`,
+  first 3 MB) → "checksum mismatch for the panel bundle - aborting"; nothing
+  installed, temp files removed in every case.
+- Rollback: fresh v1.0.2 → official update to rc.3 (backup
+  `pre-update-v1.0.2-…`) → v1.0.2 installer with `--restore` that backup →
+  v1.0.2 healthy. **Found**: the v1.0.2 installer run *without* `--restore`
+  over a schema-11 database replaced the binary before refusing the
+  database (panel left unable to start until re-updated). v1.1.0's setup
+  now checks the database before touching the binary or the service
+  (`TestCheckNotNewer`); released v1.0.x installers cannot be changed
+  (docs/upgrade-1.1.0.md §2).
+
+### Load and capacity (rc.3; client m7i-flex.large in the same region; VLESS+REALITY; 300 MB per user unless noted)
+
+| Node | Users | Aggregate | Node CPU (avg/max of busy seconds) | RAM used |
+|---|---|---|---|---|
+| c7i-flex.large (2 vCPU, 4 GiB, x86) | 1 | 4.0 Gbit/s | 15 % / 25 % | 511 MiB |
+| c7i-flex.large | 5 | 4.0 Gbit/s | 52 % / 83 % | 524 MiB |
+| c7i-flex.large | 10 | 4.0 Gbit/s | 59 % / 79 % | 525 MiB |
+| c7i-flex.large | 20 | 3.9 Gbit/s | 61 % / 88 % | 627 MiB |
+| c7i-flex.large | 20 × 1 GB (40 s) | 4.0 Gbit/s | 71 % / 93 % | 568 MiB |
+| t4g.small (2 vCPU burstable, 2 GiB, arm64) | 1 | 2.2 Gbit/s | 33 % / 49 % | 418 MiB |
+| t4g.small | 5 | 2.3 Gbit/s | 67 % / 94 % | 425 MiB |
+| t4g.small | 10 | 2.0 Gbit/s | 75 % / 98 % | 438 MiB |
+| t4g.small | 20 | 2.6 Gbit/s | 78 % / 100 % | 446 MiB |
+
+Every transfer completed; every user left from the node's address.
+Accounting under these loads (cumulative over all runs, three nodes):
+ld10 3,600,000,000 bytes transferred → 3,600,004,085 counted (+0.0001 %),
+ld1 5,700,000,000 → 5,700,007,262. Within one region the c7i-flex node was
+limited by the network (~4 Gbit/s) before its CPU; the t4g.small reached
+its CPU limit (and burstable credits limit sustained use). These are
+single-protocol figures inside AWS, not a guarantee for other paths.
+
 ### Quota overshoot (rc.2 / rc.2+dev1, AWS node, single stream, Hiddify core)
 
 | Quota | Speed limit | Measured | Client got | Panel | Note |

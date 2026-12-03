@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -106,4 +107,24 @@ func TestOlderBinaryRefusesNewerSchema(t *testing.T) {
 		t.Fatal("newer schema accepted")
 	}
 	d.Close()
+}
+
+func TestCheckNotNewer(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "v.db")
+	if err := CheckNotNewer(path); err != nil {
+		t.Fatal("a missing database is fine")
+	}
+	d, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckNotNewer(path); err != nil {
+		t.Fatalf("current schema refused: %v", err)
+	}
+	d.Exec(`INSERT INTO schema_migrations(version,name,applied_at) VALUES(?,?,0)`, LatestVersion()+1, "future")
+	d.Close()
+	if err := CheckNotNewer(path); err == nil || !strings.Contains(err.Error(), "newer than this binary") {
+		t.Fatalf("newer schema must be refused: %v", err)
+	}
 }

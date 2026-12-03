@@ -113,9 +113,12 @@ unidentified failure did not reproduce. A physical phone was not used.
    addresses must be configured by the OS (cloud-init does it at boot and
    for an ENI attached later with DHCP); an address the agent has to add
    itself is put on the main interface.
-36. **Node size**: t4g.small (2 vCPU burstable, 2 GB) carried 5 concurrent
-   200 MiB transfers at about 60 MB/s in total with both CPUs at 100 %:
-   enough for testing, not a capacity figure for production.
+36. **Node size** (v1.1.0 measurements, same-region client): t4g.small
+   2.0–2.6 Gbit/s with the CPU at its limit (burstable: sustained use is
+   limited by CPU credits); c7i-flex.large ~4 Gbit/s at 60–70 % CPU with
+   20 users. Not a guarantee over other network paths (test-evidence
+   session 10). Recommendation: burstable t-class for light use and tests,
+   non-burstable 2 vCPU (c7i-flex/c7g) or larger for production traffic.
 37. **Release workflow** — *fixed in v1.1.0*: tag rulesets (v* immutable,
    creation by admins only) and the `release` environment with the owner
    as required reviewer (item 49).
