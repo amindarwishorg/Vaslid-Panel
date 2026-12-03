@@ -291,3 +291,35 @@ func TestHeldIdleNodeNotBoosted(t *testing.T) {
 		t.Fatalf("the idle held node must stay small: %d MiB", v/mb)
 	}
 }
+
+// Real node (v1.1.0-rc.2, two nodes, user downloading on one at 20 Mbit/s):
+// the idle node's proportional slice of the rest was still unused when the
+// active node's lease ran out, so the user was cut ~1.5 MiB before the end
+// of a 100 MiB quota. While the user is active somewhere, an idle node keeps
+// at most leaseIdleCap and the active node gets the rest.
+func TestIdleNodeSliceCappedWhileActiveElsewhere(t *testing.T) {
+	defer func(f func() int64) { policyNow = f }(policyNow)
+	policyNow = func() int64 { return 10000 }
+	nodes := twoNodes()
+	u := store.QuotaUser{ID: 7, DataLimit: 100 * mb, UsedBytes: 0, Allowed: true}
+	rows := rowsOf(store.PolicyRow{NodeID: 1, UserID: 7, Cum: 0, ByteLimit: 10 * mb, Rate: 2500000, ActiveAt: 9999},
+		store.PolicyRow{NodeID: 2, UserID: 7, Cum: 0, ByteLimit: 10 * mb})
+	lower := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, false, false)
+	if v, ok := lower[2].ByteLimits[7]; !ok || v > leaseIdleCap {
+		t.Fatalf("idle node keeps at most %d bytes: %+v", leaseIdleCap, lower[2])
+	}
+	rows[polKey{2, 7}].ByteLimit = lower[2].ByteLimits[7]
+	raise := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, false, true)
+	if v := raise[1].ByteLimits[7]; v < 100*mb-leaseIdleCap {
+		t.Fatalf("the active node must get everything but the idle cap: %d of %d", v, 100*mb)
+	}
+	if got := raise[1].ByteLimits[7] + rows[polKey{2, 7}].ByteLimit; got > 100*mb {
+		t.Fatalf("leases exceed the quota: %d", got)
+	}
+	// nobody active: the proportional split stays (no cap)
+	rows = rowsOf(store.PolicyRow{NodeID: 1, UserID: 7, ByteLimit: -1}, store.PolicyRow{NodeID: 2, UserID: 7, ByteLimit: -1})
+	p := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, false, true)
+	if p[1].ByteLimits[7] < 40*mb || p[2].ByteLimits[7] < 40*mb {
+		t.Fatalf("idle everywhere: even split expected, got %d / %d", p[1].ByteLimits[7], p[2].ByteLimits[7])
+	}
+}

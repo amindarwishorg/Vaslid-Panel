@@ -34,6 +34,14 @@ const (
 	// the last leaseRecent seconds weighs at least leaseRecentRate.
 	leaseRecent     = 15 * 60
 	leaseRecentRate = 4 << 20
+	// leaseIdleCap: while the user is active on some node, a node where it is
+	// idle (no traffic now or recently) holds at most this much of the rest;
+	// the active nodes share everything else. Real node (v1.1.0-rc.2, two
+	// nodes, user active on one): the idle node's proportional slice (≈ 2.5 %
+	// of the rest at 20 Mbit/s) was still unused when the active node's lease
+	// ran out, so the user was cut 1.3–1.5 MiB before the end of a 100 MiB
+	// quota. The idle node keeps enough to start a session there.
+	leaseIdleCap = 1 << 20
 )
 
 // policyNow is the clock of the lease computation (tests replace it).
@@ -120,6 +128,32 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 					sumW += w[n.ID]
 				}
 			}
+			// idle nodes while the user is active elsewhere: capped slice
+			isActive := func(n polNode) bool {
+				r := row(n.ID, u.ID)
+				return r.Rate > 0 || (r.ActiveAt > 0 && policyNow()-r.ActiveAt < leaseRecent)
+			}
+			idleCapped := map[int64]bool{}
+			var activeW, idleTaken float64
+			anyActive := false
+			for _, n := range nodes {
+				if n.Online && n.Ratio > 0 && isActive(n) {
+					anyActive = true
+				}
+			}
+			if anyActive && remaining > 0 && sumW > 0 {
+				for _, n := range nodes {
+					if !n.Online || n.Ratio <= 0 {
+						continue
+					}
+					if isActive(n) {
+						activeW += w[n.ID]
+						continue
+					}
+					idleCapped[n.ID] = true
+					idleTaken += math.Min(remaining*w[n.ID]/sumW, leaseIdleCap)
+				}
+			}
 			for _, n := range nodes {
 				if !n.Online || n.Epoch == "" {
 					continue
@@ -145,6 +179,11 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 				target := 0.0
 				if remaining > 0 && sumW > 0 {
 					target = remaining * w[n.ID] / sumW
+					if idleCapped[n.ID] {
+						target = math.Min(target, leaseIdleCap)
+					} else if activeW > 0 {
+						target = (remaining - idleTaken) * w[n.ID] / activeW
+					}
 				}
 				grant := math.Max(0, math.Min(target, remaining-others))
 				desired := r.Cum + int64(grant/n.Ratio)
