@@ -228,7 +228,7 @@ v1.1.0 limitation the owner asked to remove).
 
 **ED-12 Egress by endpoint.** A session leaves from the IP it connected to
 (Xray per-inbound `sendThrough`, SNAT per tunnel source for IPsec/L2TP/
-WireGuard, one Hysteria2 process per IP). This is what lets one user own
+WireGuard, one Hysteria2 process per core bound to its IP). This is what lets one user own
 several IPs and use shared and public IPs at the same time. Nodes that had
 dedicated owners keep the v1.1.0 owner-egress model after the upgrade
 (`nodes.owner_egress`) until the admin switches them: changing how existing
