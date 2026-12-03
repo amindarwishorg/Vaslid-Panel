@@ -125,9 +125,10 @@ type Agent struct {
 	poolObs      []contract.IPObservation
 	poolWarn     []string
 	pppPending   map[string]pppPendingEntry
-	l2tpSlots    map[string]int // dedicated L2TP instances: local address -> slot
-	guardCleared bool           // rollback guard chains removed (rollbackguard.go)
-	fenceMu      sync.Mutex     // panel instance fencing (fence.go)
+	pppDialed    map[string]string // PPP tunnel address -> node address dialed (IP pool)
+	l2tpSlots    map[string]int    // dedicated L2TP instances: local address -> slot
+	guardCleared bool              // rollback guard chains removed (rollbackguard.go)
+	fenceMu      sync.Mutex        // panel instance fencing (fence.go)
 
 	hookToken string // PPP hooks' secret (HookHeaderFile)
 
@@ -460,6 +461,7 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 	ensureXrayAccessDir(a.Cfg.sys)
 	spec := a.withSSPlaceholder(st.Xray)
 	spec.Egress = a.poolXrayEgress()
+	spec.InboundEgress = a.poolInboundEgress(spec.Inbounds)
 	spec.SharedSource = a.poolSharedSrc()
 	spec.Inbounds = sharedOnMain(spec.Inbounds, spec.SharedSource)
 	// IP pool: an owner whose dedicated IP is not usable here (address

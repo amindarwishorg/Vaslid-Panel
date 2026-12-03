@@ -33,11 +33,98 @@ func TestComputePool(t *testing.T) {
 	if len(warns) != 1 {
 		t.Fatalf("main-address warning: %v", warns)
 	}
-	if !poolIngressOK(p, "172.31.0.10", 7) || poolIngressOK(p, "172.31.0.10", 8) || !poolIngressOK(p, "172.31.0.12", 8) || !poolIngressOK(p, "", 8) {
+	// v1.1.0: a free pool address serves nobody; an owner held off the
+	// node is refused everywhere; other users on the main address are fine
+	if !poolIngressOK(p, "172.31.0.10", 7) || poolIngressOK(p, "172.31.0.10", 8) || poolIngressOK(p, "172.31.0.12", 10) ||
+		poolIngressOK(p, "", 8) || !poolIngressOK(p, "", 10) || !poolIngressOK(p, "172.31.0.5", 10) {
 		t.Fatal("ingress rule")
 	}
 	if q, _ := computePool(nil, ""); q.active {
 		t.Fatal("no pool must be inactive")
+	}
+}
+
+// Selected and public addresses (v1.1.0): ingress = egress for the users
+// the address allows; nobody else; nothing while not in service.
+func TestComputePoolSharedAccess(t *testing.T) {
+	spec := &contract.IPPoolSpec{IPs: []contract.PoolIP{
+		{ID: 1, LocalIP: "172.31.0.10", Owner: 7, Active: true},                                      // A dedicated to 7
+		{ID: 2, LocalIP: "172.31.0.11", Access: "selected", Users: []int64{20, 21, 7}, Active: true}, // shared by 20, 21 and owner 7
+		{ID: 3, LocalIP: "172.31.0.12", Access: "public", Active: true},
+		{ID: 4, LocalIP: "172.31.0.13", Access: "selected", Users: []int64{20}, Active: false}, // disabled
+		{ID: 5, LocalIP: "172.31.0.5", Access: "public", Active: true},                         // main: ignored
+	}}
+	p, warns := computePool(spec, "172.31.0.5")
+	if !p.active || len(warns) != 1 || p.pool["172.31.0.5"] {
+		t.Fatalf("pool: %+v %v", p, warns)
+	}
+	cases := []struct {
+		local string
+		uid   int64
+		ok    bool
+		eg    string
+	}{
+		{"172.31.0.11", 20, true, "172.31.0.11"},
+		{"172.31.0.11", 21, true, "172.31.0.11"},
+		{"172.31.0.11", 30, false, EgressDrop},  // not selected
+		{"172.31.0.11", 7, true, "172.31.0.11"}, // owner explicitly selected
+		{"172.31.0.12", 30, true, "172.31.0.12"},
+		{"172.31.0.12", 7, false, EgressDrop},  // dedicated owners stay on their own IP
+		{"172.31.0.13", 20, false, EgressDrop}, // not in service
+		{"172.31.0.10", 20, false, EgressDrop}, // someone else's dedicated IP
+		{"172.31.0.10", 7, true, "172.31.0.10"},
+		{"", 7, true, "172.31.0.10"}, // main: owner from its own IP
+		{"", 20, true, EgressShared},
+		{"172.31.0.5", 20, true, EgressShared},
+	}
+	for _, c := range cases {
+		eg, ok := p.sessionEgress(c.local, c.uid)
+		if ok != c.ok || eg != c.eg {
+			t.Errorf("%s user %d: got %q %v, want %q %v", c.local, c.uid, eg, ok, c.eg, c.ok)
+		}
+	}
+}
+
+// Xray inbounds bound to a pool address leave from it; shaped users keep
+// their mark; an inbound on an address out of service is blocked.
+func TestXrayInboundEgress(t *testing.T) {
+	spec := &contract.XraySpec{
+		Inbounds: []contract.XrayInbound{
+			{Tag: "sel", Protocol: "vless", Port: 443, Transport: "tcp", Security: "none", Listen: "172.31.0.11", Users: []contract.XrayUser{{UserID: 20, UUID: "u20"}, {UserID: 21, UUID: "u21"}}},
+			{Tag: "off", Protocol: "vless", Port: 444, Transport: "tcp", Security: "none", Listen: "172.31.0.13", Users: []contract.XrayUser{}},
+			{Tag: "main", Protocol: "vless", Port: 445, Transport: "tcp", Security: "none", Users: []contract.XrayUser{{UserID: 20, UUID: "u20"}}},
+		},
+		InboundEgress: map[string]string{"sel": "172.31.0.11", "off": EgressDrop},
+		SharedSource:  "172.31.0.5",
+	}
+	b, err := RenderXray(spec, map[int64]int{21: 10}, func(contract.XrayInbound) (string, string) { return "", "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Outbounds []map[string]any `json:"outbounds"`
+		Routing   struct {
+			Rules []map[string]any `json:"rules"`
+		} `json:"routing"`
+	}
+	json.Unmarshal(b, &cfg)
+	out := map[string]map[string]any{}
+	for _, o := range cfg.Outbounds {
+		out[o["tag"].(string)] = o
+	}
+	if o := out["ipout-172_31_0_11"]; o == nil || o["sendThrough"] != "172.31.0.11" {
+		t.Fatalf("no outbound for the selected address: %v", out)
+	}
+	if o := out["ipout-172_31_0_11-"+contract.UserEmail(21)]; o == nil || o["sendThrough"] != "172.31.0.11" {
+		t.Fatal("shaped user on the address lost its own outbound")
+	}
+	js := string(b)
+	iDrop := strings.Index(js, `"off"`)
+	if iDrop < 0 || !strings.Contains(js, `"inboundTag": [
+          "off"
+        ],
+        "outboundTag": "block"`) {
+		t.Fatalf("inbound on an address out of service must be blocked:\n%s", js)
 	}
 }
 

@@ -46,16 +46,69 @@ const FeatureL2TPPool = "l2tp-pool"
 // (panel: protocols.FeatureSharedMainListen), so e.g. 443 serves both.
 const FeatureSharedMainListen = "shared-main-listen"
 
+// FeatureIPAccess: selected and public pool IPs (contract.PoolIP.Access;
+// panel: protocols.FeatureIPAccess).
+const FeatureIPAccess = "ip-access"
+
 // Client pools of the shared IPsec/PPP daemons (protocols/render.go).
 var strictPools = []string{"10.73.0.0/16", "10.72.0.0/16", "10.71.0.0/16", "10.74.0.0/22"}
 
 // poolInfo is the pool of the applied state, derived once per apply.
 type poolInfo struct {
-	active     bool             // at least one IP has an owner
+	active     bool             // at least one IP has an owner or is shared and active
 	ownerLocal map[int64]string // owner -> local address (IP active)
 	blocked    map[int64]bool   // owners of inactive IPs: no traffic at all
 	ownerOf    map[string]int64 // local address -> owner (any state)
+	// v1.1.0: selected/public addresses (any state) and the ones in service
+	shared     map[string]contract.PoolIP
+	sharedLive map[string]bool
+	pool       map[string]bool // every pool address (not the main one)
 	ips        []contract.PoolIP
+}
+
+// isOwner: uid owns a dedicated IP on the node (any state).
+func (p poolInfo) isOwner(uid int64) bool {
+	for _, o := range p.ownerOf {
+		if o == uid {
+			return true
+		}
+	}
+	return false
+}
+
+// sessionEgress decides a tunnel session of uid that dialed the node
+// address local: where its traffic leaves from, or refused (ok false):
+//   - a dedicated address: only its owner, from that address;
+//   - a selected/public address in service: the users it allows, from
+//     that address (ingress = egress);
+//   - another pool address (free, disabled, error, releasing): nobody;
+//   - the main address or unknown (""): an owner from its own address,
+//     everyone else from the shared one.
+//
+// Owners of an inactive dedicated IP are refused everywhere (fail-closed).
+func (p poolInfo) sessionEgress(local string, uid int64) (string, bool) {
+	if p.blocked[uid] {
+		return EgressDrop, false
+	}
+	if owner, ok := p.ownerOf[local]; ok {
+		if owner != uid || p.ownerLocal[uid] == "" {
+			return EgressDrop, false
+		}
+		return p.ownerLocal[uid], true
+	}
+	if ip, ok := p.shared[local]; ok {
+		if !p.sharedLive[local] || !ip.Allows(uid, p.isOwner(uid)) {
+			return EgressDrop, false
+		}
+		return local, true
+	}
+	if p.pool[local] {
+		return EgressDrop, false
+	}
+	if l := p.ownerLocal[uid]; l != "" {
+		return l, true
+	}
+	return EgressShared, true
 }
 
 func (a *Agent) mainSource(ctx context.Context) string {
@@ -76,18 +129,40 @@ func (a *Agent) mainSource(ctx context.Context) string {
 // node's main source address cannot be dedicated (every shared user leaves
 // from it): its owner is held off (warning), never served from it.
 func computePool(spec *contract.IPPoolSpec, mainSrc string) (poolInfo, []string) {
-	p := poolInfo{ownerLocal: map[int64]string{}, blocked: map[int64]bool{}, ownerOf: map[string]int64{}}
+	p := poolInfo{ownerLocal: map[int64]string{}, blocked: map[int64]bool{}, ownerOf: map[string]int64{},
+		shared: map[string]contract.PoolIP{}, sharedLive: map[string]bool{}, pool: map[string]bool{}}
 	var warns []string
 	if spec == nil {
 		return p, nil
 	}
 	p.ips = spec.IPs
 	for _, ip := range spec.IPs {
+		if net.ParseIP(ip.LocalIP) != nil && (ip.LocalIP != mainSrc || mainSrc == "") {
+			p.pool[ip.LocalIP] = true
+		}
+		if ip.Shared() {
+			if net.ParseIP(ip.LocalIP) == nil {
+				continue
+			}
+			if ip.LocalIP == mainSrc && mainSrc != "" {
+				warns = append(warns, "IP pool: "+ip.LocalIP+" is the node's main address and cannot be a pool address")
+				continue
+			}
+			p.shared[ip.LocalIP] = ip
+			if ip.Active {
+				p.sharedLive[ip.LocalIP] = true
+				p.active = true
+			}
+			continue
+		}
 		if ip.Owner == 0 {
 			continue
 		}
 		p.active = true
-		p.ownerOf[ip.LocalIP] = ip.Owner
+		if ip.LocalIP != mainSrc || mainSrc == "" {
+			// the main address is never someone's: its sessions stay shared
+			p.ownerOf[ip.LocalIP] = ip.Owner
+		}
 		switch {
 		case net.ParseIP(ip.LocalIP) == nil:
 			p.blocked[ip.Owner] = true
@@ -262,6 +337,11 @@ func (a *Agent) applyPool(ctx context.Context, st *contract.NodeState, plan *Net
 			delete(p.ownerLocal, uid)
 		}
 	}
+	for local := range p.sharedLive {
+		if !presentOK[local] {
+			delete(p.sharedLive, local) // its sessions are refused (fail-closed)
+		}
+	}
 	shared := ""
 	if st.IPPool != nil && len(st.IPPool.IPs) > 0 {
 		if ms := a.mainSource(ctx); net.ParseIP(ms) != nil {
@@ -332,15 +412,51 @@ func (a *Agent) applyPool(ctx context.Context, st *contract.NodeState, plan *Net
 		plan.Egress = map[string]string{}
 	}
 	for _, w := range st.WireGuard {
+		_, boundShared := p.shared[w.BindIP]
 		for _, peer := range w.Peers {
 			src := strings.TrimSuffix(peer.AllowedIP, "/32")
-			if l, ok := p.ownerLocal[peer.UserID]; ok {
-				plan.Egress[src] = l
-			} else if p.blocked[peer.UserID] {
+			switch {
+			case boundShared:
+				// a core bound to a selected/public address: its peers
+				// (the users the address allows, filtered by the panel)
+				// leave from it; nobody while it is not in service
+				if eg, ok := p.sessionEgress(w.BindIP, peer.UserID); ok {
+					plan.Egress[src] = eg
+				} else {
+					plan.Egress[src] = EgressDrop
+				}
+			case p.blocked[peer.UserID]:
 				plan.Egress[src] = EgressDrop
+			case p.ownerLocal[peer.UserID] != "":
+				plan.Egress[src] = p.ownerLocal[peer.UserID]
 			}
 		}
 	}
+}
+
+// poolInboundEgress: xray inbounds bound to a pool address in service ->
+// the address their traffic leaves from (ingress = egress). Inbounds bound
+// to an address not in service get "" (their users were removed by the
+// panel; anything left is blocked by the agent).
+func (a *Agent) poolInboundEgress(ibs []contract.XrayInbound) map[string]string {
+	a.mu.Lock()
+	p := a.pool
+	a.mu.Unlock()
+	out := map[string]string{}
+	for _, ib := range ibs {
+		if ib.Listen == "" || !p.pool[ib.Listen] {
+			continue
+		}
+		switch {
+		case p.sharedLive[ib.Listen]:
+			out[ib.Tag] = ib.Listen
+		case p.ownerOf[ib.Listen] != 0 && p.ownerLocal[p.ownerOf[ib.Listen]] == ib.Listen:
+			out[ib.Tag] = ib.Listen
+		default:
+			out[ib.Tag] = EgressDrop
+		}
+	}
+	return out
 }
 
 // poolDynamic maps the addresses of live IPsec and PPP sessions (called at
@@ -351,10 +467,10 @@ func (a *Agent) applyPool(ctx context.Context, st *contract.NodeState, plan *Net
 func (a *Agent) poolDynamic(ctx context.Context, sas []IKESA, plan *NetPlan) {
 	a.mu.Lock()
 	p := a.pool
-	pending := make(map[string]int64, len(a.pppPending))
+	pending := make(map[string]pppPendingEntry, len(a.pppPending))
 	for ip, pp := range a.pppPending {
 		if time.Since(pp.at) < time.Minute {
-			pending[ip] = pp.uid
+			pending[ip] = pp
 		} else {
 			delete(a.pppPending, ip)
 		}
@@ -372,17 +488,11 @@ func (a *Agent) poolDynamic(ctx context.Context, sas []IKESA, plan *NetPlan) {
 	for src := range plan.Egress {
 		owner[src] = -1 // static mapping (WireGuard peers)
 	}
-	mapUser := func(src string, uid int64) {
+	mapUser := func(src string, uid int64, dialed string) {
 		if net.ParseIP(src) == nil {
 			return
 		}
-		v := EgressShared
-		switch {
-		case p.blocked[uid]:
-			v = EgressDrop
-		case p.ownerLocal[uid] != "":
-			v = p.ownerLocal[uid]
-		}
+		v, _ := p.sessionEgress(dialed, uid)
 		if prev, seen := owner[src]; seen && prev != uid {
 			plan.Egress[src] = EgressDrop
 			return
@@ -399,31 +509,73 @@ func (a *Agent) poolDynamic(ctx context.Context, sas []IKESA, plan *NetPlan) {
 			plan.Egress[sa.VirtualIP] = EgressDrop
 			continue
 		}
-		mapUser(sa.VirtualIP, uid)
+		mapUser(sa.VirtualIP, uid, sa.LocalIP)
 	}
+	live := map[string]bool{}
 	for _, s := range a.ppp.Live() {
+		live[s.Remote] = true
 		if uid, ok := contract.ParseUserEmail(s.User); ok {
-			mapUser(s.Remote, uid)
+			mapUser(s.Remote, uid, a.pppSessionDialed(ctx, s))
 		}
 	}
-	for ip, uid := range pending {
-		mapUser(ip, uid) // same user as its live record, or a conflict (dropped)
+	a.mu.Lock()
+	for ip := range a.pppDialed {
+		if _, p := pending[ip]; !p && !live[ip] {
+			delete(a.pppDialed, ip)
+		}
+	}
+	a.mu.Unlock()
+	for ip, pe := range pending {
+		mapUser(ip, pe.uid, pe.dialed) // same user as its live record, or a conflict (dropped)
 	}
 }
 
-// poolIngressOK: a session that dialed a dedicated address must belong to
-// that address's owner. Unknown local address ("" or not a pool address):
-// allowed (egress is enforced per user anyway).
+// pppSessionDialed: the node address a live PPP session dialed: the
+// instance's address for a per-address L2TP daemon, the address recorded at
+// admission, else (agent restarted) read again for PPTP; "" = the main
+// address (the shared L2TP daemon listens there only).
+func (a *Agent) pppSessionDialed(ctx context.Context, s PPPSession) string {
+	if l2tpParamSlot(s.Param) > 0 {
+		if l, ok := a.l2tpSlotAddr(s.Param); ok {
+			return l
+		}
+		return "-" // stale instance: not a known address, refused below
+	}
+	a.mu.Lock()
+	d, ok := a.pppDialed[s.Remote]
+	a.mu.Unlock()
+	if ok {
+		return d
+	}
+	if s.Param == "vaslid-pptp" {
+		d = a.pppDialedAddr(ctx, s.Param, "", s.PID)
+		a.mu.Lock()
+		if a.pppDialed == nil {
+			a.pppDialed = map[string]string{}
+		}
+		a.pppDialed[s.Remote] = d
+		a.mu.Unlock()
+		return d
+	}
+	return ""
+}
+
+// poolIngressOK: may a session of uid that dialed the node address local
+// exist at all (sessionEgress)?
 func poolIngressOK(p poolInfo, local string, uid int64) bool {
-	owner, dedicated := p.ownerOf[local]
-	return !dedicated || owner == uid
+	if local == "-" {
+		return false
+	}
+	_, ok := p.sessionEgress(local, uid)
+	return ok
 }
 
 // pppPendingEntry: a PPP session admitted in ip-pre-up whose address must be
 // mapped before its interface comes up (ip-up writes the live record later).
 type pppPendingEntry struct {
-	uid int64
-	at  time.Time
+	uid    int64
+	dialed string
+	at     time.Time
 }
 
 // pppPoolAdmit is the IP pool part of the PPP admission (ip-pre-up): the
@@ -444,7 +596,11 @@ func (a *Agent) pppPoolAdmit(ctx context.Context, uid int64, tunnelIP, dialed st
 		if a.pppPending == nil {
 			a.pppPending = map[string]pppPendingEntry{}
 		}
-		a.pppPending[tunnelIP] = pppPendingEntry{uid: uid, at: time.Now()}
+		if a.pppDialed == nil {
+			a.pppDialed = map[string]string{}
+		}
+		a.pppPending[tunnelIP] = pppPendingEntry{uid: uid, dialed: dialed, at: time.Now()}
+		a.pppDialed[tunnelIP] = dialed
 		a.mu.Unlock()
 		// map it now (until then the strict pool drops the address)
 		a.reshapeForce(ctx)
@@ -452,14 +608,17 @@ func (a *Agent) pppPoolAdmit(ctx context.Context, uid int64, tunnelIP, dialed st
 	return true
 }
 
-// pppPoolAdmitDedicated admits a session of a dedicated L2TP instance:
-// only the owner of its address (whatever the pool state otherwise says).
+// pppPoolAdmitDedicated admits a session of a per-address L2TP instance:
+// only the users its address allows (the owner of a dedicated address, the
+// users of a selected/public one), whatever the pool state otherwise says.
 func (a *Agent) pppPoolAdmitDedicated(ctx context.Context, uid int64, tunnelIP, dialed string) bool {
 	a.mu.Lock()
-	owner, ok := a.pool.ownerOf[dialed]
-	_, served := a.pool.ownerLocal[uid]
+	p := a.pool
 	a.mu.Unlock()
-	if !ok || owner != uid || !served {
+	if !p.pool[dialed] {
+		return false
+	}
+	if _, ok := p.sessionEgress(dialed, uid); !ok {
 		return false
 	}
 	return a.pppPoolAdmit(ctx, uid, tunnelIP, dialed)
@@ -700,13 +859,17 @@ func (a *Agent) loadL2TPSlots() map[string]int {
 	return m
 }
 
-// l2tpWantSlots assigns a stable slot to every dedicated address whose owner
-// is served on this node now (IP active, address present): local -> slot.
+// l2tpWantSlots assigns a stable slot to every pool address in service on
+// this node now (a dedicated IP whose owner is served, a selected/public IP
+// that is active; address present): local -> slot.
 // Slots of addresses that left are freed by applyL2TPInstances.
 func (a *Agent) l2tpWantSlots(ctx context.Context) map[string]int {
 	a.mu.Lock()
-	locals := make([]string, 0, len(a.pool.ownerLocal))
+	locals := make([]string, 0, len(a.pool.ownerLocal)+len(a.pool.sharedLive))
 	for _, l := range a.pool.ownerLocal {
+		locals = append(locals, l)
+	}
+	for l := range a.pool.sharedLive {
 		locals = append(locals, l)
 	}
 	shared := a.poolShared
