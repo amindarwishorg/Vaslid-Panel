@@ -91,7 +91,7 @@ const (
 	SetGeoIP         = "geoip_enabled"
 	SetPanelPublicIP = "panel_public_ip"
 	SetServerName    = "server_name" // {server_name} remark variable
-	SetDNS           = "vpn_dns"     // comma separated DNS for IKEv2/L2TP/PPTP/WG clients
+	SetDNS           = "vpn_dns"     // comma separated DNS for IKEv2/L2TP/WG clients
 	// SetSpeedScope: "node" = a user's speed limit applies on every node
 	// independently (2 nodes = up to 2x); "total" = the limit is shared: it is
 	// split across the nodes where the user currently has sessions.

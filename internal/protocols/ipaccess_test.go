@@ -173,16 +173,8 @@ func TestIPAccessTransitions(t *testing.T) {
 	if _, _, err := s.SetNodeIPAccess(ctx, f.ipA.ID, store.IPAccessSelected, []int64{f.uC.ID}, "t"); err == nil {
 		t.Fatal("dedicated IP changed to selected without a release")
 	}
-	// the main IP is always public
-	if _, _, err := s.SetNodeIPAccess(ctx, f.ipMain.ID, store.IPAccessSelected, []int64{f.uC.ID}, "t"); err == nil {
-		t.Fatal("main IP restricted")
-	}
-	if _, err := s.AssignNodeIP(ctx, f.ipMain.ID, f.uC.ID, "t"); err == nil {
-		t.Fatal("main IP dedicated")
-	}
-	if _, err := s.ReleaseNodeIP(ctx, f.ipMain.ID, "t"); err == nil {
-		t.Fatal("main IP released")
-	}
+	// v1.2.0: the store accepts every mode for the main IP; the API allows
+	// it only on nodes with endpoint egress (api: TestMainIPModesNeedIPCores)
 	// selected with no user is refused
 	if _, _, err := s.SetNodeIPAccess(ctx, f.ipS.ID, store.IPAccessSelected, nil, "t"); err == nil {
 		t.Fatal("selected without users")

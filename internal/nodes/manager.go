@@ -595,6 +595,54 @@ func (m *Manager) Revoke(uids ...int64) {
 	}()
 }
 
+// RevokeOnNode takes users off some IPs/cores of one node (IP access
+// changed, IP released): the node's new state is pushed at once. A v1.2.0
+// agent (FeatureIPCores) ends at that apply exactly the sessions on the
+// cores the users lost and keeps their other sessions (IPs, cores, nodes);
+// an older agent cannot scope it, so the users' sessions on that node are
+// kicked (they reconnect on what they still may use). Other nodes are
+// untouched.
+func (m *Manager) RevokeOnNode(nodeID int64, uids ...int64) {
+	if len(uids) == 0 {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		t0 := time.Now()
+		n, err := m.S.GetNode(ctx, nodeID)
+		if err != nil || !n.Enrolled || n.Status == "offline" {
+			return
+		}
+		if err := m.pushState(ctx, nodeID); err != nil {
+			m.Log.Warn("scoped revoke: state push", "node", n.Name, "err", err)
+		}
+		if !nodeFeature(n, contract.FeatureIPCores) {
+			for _, uid := range uids {
+				m.call(ctx, n, http.MethodPost, "/v1/kick", contract.KickRequest{UserID: uid}, nil, 10*time.Second)
+			}
+		}
+		m.Log.Info("scoped revoke applied", "node", n.Name, "users", len(uids), "ms", time.Since(t0).Milliseconds())
+		m.Trigger()
+	}()
+}
+
+// nodeFeature reports whether a node's agent announced a capability.
+func nodeFeature(n *store.Node, f string) bool {
+	var h struct {
+		Features []string `json:"features"`
+	}
+	if json.Unmarshal(n.Health, &h) != nil {
+		return false
+	}
+	for _, x := range h.Features {
+		if x == f {
+			return true
+		}
+	}
+	return false
+}
+
 // revoke pushes the current state to every live node, then kicks the users.
 func (m *Manager) revoke(ctx context.Context, gone []int64) {
 	if len(gone) == 0 {

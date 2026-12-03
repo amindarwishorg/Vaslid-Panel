@@ -134,12 +134,12 @@ func TestCreateUserWithGroup(t *testing.T) {
 func TestBulkHostAccess(t *testing.T) {
 	s := newStore(t)
 	ctx := context.Background()
-	c, _ := s.SaveCore(ctx, &Core{Name: "pptp", Protocol: "pptp"})
+	c, _ := s.SaveCore(ctx, &Core{Name: "l2tp", Protocol: "l2tp"})
 	g1, _ := s.SaveGroup(ctx, 0, GroupInput{Name: "g1"})
 	g2, _ := s.SaveGroup(ctx, 0, GroupInput{Name: "g2"})
 	var ids []int64
 	for i := 0; i < 3; i++ {
-		h, err := s.SaveHost(ctx, &Host{Remark: "h", Address: "n.example.com", Protocol: "pptp", CoreID: c.ID})
+		h, err := s.SaveHost(ctx, &Host{Remark: "h", Address: "n.example.com", Protocol: "l2tp", CoreID: c.ID})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -84,12 +84,10 @@ func TestMigrationV100HostsKeepAccess(t *testing.T) {
 	if v, _ := CurrentVersion(ctx, d); v != LatestVersion() {
 		t.Fatalf("version %d", v)
 	}
-	// new tables exist and enforce one owner per user per node
+	// new tables exist; since v1.2.0 a user may own several IPs of a node
 	exec(`INSERT INTO nodes(id,name,address,created_at,updated_at) VALUES(1,'n','1.1.1.1',0,0)`)
 	exec(`INSERT INTO node_ips(node_id,public_ip,local_ip,status,owner_user_id,created_at,updated_at) VALUES(1,'198.51.100.1','10.0.0.1','assigned',7,0,0)`)
-	if _, err := d.ExecContext(ctx, `INSERT INTO node_ips(node_id,public_ip,local_ip,status,owner_user_id,created_at,updated_at) VALUES(1,'198.51.100.2','10.0.0.2','assigned',7,0,0)`); err == nil {
-		t.Fatal("second dedicated IP for the same user on the same node accepted")
-	}
+	exec(`INSERT INTO node_ips(node_id,public_ip,local_ip,status,owner_user_id,created_at,updated_at) VALUES(1,'198.51.100.2','10.0.0.2','assigned',7,0,0)`)
 	if _, err := d.ExecContext(ctx, `INSERT INTO node_ips(node_id,public_ip,local_ip,created_at,updated_at) VALUES(1,'198.51.100.1','10.0.0.9',0,0)`); err == nil {
 		t.Fatal("duplicate public IP accepted")
 	}
@@ -126,5 +124,86 @@ func TestCheckNotNewer(t *testing.T) {
 	d.Close()
 	if err := CheckNotNewer(path); err == nil || !strings.Contains(err.Error(), "newer than this binary") {
 		t.Fatalf("newer schema must be refused: %v", err)
+	}
+}
+
+// v1.1.0 (schema 11) -> v1.2.0: one shared IPsec core per node with a host
+// per pool IP becomes one core per IP (same config and sealed secrets,
+// hosts keep their ids and groups); PPTP cores and hosts are removed with
+// an audit entry, usage kept; nodes with dedicated owners keep the owner
+// egress model; a user may now own several IPs of one node.
+func TestMigrationV110SplitsIPsecCores(t *testing.T) {
+	ctx := context.Background()
+	d := openAt(t, filepath.Join(t.TempDir(), "v110.db"), 11)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := d.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	exec(`INSERT INTO nodes(id,name,address,created_at,updated_at,desired_revision) VALUES(1,'aws','n.example.test',0,0,5),(2,'hz','h.example.test',0,0,7)`)
+	exec(`INSERT INTO node_ips(id,node_id,public_ip,local_ip,kind,domain,status,owner_user_id,access,created_at,updated_at) VALUES
+		(10,1,'198.51.100.1','172.31.0.5','primary','','available',NULL,'public',0,0),
+		(11,1,'198.51.100.2','172.31.0.11','elastic','ip1.example.test','assigned',7,'dedicated',0,0),
+		(12,1,'198.51.100.3','172.31.0.12','elastic','','assigned',NULL,'public',0,0)`)
+	exec(`INSERT INTO cores(id,name,protocol,config,secrets,created_at,updated_at) VALUES
+		(1,'aws-l2tp','l2tp','{"x":1}','SEALED',0,0),(2,'aws-pptp','pptp','{}','',0,0),(3,'wg','wireguard','{}','',0,0)`)
+	exec(`INSERT INTO core_nodes(core_id,node_id) VALUES(1,1),(2,2),(3,1)`)
+	exec(`INSERT INTO hosts(id,remark,address,protocol,core_id,node_id,ip_id,auto_key,origin,created_at) VALUES
+		(100,'main','n.example.test','l2tp',1,1,NULL,'c1:n1:i0:ip0','auto',0),
+		(101,'ip1','ip1.example.test','l2tp',1,1,11,'c1:n1:i0:ip11','auto',0),
+		(102,'ip2','198.51.100.3','l2tp',1,1,12,NULL,'manual',0),
+		(103,'pptp','h.example.test','pptp',2,2,NULL,NULL,'manual',0)`)
+	exec(`INSERT INTO groups(id,name,created_at) VALUES(1,'vip',0)`)
+	exec(`INSERT INTO group_hosts(group_id,host_id) VALUES(1,101),(1,103)`)
+	exec(`INSERT INTO usage_daily(user_id,node_id,protocol,day,up,down) VALUES(7,2,'pptp','2026-11-01',1,2)`)
+	if err := Migrate(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	one := func(q string, args ...any) (v string) {
+		t.Helper()
+		var x sql.NullString
+		if err := d.QueryRowContext(ctx, q, args...).Scan(&x); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+		return x.String
+	}
+	// hosts keep ids and groups; each pool IP host on its own bound core
+	c101 := one(`SELECT core_id FROM hosts WHERE id=101`)
+	c102 := one(`SELECT core_id FROM hosts WHERE id=102`)
+	if one(`SELECT core_id FROM hosts WHERE id=100`) != "1" || c101 == "1" || c102 == "1" || c101 == c102 {
+		t.Fatalf("cores %s %s", c101, c102)
+	}
+	if one(`SELECT ip_id FROM core_nodes WHERE core_id=?`, c101) != "11" || one(`SELECT ip_id FROM core_nodes WHERE core_id=?`, c102) != "12" {
+		t.Fatal("split cores not bound to their IPs")
+	}
+	if one(`SELECT secrets FROM cores WHERE id=?`, c101) != "SEALED" || one(`SELECT config FROM cores WHERE id=?`, c101) != `{"x":1}` {
+		t.Fatal("configuration not kept")
+	}
+	if one(`SELECT name FROM cores WHERE id=?`, c101) != "aws-l2tp · ip1.example.test" || one(`SELECT auto_key FROM cores WHERE id=?`, c101) != "ip11:l2tp" {
+		t.Fatal(one(`SELECT name||' '||IFNULL(auto_key,'') FROM cores WHERE id=?`, c101))
+	}
+	if one(`SELECT auto_key FROM hosts WHERE id=101`) != "c"+c101+":n1:i0:ip11" || one(`SELECT auto_key FROM hosts WHERE id=102`) != "" {
+		t.Fatal("host keys")
+	}
+	if one(`SELECT COUNT(*) FROM group_hosts WHERE host_id=101`) != "1" {
+		t.Fatal("group lost")
+	}
+	// PPTP gone, usage kept, audit written, node re-rendered
+	if one(`SELECT COUNT(*) FROM cores WHERE protocol='pptp'`) != "0" || one(`SELECT COUNT(*) FROM hosts WHERE id=103`) != "0" || one(`SELECT COUNT(*) FROM usage_daily WHERE protocol='pptp'`) != "1" {
+		t.Fatal("pptp removal")
+	}
+	if !strings.Contains(one(`SELECT detail FROM audit_log WHERE action='migration_pptp_removed'`), "aws-pptp") || one(`SELECT desired_revision FROM nodes WHERE id=2`) != "8" {
+		t.Fatal("pptp audit/revision")
+	}
+	if !strings.Contains(one(`SELECT detail FROM audit_log WHERE action='migration_ip_cores'`), "2 per-IP") || one(`SELECT desired_revision FROM nodes WHERE id=1`) != "6" {
+		t.Fatal("split audit/revision")
+	}
+	if one(`SELECT owner_egress FROM nodes WHERE id=1`) != "1" || one(`SELECT owner_egress FROM nodes WHERE id=2`) != "0" {
+		t.Fatal("owner egress flag")
+	}
+	exec(`UPDATE node_ips SET owner_user_id=7, access='dedicated' WHERE id=12`) // second dedicated IP of one user on one node
+	if err := Migrate(ctx, d); err != nil {
+		t.Fatal(err)
 	}
 }

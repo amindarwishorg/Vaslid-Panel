@@ -30,6 +30,10 @@ const FeatureSharedMainListen = "shared-main-listen"
 // dedicated IPs: shared IPs are never activated on them.
 const FeatureIPAccess = "ip-access"
 
+// FeatureIPCores (v1.2.0 agents): independent IPsec cores per address,
+// the main IP as a pool entity and egress by endpoint (contract.FeatureIPCores).
+const FeatureIPCores = contract.FeatureIPCores
+
 // IPView answers dedicated-IP questions for one render cycle.
 type IPView struct {
 	byID    map[int64]*store.NodeIP
@@ -40,6 +44,11 @@ type IPView struct {
 	capable map[int64]bool             // node -> agent supports the pool
 	l2tp    map[int64]bool             // node -> agent serves L2TP on dedicated IPs
 	access  map[int64]bool             // node -> agent supports selected/public IPs
+	// v1.2.0
+	ipCores  map[int64]bool               // node -> agent has independent IP cores
+	endpoint map[int64]bool               // node -> egress by endpoint (ip-cores, not owner_egress)
+	main     map[int64]*store.NodeIP      // node -> its main IP row (nil: not registered)
+	owns     map[[2]int64][]*store.NodeIP // (node, user) -> every IP the user owns there
 }
 
 // LoadIPView reads the pools, the core bindings and the node capabilities.
@@ -53,17 +62,27 @@ func LoadIPView(ctx context.Context, s *store.Store, cores []*store.Core) (*IPVi
 		return nil, err
 	}
 	v := &IPView{byID: map[int64]*store.NodeIP{}, bind: map[[2]int64]int64{}, owned: map[[2]int64]*store.NodeIP{},
-		byNode: map[int64][]*store.NodeIP{}, proto: map[int64]string{}, capable: map[int64]bool{}, l2tp: map[int64]bool{}, access: map[int64]bool{}}
+		byNode: map[int64][]*store.NodeIP{}, proto: map[int64]string{}, capable: map[int64]bool{}, l2tp: map[int64]bool{}, access: map[int64]bool{},
+		ipCores: map[int64]bool{}, endpoint: map[int64]bool{}, main: map[int64]*store.NodeIP{}, owns: map[[2]int64][]*store.NodeIP{}}
 	for _, n := range nodes {
 		v.capable[n.ID] = NodeHasFeature(n, FeatureIPPool)
 		v.l2tp[n.ID] = NodeHasFeature(n, FeatureL2TPPool)
 		v.access[n.ID] = NodeHasFeature(n, FeatureIPAccess)
+		v.ipCores[n.ID] = NodeHasFeature(n, FeatureIPCores)
+		v.endpoint[n.ID] = v.ipCores[n.ID] && !n.OwnerEgress
 	}
 	for _, ip := range ips {
 		v.byID[ip.ID] = ip
 		v.byNode[ip.NodeID] = append(v.byNode[ip.NodeID], ip)
+		if ip.IsMain() {
+			v.main[ip.NodeID] = ip
+		}
 		if ip.OwnerUserID != nil && ip.Access == store.IPAccessDedicated {
-			v.owned[[2]int64{ip.NodeID, *ip.OwnerUserID}] = ip
+			k := [2]int64{ip.NodeID, *ip.OwnerUserID}
+			if v.owned[k] == nil || ip.ID < v.owned[k].ID {
+				v.owned[k] = ip
+			}
+			v.owns[k] = append(v.owns[k], ip)
 		}
 	}
 	for _, c := range cores {
@@ -98,11 +117,33 @@ func shared(ip *store.NodeIP) bool {
 	return ip.Access == store.IPAccessSelected || ip.Access == store.IPAccessPublic
 }
 
+// Endpoint reports whether a node uses the v1.2.0 model: every IP (the
+// main one included) independent, a session leaves from the IP it reached.
+func (v *IPView) Endpoint(nodeID int64) bool { return v != nil && v.endpoint[nodeID] }
+
+// IPCores reports whether the node's agent runs independent IP cores.
+func (v *IPView) IPCores(nodeID int64) bool { return v != nil && v.ipCores[nodeID] }
+
+// MainIP returns the node's main IP row (nil if not registered).
+func (v *IPView) MainIP(nodeID int64) *store.NodeIP {
+	if v == nil {
+		return nil
+	}
+	return v.main[nodeID]
+}
+
 // active: the IP currently carries its users' traffic: a dedicated IP with
 // an owner, or a selected/public IP on an agent that supports them. The
-// node's main address is never a pool address (always shared, see IsMain).
+// node's main address: always in the pre-v1.2.0 model (shared by
+// everyone); in the endpoint model like any other IP.
 func (v *IPView) active(ip *store.NodeIP) bool {
-	if ip == nil || ip.IsMain() || ip.Status != store.IPAssigned || !v.capable[ip.NodeID] {
+	if ip == nil {
+		return false
+	}
+	if ip.IsMain() && !v.endpoint[ip.NodeID] {
+		return false // not a pool address: see EffectiveIP/MayUse
+	}
+	if ip.Status != store.IPAssigned || !v.capable[ip.NodeID] {
 		return false
 	}
 	if shared(ip) {
@@ -115,10 +156,28 @@ func (v *IPView) active(ip *store.NodeIP) bool {
 // Public IPs are for every user except owners of a dedicated IP on the
 // node (they always leave from their own address).
 func (v *IPView) allows(ip *store.NodeIP, userID int64) bool {
+	if v.endpoint[ip.NodeID] {
+		return ip.Allows(userID) // v1.2.0: owners of other IPs use public IPs too
+	}
 	if ip.Access == store.IPAccessPublic {
 		return v.OwnedIP(ip.NodeID, userID) == nil
 	}
 	return ip.Allows(userID)
+}
+
+// EffectiveIP is the IP a core serves on a node in the endpoint model: the
+// IP it is bound to, else the node's main IP (nil: no main IP registered,
+// the core is public as before).
+func (v *IPView) EffectiveIP(coreID, nodeID int64) *store.NodeIP {
+	if v == nil {
+		return nil
+	}
+	if id, ok := v.bind[[2]int64{coreID, nodeID}]; ok {
+		if ip := v.byID[id]; ip != nil {
+			return ip
+		}
+	}
+	return v.main[nodeID]
 }
 
 // BoundIP returns the IP a core is bound to on a node (nil = shared).
@@ -156,9 +215,20 @@ func perUserEgress(proto string) bool { return proto != contract.ProtoHysteria2 
 //   - a user who owns an IP on the node is served only while that IP is
 //     active (fail-closed: never through the node's shared address), and
 //     on shared cores only for protocols with per-user egress.
+//
+// In the endpoint model (v1.2.0) it is simply: the core's IP (bound IP or
+// the node's main IP) is in service and its mode allows the user. A user's
+// dedicated IPs never hold it off other IPs.
 func (v *IPView) MayUse(coreID, nodeID, userID int64) bool {
 	if v == nil {
 		return true
+	}
+	if v.endpoint[nodeID] {
+		ip := v.EffectiveIP(coreID, nodeID)
+		if ip == nil {
+			return true
+		}
+		return v.active(ip) && v.allows(ip, userID)
 	}
 	own := v.OwnedIP(nodeID, userID)
 	if own != nil && !v.active(own) {
@@ -179,16 +249,19 @@ func (sn *Snapshot) poolSpec(nodeID int64) *contract.IPPoolSpec {
 	if v == nil {
 		return nil
 	}
+	endpoint := v.endpoint[nodeID]
 	var pool []*store.NodeIP
 	for _, ip := range v.byNode[nodeID] {
-		if !ip.IsMain() { // the main address is the shared source, never a pool address
+		// the main address is the shared source; in the endpoint model it is
+		// also an entity with its own mode (PoolIP.Main, never filtered)
+		if !ip.IsMain() || endpoint {
 			pool = append(pool, ip)
 		}
 	}
-	if len(pool) == 0 {
-		return nil
+	if len(pool) == 0 || endpoint && len(pool) == 1 && pool[0].IsMain() && pool[0].Access == store.IPAccessPublic && pool[0].Status == store.IPAssigned {
+		return nil // only a public main IP: nothing for the agent to enforce
 	}
-	spec := &contract.IPPoolSpec{IPs: []contract.PoolIP{}}
+	spec := &contract.IPPoolSpec{IPs: []contract.PoolIP{}, EndpointEgress: endpoint}
 	ingress := map[int64][]string{}
 	ipsec := map[int64]bool{}
 	for _, c := range sn.Cores {
@@ -196,34 +269,53 @@ func (sn *Snapshot) poolSpec(nodeID int64) *contract.IPPoolSpec {
 			if cn.NodeID != nodeID {
 				continue
 			}
+			isIPsec := c.Protocol == contract.ProtoIKEv2 || c.Protocol == contract.ProtoIPsec || c.Protocol == contract.ProtoL2TP
 			if cn.IPID != nil {
 				if a, ok := Adapter(c.Protocol); ok {
 					ingress[*cn.IPID] = append(ingress[*cn.IPID], a.Ports(c)...)
 				}
+				if isIPsec && v.ipCores[nodeID] {
+					ipsec[*cn.IPID] = true
+				}
 			}
-			switch c.Protocol {
-			case contract.ProtoIKEv2, contract.ProtoIPsec, contract.ProtoL2TP, contract.ProtoPPTP:
-				// one shared daemon per node: the owner reaches it on its own
-				// address; the agent checks the address at login/up
-				for _, ip := range pool {
-					ipsec[ip.ID] = true
-					if a, ok := Adapter(c.Protocol); ok {
-						for _, p := range a.Ports(c) {
-							// L2TP on a dedicated address needs the agent's
-							// per-address xl2tpd (v1.0.2); an older agent's
-							// shared xl2tpd sends from the main address, so a
-							// session on a dedicated address never came up
-							if p != "1701/udp" || v.l2tp[nodeID] {
-								ingress[ip.ID] = append(ingress[ip.ID], p)
-							}
+			if !isIPsec || v.ipCores[nodeID] {
+				continue // v1.2.0 agents: an IPsec core answers on its own IP only
+			}
+			// older agents: one shared daemon per node; the owner reaches it
+			// on its own address; the agent checks the address at login/up
+			for _, ip := range pool {
+				ipsec[ip.ID] = true
+				if a, ok := Adapter(c.Protocol); ok {
+					for _, p := range a.Ports(c) {
+						// L2TP on a dedicated address needs the agent's
+						// per-address xl2tpd (v1.0.2); an older agent's
+						// shared xl2tpd sends from the main address, so a
+						// session on a dedicated address never came up
+						if p != "1701/udp" || v.l2tp[nodeID] {
+							ingress[ip.ID] = append(ingress[ip.ID], p)
 						}
 					}
 				}
 			}
 		}
 	}
+	if m := v.main[nodeID]; endpoint && m != nil {
+		// node-wide cores answer on the main address
+		for _, c := range sn.Cores {
+			for _, cn := range c.Nodes {
+				if cn.NodeID == nodeID && cn.IPID == nil {
+					if a, ok := Adapter(c.Protocol); ok {
+						ingress[m.ID] = append(ingress[m.ID], a.Ports(c)...)
+					}
+					if c.Protocol == contract.ProtoIKEv2 || c.Protocol == contract.ProtoIPsec || c.Protocol == contract.ProtoL2TP {
+						ipsec[m.ID] = true
+					}
+				}
+			}
+		}
+	}
 	for _, ip := range pool {
-		p := contract.PoolIP{ID: ip.ID, LocalIP: ip.LocalIP, PublicIP: ip.PublicIP, Active: v.active(ip), IPsec: ipsec[ip.ID]}
+		p := contract.PoolIP{ID: ip.ID, LocalIP: ip.LocalIP, PublicIP: ip.PublicIP, Active: v.active(ip), IPsec: ipsec[ip.ID], Main: ip.IsMain()}
 		if ip.OwnerUserID != nil && !shared(ip) {
 			p.Owner = *ip.OwnerUserID
 		}
@@ -269,7 +361,11 @@ func (v *IPView) FilterHosts(u *store.User, hosts []*store.Host, cores map[int64
 			if ip == nil {
 				continue
 			}
-			if !ip.IsMain() {
+			if v.endpoint[ip.NodeID] {
+				if !v.active(ip) || !v.allows(ip, u.ID) {
+					continue
+				}
+			} else if !ip.IsMain() {
 				if !v.active(ip) && shared(ip) || !v.allows(ip, u.ID) {
 					continue
 				}

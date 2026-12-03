@@ -81,7 +81,6 @@ func setup(t *testing.T) *fixture {
 	add("ikev2", `{"auth_mode":"cert","server_address":"vpn.example.com","cert_source":"self"}`, map[string]string{"psk": "abcdefgh12"})
 	add("l2tp", `{}`, map[string]string{"psk": "l2tppsk123"})
 	add("ipsec", `{}`, map[string]string{"psk": "ipsecpsk123"})
-	add("pptp", `{}`, nil)
 	exp := time.Now().Add(30 * 24 * time.Hour).Unix()
 	u, err := s.CreateUser(ctx, store.UserInput{Username: "sara", DataLimitGB: 10, ExpireAt: &exp}, 0)
 	if err != nil {
@@ -106,7 +105,7 @@ func TestBuildAllProtocols(t *testing.T) {
 	for _, it := range items {
 		got[it.Protocol] = it
 	}
-	for _, p := range []string{"vless", "vmess", "trojan", "shadowsocks", "wireguard", "hysteria2", "ikev2", "l2tp", "ipsec", "pptp"} {
+	for _, p := range []string{"vless", "vmess", "trojan", "shadowsocks", "wireguard", "hysteria2", "ikev2", "l2tp", "ipsec"} {
 		if _, ok := got[p]; !ok {
 			t.Errorf("missing %s", p)
 		}
@@ -153,7 +152,7 @@ func TestBuildAllProtocols(t *testing.T) {
 	if _, hasPw := hy.User.Password(); hy.User.Username() != f.user.Secret || hasPw {
 		t.Fatalf("hy2 auth must be the bare secret: %s", got["hysteria2"].Link)
 	}
-	if !strings.Contains(got["l2tp"].Text, "l2tppsk123") || !strings.Contains(got["pptp"].Text, f.user.Secret) {
+	if !strings.Contains(got["l2tp"].Text, "l2tppsk123") || !strings.Contains(got["ipsec"].Text, f.user.Secret) {
 		t.Fatal("text credentials")
 	}
 	var ikev2Host *store.Host
@@ -197,10 +196,13 @@ func TestBuildAllProtocols(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"sara", "<svg", "بازنشانی کلید دسترسی", "WireGuard", "IKEv2", "PPTP", "10 GB", "۱۰ گیگابایت"} {
+	for _, want := range []string{"sara", "<svg", "بازنشانی کلید دسترسی", "WireGuard", "IKEv2", "L2TP", "10 GB", "۱۰ گیگابایت"} {
 		if !strings.Contains(string(page), want) {
 			t.Errorf("page missing %q", want)
 		}
+	}
+	if strings.Contains(string(page), "PPTP") {
+		t.Error("PPTP (removed in v1.2.0) on the subscription page")
 	}
 }
 
@@ -276,7 +278,7 @@ func TestPageSecurityLabelsAndDedicatedIP(t *testing.T) {
 	if !strings.Contains(string(page), "198.51.100.10 (ip1.example.com)") {
 		t.Fatal("dedicated IP not shown")
 	}
-	for sec, lvl := range map[string]string{"tls": "ok", "insecure": "bad", "pinned": "warn", "none": "bad", "reality": "ok", "pptp": "bad"} {
+	for sec, lvl := range map[string]string{"tls": "ok", "insecure": "bad", "pinned": "warn", "none": "bad", "reality": "ok"} {
 		if securityL[sec].lvl != lvl {
 			t.Errorf("%s: level %s", sec, securityL[sec].lvl)
 		}

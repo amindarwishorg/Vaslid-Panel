@@ -98,9 +98,8 @@ func TestCoreValidation(t *testing.T) {
 	if err != nil || len(hc.CertPin) != 64 {
 		t.Fatalf("hysteria: %v %+v", err, hc)
 	}
-	pp, _ := Adapter(contract.ProtoPPTP)
-	if _, _, err := pp.Normalize(CoreInput{}, nil, Env{}); err != nil {
-		t.Fatal(err)
+	if _, ok := Adapter(contract.ProtoPPTP); ok {
+		t.Fatal("PPTP (removed in v1.2.0) still has an adapter")
 	}
 	l2, _ := Adapter(contract.ProtoL2TP)
 	if _, _, err := l2.Normalize(CoreInput{}, nil, Env{}); err == nil {

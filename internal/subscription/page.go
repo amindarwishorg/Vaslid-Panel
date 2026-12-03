@@ -212,13 +212,12 @@ var securityL = map[string]struct {
 	"ss":        {L{"رمزنگاری Shadowsocks", "Shadowsocks encryption"}, "ok"},
 	"wireguard": {L{"رمزنگاری WireGuard", "WireGuard encryption"}, "ok"},
 	"ipsec":     {L{"رمزنگاری IPsec", "IPsec encryption"}, "ok"},
-	"pptp":      {L{"رمزنگاری ضعیف (PPTP)", "Weak encryption (PPTP)"}, "bad"},
 }
 
 var groupOrder = []struct{ proto, title, kind string }{
 	{"vless", "VLESS", "link"}, {"vmess", "VMess", "link"}, {"trojan", "Trojan", "link"}, {"shadowsocks", "Shadowsocks", "link"},
 	{"hysteria2", "Hysteria2", "link"}, {"wireguard", "WireGuard", "wireguard"}, {"ikev2", "IKEv2", "ikev2"},
-	{"l2tp", "L2TP/IPsec", "text"}, {"ipsec", "IPsec Xauth", "text"}, {"pptp", "PPTP", "text"},
+	{"l2tp", "L2TP/IPsec", "text"}, {"ipsec", "IPsec Xauth", "text"},
 }
 
 var statusL = map[string]L{

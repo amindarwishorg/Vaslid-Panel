@@ -66,11 +66,13 @@ func desiredAutoHosts(c *store.Core, nodes map[int64]*store.Node, pool map[int64
 			}
 		default:
 			targets = append(targets, target{addr: n.Address})
-			if c.Protocol == contract.ProtoIKEv2 || c.Protocol == contract.ProtoIPsec || c.Protocol == contract.ProtoPPTP || c.Protocol == contract.ProtoL2TP {
-				// each pool IP's owner dials its own address: one shared
-				// daemon per node (IKEv2/XAuth/PPTP check the dialed address
-				// at login) or, for L2TP, one xl2tpd per dedicated address
-				// (v1.0.2 agents; FilterHosts hides these hosts on older ones)
+			if (c.Protocol == contract.ProtoIKEv2 || c.Protocol == contract.ProtoIPsec || c.Protocol == contract.ProtoL2TP) && !NodeHasFeature(n, FeatureIPCores) {
+				// agents before v1.2.0: each pool IP's owner dials its own
+				// address of one shared daemon per node (IKEv2/XAuth check
+				// the dialed address at login) or, for L2TP, one xl2tpd per
+				// dedicated address (v1.0.2 agents; FilterHosts hides these
+				// hosts on older ones). v1.2.0 agents: an IPsec core serves
+				// only its own IP (one core per IP), like every other core.
 				for _, ip := range pool[n.ID] {
 					if ip.Status != store.IPDisabled && !ip.IsMain() {
 						targets = append(targets, target{firstNonEmptyStr(ip.Domain, ip.PublicIP), ip})

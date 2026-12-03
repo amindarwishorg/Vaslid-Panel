@@ -74,7 +74,6 @@ func init() {
 	Register(ikev2Core{})
 	Register(pskOnlyCore{proto: contract.ProtoL2TP})
 	Register(pskOnlyCore{proto: contract.ProtoIPsec})
-	Register(pptpCore{})
 	Register(hysteriaCore{})
 	Register(wireguardCore{})
 }
@@ -129,7 +128,7 @@ func (xrayCore) Ports(c *store.Core) []string {
 type IKEv2Config struct {
 	AuthMode      string `json:"auth_mode"`      // cert|psk
 	ServerAddress string `json:"server_address"` // domain or IP
-	CertSource    string `json:"cert_source"`    // panel|self|custom
+	CertSource    string `json:"cert_source"`    // panel|self|custom|acme (v1.2.0: Let's Encrypt on the node for ServerAddress)
 	CertPath      string `json:"cert_path"`
 	KeyPath       string `json:"key_path"`
 	CertNotAfter  int64  `json:"cert_not_after,omitempty"`
@@ -176,6 +175,20 @@ func (ikev2Core) Normalize(in CoreInput, prev *store.Core, env Env) (json.RawMes
 				}
 				sec["cert_pem"], sec["key_pem"] = cert, key
 			}
+		case "acme":
+			// the node obtains a Let's Encrypt certificate for the core's
+			// own domain (v1.2.0 agents); a self-signed one is used until
+			// it is issued (and by older agents)
+			if !isDomain(c.ServerAddress) {
+				return nil, nil, verr("گواهی Let's Encrypt برای IKEv2 به دامنه (نه IP) در آدرس سرور نیاز دارد")
+			}
+			if sec["cert_pem"] == "" || in.Secrets["regenerate"] == "1" || (prev != nil && serverAddrChanged(prev, c.ServerAddress)) {
+				cert, key, err := SelfSigned(c.ServerAddress, 10*365*24*time.Hour)
+				if err != nil {
+					return nil, nil, err
+				}
+				sec["cert_pem"], sec["key_pem"] = cert, key
+			}
 		case "custom":
 		default:
 			return nil, nil, verr("منبع گواهی سرور را انتخاب کنید")
@@ -215,15 +228,15 @@ func (p pskOnlyCore) Ports(*store.Core) []string {
 	return []string{"500/udp", "4500/udp"}
 }
 
-// ---- PPTP ----
-
-type pptpCore struct{}
-
-func (pptpCore) Protocol() string { return contract.ProtoPPTP }
-func (pptpCore) Normalize(CoreInput, *store.Core, Env) (json.RawMessage, map[string]string, error) {
-	return json.RawMessage(`{}`), nil, nil
+// serverAddrChanged: the IKEv2 server address of a stored core differs.
+func serverAddrChanged(prev *store.Core, addr string) bool {
+	var p IKEv2Config
+	json.Unmarshal(prev.Config, &p)
+	return p.ServerAddress != addr
 }
-func (pptpCore) Ports(*store.Core) []string { return []string{"1723/tcp", "gre"} }
+
+// PPTP was removed in v1.2.0 (MPPE/MS-CHAPv2 are broken): no adapter, so
+// a PPTP core can neither be created nor activated.
 
 // ---- Hysteria2 ----
 

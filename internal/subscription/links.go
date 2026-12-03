@@ -1,6 +1,6 @@
 // Package subscription renders client configuration for a user: share links
 // for Xray and Hysteria2, WireGuard .conf, IKEv2 profiles (.mobileconfig,
-// .sswan), text credentials for L2TP/PPTP/IPsec and the subscription page.
+// .sswan), text credentials for L2TP/IPsec and the subscription page.
 package subscription
 
 import (
@@ -49,7 +49,7 @@ type Item struct {
 	// Security is what the link really provides (shown as is):
 	// tls (verified certificate) | reality | pinned (self-signed, pinned
 	// hash) | insecure (certificate not checked) | none (no TLS) |
-	// ss (Shadowsocks AEAD) | wireguard | ipsec | pptp (weak)
+	// ss (Shadowsocks AEAD) | wireguard | ipsec
 	Security string `json:"security"`
 }
 
@@ -431,11 +431,6 @@ func (c *Context) Build() []Item {
 			it.Security = "ipsec"
 			it.Text = strings.Join([]string{"نوع: IPsec Xauth PSK (Cisco IPsec)", "سرور: " + h.Address, "کلید مشترک (IPsec PSK): " + core.Secrets["psk"],
 				"نام کاربری: " + contract.UserEmail(u.ID), "رمز عبور: " + u.Secret}, "\n")
-		case contract.ProtoPPTP:
-			it.Port = 1723
-			it.Security = "pptp"
-			it.Text = strings.Join([]string{"نوع: PPTP (MS-CHAPv2)", "سرور: " + h.Address, "نام کاربری: " + contract.UserEmail(u.ID), "رمز عبور: " + u.Secret}, "\n")
-			it.Notes = []string{"هشدار: PPTP منسوخ و ناامن است و فقط برای سازگاری با دستگاه‌های قدیمی ارائه می‌شود."}
 		default:
 			continue
 		}

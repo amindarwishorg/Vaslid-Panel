@@ -95,11 +95,10 @@ var noteEn = map[string]string{
 	noteAndroidAlwaysOn:    "Android (strongSwan): Settings → Network → VPN → strongSwan's gear → turn on \"Always-on VPN\" and \"Block connections without VPN\". This is an OS lock; a subscription file cannot turn it on by itself.",
 	noteNativeNoKillSwitch: "Recent iOS/Android have no built-in L2TP client, or none with Always-on; automatic reconnection is not a kill switch.",
 	"گواهی سرور خودامضا است و با pinSHA256 در لینک تأیید می‌شود؛ کلاینت‌هایی مثل V2Box که «اتصال ناامن» را حذف کرده‌اند به حالت گواهی معتبر (ACME) نیاز دارند.": "The server certificate is self-signed and is verified with the pinSHA256 in the link. Clients that removed \"allow insecure\" (such as V2Box) need the trusted-certificate (ACME) mode.",
-	"هشدار: PPTP منسوخ و ناامن است و فقط برای سازگاری با دستگاه‌های قدیمی ارائه می‌شود.":                                                                        "Warning: PPTP is obsolete and insecure; it is offered only for old devices.",
 }
 
 // textEn translates the Persian labels of the credential texts Build renders
-// for IKEv2/L2TP/IPsec/PPTP (values are kept as they are).
+// for IKEv2/L2TP/IPsec (values are kept as they are).
 var textEn = strings.NewReplacer(
 	"احراز هویت سرور: کلید مشترک (PSK)", "Server authentication: pre-shared key (PSK)",
 	"احراز هویت سرور: گواهی", "Server authentication: certificate",

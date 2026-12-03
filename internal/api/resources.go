@@ -225,8 +225,6 @@ func (s *Server) pingHost(ctx context.Context, h *store.Host) {
 				port = ib.Port
 			}
 		}
-	case h.Protocol == contract.ProtoPPTP:
-		port = 1723
 	}
 	addr := h.Address
 	if port == 0 && h.NodeID != nil {
@@ -730,30 +728,28 @@ func (s *Server) checkCoreNodes(ctx context.Context, core *store.Core, nodeIDs [
 			}
 			return ""
 		}
-		sharedMain := false
+		sharedMain, ipCores, mainLocal := false, false, ""
 		if nn, err := s.S.GetNode(ctx, nid); err == nil {
 			sharedMain = protocols.NodeHasFeature(nn, protocols.FeatureSharedMainListen)
+			ipCores = protocols.NodeHasFeature(nn, protocols.FeatureIPCores)
 		}
-		if err := protocols.PortConflictsBoundMain(set, bindIP, sharedMain); err != nil {
+		if ips, err := s.S.ListNodeIPs(ctx, nid); err == nil {
+			for _, ip := range ips {
+				if ip.IsMain() {
+					mainLocal = ip.LocalIP
+				}
+			}
+		}
+		if mainLocal == "" {
+			mainLocal = "main"
+		}
+		if err := protocols.PortConflictsNode(set, bindIP, sharedMain, ipCores, mainLocal); err != nil {
 			n, _ := s.S.GetNode(ctx, nid)
 			name := strconvI(nid)
 			if n != nil {
 				name = n.Name
 			}
 			return &store.ValidationError{Msg: "نود " + name + ": " + err.Error()}
-		}
-		// L2TP and IPsec-XAuth share IKEv1 PSK lookup by IP: they must use the same PSK.
-		var l2tp, xauth string
-		for _, c := range set {
-			switch c.Protocol {
-			case contract.ProtoL2TP:
-				l2tp = c.Secrets["psk"]
-			case contract.ProtoIPsec:
-				xauth = c.Secrets["psk"]
-			}
-		}
-		if l2tp != "" && xauth != "" && l2tp != xauth {
-			return &store.ValidationError{Msg: "روی یک نود، هسته‌های L2TP و IPsec باید کلید مشترک (PSK) یکسان داشته باشند (محدودیت IKEv1 در شناسایی کلید)"}
 		}
 		for _, c := range set {
 			for _, p := range func() []string { a, _ := protocols.Adapter(c.Protocol); return a.Ports(c) }() {

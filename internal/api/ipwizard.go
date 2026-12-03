@@ -31,9 +31,9 @@ import (
 //   3. creates one core per selected variant (Xray: one core per
 //      protocol+transport+security, Shadowsocks: one per method, Hysteria2,
 //      WireGuard), activated on the node and bound to the IP (the main IP:
-//      shared cores), with free ports on that address; IKEv2/XAuth/L2TP/PPTP
-//      run one daemon per node, so the node's core is created if missing
-//      and the IP gets its own hosts;
+//      shared cores), with free ports on that address; IKEv2/XAuth/L2TP
+//      (v1.2.0) also get one core per IP: own strongSwan connection on the
+//      IP's address, own identity (the IP's domain), certificate and PSK;
 //   4. creates the hosts (Ungrouped) and adds them to the chosen group
 //      (none: they stay Ungrouped = usable by nobody);
 //   5. pushes the node state, waits for the agent to apply it, reads each
@@ -77,7 +77,7 @@ func (s *Server) wizardOptions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
 		"xray":                xrayVariants(),
 		"shadowsocks":         protocols.SSMethods,
-		"protocols":           []string{"hysteria2", "wireguard", "ikev2", "ipsec", "l2tp", "pptp"},
+		"protocols":           []string{"hysteria2", "wireguard", "ikev2", "ipsec", "l2tp"},
 		"default_reality_sni": protocols.DefaultRealitySNI,
 	})
 }
@@ -92,7 +92,6 @@ type provisionIn struct {
 	IKEv2      bool     `json:"ikev2"`
 	XAuth      bool     `json:"ipsec"`
 	L2TP       bool     `json:"l2tp"`
-	PPTP       bool     `json:"pptp"`
 	GroupID    int64    `json:"group_id"` // 0 = Ungrouped
 	RealitySNI string   `json:"reality_sni"`
 }
@@ -138,7 +137,7 @@ func (s *Server) provisionIP(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "حداقل یک کاربر انتخاب کنید")
 		return
 	}
-	if len(in.Xray)+len(in.SS) == 0 && !in.Hysteria2 && !in.WireGuard && !in.IKEv2 && !in.XAuth && !in.L2TP && !in.PPTP {
+	if len(in.Xray)+len(in.SS) == 0 && !in.Hysteria2 && !in.WireGuard && !in.IKEv2 && !in.XAuth && !in.L2TP {
 		badRequest(w, "حداقل یک پروتکل انتخاب کنید")
 		return
 	}
@@ -278,9 +277,9 @@ func (s *Server) runProvision(ctx context.Context, j *jobs.Job, nodeID, ipID int
 	for _, x := range []struct {
 		on    bool
 		proto string
-	}{{in.IKEv2, contract.ProtoIKEv2}, {in.XAuth, contract.ProtoIPsec}, {in.L2TP, contract.ProtoL2TP}, {in.PPTP, contract.ProtoPPTP}} {
+	}{{in.IKEv2, contract.ProtoIKEv2}, {in.XAuth, contract.ProtoIPsec}, {in.L2TP, contract.ProtoL2TP}} {
 		if x.on {
-			add(s.provisionNodeDaemon(ctx, n, ip, x.proto, say))
+			add(s.provisionIPsec(ctx, n, ip, x.proto, domain, label, say))
 		}
 	}
 	if len(touched) == 0 {
@@ -437,11 +436,11 @@ func uniqSorted(in []string) []string {
 
 // provisionAccess applies the requested access to the IP.
 func (s *Server) provisionAccess(ctx context.Context, n *store.Node, ip *store.NodeIP, in provisionIn, actor string, say func(string, ...any)) error {
-	if ip.IsMain() {
-		if in.Access != "keep" && in.Access != store.IPAccessPublic {
-			return &store.ValidationError{Msg: "IP اصلی نود همیشه عمومی است؛ دسترسی کاربران را با گروه هاست‌ها محدود کنید"}
-		}
-		say("✓ IP اصلی: عمومی (هسته‌های مشترک نود)")
+	if err := s.checkIPModeAllowed(ctx, n, ip, in.Access, in.UserIDs); err != nil {
+		return err
+	}
+	if ip.IsMain() && (in.Access == "keep" || in.Access == store.IPAccessPublic && ip.Access == store.IPAccessPublic && ip.InService()) {
+		say("✓ IP اصلی: %s", ip.Access)
 		return nil
 	}
 	switch in.Access {
@@ -457,7 +456,7 @@ func (s *Server) provisionAccess(ctx context.Context, n *store.Node, ip *store.N
 			return nil
 		}
 		if ip.Status != store.IPAvailable && ip.Status != store.IPReserved {
-			return &store.ValidationError{Msg: "IP در اختیار کاربر یا کاربران دیگری است؛ ابتدا آن را آزاد کنید"}
+			return &store.ValidationError{Msg: "IP در اختیار کاربر یا کاربران دیگری است (یا عمومی است)؛ ابتدا آن را آزاد کنید"}
 		}
 		if _, err := s.S.AssignNodeIP(ctx, ip.ID, uid, actor); err != nil {
 			return err
@@ -762,71 +761,84 @@ func wgSubnets() []string {
 	return out
 }
 
-// provisionNodeDaemon: IKEv2/XAuth/L2TP/PPTP run one daemon per node; the
-// node's core is reused (or created) and the IP gets its own hosts.
-func (s *Server) provisionNodeDaemon(ctx context.Context, n *store.Node, ip *store.NodeIP, proto string, say func(string, ...any)) *ProvisionItem {
-	it := &ProvisionItem{Key: fmt.Sprintf("node%d:%s", n.ID, proto), Hosts: []int64{}}
-	if !ip.IsMain() && proto == contract.ProtoL2TP && !protocols.NodeHasFeature(n, protocols.FeatureL2TPPool) {
-		it.Status, it.Error = "error", "ایجنت این نود L2TP روی IPهای Pool ندارد (نیاز به v1.0.2+)"
+// provisionIPsec creates the IKEv2, XAuth or L2TP core of one IP (v1.2.0):
+// an independent core bound to the IP (own strongSwan connection on its
+// address, own server identity = the IP's domain or address, own
+// certificate, own PSK). On the main IP the node-wide core of the kind is
+// reused when there is one. XAuth and L2TP of one IP share the PSK (IKEv1).
+func (s *Server) provisionIPsec(ctx context.Context, n *store.Node, ip *store.NodeIP, proto, domain, label string, say func(string, ...any)) *ProvisionItem {
+	key := fmt.Sprintf("ip%d:%s", ip.ID, proto)
+	it := &ProvisionItem{Key: key, Hosts: []int64{}}
+	if !ip.IsMain() && !protocols.NodeHasFeature(n, protocols.FeatureIPCores) {
+		it.Status, it.Error = "error", "ایجنت این نود هسته IPsec مستقل برای هر IP ندارد؛ ابتدا نود را به v1.2.0 آپدیت کنید"
 		say("✗ %s: %s", proto, it.Error)
 		return it
 	}
-	cores, _ := s.S.ListCores(ctx, proto)
-	var c *store.Core
-	for _, x := range cores {
-		for _, cn := range x.Nodes {
-			if cn.NodeID == n.ID {
-				c = x
+	if ip.IsMain() && s.S.CoreIDByAutoKey(ctx, key) == 0 {
+		// a node-wide core of this kind already serves the main IP
+		cores, _ := s.S.ListCores(ctx, proto)
+		for _, c := range cores {
+			for _, cn := range c.Nodes {
+				if cn.NodeID == n.ID && (cn.IPID == nil || *cn.IPID == ip.ID) {
+					it.Core, it.CoreID, it.Status = c.Name, c.ID, "pending"
+					say("✓ %s: هسته موجود «%s» روی IP اصلی", proto, c.Name)
+					return it
+				}
 			}
 		}
 	}
-	created := false
-	if c == nil {
-		var err error
-		c, created, err = s.ensureCore(ctx, n, &store.NodeIP{Kind: "primary"}, it.Key, func() (*store.Core, error) {
-			in := protocols.CoreInput{Protocol: proto, Secrets: map[string]string{}}
-			switch proto {
-			case contract.ProtoIKEv2:
-				env := s.Env()
-				if env.PanelCertPEM == "" || env.PanelDomain == "" {
-					return nil, &store.ValidationError{Msg: "IKEv2 به گواهی معتبر پنل نیاز دارد (تنظیمات → گواهی)؛ یا هسته IKEv2 را دستی بسازید"}
-				}
-				raw, _ := json.Marshal(protocols.IKEv2Config{AuthMode: "cert", ServerAddress: env.PanelDomain, CertSource: "panel"})
-				in.Config = raw
-			case contract.ProtoIPsec, contract.ProtoL2TP:
-				in.Secrets["psk"] = s.sharedIKEv1PSK(ctx, n.ID)
+	server := ip.PublicIP
+	if domain != "" {
+		server = domain
+	}
+	c, created, err := s.ensureCore(ctx, n, ip, key, func() (*store.Core, error) {
+		in := protocols.CoreInput{Protocol: proto, Secrets: map[string]string{}}
+		switch proto {
+		case contract.ProtoIKEv2:
+			cfg := protocols.IKEv2Config{AuthMode: "cert", ServerAddress: server, CertSource: "self"}
+			if domain != "" {
+				cfg.CertSource = "acme" // Let's Encrypt for the IP's own domain
 			}
-			a, _ := protocols.Adapter(proto)
-			conf, sec, err := a.Normalize(in, nil, s.Env())
-			if err != nil {
-				return nil, err
-			}
-			return s.saveNamedCore(ctx, &store.Core{Name: coreName(n.Name, proto), Protocol: proto, Config: conf, Secrets: sec, Note: "automatic"}, strconvI(n.ID))
-		})
-		if err != nil {
-			it.Status, it.Error = "error", errText(err)
-			say("✗ %s: %s", proto, it.Error)
-			return it
+			raw, _ := json.Marshal(cfg)
+			in.Config = raw
+		case contract.ProtoIPsec, contract.ProtoL2TP:
+			in.Secrets["psk"] = s.ipIKEv1PSK(ctx, n.ID, ip)
 		}
+		a, _ := protocols.Adapter(proto)
+		conf, sec, err := a.Normalize(in, nil, s.Env())
+		if err != nil {
+			return nil, err
+		}
+		return s.saveNamedCore(ctx, &store.Core{Name: coreName(label, proto), Protocol: proto, Config: conf, Secrets: sec, Note: "automatic: " + ip.PublicIP}, n.Name)
+	})
+	if err != nil {
+		it.Status, it.Error = "error", errText(err)
+		say("✗ %s: %s", proto, it.Error)
+		return it
 	}
 	it.Core, it.CoreID, it.Created, it.Status = c.Name, c.ID, created, "pending"
-	if proto == contract.ProtoPPTP {
-		say("⚠ PPTP رمزنگاری ضعیف (MPPE/MS-CHAPv2) دارد؛ فقط برای تست یا کلاینت‌های قدیمی")
+	extra := ""
+	if proto == contract.ProtoIKEv2 && domain == "" {
+		extra = "؛ بدون دامنه: گواهی خودامضا (iOS/Android بدون نصب گواهی آن را نمی‌پذیرند؛ برای IP دامنه تعریف کنید)"
 	}
-	say("✓ %s: سرویس مشترک نود از هسته «%s» (%s)؛ هاست مخصوص این IP ساخته می‌شود", proto, c.Name, map[bool]string{true: "جدید", false: "موجود"}[created])
+	say("✓ %s: هسته مستقل «%s» روی %s (%s)%s", proto, c.Name, ip.PublicIP, map[bool]string{true: "جدید", false: "موجود"}[created], extra)
 	return it
 }
 
-// sharedIKEv1PSK: XAuth and L2TP on one node must use the same PSK (IKEv1
-// looks the key up by address); reuse the node's, else a new random one.
-func (s *Server) sharedIKEv1PSK(ctx context.Context, nodeID int64) string {
+// ipIKEv1PSK: XAuth and L2TP on one IP must use the same PSK (IKEv1 main
+// mode looks the key up by address); reuse the IP's, else a new random one.
+// Different IPs get independent keys.
+func (s *Server) ipIKEv1PSK(ctx context.Context, nodeID int64, ip *store.NodeIP) string {
 	cores, _ := s.S.ListCores(ctx, "")
 	for _, c := range cores {
-		if c.Protocol != contract.ProtoIPsec && c.Protocol != contract.ProtoL2TP {
+		if c.Protocol != contract.ProtoIPsec && c.Protocol != contract.ProtoL2TP || c.Secrets["psk"] == "" {
 			continue
 		}
 		for _, cn := range c.Nodes {
-			if cn.NodeID == nodeID && c.Secrets["psk"] != "" {
+			if cn.NodeID != nodeID {
+				continue
+			}
+			if cn.IPID != nil && *cn.IPID == ip.ID || cn.IPID == nil && ip.IsMain() {
 				return c.Secrets["psk"]
 			}
 		}
