@@ -241,6 +241,12 @@ func (v *IPView) MayUse(coreID, nodeID, userID int64) bool {
 	if own != nil && !v.active(own) {
 		return false
 	}
+	// an old agent serves IPsec as one connection per kind on every
+	// address (legacyStrongSwan): a user it would send out of a main IP
+	// that excludes the user gets no IPsec core there at all (no link)
+	if isIPsecProto(v.proto[coreID]) && !v.ipCores[nodeID] && !v.LegacyUnionAllows(nodeID, userID) {
+		return false
+	}
 	if b := v.BoundIP(coreID, nodeID); b != nil {
 		return v.active(b) && v.allows(b, userID)
 	}
@@ -253,6 +259,10 @@ func (v *IPView) MayUse(coreID, nodeID, userID int64) bool {
 		return false
 	}
 	return true
+}
+
+func isIPsecProto(p string) bool {
+	return p == contract.ProtoIKEv2 || p == contract.ProtoIPsec || p == contract.ProtoL2TP
 }
 
 // LegacyUnionAllows: may an old agent's union IPsec connection (one per

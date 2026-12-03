@@ -371,6 +371,10 @@ func TestLegacyAgentKeepsMainIPMode(t *testing.T) {
 	if !got[f.uA.ID] || !got[f.uB.ID] || got[f.uC.ID] || got[f.uD.ID] {
 		t.Errorf("legacy L2TP union: %v, want A (main owner) and B (own ip2) only", got)
 	}
+	// and no IPsec link for C (ip3's L2TP core), as it could not connect
+	if sn.IPs.MayUse(f.l2tp["ip3"].ID, f.node.ID, f.uC.ID) || !sn.IPs.MayUse(f.l2tp["ip3"].ID, f.node.ID, f.uA.ID) {
+		t.Error("legacy agent: ip3's L2TP core must be offered to A only")
+	}
 	// the main IP released (free): nobody on the node-wide cores
 	if _, err := f.s.ReleaseNodeIP(ctx, f.main.ID, "t"); err != nil {
 		t.Fatal(err)
