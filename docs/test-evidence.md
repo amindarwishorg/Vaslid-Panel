@@ -73,6 +73,25 @@ user's page. **WireGuard**: A main/ip3/ip4, B ip2/ip4, C ip3/ip4 with
 egress from that IP; instance metadata unreachable (IMDS=000); no config
 for the other combinations.
 
+### Hetzner node (nodetest) in the endpoint model; Floating IP (§18)
+`POST /nodes/1/egress-mode {owner_egress:false}` on rc.2; observer on the
+AWS node. The Floating IP 167.233.177.86 is dedicated to own1; the agent
+adds it (`ippool-addrs.json`), it is in no netplan/networkd file.
+
+| Check | own1 via the FIP cores (REALITY, Hysteria2) | own1 / shared1 via the main cores |
+|---|---|---|
+| endpoint model, before reboot | egress 167.233.177.86 | egress 91.107.244.174 |
+| reboot (up 19:35:48, agent 19:36:02) | FIP back on eth0; egress FIP | main |
+| `systemctl restart systemd-networkd` | agent log "ip pool rules or addresses changed outside the agent; re-applying"; FIP back after 5 s; egress FIP | — |
+| agent stopped | REALITY egress FIP; Hysteria2 new login refused (known: auth needs the agent) | — |
+| NAT + mangle tables flushed | egress FIP (no main fallback) | — |
+| agent stopped and FIP deleted from eth0 | both refused (no leak via main) | — |
+| agent started again | FIP re-added in 2 s; egress FIP | — |
+
+At boot the FIP Hysteria2 process failed once with "bind: cannot assign
+requested address" (it started before the agent added the address) and
+was running 2 s later (agent apply); no user-visible effect after boot.
+
 ### §26 Targeted revocation (C removed from ip3 while connected to ip3 and ip4)
 `v120_revoke.sh`: two downloads at once through the same node's Xray (ip3
 REALITY via hiddify-core, ip4 REALITY via the Xray client), observer
