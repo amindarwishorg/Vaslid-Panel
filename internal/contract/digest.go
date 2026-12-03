@@ -3,6 +3,7 @@ package contract
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"sort"
 	"strings"
 )
@@ -18,6 +19,9 @@ type AppliedDigest struct {
 	AppliedAt  int64            `json:"applied_at"` // unix time of that apply (0 = unknown)
 	Users      map[int64]string `json:"users"`
 	PoolOwners map[string]int64 `json:"pool_owners"`
+	// PoolAccess (v1.1.0): "selected:<sorted ids>" / "public" per shared
+	// address (absent from older agents)
+	PoolAccess map[string]string `json:"pool_access,omitempty"`
 }
 
 // UserDigests returns, per user served by st, the sha256 of its credentials
@@ -95,6 +99,27 @@ func PoolOwners(st *NodeState) map[string]int64 {
 	}
 	for _, ip := range st.IPPool.IPs {
 		out[ip.LocalIP] = ip.Owner
+	}
+	return out
+}
+
+// PoolAccess returns the access of every selected/public address in st.
+func PoolAccess(st *NodeState) map[string]string {
+	out := map[string]string{}
+	if st == nil || st.IPPool == nil {
+		return out
+	}
+	for _, ip := range st.IPPool.IPs {
+		if !ip.Shared() {
+			continue
+		}
+		v := ip.Access
+		if ip.Access == "selected" {
+			ids := append([]int64{}, ip.Users...)
+			sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+			v += ":" + fmt.Sprint(ids)
+		}
+		out[ip.LocalIP] = v
 	}
 	return out
 }

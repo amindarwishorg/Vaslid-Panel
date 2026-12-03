@@ -1,5 +1,34 @@
 # Security review
 
+## v1.1.0 round (2026-12-03)
+
+Review of the v1.1.0 changes (IP access modes, IP sync, wizard, bulk
+operations, devices, mobile profiles, release workflow) by the agent that
+implemented them, plus real-server tests (test-evidence.md, session 10).
+This is the project's own review, **not independent and not an external
+penetration test**; the v1.0.2 round's three independent passes are below.
+
+| # | Severity | Finding | Fix | Test |
+|---|---|---|---|---|
+| 79 | High | The IP wizard (`POST /api/nodes/{id}/ips/{ipid}/provision`) required only the `nodes` permission but creates cores and hosts: an admin without `cores`/`hosts` could create them (RBAC bypass). | Route requires `nodes` + `cores` + `hosts`. | `TestWizardAndBulkRBAC` |
+| 80 | Medium | A shaped user on a core bound to a shared address lost all traffic after a live update (rule pointed to a per-user outbound xray never received) — availability, found on a real node. | Per-user outbound set includes `ipout-*-u*`. | `TestXrayInboundEgress`; rc.2 on the AWS node |
+| 81 | Medium | A free pool address (no owner, not shared) accepted IKEv2/XAuth/PPTP sessions and sent them out of the shared address; a blocked owner could still open a session on the main address. | `sessionEgress`: free/disabled/error addresses accept nobody; a held owner is refused everywhere. | `TestComputePool`, `TestComputePoolSharedAccess` |
+| 82 | Medium | Had the main address ever been marked dedicated, every other user's session on it would have been refused (owner map included it). The main IP is now never a pool address towards agents. | Main address never in `ownerOf`; `kind primary` never sent; panel refuses dedicated/selected on it. | `TestComputePoolSharedAccess`, `TestIPAccessTransitions` |
+| 83 | Low | IP sync stored the interface name reported by the agent unvalidated. | Interface names validated (`^[A-Za-z0-9_.:@-]{1,15}$`), other fields already validated; Hetzner metadata values length/charset checked. | `TestSyncNodeIPs` |
+| 84 | Low | Unbounded member list of a selected IP (node state size). | ≤ 1000 users per IP (more: public + host groups). | code review |
+| 85 | Low | Device names (admin input) shown in the UI. | ≤ 64 characters, no `<`/`>`; Vue escapes output. | `TestDeviceRenameAndExpiry` |
+| 86 | Info | Device identity (User-Agent, HWID) is chosen by the client and can be forged; the subscription device limit is a sharing deterrent, not a security boundary (the simultaneous-connection limit is enforced on the nodes). | Documented in the UI and docs. | — |
+| 88 | Medium | Behind a TLS-terminating proxy (`VASLID_TLS=off`) the session cookie had no `Secure` flag and no HSTS was sent; forwarded headers were never usable, so the audit log and rate limits saw only the proxy's address. | `VASLID_TRUSTED_PROXIES` (IPs/CIDRs): only from those peers `X-Forwarded-Proto: https` makes the request secure (Secure cookie, HSTS) and the client is the right-most untrusted `X-Forwarded-For` entry; `VASLID_COOKIE_SECURE=1` forces Secure. Default: nothing trusted (unchanged). | `TestTrustedProxyHeaders` |
+| 89 | Low | The subscription page's form token (key reset) was an HMAC keyed with the node CA certificate, which is not secret (the subscription token itself remained the real protection). | Dedicated random 256-bit key per panel (settings, never returned by the API). | `TestSubCSRFKeySecret` |
+| 87 | Info | Release supply chain: no tag protection, publish job ran on any `v*` tag push. | Rulesets: `v*` tags cannot be deleted, moved or updated by anyone; only admins create them (a push showed "Bypassed rule violations … creations being restricted"). Publish job in the `release` environment (tags `v*` only); a required reviewer was tested (rc.2 waited) and then removed by the owner's decision, so publishing is automatic after CI for admin-created tags. A deletion attempt as a functional test was not executed (blocked by this session's safety policy); the rulesets are active per the API. | rc.2 run waited for approval |
+
+Reviewed without change: wizard host checks dial only the host's public
+address (existing `publicDialControl`); REALITY SNI input goes through the
+inbound validator; bulk endpoints check every item's node; access changes
+are transactional with the node's confirmation before an address can change
+owner; selected/public IPs are inactive on agents without `ip-access`
+(fail-closed, `TestIPAccessFailClosedOnOldAgent`).
+
 ## v1.0.2 round (2026-12-02)
 
 Three independent review passes, each by a reviewer agent that did not write

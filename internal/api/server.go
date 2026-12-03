@@ -41,15 +41,18 @@ type TLSProvider interface {
 
 // Server wires dependencies for the HTTP handlers.
 type Server struct {
-	S       *store.Store
-	Nodes   *nodes.Manager
-	CA      *certs.CA
-	Jobs    *jobs.Registry
-	Sampler *telemetry.Sampler
-	Paths   backup.Paths
-	TLS     TLSProvider
-	Log     *slog.Logger
-	Web     http.Handler // embedded SPA
+	S     *store.Store
+	Nodes *nodes.Manager
+	CA    *certs.CA
+	Jobs  *jobs.Registry
+
+	subKeyMu sync.Mutex
+	subKey   []byte
+	Sampler  *telemetry.Sampler
+	Paths    backup.Paths
+	TLS      TLSProvider
+	Log      *slog.Logger
+	Web      http.Handler // embedded SPA
 	// Restart is invoked by the "restart panel" button.
 	Restart func()
 	// Executable is the path of the running binary (migration).
@@ -123,6 +126,9 @@ func pathID(r *http.Request, name string) (int64, error) {
 }
 
 func clientIP(r *http.Request) string {
+	if c := forwardedClient(r.RemoteAddr, r.Header.Get("X-Forwarded-For")); c != "" {
+		return c
+	}
 	h, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr
@@ -225,7 +231,7 @@ func securityHeaders(next http.Handler) http.Handler {
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 		h.Set("Cross-Origin-Opener-Policy", "same-origin")
-		if r.TLS != nil {
+		if requestSecure(r) {
 			h.Set("Strict-Transport-Security", "max-age=31536000")
 		}
 		next.ServeHTTP(w, r)
@@ -363,4 +369,26 @@ func (s *Server) front(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 	http.StripPrefix(strings.TrimSuffix(panelPath, "/"), s.Web).ServeHTTP(w, r)
+}
+
+// errText is the user-facing text of an error (writeErr's messages), for
+// per-item results of bulk operations.
+func errText(err error) string {
+	var ve *store.ValidationError
+	switch {
+	case errors.As(err, &ve):
+		return ve.Msg
+	case errors.Is(err, store.ErrNotFound):
+		return "مورد یافت نشد"
+	case errors.Is(err, store.ErrConflict):
+		return "تداخل هم‌زمان؛ دوباره تلاش کنید"
+	default:
+		slog.Default().Error("api error", "err", err)
+		return "خطای داخلی سرور"
+	}
+}
+
+// requestSecure: HTTPS directly or through a trusted proxy (proxy.go).
+func requestSecure(r *http.Request) bool {
+	return requestSecureFrom(r.TLS != nil, r.RemoteAddr, r.Header.Get("X-Forwarded-Proto"))
 }

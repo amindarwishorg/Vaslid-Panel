@@ -1,10 +1,13 @@
 package api
 
 import (
+	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
@@ -42,6 +45,19 @@ func clientInfo(ua string) (client, platform string) {
 	return
 }
 
+// osVersionRe: OS versions clients state themselves in the User-Agent;
+// nothing is inferred when the client does not state one.
+var osVersionRe = regexp.MustCompile(`(?i)(android|iphone os|cpu os|ios|windows nt|mac os x)[ /]?([0-9]{1,3}(?:[._][0-9]{1,3}){0,2})`)
+
+func osVersion(ua string) string {
+	m := osVersionRe.FindStringSubmatch(ua)
+	if m == nil {
+		return ""
+	}
+	name := map[string]string{"android": "Android", "iphone os": "iOS", "cpu os": "iPadOS", "ios": "iOS", "windows nt": "Windows NT", "mac os x": "macOS"}[strings.ToLower(m[1])]
+	return name + " " + strings.ReplaceAll(m[2], "_", ".")
+}
+
 func isBrowser(r *http.Request) bool {
 	ua := strings.ToLower(r.UserAgent())
 	return strings.Contains(r.Header.Get("Accept"), "text/html") && (strings.Contains(ua, "mozilla") || strings.Contains(ua, "safari"))
@@ -49,9 +65,32 @@ func isBrowser(r *http.Request) bool {
 
 // subCSRF binds the reset form to the token (the page is public; the token is the credential).
 func (s *Server) subCSRF(tok string) string {
-	m := hmac.New(sha256.New, s.CA.CertPEM)
+	m := hmac.New(sha256.New, s.subCSRFKey())
 	m.Write([]byte("sub-reset:" + tok))
 	return hex.EncodeToString(m.Sum(nil))[:32]
+}
+
+// subCSRFKey is a random secret of this panel for the subscription page's
+// form tokens (v1.1.0; before: the node CA certificate, which is not
+// secret). Created on first use, kept in the settings (backups carry it).
+func (s *Server) subCSRFKey() []byte {
+	s.subKeyMu.Lock()
+	defer s.subKeyMu.Unlock()
+	if s.subKey != nil {
+		return s.subKey
+	}
+	ctx := context.Background()
+	v := s.S.Setting(ctx, store.SetSubCSRFKey)
+	if len(v) < 64 {
+		b := make([]byte, 32)
+		rand.Read(b)
+		v = hex.EncodeToString(b)
+		if err := s.S.SetSetting(ctx, store.SetSubCSRFKey, v); err != nil {
+			slog.Default().Error("sub csrf key", "err", err)
+		}
+	}
+	s.subKey = []byte(v)
+	return s.subKey
 }
 
 // subscription serves /sub/<token>[/json|/reset|/file/<host>/<kind>].
@@ -123,11 +162,16 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request, prefix str
 					return
 				}
 			}
-		case "mobileconfig":
-			mc, err := sc.MobileConfig(host)
+		case "mobileconfig", "mobileconfig-ondemand":
+			od := parts[3] == "mobileconfig-ondemand"
+			mc, err := sc.MobileConfigMode(host, od)
 			if err == nil {
+				name := "vaslid-" + u.Username
+				if od {
+					name += "-ondemand"
+				}
 				w.Header().Set("Content-Type", "application/x-apple-aspen-config")
-				w.Header().Set("Content-Disposition", `attachment; filename="vaslid-`+u.Username+`.mobileconfig"`)
+				w.Header().Set("Content-Disposition", `attachment; filename="`+name+`.mobileconfig"`)
 				w.Write([]byte(mc))
 				return
 			}
@@ -160,7 +204,7 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request, prefix str
 			sum := sha256.Sum256([]byte(hwid))
 			fp = "hw:" + hex.EncodeToString(sum[:12])
 		}
-		ok, _ := s.S.RegisterDevice(ctx, u.ID, u.DeviceLimit, fp, store.Device{HWID: hwid, Client: client, Platform: platform, UserAgent: r.UserAgent(), IP: clientIP(r)})
+		ok, _ := s.S.RegisterDevice(ctx, u.ID, u.DeviceLimit, fp, store.Device{HWID: hwid, Client: client, Platform: platform, UserAgent: r.UserAgent(), IP: clientIP(r), OSVersion: osVersion(r.UserAgent())})
 		if !ok {
 			s.S.LogSubAccess(ctx, u.ID, clientIP(r), r.UserAgent(), client, platform, "device_limit")
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")

@@ -71,4 +71,13 @@ fi
 printf '%-8s IKEv2 -> %-24s %s vip=%s TCP=%-15s UDP=%s\n' "$n" "$addr" "$(echo "$up" | grep -q successfully && echo up || echo DOWN)" "$vip" "${tcp:-FAIL}" "${udp:-FAIL}"
 [ -n "$v" ] && xfer --interface "$v"
 [ -n "$v" ] && revoke --interface "$v"
+# HOLD=SECONDS: keep the session and probe the egress every 2 s (fail-closed
+# tests: something is broken on the node meanwhile)
+if [ -n "$v" ] && [ -n "${HOLD:-}" ]; then
+  end=$(( $(date +%s) + HOLD ))
+  while [ "$(date +%s)" -lt "$end" ]; do
+    printf '   %s egress=%s\n' "$(date +%T)" "$(curl -s --max-time 2 --interface "$v" http://$ECHO:18080/ | tr -d '\n' || true)"
+    sleep 2
+  done
+fi
 swanctl --terminate --ike vtike --timeout 5 >/dev/null 2>&1; rm -f /etc/swanctl/conf.d/vt-ike.conf /etc/swanctl/x509ca/vt-ike-ca.der; swanctl --load-all >/dev/null 2>&1

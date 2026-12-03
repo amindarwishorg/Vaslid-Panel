@@ -1,5 +1,12 @@
 # Next actions (in order)
 
+## v1.1.0 — released (resume point)
+
+Released from PR dev/v1.1.0 → main. Open for later: physical-phone tests
+(iOS On Demand, Android Always-on, leaks on phones); an external
+penetration test; Ubuntu 26.04; provider API integration (Hetzner/AWS
+credentials in the panel) only if the owner wants it.
+
 1. v1.0.0 is released (stable, from `main`). New features and UI changes on
    separate branches, following docs/developer-guide.md (sections 12–14:
    coding standards, v1 compatibility rules, changing the look of the panel).

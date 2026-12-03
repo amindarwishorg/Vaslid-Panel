@@ -400,8 +400,7 @@ func (a *Agent) pppPoolCheck(ctx context.Context, uid int64, proto, outer, pid s
 	}
 	if l2tpParamSlot(proto) > 0 {
 		dialed, known := a.l2tpSlotAddr(proto)
-		_, served := p.ownerLocal[uid]
-		return known && served && p.ownerOf[dialed] == uid
+		return known && p.pool[dialed] && poolIngressOK(p, dialed, uid)
 	}
 	return poolIngressOK(p, a.pppDialedAddr(ctx, proto, outer, pid), uid)
 }

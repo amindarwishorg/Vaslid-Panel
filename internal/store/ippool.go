@@ -52,9 +52,55 @@ type NodeIP struct {
 	LastError        string `json:"last_error"`
 	CreatedAt        int64  `json:"created_at"`
 	UpdatedAt        int64  `json:"updated_at"`
+	// v1.1.0: access mode (dedicated|selected|public), the users of a
+	// selected IP, where the row came from and what the last sync saw
+	Access       string  `json:"access"`
+	Source       string  `json:"source"`
+	Iface        string  `json:"iface"`
+	LastSeenAt   *int64  `json:"last_seen_at"`
+	MissingSince *int64  `json:"missing_since"`
+	UserIDs      []int64 `json:"user_ids"`
 	// bindings (read only)
 	CoreIDs []int64 `json:"core_ids"`
 	HostIDs []int64 `json:"host_ids"`
+}
+
+// IP access modes (v1.1.0), independent of the operational status.
+const (
+	IPAccessDedicated = "dedicated" // one user: owner_user_id
+	IPAccessSelected  = "selected"  // a set of users: node_ip_users
+	IPAccessPublic    = "public"    // every eligible user
+)
+
+// MaxIPUsers bounds the users of one selected IP (node state size; above
+// that, a public IP with host groups is the tool).
+const MaxIPUsers = 1000
+
+// IsMain: the node's own main address (kind primary). It is managed like
+// the other IPs (hosts, automatic cores) but is always public: every shared
+// user leaves the node from it, so it can never be restricted or dedicated.
+func (ip *NodeIP) IsMain() bool { return ip != nil && ip.Kind == "primary" }
+
+// InService: the IP carries traffic for its users (assigned, not disabled,
+// releasing or in error).
+func (ip *NodeIP) InService() bool { return ip != nil && ip.Status == IPAssigned }
+
+// Allows reports whether a user may use the IP by its access mode (status
+// not considered).
+func (ip *NodeIP) Allows(uid int64) bool {
+	switch ip.Access {
+	case IPAccessPublic:
+		return true
+	case IPAccessSelected:
+		for _, u := range ip.UserIDs {
+			if u == uid {
+				return true
+			}
+		}
+		return false
+	default:
+		return ip.OwnerUserID != nil && *ip.OwnerUserID == uid
+	}
 }
 
 // NodeIPInput is the editable part of an IP.
@@ -70,11 +116,14 @@ type NodeIPInput struct {
 	AWSAssociationID string `json:"aws_association_id"`
 	AWSInstanceID    string `json:"aws_instance_id"`
 	AWSENIID         string `json:"aws_eni_id"`
+	// set by the IP sync only
+	Source string `json:"-"`
+	Iface  string `json:"-"`
 }
 
 var (
 	ipProviders = map[string]bool{"manual": true, "aws": true, "hetzner": true, "other": true}
-	ipKinds     = map[string]bool{"primary": true, "secondary": true, "floating": true, "routed": true}
+	ipKinds     = map[string]bool{"primary": true, "secondary": true, "elastic": true, "floating": true, "routed": true, "manual": true}
 	awsIDRe     = regexp.MustCompile(`^$|^(eipalloc|eipassoc|i|eni)-[0-9a-f]{8,32}$`)
 	regionRe    = regexp.MustCompile(`^[a-z0-9-]{0,32}$`)
 )
@@ -134,17 +183,20 @@ func (in *NodeIPInput) validate() error {
 }
 
 const nodeIPCols = `i.id,i.node_id,i.public_ip,i.local_ip,i.provider,i.kind,i.region,i.domain,i.status,i.owner_user_id,COALESCE(u.username,''),i.release_user_id,i.release_rev,i.note,
-	i.aws_allocation_id,i.aws_association_id,i.aws_instance_id,i.aws_eni_id,i.os_state,i.observed_egress,i.checked_at,i.last_error,i.created_at,i.updated_at`
+	i.aws_allocation_id,i.aws_association_id,i.aws_instance_id,i.aws_eni_id,i.os_state,i.observed_egress,i.checked_at,i.last_error,i.created_at,i.updated_at,
+	i.access,i.source,i.iface,i.last_seen_at,i.missing_since`
 
 func scanNodeIP(r scanner) (*NodeIP, error) {
 	var ip NodeIP
-	var owner, rel, chk sql.NullInt64
+	var owner, rel, chk, seen, miss sql.NullInt64
 	if err := r.Scan(&ip.ID, &ip.NodeID, &ip.PublicIP, &ip.LocalIP, &ip.Provider, &ip.Kind, &ip.Region, &ip.Domain, &ip.Status, &owner, &ip.OwnerName, &rel, &ip.ReleaseRev, &ip.Note,
-		&ip.AWSAllocationID, &ip.AWSAssociationID, &ip.AWSInstanceID, &ip.AWSENIID, &ip.OSState, &ip.ObservedEgress, &chk, &ip.LastError, &ip.CreatedAt, &ip.UpdatedAt); err != nil {
+		&ip.AWSAllocationID, &ip.AWSAssociationID, &ip.AWSInstanceID, &ip.AWSENIID, &ip.OSState, &ip.ObservedEgress, &chk, &ip.LastError, &ip.CreatedAt, &ip.UpdatedAt,
+		&ip.Access, &ip.Source, &ip.Iface, &seen, &miss); err != nil {
 		return nil, mapErr(err)
 	}
 	ip.OwnerUserID, ip.ReleaseUserID, ip.CheckedAt = ptrInt(owner), ptrInt(rel), ptrInt(chk)
-	ip.CoreIDs, ip.HostIDs = []int64{}, []int64{}
+	ip.LastSeenAt, ip.MissingSince = ptrInt(seen), ptrInt(miss)
+	ip.CoreIDs, ip.HostIDs, ip.UserIDs = []int64{}, []int64{}, []int64{}
 	return &ip, nil
 }
 
@@ -175,6 +227,13 @@ func (s *Store) ListNodeIPs(ctx context.Context, nodeID int64) ([]*NodeIP, error
 	if err := s.eachPair(ctx, `SELECT ip_id,core_id FROM core_nodes WHERE ip_id IS NOT NULL ORDER BY core_id`, func(a, b int64) {
 		if ip := idx[a]; ip != nil {
 			ip.CoreIDs = append(ip.CoreIDs, b)
+		}
+	}); err != nil {
+		return nil, err
+	}
+	if err := s.eachPair(ctx, `SELECT ip_id,user_id FROM node_ip_users ORDER BY ip_id,user_id`, func(a, b int64) {
+		if ip := idx[a]; ip != nil {
+			ip.UserIDs = append(ip.UserIDs, b)
 		}
 	}); err != nil {
 		return nil, err
@@ -214,6 +273,12 @@ func (s *Store) GetNodeIP(ctx context.Context, id int64) (*NodeIP, error) {
 	}
 	if ip.HostIDs, err = s.ids(ctx, `SELECT id FROM hosts WHERE ip_id=? ORDER BY id`, id); err != nil {
 		return nil, err
+	}
+	if ip.UserIDs, err = s.ids(ctx, `SELECT user_id FROM node_ip_users WHERE ip_id=? ORDER BY user_id`, id); err != nil {
+		return nil, err
+	}
+	if ip.UserIDs == nil {
+		ip.UserIDs = []int64{}
 	}
 	if ip.CoreIDs == nil {
 		ip.CoreIDs = []int64{}
@@ -289,6 +354,21 @@ func (s *Store) AddNodeIP(ctx context.Context, nodeID int64, in NodeIPInput, act
 			return err
 		}
 		id, _ = res.LastInsertId()
+		if in.Kind == "primary" {
+			var n int
+			tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM node_ips WHERE node_id=? AND kind='primary'`, nodeID).Scan(&n)
+			if n > 1 {
+				return errf("این نود قبلاً یک IP اصلی دارد")
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE node_ips SET access=?,status=? WHERE id=?`, IPAccessPublic, IPAssigned, id); err != nil {
+				return err
+			}
+		}
+		if in.Source == "sync" {
+			if _, err := tx.ExecContext(ctx, `UPDATE node_ips SET source='sync',iface=?,last_seen_at=? WHERE id=?`, in.Iface, now, id); err != nil {
+				return err
+			}
+		}
 		return ipEvent(ctx, tx, now, id, nodeID, actor, "add", in.PublicIP+" -> "+in.LocalIP)
 	})
 	if err != nil {
@@ -309,6 +389,11 @@ func (s *Store) UpdateNodeIP(ctx context.Context, id int64, in NodeIPInput, acto
 		var pub, loc, st string
 		if err := tx.QueryRowContext(ctx, `SELECT node_id,public_ip,local_ip,status FROM node_ips WHERE id=?`, id).Scan(&nodeID, &pub, &loc, &st); err != nil {
 			return mapErr(err)
+		}
+		var kind string
+		tx.QueryRowContext(ctx, `SELECT kind FROM node_ips WHERE id=?`, id).Scan(&kind)
+		if (kind == "primary") != (in.Kind == "primary") {
+			return errf("نوع «IP اصلی» قابل تغییر نیست؛ IP اصلی با همگام‌سازی تعیین می‌شود")
 		}
 		if pub != in.PublicIP || loc != in.LocalIP {
 			var bound int
@@ -377,8 +462,13 @@ func (s *Store) AssignNodeIP(ctx context.Context, id, userID int64, actor string
 			return errf("فقط IP آزاد یا رزروشده قابل اختصاص است (وضعیت فعلی: %s)", st)
 		}
 		now := s.now()
-		res, err := tx.ExecContext(ctx, `UPDATE node_ips SET status=?,owner_user_id=?,updated_at=? WHERE id=? AND status IN (?,?) AND owner_user_id IS NULL`,
-			IPAssigned, userID, now, id, IPAvailable, IPReserved)
+		var kind string
+		tx.QueryRowContext(ctx, `SELECT kind FROM node_ips WHERE id=?`, id).Scan(&kind)
+		if kind == "primary" {
+			return errf("IP اصلی نود همیشه عمومی است و به کاربر اختصاص داده نمی‌شود")
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE node_ips SET status=?,owner_user_id=?,access=?,updated_at=? WHERE id=? AND status IN (?,?) AND owner_user_id IS NULL`,
+			IPAssigned, userID, IPAccessDedicated, now, id, IPAvailable, IPReserved)
 		if mapErr(err) == ErrConflict {
 			return errf("این کاربر روی این نود قبلاً یک IP اختصاصی دارد")
 		}
@@ -409,6 +499,12 @@ func (s *Store) ReleaseNodeIP(ctx context.Context, id int64, actor string) (*Nod
 		if err := tx.QueryRowContext(ctx, `SELECT node_id,status FROM node_ips WHERE id=?`, id).Scan(&nodeID, &st); err != nil {
 			return mapErr(err)
 		}
+		var access, kind string
+		var owner sql.NullInt64
+		tx.QueryRowContext(ctx, `SELECT access,kind,owner_user_id FROM node_ips WHERE id=?`, id).Scan(&access, &kind, &owner)
+		if kind == "primary" {
+			return errf("IP اصلی نود آزاد نمی‌شود")
+		}
 		switch st {
 		case IPReserved:
 			_, err := tx.ExecContext(ctx, `UPDATE node_ips SET status=?,updated_at=? WHERE id=?`, IPAvailable, s.now(), id)
@@ -416,8 +512,14 @@ func (s *Store) ReleaseNodeIP(ctx context.Context, id int64, actor string) (*Nod
 				err = ipEvent(ctx, tx, s.now(), id, nodeID, actor, "unreserve", "")
 			}
 			return err
-		case IPAssigned:
+		case IPAssigned, IPDisabled, IPError:
 		default:
+			return errf("این IP به کاربری اختصاص ندارد")
+		}
+		if !owner.Valid && access != IPAccessDedicated {
+			return releaseSharedTx(ctx, tx, s.now(), id, nodeID, access, actor)
+		}
+		if !owner.Valid {
 			return errf("این IP به کاربری اختصاص ندارد")
 		}
 		return releaseTx(ctx, tx, s.now(), `i.id=?`, []any{id}, actor, "release")
@@ -462,6 +564,137 @@ func releaseTx(ctx context.Context, tx *sql.Tx, now int64, where string, args []
 		}
 	}
 	return nil
+}
+
+// releaseSharedTx releases a selected or public IP: nobody may use it from
+// now on (members removed, status releasing); it is available again only
+// after the node applied the revision without it (CompleteIPReleases).
+func releaseSharedTx(ctx context.Context, tx *sql.Tx, now, id, nodeID int64, access, actor string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE nodes SET desired_revision=desired_revision+1 WHERE id=?`, nodeID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM node_ip_users WHERE ip_id=?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE node_ips SET status=?,access=?,release_user_id=NULL,
+		release_rev=(SELECT desired_revision FROM nodes WHERE id=?),updated_at=? WHERE id=?`, IPReleasing, IPAccessDedicated, nodeID, now, id); err != nil {
+		return err
+	}
+	return ipEvent(ctx, tx, now, id, nodeID, actor, "release", access)
+}
+
+// SetNodeIPAccess makes an IP public or shared by a set of users
+// (selected). Allowed on a free IP (available, reserved) and on an IP that
+// already is public/selected (members change live: a removed user is no
+// longer served on the address from the next node revision). A dedicated
+// IP must be released first, so a change of owner always goes through the
+// node's confirmation (releasing). Returns the users that lost access.
+func (s *Store) SetNodeIPAccess(ctx context.Context, id int64, access string, userIDs []int64, actor string) (*NodeIP, []int64, error) {
+	if access != IPAccessSelected && access != IPAccessPublic {
+		return nil, nil, errf("حالت دسترسی نامعتبر است")
+	}
+	uniq := map[int64]bool{}
+	users := []int64{}
+	for _, u := range userIDs {
+		if u > 0 && !uniq[u] {
+			uniq[u] = true
+			users = append(users, u)
+		}
+	}
+	if len(users) > MaxIPUsers {
+		return nil, nil, errf("حداکثر %d کاربر برای یک IP اشتراکی؛ برای تعداد بیشتر حالت «عمومی» با گروه هاست را به کار ببرید", MaxIPUsers)
+	}
+	if access == IPAccessSelected && len(users) == 0 {
+		return nil, nil, errf("برای حالت «اشتراکی برای کاربران منتخب» حداقل یک کاربر انتخاب کنید")
+	}
+	if access == IPAccessPublic {
+		users = nil
+	}
+	var removed []int64
+	err := s.Tx(ctx, func(tx *sql.Tx) error {
+		var nodeID int64
+		var st, cur, kind string
+		var owner sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT node_id,status,access,kind,owner_user_id FROM node_ips WHERE id=?`, id).Scan(&nodeID, &st, &cur, &kind, &owner); err != nil {
+			return mapErr(err)
+		}
+		if kind == "primary" && access != IPAccessPublic {
+			return errf("IP اصلی نود همیشه عمومی است: همه کاربران اشتراکی از آن خارج می‌شوند")
+		}
+		if owner.Valid {
+			return errf("این IP به یک کاربر اختصاص دارد؛ ابتدا آن را آزاد کنید")
+		}
+		next := st
+		switch st {
+		case IPAvailable, IPReserved:
+			next = IPAssigned
+		case IPAssigned, IPDisabled, IPError:
+			if st == IPAssigned && cur == IPAccessDedicated && kind != "primary" {
+				return errf("وضعیت IP ناسازگار است؛ ابتدا آن را آزاد کنید")
+			}
+		default:
+			return errf("IP در حال آزادسازی است؛ پس از تأیید نود دوباره تلاش کنید")
+		}
+		if len(users) > 0 {
+			var n int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE id IN (`+placeholders(len(users))+`)`, int64Args(users)...).Scan(&n); err != nil {
+				return err
+			}
+			if n != len(users) {
+				return errf("یک یا چند کاربر انتخاب‌شده وجود ندارد")
+			}
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT user_id FROM node_ip_users WHERE ip_id=?`, id)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var u int64
+			rows.Scan(&u)
+			if !uniq[u] || access == IPAccessPublic {
+				removed = append(removed, u)
+			}
+		}
+		rows.Close()
+		now := s.now()
+		if _, err := tx.ExecContext(ctx, `DELETE FROM node_ip_users WHERE ip_id=?`, id); err != nil {
+			return err
+		}
+		for _, u := range users {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO node_ip_users(ip_id,user_id,added_at) VALUES(?,?,?)`, id, u, now); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE node_ips SET access=?,status=?,updated_at=? WHERE id=?`, access, next, now, id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE nodes SET desired_revision=desired_revision+1 WHERE id=?`, nodeID); err != nil {
+			return err
+		}
+		detail := access
+		if access == IPAccessSelected {
+			var names []string
+			r2, err := tx.QueryContext(ctx, `SELECT username FROM users WHERE id IN (`+placeholders(len(users))+`) ORDER BY username`, int64Args(users)...)
+			if err == nil {
+				for r2.Next() {
+					var n string
+					r2.Scan(&n)
+					names = append(names, n)
+				}
+				r2.Close()
+			}
+			detail += ": " + strings.Join(names, ",")
+		}
+		if len(detail) > 900 {
+			detail = detail[:900] + "…"
+		}
+		return ipEvent(ctx, tx, now, id, nodeID, actor, "access", detail)
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	ip, err := s.GetNodeIP(ctx, id)
+	return ip, removed, err
 }
 
 // ReleaseUserIPs starts the release of every IP a user owns (user deleted).
@@ -524,7 +757,9 @@ func (s *Store) SetNodeIPDisabled(ctx context.Context, id int64, disabled bool, 
 				return nil
 			}
 			next = IPAvailable
-			if owner.Valid {
+			var access string
+			tx.QueryRowContext(ctx, `SELECT access FROM node_ips WHERE id=?`, id).Scan(&access)
+			if owner.Valid || access != IPAccessDedicated {
 				next = IPAssigned
 			}
 		}
@@ -599,7 +834,9 @@ func (s *Store) RecordIPObservations(ctx context.Context, nodeID int64, obs []IP
 				ipEvent(ctx, tx, now, id, nodeID, "node", "error", "local address missing")
 			case o.Present && st == IPError && prevErr == "local address not configured on the node":
 				next := IPAvailable
-				if owner.Valid {
+				var access string
+				tx.QueryRowContext(ctx, `SELECT access FROM node_ips WHERE id=?`, id).Scan(&access)
+				if owner.Valid || access != IPAccessDedicated {
 					next = IPAssigned
 				}
 				tx.ExecContext(ctx, `UPDATE node_ips SET status=?,last_error='',updated_at=? WHERE id=?`, next, now, id)

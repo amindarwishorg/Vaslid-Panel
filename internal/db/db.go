@@ -10,6 +10,7 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -138,6 +139,35 @@ func Migrate(ctx context.Context, d *sql.DB) error {
 		if err := tx.Commit(); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// CheckNotNewer refuses (without changing anything) an existing database
+// file whose schema is newer than this binary. A missing file is fine.
+// Used by setup before it replaces the installed binary: found in the
+// v1.1.0 rollback test, an older installer run without --restore replaced
+// the binary and only then refused the newer database, leaving the panel
+// unable to start.
+func CheckNotNewer(path string) error {
+	if _, err := os.Stat(path); err != nil {
+		return nil
+	}
+	d, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(10000)")
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	var n int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='schema_migrations'`).Scan(&n); err != nil || n == 0 {
+		return err
+	}
+	cur, err := CurrentVersion(context.Background(), d)
+	if err != nil {
+		return err
+	}
+	if latest := LatestVersion(); cur > latest {
+		return fmt.Errorf("db: database schema v%d is newer than this binary (v%d); refusing to run an older version against it", cur, latest)
 	}
 	return nil
 }

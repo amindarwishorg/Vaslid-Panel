@@ -47,6 +47,8 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/users/{id}/devices", need(auth.PermUsers, s.listDevices))
 	m.HandleFunc("DELETE /api/users/{id}/devices", need(auth.PermUsers, s.deleteAllDevices))
 	m.HandleFunc("DELETE /api/users/{id}/devices/{did}", need(auth.PermUsers, s.deleteDevice))
+	m.HandleFunc("PUT /api/users/{id}/devices/{did}", need(auth.PermUsers, s.renameDevice))
+	m.HandleFunc("POST /api/users/{id}/devices/{did}/disconnect", need(auth.PermUsers, s.disconnectDevice))
 
 	// groups
 	m.HandleFunc("GET /api/groups", s.listGroups) // read by users/hosts pages too
@@ -62,6 +64,7 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("PUT /api/hosts/{id}", need(auth.PermHosts, s.saveHost))
 	m.HandleFunc("DELETE /api/hosts/{id}", need(auth.PermHosts, s.deleteHost))
 	m.HandleFunc("POST /api/hosts/{id}/check", need(auth.PermHosts, s.checkHost))
+	m.HandleFunc("POST /api/hosts/bulk-access", need(auth.PermHosts, s.bulkHostAccess))
 
 	// nodes
 	m.HandleFunc("GET /api/nodes", s.listNodes)
@@ -91,6 +94,13 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/nodes/{id}/ips", need(auth.PermNodes, s.listNodeIPs))
 	m.HandleFunc("POST /api/nodes/{id}/ips", need(auth.PermNodes, s.addNodeIP))
 	m.HandleFunc("GET /api/nodes/{id}/ips/discover", need(auth.PermNodes, s.discoverNodeIPs))
+	m.HandleFunc("POST /api/nodes/{id}/ips/sync", need(auth.PermNodes, s.syncNodeIPs))
+	m.HandleFunc("POST /api/nodes/{id}/ips/bulk", need(auth.PermNodes, s.bulkNodeIPs))
+	m.HandleFunc("GET /api/ips", need(auth.PermNodes, s.listAllIPs))
+	m.HandleFunc("GET /api/ip-wizard/options", need(auth.PermNodes, s.wizardOptions))
+	// creates cores and hosts too: every permission involved is required
+	// (security review v1.1.0: nodes alone would bypass RBAC)
+	m.HandleFunc("POST /api/nodes/{id}/ips/{ipid}/provision", need(auth.PermNodes, need(auth.PermCores, need(auth.PermHosts, s.provisionIP))))
 	m.HandleFunc("PUT /api/nodes/{id}/ips/{ipid}", need(auth.PermNodes, s.updateNodeIP))
 	m.HandleFunc("DELETE /api/nodes/{id}/ips/{ipid}", need(auth.PermNodes, s.deleteNodeIP))
 	m.HandleFunc("POST /api/nodes/{id}/ips/{ipid}/{action}", need(auth.PermNodes, s.ipAction))
@@ -203,7 +213,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: tok, Path: "/", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode, MaxAge: int(store.SessionTTL.Seconds())})
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: tok, Path: "/", HttpOnly: true, Secure: requestSecure(r), SameSite: http.SameSiteStrictMode, MaxAge: int(store.SessionTTL.Seconds())})
 	s.S.Audit(r.Context(), a.Username, "login", "", "", ip)
 	writeJSON(w, 200, map[string]any{"admin": a, "csrf": csrf})
 }
@@ -227,7 +237,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(sessionCookie); err == nil {
 		s.S.DeleteSession(r.Context(), c.Value)
 	}
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode})
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: requestSecure(r), SameSite: http.SameSiteStrictMode})
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 

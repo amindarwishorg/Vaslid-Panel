@@ -1,5 +1,207 @@
 # Test evidence
 
+## Session 10 — v1.1.0 (2026-12-03): IP access modes, IP sync, wizard, devices, overshoot
+
+Environment: test panel paneltest.vaslid.com (Hetzner, 91.107.244.251; also
+the test client), Hetzner node nodetest (91.107.244.174, Floating IP
+167.233.177.86 = own1), AWS eu-north-1 node t4g.small (main 13.63.157.39 +
+Elastic IPs ip1–ip4, ip4 on a second ENI). Observer (`tests/real/echo`) on
+the Hetzner node for AWS tests (a third host: client = panel host). Builds:
+v1.1.0-rc.1 (published pre-release, workflow) and rc.2 (workflow build
+artifact, installed with `--bundle`; same SHA256SUMS), rc.2+dev1 (panel
+only: idle-node lease cap). Production server and DNS untouched.
+
+### Owner's manual test (reported by the owner, v1.0.2)
+
+After v1.0.2 was released the owner tested two test users on real phones:
+every protocol tested connected and was usable for both users. Device
+models, OS versions and client apps were not reported and are not assumed;
+this is a manual result, not part of the automated tests.
+
+### IP sync (rc.1, real nodes)
+
+| Node | Result | Second run |
+|---|---|---|
+| Hetzner | main 91.107.244.174 added as `primary`/public (source sync); Floating IP row (manual) kept, region `eu-central` and interface filled from the metadata service | unchanged 2 |
+| AWS | main 13.63.157.39 added (IMDSv2); ip1–ip4 kept (manual rows, owners untouched), `elastic`, ENI ids, `ens5`/`ens6` filled | unchanged |
+
+The main IP never reached the agents (VASLID-IPIN on the Hetzner node lists
+only the Floating IP).
+
+### Access modes on AWS (rc.1): ip1 dedicated ded1, ip2 dedicated ded2,
+ip3 selected {ded3, ded4}, ip4 selected {ded3} (later public)
+
+Xray (REALITY, TLS), Hysteria2 through Hiddify core; TCP and UDP egress seen
+by the observer:
+
+| User | main-IP cores | ip3 cores | ip4 cores |
+|---|---|---|---|
+| ded3 (member of ip3 and ip4) | 13.63.157.39 | 13.63.243.249 | 51.20.221.254 |
+| ded4 (member of ip3) | 13.63.157.39 | 13.63.243.249 | not in its subscription |
+| shared1 | 13.63.157.39 | not listed | not listed |
+| ded1 (dedicated ip1) | 86.112.0.33 (own IP) | not listed | not listed |
+
+Tamper (own credentials on configs of an address the user may not use):
+shared1 and ded4 on ip4 REALITY, ded1 on ip3 REALITY, shared1/ded4 on ip3/ip4
+Hysteria2, shared1's main-core config dialled at the ip3/ip4 address — all
+REFUSED; control (ded3 on ip4) 51.20.221.254.
+
+Tunnels: IKEv2 ded3→ip3 13.63.243.249, ded3→ip4 51.20.221.254, ded4→ip3
+13.63.243.249; ded4→ip4 and ded1→ip3 authenticate but get no address and no
+traffic. XAuth ded3→ip3 13.63.243.249; ded4→ip4 gets an address, no traffic.
+L2TP (per-address xl2tpd, also for shared addresses) ded3→ip4 51.20.221.254,
+ded4→ip3 13.63.243.249; ded4→ip4 refused.
+
+Public ip4: shared1 and ded4 leave from 51.20.221.254 on REALITY, Trojan
+and Hysteria2; ded1 (owner of a dedicated IP) gets no ip4 host and is
+refused with its own UUID.
+
+Live member removal: ded4 removed from ip3 during a 2 MB/s download — the
+transfer stopped 6.5 s after the API call returned, no egress afterwards.
+
+Fail-closed: agent stopped — Xray on ip3 still 13.63.243.249 (running
+config), Hysteria2 refused (auth needs the agent), a new IKEv2 session gets
+no traffic; never the main IP. `iptables -t nat -F VASLID-EGRESS` under a
+live IKEv2 session on ip3: traffic dropped at once (no egress, never the
+main IP), the agent logged "ip pool rules changed outside the agent;
+re-applying" and restored the rules 60 s later. Reboot of the EC2 node:
+ded3 ip3/ip4/main, shared1 main/ip4, ded1 ip1 and IKEv2 ded3→ip3 identical
+to before.
+
+### Wizard (rc.1, ip3)
+
+Job output: IP and node checks, DNS ip3.awstest → 13.63.243.249, access
+kept (selected), cores trojan-tcp-reality (8443), vless-ws-tls (9443),
+vmess-grpc-tls (10443), WireGuard created bound to ip3, 1 host each,
+Ungrouped, node applied revision 218, every core `running`. The TCP checks
+reported the new ports unreachable: the AWS security group does not open
+them (rc.2 reports such items as `warn` with that reason; UDP hosts are no
+longer probed with TCP). Ungrouped hosts in no subscription; after
+`POST /api/hosts/bulk-access {mode: public}` they are listed for ded3 and
+ded4 only (not shared1, not ded1).
+
+### Bug found and fixed (rc.1 → rc.2)
+
+A user with a speed limit could not use a core bound to a shared address:
+the live xray update added the routing rule for the user's
+`ipout-<address>-u<id>` outbound but not the outbound ("non existing
+outTag" in xray's log). Fixed in the per-user outbound set
+(`isUserOutbound`), regression test; rc.2 verified on the node.
+
+### Upgrade paths to v1.1.0 (local, same binaries' API; macOS builds of the tags)
+
+Each old panel (built from its tag) was seeded through its own API: two
+nodes, all protocols, public hosts, a "vip" group, and the v1.0.0 way of
+giving a user a dedicated server — a second node whose host belongs only to
+the group `g_dedi` with one user. Every user's subscription was recorded,
+the v1.1.0 binary started on the same data directory (migrations
+0008–0011 / 0010–0011), and the subscriptions recorded again:
+
+| From | Links before / after | Result |
+|---|---|---|
+| v1.0.0 (schema 6) | 31 / 31 | identical except `fp=chrome` on TLS links (the v1.0.1 default, as in the v1.0.2 upgrade) |
+| v1.0.1 (schema 7) | 7 / 7 | byte-identical |
+| v1.0.2 (schema 9) | 7 / 7 | byte-identical |
+
+The dedicated-node host stays visible only to `u_dedi` after every upgrade
+(group-based isolation kept; nothing becomes public). The real test panel
+went v1.0.2 → rc.1 → rc.2 with the updater's automatic backups.
+
+### Post-restore review with access modes (rc.2+dev1, real test panel)
+
+Backup taken; then ip3 lost a member (selected {ded3, ded4} → {ded3}) and
+ip4 changed public → selected {ded3}; the node applied both. Restoring the
+backup: the restored panel compared the node's digest (new `pool_access`)
+and disabled both IPs with audit entries `restore_review_ip` ("access
+"selected:[7 8]" in the backup, "selected:[7]" on node …" and "access
+"public" in the backup, "selected:[7]" …"); the usage collected after the
+backup was charged once (`usage_reconciled`, 592 bytes).
+
+### Regression on rc.2/rc.3, Hetzner node (observer on the EC2 node)
+
+own1 (Floating IP 167.233.177.86, dedicated): 25/25 Xray/SS/Hysteria2
+configs, TCP and UDP from 167.233.177.86; shared1: 23/23 from
+91.107.244.174. Tunnels: IKEv2, WireGuard, XAuth, L2TP (per-address
+daemon) of own1 from 167.233.177.86, of shared1 from 91.107.244.174;
+shared1 dialling the Floating IP: IKEv2 no traffic, L2TP refused; metadata
+service unreachable through WireGuard (HTTP 000). PPTP stays off by
+default (not re-run).
+
+Wizard cores on ip3 after opening the AWS security group (TCP 8000–12999):
+trojan-tcp-reality and vless-ws-tls (certificate verified by the client)
+from 13.63.243.249 for ded3; the wizard's WireGuard core bound to ip3:
+ded3 and ded4 from 13.63.243.249, metadata unreachable, shared1 has no
+config.
+
+### Release workflow without a reviewer (owner's decision), rc.3
+
+`v1.1.0-rc.3` tag (admin bypass of the creation ruleset shown on push) →
+build, tests, SHA256SUMS, provenance → published automatically (9 assets).
+Test panel and both nodes updated with the official update commands.
+
+### Clean installs from the public rc.3 release (temporary AWS instances)
+
+- Node: panel's install command (enrolment token via environment) on a
+  fresh Ubuntu 24.04 c7i-flex.large → enrolled, IP sync found the main IP
+  (instance type from IMDSv2), wizard created REALITY 443 + SS-2022 8080 on
+  the main IP in a group, applied, `running`.
+- Panel: official install command + `--domain p1.migtest.vaslid.com` on a
+  fresh m7i-flex.large → healthy, valid Let's Encrypt certificate (checked
+  without `-k`), HSTS, panel only under its secret path.
+- Installer failure paths: wrong pinned sha256 → "install.sh checksum
+  mismatch - not running it" (exit 1); missing release file (404) → "could
+  not download install.sh" (exit 1); truncated panel bundle (`--bundle`,
+  first 3 MB) → "checksum mismatch for the panel bundle - aborting"; nothing
+  installed, temp files removed in every case.
+- Rollback: fresh v1.0.2 → official update to rc.3 (backup
+  `pre-update-v1.0.2-…`) → v1.0.2 installer with `--restore` that backup →
+  v1.0.2 healthy. **Found**: the v1.0.2 installer run *without* `--restore`
+  over a schema-11 database replaced the binary before refusing the
+  database (panel left unable to start until re-updated). v1.1.0's setup
+  now checks the database before touching the binary or the service
+  (`TestCheckNotNewer`); released v1.0.x installers cannot be changed
+  (docs/upgrade-1.1.0.md §2).
+
+### Load and capacity (rc.3; client m7i-flex.large in the same region; VLESS+REALITY; 300 MB per user unless noted)
+
+| Node | Users | Aggregate | Node CPU (avg/max of busy seconds) | RAM used |
+|---|---|---|---|---|
+| c7i-flex.large (2 vCPU, 4 GiB, x86) | 1 | 4.0 Gbit/s | 15 % / 25 % | 511 MiB |
+| c7i-flex.large | 5 | 4.0 Gbit/s | 52 % / 83 % | 524 MiB |
+| c7i-flex.large | 10 | 4.0 Gbit/s | 59 % / 79 % | 525 MiB |
+| c7i-flex.large | 20 | 3.9 Gbit/s | 61 % / 88 % | 627 MiB |
+| c7i-flex.large | 20 × 1 GB (40 s) | 4.0 Gbit/s | 71 % / 93 % | 568 MiB |
+| t4g.small (2 vCPU burstable, 2 GiB, arm64) | 1 | 2.2 Gbit/s | 33 % / 49 % | 418 MiB |
+| t4g.small | 5 | 2.3 Gbit/s | 67 % / 94 % | 425 MiB |
+| t4g.small | 10 | 2.0 Gbit/s | 75 % / 98 % | 438 MiB |
+| t4g.small | 20 | 2.6 Gbit/s | 78 % / 100 % | 446 MiB |
+
+Every transfer completed; every user left from the node's address.
+Accounting under these loads (cumulative over all runs, three nodes):
+ld10 3,600,000,000 bytes transferred → 3,600,004,085 counted (+0.0001 %),
+ld1 5,700,000,000 → 5,700,007,262. Within one region the c7i-flex node was
+limited by the network (~4 Gbit/s) before its CPU; the t4g.small reached
+its CPU limit (and burstable credits limit sustained use). These are
+single-protocol figures inside AWS, not a guarantee for other paths.
+
+### Quota overshoot (rc.2 / rc.2+dev1, AWS node, single stream, Hiddify core)
+
+| Quota | Speed limit | Measured | Client got | Panel | Note |
+|---|---|---|---|---|---|
+| 100 MiB | 20 Mbit/s | 18.6 | −1.32 MiB | −1.30 MiB | rc.2: cut before the end (idle node's slice), user active |
+| 100 MiB | 100 Mbit/s | 92.5 | −0.86 MiB | −0.84 MiB | rc.2, same |
+| 100 MiB | 20 Mbit/s | 18.8 | −1.01 MiB | −0.99 MiB | dev1: idle node keeps ≤ 1 MiB; reconnect gets the rest |
+| 100 MiB | 100 Mbit/s | 92.6 | +2.27 MiB | +2.28 MiB | dev1, limited |
+| 300 MiB | 500 Mbit/s | 394 | +4.85 MiB | +4.87 MiB | dev1, limited |
+| 300 MiB | unlimited | 869 | +16.10 MiB | +16.12 MiB | dev1, limited |
+
+Client and panel agree within 0.04 MiB (no lost or double-counted bytes).
+The overshoot is the transfer during detection (agent log: 9.9 MB past the
+ceiling at detection at 869 Mbit/s, cut 12 ms): ≈ rate × 0.1–0.15 s. Two
+nodes at once (Xray clients, 2000 MiB): the stream on the node holding only
+the idle slice was cut after 40 MB at 190 MB/s and the panel moved the quota
+there afterwards (one reconnect); the other stream completed, nothing lost.
+
 ## Session 9 — v1.0.2 (2026-12-02/03): L2TP per IP, second ENI, rollback guard, fencing, restore, accounting, security
 
 Environment (test only; the production panel 91.107.182.86 and its nodes

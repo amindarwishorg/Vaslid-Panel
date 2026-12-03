@@ -1,16 +1,21 @@
 <script setup>
-// IP Pool of one node: dedicated public IPs and their owners (docs/ip-pool.md).
+// IP Pool of one node (docs/ip-pool.md): every IP of the node with its
+// access (dedicated / selected users / public), IP sync, the automatic
+// core & host wizard and bulk actions.
 import { ref, computed, onMounted, watch } from 'vue'
 import { get, post, put, del, act, confirmBox } from '../lib/api.js'
 import { t } from '../lib/i18n.js'
 import { toFa } from '../lib/format.js'
 import Modal from './Modal.vue'
+import UserPicker from './UserPicker.vue'
+import IPWizard from './IPWizard.vue'
 import { formatJalali } from '../lib/jalali.js'
 const dt = (ts) => { const d = new Date(ts * 1000); return formatJalali(ts) + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') }
 
 const props = defineProps({ nodeId: { type: Number, required: true } })
-const data = ref({ ips: [], counts: {}, total: 0, events: [], supported: false })
-const q = ref(''), status = ref('')
+const data = ref({ ips: [], counts: {}, total: 0, events: [], supported: false, access: false, user_names: {} })
+const q = ref(''), status = ref(''), accessF = ref(''), providerF = ref(''), kindF = ref('')
+const syncRes = ref(null), accessEdit = ref(null), wizard = ref(null), picked = ref([]), bulkRes = ref(null)
 const form = ref(null), formErr = ref('')
 const disc = ref(null)
 const assign = ref(null), users = ref([]), userQ = ref('')
@@ -23,8 +28,31 @@ async function load() { data.value = await get(`/nodes/${props.nodeId}/ips`) }
 onMounted(load)
 watch(() => props.nodeId, load)
 
+const memberNames = (ip) => (ip.user_ids || []).map((id) => data.value.user_names[id] || '#' + id)
+const accessOf = (ip) => ip.kind === 'primary' ? 'main' : ip.status === 'available' || ip.status === 'reserved' || ip.status === 'releasing' ? 'none' : ip.access
+const accessLabel = (a) => t({ main: 'IP اصلی (عمومی)', none: 'واگذار نشده', dedicated: 'اختصاصی', selected: 'کاربران منتخب', public: 'عمومی' }[a] || a)
 const shown = computed(() => data.value.ips.filter((ip) => (!status.value || ip.status === status.value) &&
-  (!q.value || [ip.public_ip, ip.local_ip, ip.domain, ip.owner_name, ip.note].join(' ').toLowerCase().includes(q.value.toLowerCase()))))
+  (!accessF.value || accessOf(ip) === accessF.value) && (!providerF.value || ip.provider === providerF.value) && (!kindF.value || ip.kind === kindF.value) &&
+  (!q.value || [ip.public_ip, ip.local_ip, ip.domain, ip.owner_name, ip.note, ip.iface, ...memberNames(ip)].join(' ').toLowerCase().includes(q.value.toLowerCase()))))
+const providers = computed(() => [...new Set(data.value.ips.map((ip) => ip.provider))])
+async function sync() {
+  syncRes.value = { busy: true }
+  try { syncRes.value = await post(`/nodes/${props.nodeId}/ips/sync`); load() } catch (e) { syncRes.value = { error: e.message } }
+}
+function openAccess(ip, mode) { accessEdit.value = { ip, access: mode || (ip.access === 'public' ? 'public' : 'selected'), users: [...(ip.user_ids || [])], err: '' } }
+async function saveAccess() {
+  const a = accessEdit.value
+  try {
+    await post(`/nodes/${props.nodeId}/ips/${a.ip.id}/access`, { access: a.access, user_ids: a.access === 'selected' ? a.users : [] })
+    accessEdit.value = null; load()
+  } catch (e) { a.err = e.message }
+}
+const togglePick = (id) => { const i = picked.value.indexOf(id); i >= 0 ? picked.value.splice(i, 1) : picked.value.push(id) }
+async function bulk(action) {
+  if (!picked.value.length) return
+  if (!(await confirmBox(t('عملیات روی IPهای انتخاب‌شده اجرا شود؟') + ' (' + toFa(picked.value.length) + ')'))) return
+  try { bulkRes.value = (await post(`/nodes/${props.nodeId}/ips/bulk`, { ids: picked.value, action })).results; picked.value = []; load() } catch (e) { bulkRes.value = [{ id: 0, ok: false, error: e.message }] }
+}
 const free = computed(() => (data.value.counts.available || 0))
 
 function openForm(ip, preset) {
@@ -71,12 +99,16 @@ async function doAssign(u) {
 <template>
   <div class="card" data-testid="ippool">
     <div class="card-h">
-      <h2>{{ t('IP اختصاصی کاربران (IP Pool)') }}</h2>
+      <h2>{{ t('IPهای نود (IP Pool)') }}</h2>
       <div class="row">
+        <button class="sm primary" data-testid="ippool-sync" @click="sync" :disabled="!data.supported">⟳ {{ t('همگام‌سازی IPهای نود') }}</button>
         <button class="sm" data-testid="ippool-discover" @click="discover" :disabled="!data.supported">⌕ {{ t('شناسایی IPهای نود') }}</button>
-        <button class="sm primary" data-testid="ippool-add" @click="openForm()">＋ {{ t('ثبت IP') }}</button>
+        <button class="sm" data-testid="ippool-add" @click="openForm()">＋ {{ t('ثبت IP') }}</button>
       </div>
     </div>
+    <div class="small muted" data-testid="ippool-synced" style="margin-bottom:6px">{{ t('آخرین همگام‌سازی') }}: <span class="ltr">{{ data.synced_at ? toFa(dt(data.synced_at)) : t('هرگز') }}</span>
+      <span v-if="data.sync_error" class="bad-text"> — {{ data.sync_error }}</span>
+      <span v-if="data.supported && !data.access" class="bad-text"> — {{ t('ایجنت این نود فقط IP اختصاصی را پشتیبانی می‌کند (برای IP اشتراکی/عمومی نود را به v1.1.0 آپدیت کنید)') }}</span></div>
     <div class="alert bad" v-if="!data.supported" data-testid="ippool-unsupported">{{ t('ایجنت این نود از IP اختصاصی پشتیبانی نمی‌کند؛ ابتدا نود را آپدیت کنید. تا آن زمان صاحبان IP روی این نود سرویس نمی‌گیرند و ایجنت قدیمی ممکن است ترافیک کاربران مشترک را از هر IP تنظیم‌شده روی سرور خارج کند؛ نود دارای IP اختصاصی را به نسخه قدیمی‌تر از v1.0.1 برنگردانید.') }}</div>
     <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px" data-testid="ippool-capacity">
       <span class="chip">{{ t('کل') }}: {{ toFa(data.total) }}</span>
@@ -88,30 +120,53 @@ async function doAssign(u) {
     <div class="row" style="gap:8px;margin-bottom:8px">
       <input v-model="q" :placeholder="t('جستجو: IP، دامنه، کاربر')" data-testid="ippool-search" style="max-width:260px">
       <select v-model="status" data-testid="ippool-status"><option value="">{{ t('همه وضعیت‌ها') }}</option><option v-for="s in statuses" :key="s" :value="s">{{ statusLabel(s) }}</option></select>
+      <select v-model="accessF" data-testid="ippool-access-filter"><option value="">{{ t('همه حالت‌های دسترسی') }}</option><option v-for="a in ['main', 'none', 'dedicated', 'selected', 'public']" :key="a" :value="a">{{ accessLabel(a) }}</option></select>
+      <select v-model="providerF"><option value="">{{ t('همه ارائه‌دهنده‌ها') }}</option><option v-for="p in providers" :key="p" :value="p">{{ p }}</option></select>
+      <select v-model="kindF"><option value="">{{ t('همه انواع') }}</option><option v-for="k in ['primary', 'secondary', 'elastic', 'floating', 'routed', 'manual']" :key="k" :value="k">{{ k }}</option></select>
+    </div>
+    <div class="row" style="gap:6px;margin-bottom:8px" v-if="picked.length" data-testid="ippool-bulk">
+      <span class="small">{{ toFa(picked.length) }} {{ t('IP انتخاب شد') }}</span>
+      <button class="sm" @click="bulk('disable')">{{ t('غیرفعال') }}</button>
+      <button class="sm" @click="bulk('enable')">{{ t('فعال‌سازی') }}</button>
+      <button class="sm danger" @click="bulk('release')">{{ t('آزاد کردن') }}</button>
+      <button class="sm" @click="picked = []">{{ t('لغو انتخاب') }}</button>
+    </div>
+    <div v-if="bulkRes" class="alert small" data-testid="ippool-bulk-result">
+      <div v-for="r in bulkRes" :key="r.id"><span class="ltr">{{ r.ip || r.id }}</span>: <span :class="r.ok ? 'good-text' : 'bad-text'">{{ r.ok ? t('انجام شد') : r.error }}</span></div>
+      <button class="sm" @click="bulkRes = null">✕</button>
     </div>
     <div v-if="!shown.length" class="empty" data-testid="ippool-empty">{{ t('IPی ثبت نشده است. IPهای اضافه نود را شناسایی یا دستی ثبت کنید.') }}</div>
     <div class="table-wrap" v-else>
       <table class="table">
-        <thead><tr><th>{{ t('IP عمومی') }}</th><th>{{ t('IP محلی') }}</th><th>{{ t('دامنه') }}</th><th>{{ t('وضعیت') }}</th><th>{{ t('کاربر مالک') }}</th><th>{{ t('روی نود') }}</th><th></th></tr></thead>
+        <thead><tr><th></th><th>{{ t('IP عمومی') }}</th><th>{{ t('IP محلی') }}</th><th>{{ t('دامنه') }}</th><th>{{ t('وضعیت') }}</th><th>{{ t('دسترسی') }}</th><th>{{ t('روی نود') }}</th><th></th></tr></thead>
         <tbody>
           <tr v-for="ip in shown" :key="ip.id" data-testid="ippool-row">
-            <td class="ltr"><b>{{ ip.public_ip }}</b><div class="small muted">{{ ip.provider }}{{ ip.region ? ' · ' + ip.region : '' }} · {{ ip.kind }}</div>
+            <td><input type="checkbox" v-if="ip.kind !== 'primary'" :checked="picked.includes(ip.id)" @change="togglePick(ip.id)" data-testid="ippool-pick"></td>
+            <td class="ltr"><b>{{ ip.public_ip }}</b><div class="small muted">{{ ip.provider }}{{ ip.region ? ' · ' + ip.region : '' }} · {{ ip.kind }}{{ ip.iface ? ' · ' + ip.iface : '' }}{{ ip.source === 'sync' ? ' · sync' : '' }}</div>
               <div class="small muted" v-if="ip.aws_allocation_id">{{ ip.aws_allocation_id }}</div></td>
             <td class="ltr">{{ ip.local_ip }}<div class="small muted" v-if="ip.aws_eni_id">{{ ip.aws_eni_id }}</div></td>
             <td class="ltr">{{ ip.domain || '—' }}</td>
             <td><span class="badge" :class="statusClass(ip.status)" data-testid="ippool-row-status">{{ statusLabel(ip.status) }}</span>
               <div class="small bad-text" v-if="ip.last_error">{{ ip.last_error }}</div></td>
-            <td data-testid="ippool-row-owner">{{ ip.owner_name || '—' }}<div class="small muted" v-if="ip.core_ids.length || ip.host_ids.length">{{ toFa(ip.core_ids.length) }} {{ t('هسته') }} · {{ toFa(ip.host_ids.length) }} {{ t('هاست') }}</div></td>
+            <td data-testid="ippool-row-owner"><span class="badge" data-testid="ippool-row-access">{{ accessLabel(accessOf(ip)) }}</span>
+              <div v-if="accessOf(ip) === 'dedicated'">{{ ip.owner_name || '—' }}</div>
+              <div v-else-if="accessOf(ip) === 'selected'" class="small ltr" style="max-width:220px">{{ memberNames(ip).join('، ') }}</div>
+              <div class="small muted" v-if="ip.core_ids.length || ip.host_ids.length">{{ toFa(ip.core_ids.length) }} {{ t('هسته') }} · {{ toFa(ip.host_ids.length) }} {{ t('هاست') }}</div></td>
             <td class="small"><span :class="ip.os_state === 'ok' ? 'good-text' : ip.os_state === 'missing' ? 'bad-text' : 'muted'">{{ t({ ok: 'تنظیم‌شده', missing: 'تنظیم نشده', unknown: 'نامشخص' }[ip.os_state] || ip.os_state) }}</span>
+              <div v-if="ip.missing_since" class="bad-text">{{ t('در همگام‌سازی پیدا نشد') }}</div>
               <div v-if="ip.checked_at" class="muted ltr">{{ toFa(dt(ip.checked_at)) }}</div></td>
-            <td class="row" style="gap:4px;flex-wrap:wrap">
+ <td class="row" style="gap:4px;flex-wrap:wrap">
+              <button class="sm primary" v-if="ip.status !== 'releasing' && ip.status !== 'disabled' && ip.status !== 'error'" data-testid="ippool-wizard" @click="wizard = ip">⚡ {{ t('ایجاد خودکار Coreها') }}</button>
+              <template v-if="ip.kind !== 'primary'">
               <button class="sm" v-if="ip.status === 'available' || ip.status === 'reserved'" data-testid="ippool-assign" @click="openAssign(ip)">{{ t('اختصاص به کاربر') }}</button>
+              <button class="sm" v-if="data.access && (ip.status === 'available' || ip.status === 'reserved' || (ip.access !== 'dedicated' && ip.status !== 'releasing'))" data-testid="ippool-access" @click="openAccess(ip)">{{ t('اشتراکی/عمومی') }}</button>
               <button class="sm" v-if="ip.status === 'assigned'" data-testid="ippool-release" @click="action(ip, 'release', t('آزادسازی شروع شد'), t('دسترسی کاربر فعلی به این IP قطع و IP پس از تأیید نود آزاد می‌شود. ادامه می‌دهید؟'))">{{ t('آزاد کردن') }}</button>
               <button class="sm" v-if="ip.status === 'available'" @click="action(ip, 'reserve', t('رزرو شد'))">{{ t('رزرو') }}</button>
               <button class="sm" v-if="ip.status !== 'disabled' && ip.status !== 'releasing'" data-testid="ippool-disable" @click="action(ip, 'disable', t('غیرفعال شد'), t('IP غیرفعال شود؟ مالک آن تا فعال‌سازی دوباره روی این نود وصل نمی‌شود.'))">{{ t('غیرفعال') }}</button>
               <button class="sm" v-if="ip.status === 'disabled' || ip.status === 'error'" @click="action(ip, 'enable', t('فعال شد'))">{{ t('فعال‌سازی') }}</button>
+              </template>
               <button class="sm" @click="openForm(ip)">✎</button>
-              <button class="sm danger" data-testid="ippool-delete" @click="remove(ip)">🗑</button>
+              <button class="sm danger" v-if="ip.kind !== 'primary' || ip.status !== 'assigned'" data-testid="ippool-delete" @click="remove(ip)">🗑</button>
             </td>
           </tr>
         </tbody>
@@ -130,7 +185,7 @@ async function doAssign(u) {
         <label class="f">{{ t('IP محلی روی سرور') }}<input v-model.trim="form.local_ip" class="ltr" :placeholder="t('خالی = همان IP عمومی')" data-testid="ipf-local">
           <span class="hint">{{ t('در AWS آدرس خصوصی ثانویه ENI که Elastic IP به آن متصل است.') }}</span></label>
         <label class="f">{{ t('ارائه‌دهنده') }}<select v-model="form.provider"><option value="manual">manual</option><option value="aws">AWS</option><option value="hetzner">Hetzner</option><option value="other">other</option></select></label>
-        <label class="f">{{ t('نوع') }}<select v-model="form.kind"><option value="secondary">secondary</option><option value="floating">floating</option><option value="routed">routed</option><option value="primary">primary</option></select>
+        <label class="f">{{ t('نوع') }}<select v-model="form.kind"><option value="secondary">secondary</option><option value="elastic">elastic (AWS)</option><option value="floating">floating</option><option value="routed">routed</option><option value="manual">manual</option><option value="primary">primary</option></select>
           <span class="hint" v-if="form.kind === 'primary'">{{ t('آدرس اصلی نود بین همه کاربران مشترک است و اختصاص داده نمی‌شود.') }}</span></label>
         <label class="f">{{ t('دامنه') }}<input v-model.trim="form.domain" class="ltr" placeholder="ip1.example.com" data-testid="ipf-domain">
           <span class="hint">{{ t('رکورد A مستقیم (DNS only) به همین IP؛ در هاست‌ها و گواهی TLS استفاده می‌شود.') }}</span></label>
@@ -170,9 +225,42 @@ async function doAssign(u) {
     <Modal v-if="assign" :title="t('اختصاص') + ' ' + assign.public_ip" @close="assign = null">
       <input v-model="userQ" @input="searchUsers" :placeholder="t('جستجوی کاربر')" data-testid="ipa-search">
       <div class="hint">{{ t('هر IP فقط یک مالک دارد و هر کاربر روی هر نود حداکثر یک IP اختصاصی. همه پروتکل‌های کاربر روی این نود از همین IP خارج می‌شوند.') }}</div>
+      <div class="hint">{{ t('برای استفاده چند کاربر از یک IP، گزینه «اشتراکی/عمومی» را انتخاب کنید.') }}</div>
       <div v-for="u in users" :key="u.id" class="row between" style="padding:4px 0;border-bottom:1px solid var(--line)">
         <span>{{ u.username }}</span><button class="sm primary" data-testid="ipa-pick" @click="doAssign(u)">{{ t('انتخاب') }}</button>
       </div>
     </Modal>
+
+    <Modal v-if="syncRes" :title="t('همگام‌سازی IPهای نود')" size="wide" @close="syncRes = null">
+      <div v-if="syncRes.busy" class="muted">…</div>
+      <div v-else-if="syncRes.error" class="alert bad" data-testid="ippool-sync-error">{{ syncRes.error }}</div>
+      <div v-else class="stack small" style="gap:4px" data-testid="ippool-sync-result">
+        <div v-if="syncRes.note" class="hint">{{ syncRes.note }}</div>
+        <div>{{ t('اضافه شد') }}: <span class="ltr">{{ syncRes.result.added.join(', ') || '—' }}</span></div>
+        <div>{{ t('به‌روزرسانی شد') }}: <span class="ltr">{{ syncRes.result.updated.join(', ') || '—' }}</span></div>
+        <div>{{ t('دوباره پیدا شد') }}: <span class="ltr">{{ syncRes.result.back.join(', ') || '—' }}</span></div>
+        <div :class="syncRes.result.missing.length ? 'bad-text' : ''">{{ t('روی نود پیدا نشد (تاریخچه حفظ شد)') }}: <span class="ltr">{{ syncRes.result.missing.join(', ') || '—' }}</span></div>
+        <div>{{ t('بدون تغییر') }}: {{ toFa(syncRes.result.unchanged) }}</div>
+        <div v-for="x in syncRes.result.skipped" :key="x" class="muted ltr">{{ x }}</div>
+        <div v-for="x in syncRes.result.errors" :key="x" class="bad-text ltr">{{ x }}</div>
+        <div class="hint">{{ t('IPهای جدید «آزاد» ثبت می‌شوند و تا تعیین دسترسی برای هیچ کاربری استفاده نمی‌شوند. IPهای دستی هرگز حذف یا بازنویسی نمی‌شوند.') }}</div>
+      </div>
+    </Modal>
+
+    <Modal v-if="accessEdit" :title="t('دسترسی') + ' ' + accessEdit.ip.public_ip" size="wide" @close="accessEdit = null" data-testid="ippool-access-modal">
+      <div class="row" style="gap:12px;margin-bottom:8px">
+        <label class="row" style="gap:4px"><input type="radio" value="selected" v-model="accessEdit.access"> {{ t('اشتراکی برای کاربران منتخب') }}</label>
+        <label class="row" style="gap:4px"><input type="radio" value="public" v-model="accessEdit.access"> {{ t('عمومی (همه کاربران مجاز)') }}</label>
+      </div>
+      <UserPicker v-if="accessEdit.access === 'selected'" v-model="accessEdit.users" :names="data.user_names" />
+      <div class="hint small">{{ t('کاربرانی که از فهرست حذف شوند فوراً از این IP قطع می‌شوند. برای اختصاص به یک کاربر ابتدا IP را آزاد کنید.') }}</div>
+      <div class="alert bad" v-if="accessEdit.err">{{ accessEdit.err }}</div>
+      <template #footer>
+        <button @click="accessEdit = null">{{ t('انصراف') }}</button>
+        <button class="primary" data-testid="ippool-access-save" @click="saveAccess">{{ t('ذخیره') }}</button>
+      </template>
+    </Modal>
+
+    <IPWizard v-if="wizard" :node-id="nodeId" :ip="wizard" :names="data.user_names" :access-supported="data.access" @close="wizard = null" @done="load" />
   </div>
 </template>

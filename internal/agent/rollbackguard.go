@@ -40,7 +40,7 @@ const FeatureAgentGuard = "agent-guard-1"
 
 // Features lists the capabilities of this agent build.
 func Features() []string {
-	return []string{FeatureIPPool, FeatureL2TPPool, FeatureAgentGuard, FeatureSharedMainListen}
+	return []string{FeatureIPPool, FeatureL2TPPool, FeatureAgentGuard, FeatureSharedMainListen, FeatureIPAccess}
 }
 
 const (

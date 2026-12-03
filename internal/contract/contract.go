@@ -91,6 +91,10 @@ type XraySpec struct {
 	// local address of the user's dedicated IP; the user's traffic leaves
 	// through an outbound bound to it (IP pool).
 	Egress map[int64]string `json:"-"`
+	// InboundEgress (agent-internal, v1.1.0): inbound tag -> the pool
+	// address its traffic leaves from (inbounds bound to a pool address:
+	// ingress = egress), or "drop" while the address is not in service.
+	InboundEgress map[string]string `json:"-"`
 	// SharedSource (agent-internal): on a node with an IP pool, the address
 	// shared users' traffic leaves from (the node's main source), so the
 	// kernel never picks a dedicated address for it.
@@ -453,6 +457,12 @@ type IPPoolSpec struct {
 //   - Ingress: "port/proto" accepted on LocalIP (the cores bound to it and,
 //     with IPsec, the shared IPsec/PPP daemons). Everything else to LocalIP
 //     is dropped, so other users cannot dial in on the owner's address.
+//   - Access (v1.1.0, agent feature "ip-access"): "" or "dedicated" = the
+//     Owner model above; "selected" = only Users may use the address,
+//     "public" = every user except owners of a dedicated IP on the node.
+//     Users of a shared (selected/public) address leave from it only when
+//     they connect through it (a core bound to it, an IPsec/PPP session
+//     that dialed it); elsewhere they leave as before.
 type PoolIP struct {
 	ID       int64    `json:"id"`
 	LocalIP  string   `json:"local_ip"`
@@ -461,6 +471,30 @@ type PoolIP struct {
 	Active   bool     `json:"active"`
 	IPsec    bool     `json:"ipsec,omitempty"`
 	Ingress  []string `json:"ingress,omitempty"`
+	Access   string   `json:"access,omitempty"`
+	Users    []int64  `json:"users,omitempty"`
+}
+
+// Shared reports whether the address is used by more than one owner
+// (selected or public access).
+func (p PoolIP) Shared() bool { return p.Access == "selected" || p.Access == "public" }
+
+// Allows: may uid use the address (access only; Active not considered)?
+// dedicatedOwner: uid owns a dedicated IP on the node.
+func (p PoolIP) Allows(uid int64, dedicatedOwner bool) bool {
+	switch p.Access {
+	case "public":
+		return !dedicatedOwner
+	case "selected":
+		for _, u := range p.Users {
+			if u == uid {
+				return true
+			}
+		}
+		return false
+	default:
+		return p.Owner != 0 && p.Owner == uid
+	}
 }
 
 // IPObservation is what the agent sees of one pool address.

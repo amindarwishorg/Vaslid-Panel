@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,6 +30,7 @@ var editableSettings = map[string]bool{
 	store.SetPanelDomain: true, store.SetPanelPath: true, store.SetSubDomain: true, store.SetSubPath: true,
 	store.SetACMEEmail: true, store.SetGeoIP: true, store.SetServerName: true, store.SetDNS: true,
 	store.SetSpeedScope: true, store.SetXrayProxyHeader: true, store.SetSubShowIP: true,
+	store.SetDeviceExpiryDays: true,
 }
 
 // proxyHeaderRe: an HTTP header name (token) long enough to be a secret.
@@ -50,6 +52,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	delete(all, store.SetSubCSRFKey) // a secret: never returned
 	out := map[string]any{"settings": all, "version": version.Version, "commit": version.Commit}
 	if s.TLS != nil {
 		out["tls"] = s.TLS.Info(r.Context())
@@ -137,6 +140,11 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			// forwarded address, the default)
 			if v != "" && (!proxyHeaderRe.MatchString(v) || publicForwardedHeaders[strings.ToLower(v)]) {
 				badRequest(w, "نام هدر پراکسی مورد اعتماد باید ۱۲ تا ۶۴ نویسه (حروف، رقم، -) و غیرعمومی باشد")
+				return
+			}
+		case store.SetDeviceExpiryDays:
+			if n, err := strconv.Atoi(v); v != "" && (err != nil || n < 0 || n > 3650) {
+				badRequest(w, "مدت انقضای دستگاه باید عددی بین ۰ تا ۳۶۵۰ روز باشد")
 				return
 			}
 		case store.SetACMEEmail:

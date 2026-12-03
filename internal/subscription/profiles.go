@@ -25,7 +25,28 @@ func stableUUID(seed string) string {
 }
 
 // MobileConfig renders an Apple configuration profile for an IKEv2 host.
-func (c *Context) MobileConfig(h *store.Host) (string, error) {
+func (c *Context) MobileConfig(h *store.Host) (string, error) { return c.MobileConfigMode(h, false) }
+
+// onDemandRules: connect whenever a network is up (Wi-Fi, cellular, any
+// other), so iOS/macOS bring the tunnel up by themselves and again after a
+// network change, sleep or reboot. This is Connect On Demand, not a kill
+// switch: while the tunnel is being (re)established, apps can still reach
+// the network directly (Apple's Always-On VPN, which blocks that, needs a
+// supervised device and an MDM; docs/mobile-profiles.md).
+const onDemandRules = `<key>OnDemandEnabled</key><integer>1</integer>
+<key>OnDemandRules</key>
+<array>
+<dict><key>InterfaceTypeMatch</key><string>WiFi</string><key>Action</key><string>Connect</string></dict>
+<dict><key>InterfaceTypeMatch</key><string>Cellular</string><key>Action</key><string>Connect</string></dict>
+<dict><key>Action</key><string>Connect</string></dict>
+</array>
+<key>DisconnectOnIdle</key><integer>0</integer>
+`
+
+// MobileConfigMode renders the profile; onDemand adds Connect On Demand
+// (a second profile with its own identifier, so both can be installed and
+// the user picks one in Settings → VPN).
+func (c *Context) MobileConfigMode(h *store.Host, onDemand bool) (string, error) {
 	core := c.Cores[h.CoreID]
 	if core == nil || core.Protocol != contract.ProtoIKEv2 {
 		return "", fmt.Errorf("not an ikev2 host")
@@ -54,7 +75,14 @@ func (c *Context) MobileConfig(h *store.Host) (string, error) {
 <key>PayloadVersion</key><integer>1</integer>
 </dict>`
 	}
-	vpnUUID := stableUUID(fmt.Sprintf("vpn-%d-%d", u.ID, h.ID))
+	seed := fmt.Sprintf("%d-%d", u.ID, h.ID)
+	od := ""
+	if onDemand {
+		seed += "-od"
+		remark += " (On Demand)"
+		od = onDemandRules
+	}
+	vpnUUID := stableUUID("vpn-" + seed)
 	return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -77,7 +105,8 @@ func (c *Context) MobileConfig(h *store.Host) (string, error) {
 <dict><key>EncryptionAlgorithm</key><string>AES-256-GCM</string><key>IntegrityAlgorithm</key><string>SHA2-256</string><key>DiffieHellmanGroup</key><integer>19</integer></dict>
 <key>ChildSecurityAssociationParameters</key>
 <dict><key>EncryptionAlgorithm</key><string>AES-256-GCM</string><key>IntegrityAlgorithm</key><string>SHA2-256</string><key>DiffieHellmanGroup</key><integer>19</integer></dict>
-</dict>
+<key>DisableMOBIKE</key><integer>0</integer>
+` + od + `</dict>
 <key>IPv4</key><dict><key>OverridePrimary</key><integer>1</integer></dict>
 <key>PayloadDescription</key><string>Vaslid IKEv2</string>
 <key>PayloadDisplayName</key><string>` + xmlEsc(remark) + `</string>
@@ -91,10 +120,10 @@ func (c *Context) MobileConfig(h *store.Host) (string, error) {
 ` + caPayload + `
 </array>
 <key>PayloadDisplayName</key><string>` + xmlEsc(remark) + `</string>
-<key>PayloadIdentifier</key><string>com.vaslid.profile.` + stableUUID(fmt.Sprintf("p-%d-%d", u.ID, h.ID)) + `</string>
+<key>PayloadIdentifier</key><string>com.vaslid.profile.` + stableUUID("p-"+seed) + `</string>
 <key>PayloadRemovalDisallowed</key><false/>
 <key>PayloadType</key><string>Configuration</string>
-<key>PayloadUUID</key><string>` + stableUUID(fmt.Sprintf("p-%d-%d", u.ID, h.ID)) + `</string>
+<key>PayloadUUID</key><string>` + stableUUID("p-"+seed) + `</string>
 <key>PayloadVersion</key><integer>1</integer>
 </dict>
 </plist>

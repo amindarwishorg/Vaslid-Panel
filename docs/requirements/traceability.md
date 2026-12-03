@@ -289,3 +289,27 @@ internal/protocols/protocols_test.go, `sub` = internal/subscription/sub_test.go,
 | W-11 | Hiddify: official engine and app | VERIFIED_REAL (emulator) | session 9; physical phone not tested |
 | W-12 | Private repository install/update without making the repository public | PARTIAL | API path and failure handling real; full install needs the owner's fine-grained token |
 | W-13 | Security review findings fixed with regression tests | VERIFIED | security-review.md items 53–78 |
+
+## X. v1.1.0 requirements (owner's v1.1.0 prompt)
+
+| ID | Requirement | Status | Evidence |
+|---|---|---|---|
+| X-01 | Every IP an entity: type, operational status and access mode stored separately; main IP managed and listed | VERIFIED_REAL | migration 0010; `TestSyncNodeIPs`; session 10 sync (Hetzner, AWS) |
+| X-02 | IP sync: main/secondary/Elastic (ENI)/Floating; manual rows kept; missing marked, history kept; no duplicates; last sync and errors shown | VERIFIED_REAL | `TestSyncNodeIPs`; real sync on both nodes, second run unchanged |
+| X-03 | Access modes public / selected users / dedicated, user-id sets, transactional, audited | VERIFIED_REAL | `TestIPAccessTransitions`, `TestIPAccessSelectedAndPublic`; AWS matrix |
+| X-04 | Isolation in every layer and protocol (Xray, SS, Hysteria2, WG, IKEv2, XAuth, L2TP); tamper refused; fail-closed (agent down, NAT flushed, reboot) | VERIFIED_REAL | `TestComputePoolSharedAccess`, `TestXrayInboundEgress`; session 10 matrix, tamper, fail-closed (PPTP: same mapping, not re-run on AWS) |
+| X-05 | Released IP not reassigned before the node confirms | VERIFIED | `TestIPAccessTransitions` (releasing → assign refused → complete) |
+| X-06 | Old agents never serve shared IPs (fail-closed) | VERIFIED | `TestIPAccessFailClosedOnOldAgent` |
+| X-07 | Automatic core & host wizard: users/access, protocols, Xray variants from the code, group or Ungrouped, real progress, per-item result, idempotent | VERIFIED_REAL | session 10 wizard run on ip3; UI test V11-03 |
+| X-08 | Manual core creation kept; IP selectable for every protocol | VERIFIED | Cores page, `bindable`; UI tests 53+3 |
+| X-09 | Ungrouped hosts usable by nobody; groups never bypass IP ownership | VERIFIED_REAL | session 10 (wizard hosts hidden, then visible only to the IP's users) |
+| X-10 | Create user with a group of the same name | VERIFIED | `TestCreateUserWithGroup`, UI V11-01 |
+| X-11 | Bulk IP and host operations with per-item results | VERIFIED | `TestBulkHostAccess`, UI V11-02; bulk IP API |
+| X-12 | Device management (names, OS version when stated, disconnect, expiry, record cap) | VERIFIED | `TestDeviceRenameAndExpiry`, `TestOSVersionFromUserAgent` |
+| X-13 | iOS Connect On Demand profile; Android Always-on guidance; kill switch not claimed | VERIFIED (generation) | `TestSubscription…` on-demand plist; **manual device test pending** |
+| X-14 | Overshoot measured at 20/100/500/unlimited, one and two nodes, multi-stream | VERIFIED_REAL | session 10 table; known-gaps 39–40 |
+| X-15 | Upgrade from v1.0.0/v1.0.1/v1.0.2 without changing access (incl. v1.0.0 group-based dedicated nodes) | VERIFIED (local tag builds) + real test panel v1.0.2→rc | session 10 upgrade table |
+| X-16 | Post-restore review covers IP access changes | VERIFIED_REAL | session 10 restore on the test panel |
+| X-17 | Release security: immutable tags, admin-only tag creation, publish only from v* tags | VERIFIED_REAL | rulesets active (push showed the bypass for an admin); reviewer gate tested on rc.2, removed by the owner |
+| X-18 | Security review of the new code, findings fixed with tests | VERIFIED | security-review.md items 79–87 (internal, not independent) |
+| X-19 | Hiddify: all configs of a test user import and connect | VERIFIED_REAL (emulator) | 44/44 working, own1; physical phone not used |

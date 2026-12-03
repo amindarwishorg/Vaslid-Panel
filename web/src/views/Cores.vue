@@ -36,13 +36,18 @@ async function loadPools() {
     try { pools.value[n.id] = (await get(`/nodes/${n.id}/ips`)).ips } catch { pools.value[n.id] = [] }
   }
 }
-const bindable = (c) => ['xray', 'hysteria2', 'wireguard'].includes(c.protocol)
+// v1.1.0: every protocol can be bound to an IP (IKEv2/XAuth/L2TP/PPTP: the
+// node's daemon then serves only that IP's users, hosts point at that IP)
+const bindable = (c) => ['xray', 'hysteria2', 'wireguard', 'ikev2', 'ipsec', 'l2tp', 'pptp'].includes(c.protocol)
+const daemon = (c) => ['ikev2', 'ipsec', 'l2tp', 'pptp'].includes(c.protocol)
 async function bindIP(c, nid, ipid) {
   const ids = c.nodes.map((n) => n.node_id)
   await act(() => put(`/cores/${c.id}/nodes`, { node_ids: ids, ip_bindings: { [nid]: Number(ipid) || 0 } }), t('IP هسته روی نود تغییر کرد؛ در حال اعمال…'))
   load()
 }
-const ipLabel = (ip) => ip.public_ip + (ip.domain ? ' (' + ip.domain + ')' : '') + (ip.owner_name ? ' — ' + ip.owner_name : ' — ' + t('بدون مالک'))
+const accessLabel = (ip) => ip.kind === 'primary' ? t('IP اصلی (عمومی)') : ip.access === 'public' && ip.status === 'assigned' ? t('عمومی')
+  : ip.access === 'selected' && ip.status === 'assigned' ? t('کاربران منتخب') + ' (' + ip.user_ids.length + ')' : ip.owner_name || t('بدون مالک')
+const ipLabel = (ip) => ip.public_ip + (ip.domain ? ' (' + ip.domain + ')' : '') + ' — ' + accessLabel(ip)
 onMounted(async () => { meta.value = await get('/meta'); await load(); loadPools(); timer = setInterval(load, 5000) })
 onBeforeUnmount(() => clearInterval(timer))
 function pick(p) { sel.value = p; localStorage.setItem('vsl_core_tab', p); editing.value = 0; adding.value = false }
@@ -118,7 +123,8 @@ const statusBadge = (s) => ({ running: 'b-online', error: 'b-error', pending: 'b
                 </select>
               </label>
             </template>
-            <span class="hint" v-if="c.nodes.some((cn) => cn.ip_id)">{{ t('هسته متصل به IP اختصاصی فقط به مالک همان IP سرویس می‌دهد؛ پورت یکسان روی IPهای متفاوت مجاز است.') }}</span>
+            <span class="hint" v-if="c.nodes.some((cn) => cn.ip_id)">{{ t('هسته متصل به یک IP فقط به کاربران مجاز همان IP (مالک، کاربران منتخب یا همه در حالت عمومی) سرویس می‌دهد و ترافیک آن‌ها از همان IP خارج می‌شود؛ پورت یکسان روی IPهای متفاوت مجاز است.') }}</span>
+            <span class="hint" v-if="daemon(c)">{{ t('این پروتکل یک سرویس مشترک روی هر نود دارد: بدون انتخاب IP، برای هر IP فعال Pool یک هاست جدا ساخته می‌شود؛ با انتخاب IP، سرویس فقط برای کاربران همان IP است.') }}</span>
           </div>
           <div v-for="cn in c.nodes.filter((x) => x.error)" :key="cn.node_id" class="alert bad small" style="margin-top:6px">{{ nodes.find((x) => x.id === cn.node_id)?.name }}: {{ cn.error }}</div>
           <div style="margin-top:12px" v-if="editing === c.id" data-testid="core-inline-edit">

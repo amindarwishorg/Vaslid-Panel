@@ -72,7 +72,7 @@ func desiredAutoHosts(c *store.Core, nodes map[int64]*store.Node, pool map[int64
 				// at login) or, for L2TP, one xl2tpd per dedicated address
 				// (v1.0.2 agents; FilterHosts hides these hosts on older ones)
 				for _, ip := range pool[n.ID] {
-					if ip.Status != store.IPDisabled {
+					if ip.Status != store.IPDisabled && !ip.IsMain() {
 						targets = append(targets, target{firstNonEmptyStr(ip.Domain, ip.PublicIP), ip})
 					}
 				}

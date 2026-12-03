@@ -4,7 +4,7 @@ import { ref } from 'vue'
 import Modal from './Modal.vue'
 import JalaliDate from './JalaliDate.vue'
 import Switch from './Switch.vue'
-import { post, put, toast } from '../lib/api.js'
+import { post, put, toast, can } from '../lib/api.js'
 import { t } from '../lib/i18n.js'
 import { parseGB } from '../lib/format.js'
 
@@ -21,6 +21,7 @@ const f = ref({
   note: u?.note || '',
   onHold: !!u?.on_hold,
   groups: [...(u?.group_ids || [])],
+  createGroup: false,
 })
 const err = ref(''), busy = ref(false)
 const toggle = (id) => { const i = f.value.groups.indexOf(id); i >= 0 ? f.value.groups.splice(i, 1) : f.value.groups.push(id) }
@@ -31,6 +32,7 @@ async function save() {
   if (Number.isNaN(gb)) { err.value = t('حجم نامعتبر است'); return }
   const body = { username: f.value.username, data_limit_gb: gb, expire_at: f.value.expire, device_limit: Number(f.value.devices) || 0,
     speed_limit_mbps: Number(f.value.speed) || 0, note: f.value.note, on_hold: f.value.onHold && !!f.value.expire, group_ids: f.value.groups }
+  if (!u && f.value.createGroup) body.create_group = true
   busy.value = true
   try {
     const r = u ? await put(`/users/${u.id}`, body) : await post('/users', body)
@@ -53,6 +55,10 @@ async function save() {
         <div class="small" style="margin-bottom:6px">{{ t('گروه‌ها ') }}</div>
         <div class="row" v-if="groups?.length"><span v-for="g in groups" :key="g.id" class="chip" data-testid="uf-group" :class="{ on: f.groups.includes(g.id) }" @click="toggle(g.id)">{{ g.name }}</span></div>
         <div v-else class="muted small">{{ t('هنوز گروهی ساخته نشده است') }}</div>
+      </div>
+      <div class="full" v-if="!u && can('groups')" data-testid="uf-create-group">
+        <Switch v-model="f.createGroup" :label="t('گروهی با همین نام ساخته شود؟')" />
+        <div class="hint muted small" v-if="f.createGroup">{{ t('گروه') }} «<span class="ltr">{{ f.username || 'u1_amir' }}</span>» {{ t('ساخته و کاربر عضو آن می‌شود (برای هاست‌ها و IP اختصاصی همین کاربر).') }}</div>
       </div>
       <div class="alert bad full" data-testid="uf-error" v-if="err">{{ err }}</div>
     </form>

@@ -124,14 +124,30 @@ func (m *Manager) restoreReview(ctx context.Context, n *store.Node) {
 			m.holdUsers(ctx, reset, "credentials changed after the backup on node "+n.Name+" (link reset): the restored ones are revoked")
 		}
 		owners := contract.PoolOwners(mine)
+		access := contract.PoolAccess(mine)
 		ips, _ := m.S.ListNodeIPs(ctx, n.ID)
 		for _, ip := range ips {
+			if ip.Status == store.IPDisabled {
+				continue
+			}
 			want, inMine := owners[ip.LocalIP]
 			got, onNode := d.PoolOwners[ip.LocalIP]
-			if inMine && onNode && want != got && want != 0 && ip.Status != store.IPDisabled {
-				if _, err := m.S.SetNodeIPDisabled(ctx, ip.ID, true, "restore-review"); err == nil {
-					m.S.Audit(ctx, "system", "restore_review_ip", ip.PublicIP, fmt.Sprintf("owner %d in the backup, %d on node %s: IP disabled until the admin decides", want, got, n.Name), "")
+			why := ""
+			if inMine && onNode && want != got && want != 0 {
+				why = fmt.Sprintf("owner %d in the backup, %d on node %s", want, got, n.Name)
+			}
+			// v1.1.0 agents also report shared addresses: the users of a
+			// selected IP (or public) changed after the backup
+			if wa, ok := access[ip.LocalIP]; ok && d.PoolAccess != nil && onNode {
+				if ga := d.PoolAccess[ip.LocalIP]; ga != wa {
+					why = fmt.Sprintf("access %q in the backup, %q on node %s", wa, ga, n.Name)
 				}
+			}
+			if why == "" {
+				continue
+			}
+			if _, err := m.S.SetNodeIPDisabled(ctx, ip.ID, true, "restore-review"); err == nil {
+				m.S.Audit(ctx, "system", "restore_review_ip", ip.PublicIP, why+": IP disabled until the admin decides", "")
 			}
 		}
 	}

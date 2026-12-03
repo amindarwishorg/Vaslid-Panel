@@ -1,11 +1,13 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/amindarwishorg/vaslid-panel/internal/auth"
 	"github.com/amindarwishorg/vaslid-panel/internal/contract"
 	"github.com/amindarwishorg/vaslid-panel/internal/nodes"
 	"github.com/amindarwishorg/vaslid-panel/internal/store"
@@ -65,12 +67,19 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if in.CreateGroup && !principal(r).Can(auth.PermGroups) {
+		writeJSON(w, 403, map[string]string{"error": "ساخت گروه به دسترسی «گروه‌ها» نیاز دارد"})
+		return
+	}
 	u, err := s.S.CreateUser(r.Context(), in, principal(r).AdminID)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
 	s.audit(r, "user_created", u.Username, "")
+	if in.CreateGroup {
+		s.audit(r, "group_created", u.Username, "with user "+u.Username)
+	}
 	s.changed(r)
 	writeJSON(w, 200, u)
 }
@@ -332,7 +341,81 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sess, _ := s.S.ActiveSessions(r.Context(), u.ID)
-	writeJSON(w, 200, map[string]any{"username": u.Username, "limit": u.DeviceLimit, "devices": ds, "sessions": sess})
+	// live data-plane sessions from each device's last address (a device is
+	// the app that opened the subscription; tunnels are matched by address)
+	type devView struct {
+		store.Device
+		Sessions int  `json:"sessions"`
+		Online   bool `json:"online"`
+	}
+	out := []devView{}
+	for _, d := range ds {
+		v := devView{Device: d}
+		for _, a := range sess {
+			if a.RemoteIP != "" && a.RemoteIP == d.IP {
+				v.Sessions++
+			}
+		}
+		v.Online = v.Sessions > 0
+		out = append(out, v)
+	}
+	days := s.S.Setting(r.Context(), store.SetDeviceExpiryDays)
+	writeJSON(w, 200, map[string]any{"username": u.Username, "limit": u.DeviceLimit, "devices": out, "sessions": sess, "expiry_days": days})
+}
+
+// renameDevice: PUT /api/users/{id}/devices/{did} {name}
+func (s *Server) renameDevice(w http.ResponseWriter, r *http.Request) {
+	u, ok := s.userID(w, r)
+	if !ok {
+		return
+	}
+	did, err := pathID(r, "did")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	var in struct {
+		Name string `json:"name"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.S.RenameDevice(r.Context(), u.ID, did, in.Name); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.audit(r, "device_renamed", u.Username, strconvI(did))
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// disconnectDevice: POST /api/users/{id}/devices/{did}/disconnect — ends
+// the user's live sessions from the device's last address on every node.
+func (s *Server) disconnectDevice(w http.ResponseWriter, r *http.Request) {
+	u, ok := s.userID(w, r)
+	if !ok {
+		return
+	}
+	did, err := pathID(r, "did")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	d, err := s.S.GetDevice(r.Context(), u.ID, did)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	sess, _ := s.S.ActiveSessions(r.Context(), u.ID)
+	n := 0
+	for _, a := range sess {
+		if d.IP != "" && a.RemoteIP == d.IP {
+			s.Nodes.KickSession(r.Context(), a.NodeID, u.ID, a.Protocol, a.DeviceKey)
+			n++
+		}
+	}
+	s.audit(r, "device_disconnected", u.Username, fmt.Sprintf("device %d, %d sessions", did, n))
+	writeJSON(w, 200, map[string]int{"sessions": n})
 }
 
 func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {

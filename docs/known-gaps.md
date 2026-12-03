@@ -1,5 +1,89 @@
 # Known gaps and risks (honest list)
 
+## v1.1.0 (measured on v1.1.0-rc.1/rc.2, docs/test-evidence.md session 10)
+
+Status of every item: **Fixed and Verified**, **Supported with
+Limitation**, **Not Supported**, **Requires Manual Device Test** or
+**Requires Provider Capability**.
+
+39. **Quota overshoot is rate × detection time** (Supported with
+   Limitation). Measured on one node, single stream: 100 Mbit/s +2.3 MiB,
+   394 Mbit/s +4.9 MiB, 869 Mbit/s (no speed limit) +16.1 MiB; client and
+   panel agree within 0.04 MiB. The agent reads near-limit users every
+   25 ms and cuts in ~10 ms; the rest is the transfer during detection. It
+   happens once per quota (the user is then limited); zero is not possible
+   with per-node leases and asynchronous counters.
+40. **Early cut near the end of the quota** (item 31, improved, Supported
+   with Limitation): while the user is active on a node, idle nodes keep at
+   most 1 MiB of the rest (v1.0.2: a proportional slice, measured 1.3–1.5
+   MiB early on 100 MiB at 20 Mbit/s). The user can be cut up to 1 MiB
+   before the end and gets it after reconnecting. Starting a fast download
+   on a node that holds only the idle slice (or a quota so small that half
+   of it lasts less than the panel's ~5 s rebalance) costs one cut and a
+   reconnect; nothing of the quota is lost (measured: 2000 MiB, two nodes).
+41. **Shared (selected/public) IPs need agent v1.1.0** (feature
+   `ip-access`); on older agents they are inactive (nobody served on them,
+   fail-closed). Rolling a node back below v1.1.0 makes its shared IPs
+   unusable until it is updated again (dedicated IPs keep v1.0.2's guard).
+42. **Main IP access** (Supported with Limitation): the main address is
+   always public (every shared user leaves from it); who may use cores on
+   it is controlled by host groups, not by IP access.
+43. **Member removal from a shared IP** ends the user's sessions on every
+   node (the revoke is per user), measured 6.5 s until the transfer
+   stopped; the user reconnects to what it may still use.
+44. **Wizard connection check** is TCP and TLS from the panel; UDP
+   protocols (Hysteria2, WireGuard, IKEv2/XAuth/L2TP) are reported as
+   "tested by a real client", and ports closed by the provider's firewall
+   (e.g. an AWS security group) are reported, not opened (Requires
+   Provider Capability: the panel holds no cloud credentials).
+45. **Hetzner Floating IPs** are found by the sync only once they are
+   configured on the server's interface (Hetzner requires that anyway);
+   the panel holds no Hetzner token and does not call the Hetzner API.
+46. **iOS Connect On Demand** profile (new): connects on Wi-Fi/cellular and
+   after network changes; not a kill switch (Apple's Always-On VPN needs a
+   supervised device and MDM). Generated profile validated as XML/plist;
+   **Requires Manual Device Test** on an iPhone.
+47. **Android Always-on / Block connections without VPN** is an OS setting
+   the user turns on (guidance on the subscription page); a subscription
+   cannot enable it. **Requires Manual Device Test**.
+48. **Device identity** (subscription devices) is what the app sends
+   (User-Agent, HWID) and can be forged; the device limit is a sharing
+   deterrent. OS versions are shown only when the client states them.
+49. **Release publication**: the publish job runs in the GitHub
+   environment `release` (tags `v*` only). By the owner's decision there is
+   no required reviewer: a `v*` tag pushed by an admin (tag rulesets)
+   publishes after the build, tests, SHA256SUMS and provenance. Tags stay
+   immutable.
+
+### Status of the listed limitations (v1.1.0)
+
+| Limitation | Status | Note |
+|---|---|---|
+| Cross-node aggregate speed limit | Supported with Limitation | demand-based split (item 1); not a single global shaper |
+| Dedicated IPv6 | Not Supported | owners' outbounds are IPv4-only, tunnels carry no IPv6 (item 24) |
+| DNS resolver egress | Supported with Limitation | proxied DNS follows the user's egress; names resolved by the node itself use the main address (item 25) |
+| Xray client port detection | Supported with Limitation | devices grouped by source address (PPP by session) |
+| Hysteria2 agent dependency | Supported with Limitation | logins need the agent (item 2); agent down = new Hysteria2 logins refused (fail-closed, measured) |
+| Hysteria2 self-signed certificate | Supported with Limitation | `acme` mode recommended; self-signed links carry pinSHA256 (item 6) |
+| IKEv2 server identity per core | Supported with Limitation | one identity per core for every node/IP (items 13, 28) |
+| strongSwan accounting during restart | Supported with Limitation | at most one poll interval of IKEv2 bytes (item 14) |
+| L2TP/XAuth PSK | Supported with Limitation | one PSK per node for both (IKEv1, enforced; item 8) |
+| PPTP security | Not Supported as secure | off by default, warning in panel and wizard (item 9) |
+| PPP shaping delay | Supported with Limitation | new PPP sessions shaped at the next collection (item 16) |
+| Delayed session revocation | Supported with Limitation | node kick 2–3 s, member removal from a shared IP 6.5 s (items 32, 43) |
+| Bulk operation latency | Supported with Limitation | thousands of users: 7–16 s applies (item 21) |
+| systemd-networkd restart (unattended upgrades) | Supported with Limitation | agent re-applies within a minute (item 20) |
+| Ubuntu 26.04 | Not Supported | installer refuses it (item 15) |
+| Panel migration to another domain | Supported with Limitation | keep the old domain pointing to the new panel until nodes are re-enrolled (item 33) |
+| Multi-node quota | Supported with Limitation | overshoot ≈ rate × 0.1–0.15 s per node; ≤ 1 MiB early stop (items 39–40) |
+| Per-node TLS SNI | Fixed and Verified | each node/IP obtains a certificate for its own host domain (acme mode); wizard TLS only with a domain whose A record is the IP |
+| iOS / Android kill switch | Requires Manual Device Test | items 46–47 |
+| Cloud provider firewall (security group) | Requires Provider Capability | ports are reported, not opened (item 44) |
+
+Hiddify (item from v1.0.2: 31 of 33 configs): with rc.2 the Hiddify
+Android app 5.9.15 (emulator) reports all 44 configs of own1 working; the
+unidentified failure did not reproduce. A physical phone was not used.
+
 ## v1.0.2 (measured on v1.0.2-rc.1 … rc.5, docs/test-evidence.md session 9)
 
 31. **Quota near the end, several nodes**: a node keeps a share of the
@@ -29,12 +113,15 @@
    addresses must be configured by the OS (cloud-init does it at boot and
    for an ENI attached later with DHCP); an address the agent has to add
    itself is put on the main interface.
-36. **Node size**: t4g.small (2 vCPU burstable, 2 GB) carried 5 concurrent
-   200 MiB transfers at about 60 MB/s in total with both CPUs at 100 %:
-   enough for testing, not a capacity figure for production.
-37. **Release workflow**: tags are published by whoever can push tags; a
-   GitHub environment with required reviewers and tag protection would
-   need repository settings (owner decision).
+36. **Node size** (v1.1.0 measurements, same-region client): t4g.small
+   2.0–2.6 Gbit/s with the CPU at its limit (burstable: sustained use is
+   limited by CPU credits); c7i-flex.large ~4 Gbit/s at 60–70 % CPU with
+   20 users. Not a guarantee over other network paths (test-evidence
+   session 10). Recommendation: burstable t-class for light use and tests,
+   non-burstable 2 vCPU (c7i-flex/c7g) or larger for production traffic.
+37. **Release workflow** — *fixed in v1.1.0*: tag rulesets (v* immutable,
+   creation by admins only) and the `release` environment with the owner
+   as required reviewer (item 49).
 38. **Private repository**: the API download, token checks and failure
    messages were tested; a complete install from a private repository was
    not (no fine-grained token was available: tokens are created by the

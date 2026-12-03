@@ -77,6 +77,8 @@ unless the field name says `_gb` / `_mbps`.
 | GET | /api/users/{id}/devices | users | |
 | DELETE | /api/users/{id}/devices | users | forget all devices |
 | DELETE | /api/users/{id}/devices/{did} | users | |
+| PUT | /api/users/{id}/devices/{did} | users | `{name}` — the admin's name for a device (≤ 64) |
+| POST | /api/users/{id}/devices/{did}/disconnect | users | ends the user's live sessions from the device's last address on every node → `{sessions}` (the device may reconnect; delete it or lower the limit to keep it out) |
 
 ### Groups and hosts
 | Method | Path | Perm | Body / notes |
@@ -89,6 +91,7 @@ unless the field name says `_gb` / `_mbps`.
 | POST | /api/hosts | hosts | `{remark, address, protocol, core_id, inbound_id?, node_id?, port?, sni, alpn, fingerprint, path, host_header, security, allow_insecure, fragment_*, public, group_ids[]?, disabled, ip_id?}` — non-Xray hosts keep only address/node (Hysteria2 also `sni`: its certificate domain). Access: `public: true` = every eligible user; `group_ids` = members only (exclusive with public); neither = Ungrouped (nobody). Omitting `group_ids` keeps the current groups. Editing an automatic host's connection settings marks it `customized` (never rewritten by syncs) |
 | PUT / DELETE | /api/hosts/{id} | hosts | |
 | POST | /api/hosts/{id}/check | hosts | check a host like a client: DNS (Cloudflare proxy, points to the node?), real TLS handshake with the link's SNI and chain/name verification, insecure/pinned links → `{ok, verified, cloudflare, dns_match, subject, issuer, not_after, issues[]}` |
+| POST | /api/hosts/bulk-access | hosts | `{ids[], mode: add_group\|set_group\|remove_group\|ungroup\|public, group_id}` (≤ 1000) — one result per host `{results[{id, ok, error}]}`; hosts of a pool IP keep the IP's access rule whatever their groups |
 
 ### Nodes
 | Method | Path | Perm | Body / notes |
@@ -116,12 +119,17 @@ unless the field name says `_gb` / `_mbps`.
 ### IP pool (dedicated user IPs, docs/ip-pool.md)
 | Method | Path | Perm | Body / notes |
 |---|---|---|---|
-| GET | /api/nodes/{id}/ips | nodes | `{ips[], counts{status: n}, total, events[], supported}` — `supported`: the node's agent has the `ippool` feature |
+| GET | /api/nodes/{id}/ips | nodes | `{ips[], counts{status: n}, total, events[], supported, access, l2tp, features[], synced_at, sync_error}` — `supported`: the agent has `ippool`; `access`: `ip-access` (selected/public IPs, v1.1.0). Every IP has `access` (dedicated\|selected\|public), `user_ids` (selected), `source` (manual\|sync), `iface`, `last_seen_at`, `missing_since` |
 | POST | /api/nodes/{id}/ips | nodes | `{public_ip, local_ip?, provider: manual\|aws\|hetzner\|other, kind: primary\|secondary\|floating\|routed, region, domain, note, aws_allocation_id, aws_association_id, aws_instance_id, aws_eni_id}` — registers an address (IPv4); `local_ip` empty = the public address is on the interface. Never calls a cloud API |
+| POST | /api/nodes/{id}/ips/sync | nodes | v1.1.0 IP sync: reads every address of the node (AWS: public IP per private address from IMDSv2; Hetzner: metadata service) and adds new addresses (`source` sync, available), refreshes known ones, marks vanished ones `missing_since` (row and history kept); never overwrites admin fields or creates duplicates. `{result{added[], updated[], missing[], back[], unchanged, skipped[], errors[], synced_at}, note, instance_type}` |
+| POST | /api/nodes/{id}/ips/bulk | nodes | `{ids[], action: release\|disable\|enable\|access, access?, user_ids?}` (≤ 500) — one result per IP `{results[{id, ip, ok, error}]}` |
+| GET | /api/ips | nodes | every pool IP of every node with `node_name` (search and filters in the UI) |
+| GET | /api/ip-wizard/options | nodes | the Xray variants the code supports `{id, protocol, transport, security, needs_domain, insecure}`, Shadowsocks methods, other protocols, default REALITY SNI |
+| POST | /api/nodes/{id}/ips/{ipid}/provision | nodes | automatic cores & hosts for one IP: `{access: keep\|dedicated\|selected\|public, user_ids[], xray[], shadowsocks[], hysteria2, wireguard, ikev2, ipsec, l2tp, pptp, group_id, reality_sni}` → 202 `{job}`; progress lines on `GET /api/jobs/{job}`, the last line `RESULT [items]` (`{key, core, core_id, created, hosts[], status: ok\|error\|skipped\|pending, error, checks[]}`). Idempotent (cores keyed by IP + variant) |
 | GET | /api/nodes/{id}/ips/discover | nodes | the node's local IPv4 addresses and, on AWS, the associated public IP of each (instance metadata via IMDSv2, no credentials) with `in_pool` |
 | PUT | /api/nodes/{id}/ips/{ipid} | nodes | same body as POST; the addresses of an assigned/releasing/bound IP cannot change |
 | DELETE | /api/nodes/{id}/ips/{ipid} | nodes | remove from the pool (refused while owned, releasing or bound); the cloud address is not touched |
-| POST | /api/nodes/{id}/ips/{ipid}/{action} | nodes | `assign` `{user_id}` (available/reserved only; 409 on a concurrent assignment; one IP per user per node), `release` (→ releasing until the node applied it, then available), `disable`, `enable`, `reserve` |
+| POST | /api/nodes/{id}/ips/{ipid}/{action} | nodes | `assign` `{user_id}` (available/reserved only; 409 on a concurrent assignment; one IP per user per node), `access` `{access: selected\|public, user_ids[]}` (v1.1.0: free IP or an IP that already is selected/public; removed users' sessions are closed; a dedicated IP must be released first), `release` (→ releasing until the node applied it, then available), `disable`, `enable`, `reserve` |
 | GET | /api/users/{id}/ips | users | dedicated IPs the user owns |
 
 ### Cores (protocols), inbounds, routing
@@ -146,7 +154,7 @@ unless the field name says `_gb` / `_mbps`.
 | Method | Path | Perm | Body / notes |
 |---|---|---|---|
 | GET | /api/settings | settings | |
-| PUT | /api/settings | settings | any of `panel_domain, panel_path, sub_domain, sub_path, acme_email, geoip_enabled, server_name, vpn_dns, speed_limit_scope (node\|total)` |
+| PUT | /api/settings | settings | any of `panel_domain, panel_path, sub_domain, sub_path, acme_email, geoip_enabled, server_name, vpn_dns, speed_limit_scope (node\|total), xray_proxy_header, sub_show_dedicated_ip (0\|1), device_expiry_days (0–3650, v1.1.0: subscription devices not seen for that many days are removed; 0 = never)` |
 | POST | /api/settings/ssl | settings | obtain the panel certificate now |
 | GET | /api/settings/backup | owner | downloads a `.tar.gz` (DB snapshot + master key + CA key: owner only since v1.0.0) |
 | POST | /api/settings/restore | owner | multipart upload of a backup |

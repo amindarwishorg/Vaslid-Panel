@@ -168,6 +168,60 @@ func RenderXray(spec *contract.XraySpec, limits map[int64]int, certFor func(ib c
 		admin = append(admin, m)
 	}
 	rules = append(rules, blocking...)
+	// inbounds bound to a pool address: their traffic leaves from that
+	// address (users the panel admitted there), before the owner rules (an
+	// owner selected on a shared address leaves from the address it used)
+	// and the admin's rules; shaped users keep their shaper mark
+	byLocal := map[string][]string{}
+	var dropTags []string
+	for tag, local := range spec.InboundEgress {
+		if local == EgressDrop || net.ParseIP(local) == nil {
+			dropTags = append(dropTags, tag)
+			continue
+		}
+		byLocal[local] = append(byLocal[local], tag)
+	}
+	sort.Strings(dropTags)
+	if len(dropTags) > 0 {
+		rules = append(rules, map[string]any{"type": "field", "inboundTag": dropTags, "outboundTag": "block"})
+	}
+	locals := make([]string, 0, len(byLocal))
+	for l := range byLocal {
+		locals = append(locals, l)
+		sort.Strings(byLocal[l])
+	}
+	sort.Strings(locals)
+	for _, l := range locals {
+		tags := byLocal[l]
+		inTag := map[string]bool{}
+		for _, t := range tags {
+			inTag[t] = true
+		}
+		for _, uid := range shaped {
+			var emails []string
+			for _, ib := range spec.Inbounds {
+				if !inTag[ib.Tag] {
+					continue
+				}
+				for _, u := range ib.Users {
+					if u.UserID == uid {
+						emails = append(emails, contract.XrayEmail(uid, ib.Protocol))
+					}
+				}
+			}
+			if len(emails) == 0 {
+				continue
+			}
+			emails = uniqStr(emails)
+			t := XrayIPOutTag(l) + "-" + contract.UserEmail(uid)
+			outbounds = append(outbounds, map[string]any{"tag": t, "protocol": "freedom", "sendThrough": l,
+				"settings": map[string]any{"domainStrategy": "UseIPv4"}, "streamSettings": map[string]any{"sockopt": map[string]any{"mark": ShapedMark(uid)}}})
+			rules = append(rules, map[string]any{"type": "field", "inboundTag": tags, "user": emails, "outboundTag": t})
+		}
+		outbounds = append(outbounds, map[string]any{"tag": XrayIPOutTag(l), "protocol": "freedom", "sendThrough": l,
+			"settings": map[string]any{"domainStrategy": "UseIPv4"}, "streamSettings": map[string]any{"sockopt": map[string]any{"mark": XrayProxyMark}}})
+		rules = append(rules, map[string]any{"type": "field", "inboundTag": tags, "outboundTag": XrayIPOutTag(l)})
+	}
 	// owners before the admin's other rules: a route to WARP or another
 	// outbound would send an owner's traffic out of a different address
 	for _, uid := range egressUIDs {
@@ -196,6 +250,22 @@ func directOutbound(shared string) map[string]any {
 		o["settings"] = map[string]any{"domainStrategy": "UseIPv4"} // the bound address is IPv4
 	}
 	return o
+}
+
+// XrayIPOutTag is the outbound of the inbounds bound to one pool address.
+func XrayIPOutTag(local string) string {
+	return "ipout-" + strings.NewReplacer(".", "_", ":", "_").Replace(local)
+}
+
+func uniqStr(in []string) []string {
+	sort.Strings(in)
+	out := in[:0]
+	for i, s := range in {
+		if i == 0 || s != in[i-1] {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // XrayEgressTag is the outbound tag of a user's dedicated-IP egress; it

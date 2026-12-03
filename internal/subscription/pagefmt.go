@@ -91,6 +91,9 @@ func plural(n int64, one, many string) string {
 // noteEn translates the fixed notes Build attaches to items; unknown notes
 // stay in Persian in both languages.
 var noteEn = map[string]string{
+	noteIKEv2OnDemand:      "iPhone/Mac: the \"ondemand\" file connects automatically on Wi-Fi and cellular and reconnects after a network change or a restart. It is not a kill switch: until the tunnel is up again, apps may reach the internet directly (a full lockdown needs a supervised device with MDM).",
+	noteAndroidAlwaysOn:    "Android (strongSwan): Settings → Network → VPN → strongSwan's gear → turn on \"Always-on VPN\" and \"Block connections without VPN\". This is an OS lock; a subscription file cannot turn it on by itself.",
+	noteNativeNoKillSwitch: "Recent iOS/Android have no built-in L2TP client, or none with Always-on; automatic reconnection is not a kill switch.",
 	"گواهی سرور خودامضا است و با pinSHA256 در لینک تأیید می‌شود؛ کلاینت‌هایی مثل V2Box که «اتصال ناامن» را حذف کرده‌اند به حالت گواهی معتبر (ACME) نیاز دارند.": "The server certificate is self-signed and is verified with the pinSHA256 in the link. Clients that removed \"allow insecure\" (such as V2Box) need the trusted-certificate (ACME) mode.",
 	"هشدار: PPTP منسوخ و ناامن است و فقط برای سازگاری با دستگاه‌های قدیمی ارائه می‌شود.":                                                                        "Warning: PPTP is obsolete and insecure; it is offered only for old devices.",
 }
