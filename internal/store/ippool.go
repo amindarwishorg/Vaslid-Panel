@@ -72,6 +72,10 @@ const (
 	IPAccessPublic    = "public"    // every eligible user
 )
 
+// MaxIPUsers bounds the users of one selected IP (node state size; above
+// that, a public IP with host groups is the tool).
+const MaxIPUsers = 1000
+
 // IsMain: the node's own main address (kind primary). It is managed like
 // the other IPs (hosts, automatic cores) but is always public: every shared
 // user leaves the node from it, so it can never be restricted or dedicated.
@@ -596,6 +600,9 @@ func (s *Store) SetNodeIPAccess(ctx context.Context, id int64, access string, us
 			uniq[u] = true
 			users = append(users, u)
 		}
+	}
+	if len(users) > MaxIPUsers {
+		return nil, nil, errf("حداکثر %d کاربر برای یک IP اشتراکی؛ برای تعداد بیشتر حالت «عمومی» با گروه هاست را به کار ببرید", MaxIPUsers)
 	}
 	if access == IPAccessSelected && len(users) == 0 {
 		return nil, nil, errf("برای حالت «اشتراکی برای کاربران منتخب» حداقل یک کاربر انتخاب کنید")

@@ -98,7 +98,9 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/nodes/{id}/ips/bulk", need(auth.PermNodes, s.bulkNodeIPs))
 	m.HandleFunc("GET /api/ips", need(auth.PermNodes, s.listAllIPs))
 	m.HandleFunc("GET /api/ip-wizard/options", need(auth.PermNodes, s.wizardOptions))
-	m.HandleFunc("POST /api/nodes/{id}/ips/{ipid}/provision", need(auth.PermNodes, s.provisionIP))
+	// creates cores and hosts too: every permission involved is required
+	// (security review v1.1.0: nodes alone would bypass RBAC)
+	m.HandleFunc("POST /api/nodes/{id}/ips/{ipid}/provision", need(auth.PermNodes, need(auth.PermCores, need(auth.PermHosts, s.provisionIP))))
 	m.HandleFunc("PUT /api/nodes/{id}/ips/{ipid}", need(auth.PermNodes, s.updateNodeIP))
 	m.HandleFunc("DELETE /api/nodes/{id}/ips/{ipid}", need(auth.PermNodes, s.deleteNodeIP))
 	m.HandleFunc("POST /api/nodes/{id}/ips/{ipid}/{action}", need(auth.PermNodes, s.ipAction))

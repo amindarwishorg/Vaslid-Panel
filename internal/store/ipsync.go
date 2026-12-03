@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"net"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -20,6 +21,9 @@ import (
 //     an event); the row, its history and its owner stay;
 //   - one row per local address and per public address (unique indexes):
 //     a sync can never create a duplicate.
+
+// ifaceRe: a Linux interface name (IFNAMSIZ 16).
+var ifaceRe = regexp.MustCompile(`^[A-Za-z0-9_.:@-]{1,15}$`)
 
 // SyncAddr is one address the node reported.
 type SyncAddr struct {
@@ -82,6 +86,9 @@ func (s *Store) SyncNodeIPs(ctx context.Context, nodeID int64, found []SyncAddr,
 	now := s.now()
 	for _, a := range found {
 		a.LocalIP = ValidIPv4(a.LocalIP)
+		if !ifaceRe.MatchString(a.Iface) {
+			a.Iface = "" // reported by the agent: only an interface name is stored
+		}
 		if a.LocalIP == "" {
 			continue
 		}
