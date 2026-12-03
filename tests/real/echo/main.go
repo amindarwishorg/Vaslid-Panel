@@ -17,12 +17,16 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"time"
 )
 
 func main() {
 	go func() {
 		mux := http.NewServeMux()
 		// GET /bytes?n=N: exactly N bytes (accounting tests: known payload)
+		// &rate=R: paced by the server at R bytes/s, so no large backlog
+		// builds up in socket buffers (revocation timing: the client sees
+		// the cut, not seconds of data queued before it)
 		mux.HandleFunc("GET /bytes", func(w http.ResponseWriter, r *http.Request) {
 			n, err := strconv.ParseInt(r.URL.Query().Get("n"), 10, 64)
 			if err != nil || n < 0 || n > 4<<30 {
@@ -34,15 +38,24 @@ func main() {
 			for i := range buf {
 				buf[i] = byte(i * 7) // not compressible to nothing
 			}
+			rate, _ := strconv.ParseInt(r.URL.Query().Get("rate"), 10, 64)
+			step, tick := int64(len(buf)), time.Duration(0)
+			if rate > 0 {
+				step, tick = max(rate/50, 1), 20*time.Millisecond
+			}
+			fl, _ := w.(http.Flusher)
 			for n > 0 {
-				k := int64(len(buf))
-				if n < k {
-					k = n
-				}
+				k := min(step, int64(len(buf)), n)
 				if _, err := w.Write(buf[:k]); err != nil {
 					return
 				}
 				n -= k
+				if tick > 0 {
+					if fl != nil {
+						fl.Flush()
+					}
+					time.Sleep(tick)
+				}
 			}
 		})
 		// POST /sink: reads the body, answers its size (upload tests)

@@ -364,6 +364,7 @@ func (a *Agent) killXrayScoped(ctx context.Context, spec *contract.XraySpec, rem
 		}
 		conns := a.xconn.ofTags(want, "", map[string]bool{tag: true})
 		p, ok := port[tag]
+		a.Log.Info("xray: closing connections on an inbound the users may no longer use", "inbound", tag, "users", uids, "connections", len(conns))
 		if !ok || len(conns) == 0 {
 			continue
 		}

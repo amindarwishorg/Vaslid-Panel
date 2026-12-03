@@ -65,6 +65,36 @@ EAP (charon's EAP secrets are global) and the agent terminates the SA
 20–60 ms after establishment ("IPsec session refused: terminating … not
 authorized on this core"); no traffic in any case.
 
+**XAuth and L2TP** (credentials read from each user's own subscription
+page, `pppsub.sh`): A main/ip3/ip4, B ip2/ip4, C ip3/ip4 — every tunnel up
+with TCP and UDP egress from that IP (one TCP probe of B XAuth→ip4 failed
+once, two reruns passed); every other combination has no item in the
+user's page. **WireGuard**: A main/ip3/ip4, B ip2/ip4, C ip3/ip4 with
+egress from that IP; instance metadata unreachable (IMDS=000); no config
+for the other combinations.
+
+### §26 Targeted revocation (C removed from ip3 while connected to ip3 and ip4)
+`v120_revoke.sh`: two downloads at once through the same node's Xray (ip3
+REALITY via hiddify-core, ip4 REALITY via the Xray client), observer
+paced at 2 MB/s (`/bytes?rate=`), then `POST …/ips/{ip3}/access {selected:
+[A]}`:
+
+| Run | ip3 transfer cut after the API call | ip4 transfer |
+|---|---|---|
+| 1 | 0.30 s | completed (60 MB) |
+| 2 | 0.31 s | completed (60 MB) |
+| 3 | 0.30 s | completed (60 MB) |
+
+Agent log: "xray: closing connections on an inbound the users may no
+longer use" for each ip3 inbound at the apply (0.75 s after the call in
+the panel log; the API returns after the push). IKEv2 C→ip3 held with a
+probe every 2 s: last egress 19:32:09, API call 19:32:09.97, no egress from
+19:32:11. **Measurement note**: with the client-side rate limit used until
+v1.1.0 (`curl --limit-rate`), the server's socket had ~3.4 MB queued
+(`ss` Send-Q) and the client kept reading that backlog for 6–7 s after the
+cut; the v1.1.0 figure (6.5 s, known gap 43) measured the backlog, not the
+revocation. Server-paced sending removes the artefact.
+
 ## Session 10 — v1.1.0 (2026-12-03): IP access modes, IP sync, wizard, devices, overshoot
 
 Environment: test panel paneltest.vaslid.com (Hetzner, 91.107.244.251; also
