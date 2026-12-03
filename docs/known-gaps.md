@@ -53,6 +53,31 @@ Limitation**, **Not Supported**, **Requires Manual Device Test** or
    (GitHub environment `release`); releases cannot be published without
    the owner.
 
+### Status of the listed limitations (v1.1.0)
+
+| Limitation | Status | Note |
+|---|---|---|
+| Cross-node aggregate speed limit | Supported with Limitation | demand-based split (item 1); not a single global shaper |
+| Dedicated IPv6 | Not Supported | owners' outbounds are IPv4-only, tunnels carry no IPv6 (item 24) |
+| DNS resolver egress | Supported with Limitation | proxied DNS follows the user's egress; names resolved by the node itself use the main address (item 25) |
+| Xray client port detection | Supported with Limitation | devices grouped by source address (PPP by session) |
+| Hysteria2 agent dependency | Supported with Limitation | logins need the agent (item 2); agent down = new Hysteria2 logins refused (fail-closed, measured) |
+| Hysteria2 self-signed certificate | Supported with Limitation | `acme` mode recommended; self-signed links carry pinSHA256 (item 6) |
+| IKEv2 server identity per core | Supported with Limitation | one identity per core for every node/IP (items 13, 28) |
+| strongSwan accounting during restart | Supported with Limitation | at most one poll interval of IKEv2 bytes (item 14) |
+| L2TP/XAuth PSK | Supported with Limitation | one PSK per node for both (IKEv1, enforced; item 8) |
+| PPTP security | Not Supported as secure | off by default, warning in panel and wizard (item 9) |
+| PPP shaping delay | Supported with Limitation | new PPP sessions shaped at the next collection (item 16) |
+| Delayed session revocation | Supported with Limitation | node kick 2–3 s, member removal from a shared IP 6.5 s (items 32, 43) |
+| Bulk operation latency | Supported with Limitation | thousands of users: 7–16 s applies (item 21) |
+| systemd-networkd restart (unattended upgrades) | Supported with Limitation | agent re-applies within a minute (item 20) |
+| Ubuntu 26.04 | Not Supported | installer refuses it (item 15) |
+| Panel migration to another domain | Supported with Limitation | keep the old domain pointing to the new panel until nodes are re-enrolled (item 33) |
+| Multi-node quota | Supported with Limitation | overshoot ≈ rate × 0.1–0.15 s per node; ≤ 1 MiB early stop (items 39–40) |
+| Per-node TLS SNI | Fixed and Verified | each node/IP obtains a certificate for its own host domain (acme mode); wizard TLS only with a domain whose A record is the IP |
+| iOS / Android kill switch | Requires Manual Device Test | items 46–47 |
+| Cloud provider firewall (security group) | Requires Provider Capability | ports are reported, not opened (item 44) |
+
 Hiddify (item from v1.0.2: 31 of 33 configs): with rc.2 the Hiddify
 Android app 5.9.15 (emulator) reports all 44 configs of own1 working; the
 unidentified failure did not reproduce. A physical phone was not used.
