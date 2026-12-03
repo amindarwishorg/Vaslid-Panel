@@ -51,6 +51,16 @@ the nodes. Database schema 12; agent feature `ip-cores`. Guide:
 - **PPTP** (insecure): cores, hosts, UI, wizard, installers, release bundle.
   Usage history kept; the node updater removes a Vaslid-managed pptpd.
 
+### Security and fixes (found in the v1.2.0 review and real-server tests)
+- Placing a new core's hosts into a group needs the `hosts` permission.
+- A node whose agent is rolled back to v1.1.0 keeps the main IP's mode on
+  its node-wide cores and on the merged IPsec connection (only the users
+  the main IP allows); before, the main IP's owner was refused on the node
+  and everyone else was served on it.
+- Split IPsec cores served by a v1.1.0 agent's merged connection show its
+  status instead of staying "pending".
+- The agent logs the scoped Xray cut (inbound, users, connections).
+
 ## [1.1.0] — 2026-12-03
 
 Upgrade from v1.0.0, v1.0.1 or v1.0.2 keeps every user's links, credentials,
