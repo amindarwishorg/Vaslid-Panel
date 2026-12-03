@@ -691,6 +691,12 @@ func (s *Server) saveCore(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if pl.GroupID != 0 {
+			// giving the new hosts to a group decides who may use them:
+			// the hosts permission, as POST /api/hosts/bulk-access
+			if !principal(r).Can(auth.PermHosts) {
+				writeJSON(w, 403, map[string]string{"error": "افزودن هاست‌ها به گروه به دسترسی «هاست‌ها» نیاز دارد"})
+				return
+			}
 			if _, err := s.S.GetGroup(r.Context(), pl.GroupID); err != nil {
 				badRequest(w, "گروه انتخاب‌شده وجود ندارد")
 				return

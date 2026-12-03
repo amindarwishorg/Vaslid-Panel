@@ -2,7 +2,7 @@
 // Form for non-Xray cores (IKEv2, L2TP, IPsec, Hysteria2, WireGuard).
 // Used in the "add" popup and inline (same page) when editing.
 import { ref, computed } from 'vue'
-import { post, put, get } from '../lib/api.js'
+import { post, put, get, can } from '../lib/api.js'
 import { t } from '../lib/i18n.js'
 import PlacementPicker from './PlacementPicker.vue'
 
@@ -101,7 +101,7 @@ async function save() {
       <label class="f">{{ t('پورت UDP') }}<input data-testid="cf-port" v-model="f.port" type="number" min="1" max="65535" class="ltr" required></label>
       <label class="f">MTU<input v-model="f.mtu" type="number" min="1280" max="1500" class="ltr"></label>
     </template>
-    <PlacementPicker v-if="!c" v-model="placement" :protocol="p" />
+    <PlacementPicker v-if="!c" v-model="placement" :protocol="p" :with-group="can('hosts')" />
     <div class="alert bad full" data-testid="cf-error" v-if="err">{{ err }}</div>
     <div class="full row" style="justify-content:flex-end">
       <button type="button" data-testid="cf-cancel" @click="emit('cancel')">{{ t('انصراف') }}</button>
