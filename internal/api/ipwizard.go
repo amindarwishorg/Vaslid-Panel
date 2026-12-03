@@ -415,6 +415,7 @@ func (s *Server) runProvision(ctx context.Context, j *jobs.Job, nodeID, ipID int
 			say("    %s", c)
 		}
 	}
+	s.firewallHints(ctx, n, ip, items, say)
 	s.S.Audit(ctx, actor, "ip_provision", ip.PublicIP, fmt.Sprintf("node %s, access %s, %d items", n.Name, in.Access, len(items)), "")
 	return nil
 }
@@ -884,4 +885,84 @@ func (s *Server) bulkHostAccess(w http.ResponseWriter, r *http.Request) {
 	s.audit(r, "hosts_bulk_access", in.Mode, fmt.Sprintf("%d/%d hosts, group %d", ok, len(in.IDs), in.GroupID))
 	s.changed(r)
 	writeJSON(w, 200, map[string]any{"results": out})
+}
+
+// firewallHints prints the ports the new cores listen on and the commands
+// that open them in the provider's firewall (§21). The OS firewall (ufw) is
+// opened by the agent; the panel holds no cloud credentials, so the cloud
+// firewall (AWS security group, Hetzner Firewall) is opened by the admin.
+func (s *Server) firewallHints(ctx context.Context, n *store.Node, ip *store.NodeIP, items []*ProvisionItem, say func(string, ...any)) {
+	seen := map[string]bool{}
+	var ports []string
+	add := func(p string) {
+		if !seen[p] {
+			seen[p] = true
+			ports = append(ports, p)
+		}
+	}
+	for _, it := range items {
+		if it.CoreID == 0 || it.Status == "error" || it.Status == "skipped" {
+			continue
+		}
+		c, err := s.S.GetCore(ctx, it.CoreID)
+		if err != nil {
+			continue
+		}
+		for _, p := range corePorts(c) {
+			add(p)
+		}
+	}
+	if len(ports) == 0 {
+		return
+	}
+	sort.Strings(ports)
+	say("[6] فایروال: فایروال سیستم‌عامل (ufw) را ایجنت باز می‌کند؛ فایروال ارائه‌دهنده را خودتان باز کنید (پنل کلید ابری ندارد). پورت‌ها: %s", strings.Join(ports, " "))
+	switch ip.Provider {
+	case "aws":
+		for _, p := range ports {
+			port, proto, _ := strings.Cut(p, "/")
+			say("    aws ec2 authorize-security-group-ingress --region %s --group-id <SECURITY_GROUP_ID> --protocol %s --port %s --cidr 0.0.0.0/0", firstNonEmptyStr(ip.Region, "<REGION>"), proto, port)
+		}
+	case "hetzner":
+		for _, p := range ports {
+			port, proto, _ := strings.Cut(p, "/")
+			say("    hcloud firewall add-rule <FIREWALL> --direction in --protocol %s --port %s --source-ips 0.0.0.0/0 --source-ips ::/0", proto, port)
+		}
+	}
+}
+
+// corePorts: the "port/proto" a core listens on (provider firewall rules).
+func corePorts(c *store.Core) []string {
+	var cfg struct {
+		Port int `json:"port"`
+	}
+	json.Unmarshal(c.Config, &cfg)
+	switch c.Protocol {
+	case contract.ProtoXray:
+		var out []string
+		for _, ib := range c.Inbounds {
+			if ib.Port > 0 {
+				out = append(out, strconv.Itoa(ib.Port)+"/tcp")
+			}
+		}
+		return out
+	case contract.ProtoWireGuard, contract.ProtoHysteria2:
+		if cfg.Port > 0 {
+			return []string{strconv.Itoa(cfg.Port) + "/udp"}
+		}
+	case contract.ProtoIKEv2, contract.ProtoIPsec:
+		return []string{"500/udp", "4500/udp"}
+	case contract.ProtoL2TP:
+		return []string{"500/udp", "4500/udp", "1701/udp"}
+	}
+	return nil
+}
+
+func firstNonEmptyStr(v ...string) string {
+	for _, x := range v {
+		if x != "" {
+			return x
+		}
+	}
+	return ""
 }

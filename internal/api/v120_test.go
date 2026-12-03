@@ -263,3 +263,21 @@ func (s *syncBuf) String() string {
 	defer s.mu.Unlock()
 	return s.b.String()
 }
+
+func TestCorePortsForProviderFirewall(t *testing.T) {
+	cases := []struct {
+		c    *store.Core
+		want string
+	}{
+		{&store.Core{Protocol: "xray", Inbounds: []*store.Inbound{{Port: 443}, {Port: 8443}}}, "[443/tcp 8443/tcp]"},
+		{&store.Core{Protocol: "wireguard", Config: []byte(`{"port":51820}`)}, "[51820/udp]"},
+		{&store.Core{Protocol: "hysteria2", Config: []byte(`{"port":8443}`)}, "[8443/udp]"},
+		{&store.Core{Protocol: "l2tp", Config: []byte(`{}`)}, "[500/udp 4500/udp 1701/udp]"},
+		{&store.Core{Protocol: "ikev2", Config: []byte(`{}`)}, "[500/udp 4500/udp]"},
+	}
+	for _, c := range cases {
+		if got := fmt.Sprint(corePorts(c.c)); got != c.want {
+			t.Errorf("%s: %s, want %s", c.c.Protocol, got, c.want)
+		}
+	}
+}
