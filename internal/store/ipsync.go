@@ -77,6 +77,7 @@ func (s *Store) SyncNodeIPs(ctx context.Context, nodeID int64, found []SyncAddr,
 		byLocal[ip.LocalIP] = ip
 	}
 	seen := map[string]bool{}
+	found = append([]SyncAddr(nil), found...) // never reorder the caller's slice
 	sort.Slice(found, func(i, j int) bool { return found[i].LocalIP < found[j].LocalIP })
 	now := s.now()
 	for _, a := range found {
