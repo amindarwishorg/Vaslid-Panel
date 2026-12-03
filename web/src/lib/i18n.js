@@ -12,6 +12,17 @@ if (typeof document !== 'undefined') watchEffect(() => {
 })
 
 export const en = {
+  'نام دستگاه (خالی = حذف نام)': 'Device name (empty = remove the name)',
+  'اتصال‌های فعال این دستگاه قطع شود؟ (دستگاه می‌تواند دوباره وصل شود؛ برای جلوگیری، آن را حذف کنید یا سقف دستگاه را کم کنید)': 'End this device\'s live connections? (It can connect again; to keep it out, delete it or lower the device limit.)',
+  'اتصال قطع شد': 'Disconnected',
+  'شناسه دستگاه از User-Agent و HWID اعلام‌شده توسط خود اپ ساخته می‌شود و قابل جعل است؛ سقف هم‌زمان اتصال‌ها جداگانه روی نودها اعمال می‌شود.': 'A device is identified by the User-Agent and HWID its app sends, which can be forged; the limit of simultaneous connections is enforced separately on the nodes.',
+  'دستگاه‌های بدون فعالیت پس از این تعداد روز حذف می‌شوند': 'Devices without activity are removed after this many days',
+  'متصل': 'Connected',
+  'بدون اتصال فعال': 'No live connection',
+  'دریافت اشتراک': 'Subscription fetches',
+  'قطع اتصال': 'Disconnect',
+  'حذف خودکار دستگاه‌های بدون فعالیت (روز)': 'Remove inactive devices automatically (days)',
+  '۰ = هرگز. دستگاهی که در این مدت لینک اشتراک را باز نکرده حذف می‌شود و جای آن در سقف دستگاه آزاد می‌شود.': '0 = never. A device that has not opened the subscription link in that time is removed, freeing its place in the device limit.',
   'IP اصلی (عمومی)': 'Main IP (public)',
   'واگذار نشده': 'Not assigned',
   'اختصاصی': 'Dedicated',

@@ -6,7 +6,7 @@ import Modal from './Modal.vue'
 import Copy from './Copy.vue'
 import QR from './QR.vue'
 import UserForm from './UserForm.vue'
-import { get, post, del, toast, confirmBox, act } from '../lib/api.js'
+import { get, post, put, del, toast, confirmBox, act } from '../lib/api.js'
 import { t, statusLabel } from '../lib/i18n.js'
 import { formatBytes, toFa, pct, ago } from '../lib/format.js'
 import { formatJalali } from '../lib/jalali.js'
@@ -44,6 +44,16 @@ async function resetUsage() {
 async function delDevice(d) {
   if (!(await confirmBox(t('این دستگاه حذف شود؟')))) return
   await act(() => del(`/users/${props.id}/devices/${d.id}`), t('دستگاه حذف شد')); openDevices(); load()
+}
+async function renameDevice(d) {
+  const name = window.prompt(t('نام دستگاه (خالی = حذف نام)'), d.name || '')
+  if (name === null) return
+  await act(() => put(`/users/${props.id}/devices/${d.id}`, { name }), t('ذخیره شد')); openDevices()
+}
+async function disconnectDevice(d) {
+  if (!(await confirmBox(t('اتصال‌های فعال این دستگاه قطع شود؟ (دستگاه می‌تواند دوباره وصل شود؛ برای جلوگیری، آن را حذف کنید یا سقف دستگاه را کم کنید)'), false))) return
+  const r = await act(() => post(`/users/${props.id}/devices/${d.id}/disconnect`))
+  if (r) toast(t('اتصال قطع شد') + ': ' + toFa(r.sessions)); openDevices()
 }
 async function delAllDevices() {
   if (!(await confirmBox(t('همه دستگاه‌ها حذف شوند؟')))) return
@@ -104,13 +114,23 @@ const protoTitle = { vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan', shadowsoc
   <Modal v-else-if="view === 'devices'" :title="t('دستگاه‌ها') + ' — ' + (u?.username || '')" @close="view = 'main'">
     <div v-if="!devices" class="empty">…</div>
     <div v-else class="stack">
-      <div class="alert info">{{ t('سقف دستگاه') }}: {{ devices.limit ? toFa(devices.limit) : t('نامحدود') }} — {{ t('هر دستگاهی که لینک اشتراک را باز کند اینجا ثبت می‌شود؛ پس از پر شدن سقف، دستگاه جدید رد می‌شود.') }}</div>
+      <div class="alert info">{{ t('سقف دستگاه') }}: {{ devices.limit ? toFa(devices.limit) : t('نامحدود') }} — {{ t('هر دستگاهی که لینک اشتراک را باز کند اینجا ثبت می‌شود؛ پس از پر شدن سقف، دستگاه جدید رد می‌شود.') }}
+        <div class="small muted">{{ t('شناسه دستگاه از User-Agent و HWID اعلام‌شده توسط خود اپ ساخته می‌شود و قابل جعل است؛ سقف هم‌زمان اتصال‌ها جداگانه روی نودها اعمال می‌شود.') }}
+          <span v-if="Number(devices.expiry_days) > 0"> {{ t('دستگاه‌های بدون فعالیت پس از این تعداد روز حذف می‌شوند') }}: {{ toFa(devices.expiry_days) }}</span></div></div>
       <div v-if="!devices.devices.length" class="empty">{{ t('هنوز دستگاهی ثبت نشده است') }}</div>
       <div class="card" v-for="d in devices.devices" :key="d.id">
         <div class="row between">
-          <div><b>{{ d.client || t('نامشخص') }}</b> <span class="badge">{{ d.platform || '—' }}</span><div class="muted small ltr">{{ d.user_agent }}</div>
-            <div class="muted small">IP: <span class="ltr">{{ d.ip }}</span> — {{ t('اولین') }}: {{ toFa(formatJalali(d.first_seen, true)) }} — {{ t('آخرین') }}: {{ ago(d.last_seen) }}</div></div>
-          <button class="danger sm" @click="delDevice(d)">{{ t('حذف') }}</button>
+          <div><b>{{ d.name || d.client || t('نامشخص') }}</b> <span class="muted small" v-if="d.name && d.client">({{ d.client }})</span>
+            <span class="badge">{{ d.platform || '—' }}</span> <span class="badge" v-if="d.os_version">{{ d.os_version }}</span>
+            <span class="badge" :class="d.online ? 'b-online' : ''" data-testid="dev-online">{{ d.online ? t('متصل') + ' (' + toFa(d.sessions) + ')' : t('بدون اتصال فعال') }}</span>
+            <div class="muted small ltr">{{ d.user_agent }}</div>
+            <div class="muted small" v-if="d.hwid">HWID: <span class="ltr">{{ d.hwid }}</span></div>
+            <div class="muted small">IP: <span class="ltr">{{ d.ip }}</span> — {{ t('اولین') }}: {{ toFa(formatJalali(d.first_seen, true)) }} — {{ t('آخرین') }}: {{ ago(d.last_seen) }} — {{ t('دریافت اشتراک') }}: {{ toFa(d.fetches) }}</div></div>
+          <div class="row" style="gap:4px">
+            <button class="sm" @click="renameDevice(d)" data-testid="dev-rename">✎</button>
+            <button class="sm" v-if="d.online" @click="disconnectDevice(d)" data-testid="dev-disconnect">{{ t('قطع اتصال') }}</button>
+            <button class="danger sm" @click="delDevice(d)">{{ t('حذف') }}</button>
+          </div>
         </div>
       </div>
       <div v-if="devices.sessions.length" class="small muted">{{ t('اتصال‌های فعال دیتاپلین') }}: <span v-for="s in devices.sessions" :key="s.id" class="badge">{{ s.protocol }} {{ s.remote_ip }}</span></div>

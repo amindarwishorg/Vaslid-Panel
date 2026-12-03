@@ -77,6 +77,8 @@ unless the field name says `_gb` / `_mbps`.
 | GET | /api/users/{id}/devices | users | |
 | DELETE | /api/users/{id}/devices | users | forget all devices |
 | DELETE | /api/users/{id}/devices/{did} | users | |
+| PUT | /api/users/{id}/devices/{did} | users | `{name}` — the admin's name for a device (≤ 64) |
+| POST | /api/users/{id}/devices/{did}/disconnect | users | ends the user's live sessions from the device's last address on every node → `{sessions}` (the device may reconnect; delete it or lower the limit to keep it out) |
 
 ### Groups and hosts
 | Method | Path | Perm | Body / notes |
@@ -152,7 +154,7 @@ unless the field name says `_gb` / `_mbps`.
 | Method | Path | Perm | Body / notes |
 |---|---|---|---|
 | GET | /api/settings | settings | |
-| PUT | /api/settings | settings | any of `panel_domain, panel_path, sub_domain, sub_path, acme_email, geoip_enabled, server_name, vpn_dns, speed_limit_scope (node\|total)` |
+| PUT | /api/settings | settings | any of `panel_domain, panel_path, sub_domain, sub_path, acme_email, geoip_enabled, server_name, vpn_dns, speed_limit_scope (node\|total), xray_proxy_header, sub_show_dedicated_ip (0\|1), device_expiry_days (0–3650, v1.1.0: subscription devices not seen for that many days are removed; 0 = never)` |
 | POST | /api/settings/ssl | settings | obtain the panel certificate now |
 | GET | /api/settings/backup | owner | downloads a `.tar.gz` (DB snapshot + master key + CA key: owner only since v1.0.0) |
 | POST | /api/settings/restore | owner | multipart upload of a backup |

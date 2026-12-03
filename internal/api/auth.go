@@ -47,6 +47,8 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/users/{id}/devices", need(auth.PermUsers, s.listDevices))
 	m.HandleFunc("DELETE /api/users/{id}/devices", need(auth.PermUsers, s.deleteAllDevices))
 	m.HandleFunc("DELETE /api/users/{id}/devices/{did}", need(auth.PermUsers, s.deleteDevice))
+	m.HandleFunc("PUT /api/users/{id}/devices/{did}", need(auth.PermUsers, s.renameDevice))
+	m.HandleFunc("POST /api/users/{id}/devices/{did}/disconnect", need(auth.PermUsers, s.disconnectDevice))
 
 	// groups
 	m.HandleFunc("GET /api/groups", s.listGroups) // read by users/hosts pages too

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"math"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/amindarwishorg/vaslid-panel/internal/contract"
@@ -304,6 +305,8 @@ type Device struct {
 	FirstSeen int64  `json:"first_seen"`
 	LastSeen  int64  `json:"last_seen"`
 	Fetches   int    `json:"fetches"`
+	Name      string `json:"name"`       // set by the admin (v1.1.0)
+	OSVersion string `json:"os_version"` // as stated by the client's User-Agent
 }
 
 // RegisterDevice records a subscription fetch. When the device limit is
@@ -323,9 +326,9 @@ func clip(v string, n int) string {
 func (s *Store) RegisterDevice(ctx context.Context, userID int64, limit int, fp string, d Device) (bool, error) {
 	now := s.now()
 	allowed := true
-	d.UserAgent, d.HWID, d.Client, d.Platform, d.IP = clip(d.UserAgent, 300), clip(d.HWID, 128), clip(d.Client, 64), clip(d.Platform, 64), clip(d.IP, 64)
+	d.UserAgent, d.HWID, d.Client, d.Platform, d.IP, d.OSVersion = clip(d.UserAgent, 300), clip(d.HWID, 128), clip(d.Client, 64), clip(d.Platform, 64), clip(d.IP, 64), clip(d.OSVersion, 32)
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
-		r, err := tx.ExecContext(ctx, `UPDATE sub_devices SET last_seen=?, ip=?, user_agent=?, fetches=fetches+1 WHERE user_id=? AND fingerprint=?`, now, d.IP, d.UserAgent, userID, fp)
+		r, err := tx.ExecContext(ctx, `UPDATE sub_devices SET last_seen=?, ip=?, user_agent=?, os_version=?, fetches=fetches+1 WHERE user_id=? AND fingerprint=?`, now, d.IP, d.UserAgent, d.OSVersion, userID, fp)
 		if err != nil {
 			return err
 		}
@@ -342,8 +345,8 @@ func (s *Store) RegisterDevice(ctx context.Context, userID int64, limit int, fp 
 				return nil
 			}
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO sub_devices(user_id,fingerprint,hwid,client,platform,user_agent,ip,first_seen,last_seen) VALUES(?,?,?,?,?,?,?,?,?)`,
-			userID, fp, d.HWID, d.Client, d.Platform, d.UserAgent, d.IP, now, now)
+		_, err = tx.ExecContext(ctx, `INSERT INTO sub_devices(user_id,fingerprint,hwid,client,platform,user_agent,ip,first_seen,last_seen,os_version) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+			userID, fp, d.HWID, d.Client, d.Platform, d.UserAgent, d.IP, now, now, d.OSVersion)
 		if err != nil {
 			return err
 		}
@@ -356,7 +359,7 @@ func (s *Store) RegisterDevice(ctx context.Context, userID int64, limit int, fp 
 
 // ListDevices lists subscription devices of a user.
 func (s *Store) ListDevices(ctx context.Context, userID int64) ([]Device, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id,user_id,hwid,client,platform,user_agent,ip,first_seen,last_seen,fetches FROM sub_devices WHERE user_id=? ORDER BY first_seen`, userID)
+	rows, err := s.DB.QueryContext(ctx, `SELECT id,user_id,hwid,client,platform,user_agent,ip,first_seen,last_seen,fetches,name,os_version FROM sub_devices WHERE user_id=? ORDER BY first_seen`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -364,7 +367,7 @@ func (s *Store) ListDevices(ctx context.Context, userID int64) ([]Device, error)
 	out := []Device{}
 	for rows.Next() {
 		var d Device
-		if err := rows.Scan(&d.ID, &d.UserID, &d.HWID, &d.Client, &d.Platform, &d.UserAgent, &d.IP, &d.FirstSeen, &d.LastSeen, &d.Fetches); err != nil {
+		if err := rows.Scan(&d.ID, &d.UserID, &d.HWID, &d.Client, &d.Platform, &d.UserAgent, &d.IP, &d.FirstSeen, &d.LastSeen, &d.Fetches, &d.Name, &d.OSVersion); err != nil {
 			return nil, err
 		}
 		out = append(out, d)
@@ -386,6 +389,54 @@ func (s *Store) DeleteDevices(ctx context.Context, userID, id int64) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// RenameDevice sets the admin's name of a device ("" clears it).
+func (s *Store) RenameDevice(ctx context.Context, userID, id int64, name string) error {
+	name = strings.TrimSpace(name)
+	if len(name) > 64 || strings.ContainsAny(name, "<>\x00") {
+		return errf("نام دستگاه حداکثر ۶۴ نویسه و بدون < > است")
+	}
+	res, err := s.DB.ExecContext(ctx, `UPDATE sub_devices SET name=? WHERE user_id=? AND id=?`, name, userID, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// GetDevice returns one device of a user.
+func (s *Store) GetDevice(ctx context.Context, userID, id int64) (*Device, error) {
+	ds, err := s.ListDevices(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range ds {
+		if ds[i].ID == id {
+			return &ds[i], nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+// SetDeviceExpiry: subscription devices not seen for this many days are
+// removed (they free a place in the device limit); 0 = never (default).
+const SetDeviceExpiryDays = "device_expiry_days"
+
+// PruneDevices removes devices not seen for days (0 = nothing). Returns
+// the number removed.
+func (s *Store) PruneDevices(ctx context.Context, days int) int64 {
+	if days <= 0 {
+		return 0
+	}
+	res, err := s.DB.ExecContext(ctx, `DELETE FROM sub_devices WHERE last_seen < ?`, s.now()-int64(days)*86400)
+	if err != nil {
+		return 0
+	}
+	n, _ := res.RowsAffected()
+	return n
 }
 
 // LogSubAccess writes a subscription access record.

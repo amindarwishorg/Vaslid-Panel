@@ -711,6 +711,16 @@ func (m *Manager) KickUser(ctx context.Context, uid int64) {
 	}
 }
 
+// KickSession ends one live session (protocol + device key) of a user on
+// one node.
+func (m *Manager) KickSession(ctx context.Context, nodeID, uid int64, proto, deviceKey string) {
+	n, err := m.S.GetNode(ctx, nodeID)
+	if err != nil || !n.Enrolled || n.Status == "offline" {
+		return
+	}
+	m.call(ctx, n, http.MethodPost, "/v1/kick", contract.KickRequest{UserID: uid, Protocol: proto, DeviceKey: deviceKey}, nil, 10*time.Second)
+}
+
 // DevicePlan decides which sessions exceed a user's device limit. Sessions
 // are grouped into devices by source IP (PPP: by session); the oldest devices
 // keep access and the newest ones are rejected.

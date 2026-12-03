@@ -42,6 +42,19 @@ func clientInfo(ua string) (client, platform string) {
 	return
 }
 
+// osVersionRe: OS versions clients state themselves in the User-Agent;
+// nothing is inferred when the client does not state one.
+var osVersionRe = regexp.MustCompile(`(?i)(android|iphone os|cpu os|ios|windows nt|mac os x)[ /]?([0-9]{1,3}(?:[._][0-9]{1,3}){0,2})`)
+
+func osVersion(ua string) string {
+	m := osVersionRe.FindStringSubmatch(ua)
+	if m == nil {
+		return ""
+	}
+	name := map[string]string{"android": "Android", "iphone os": "iOS", "cpu os": "iPadOS", "ios": "iOS", "windows nt": "Windows NT", "mac os x": "macOS"}[strings.ToLower(m[1])]
+	return name + " " + strings.ReplaceAll(m[2], "_", ".")
+}
+
 func isBrowser(r *http.Request) bool {
 	ua := strings.ToLower(r.UserAgent())
 	return strings.Contains(r.Header.Get("Accept"), "text/html") && (strings.Contains(ua, "mozilla") || strings.Contains(ua, "safari"))
@@ -165,7 +178,7 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request, prefix str
 			sum := sha256.Sum256([]byte(hwid))
 			fp = "hw:" + hex.EncodeToString(sum[:12])
 		}
-		ok, _ := s.S.RegisterDevice(ctx, u.ID, u.DeviceLimit, fp, store.Device{HWID: hwid, Client: client, Platform: platform, UserAgent: r.UserAgent(), IP: clientIP(r)})
+		ok, _ := s.S.RegisterDevice(ctx, u.ID, u.DeviceLimit, fp, store.Device{HWID: hwid, Client: client, Platform: platform, UserAgent: r.UserAgent(), IP: clientIP(r), OSVersion: osVersion(r.UserAgent())})
 		if !ok {
 			s.S.LogSubAccess(ctx, u.ID, clientIP(r), r.UserAgent(), client, platform, "device_limit")
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")

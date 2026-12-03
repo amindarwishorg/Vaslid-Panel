@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -182,6 +183,11 @@ func run() error {
 			case <-day.C:
 				s.PruneHistory(ctx)
 				s.PruneAudit(ctx, 90*24*time.Hour)
+				if days, _ := strconv.Atoi(s.Setting(ctx, store.SetDeviceExpiryDays)); days > 0 {
+					if n := s.PruneDevices(ctx, days); n > 0 {
+						s.Audit(ctx, "system", "devices_expired", "", fmt.Sprintf("%d devices not seen for %d days removed", n, days), "")
+					}
+				}
 			}
 		}
 	}()

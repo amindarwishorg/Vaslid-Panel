@@ -180,3 +180,35 @@ func TestBulkHostAccess(t *testing.T) {
 		t.Fatal("unknown group accepted")
 	}
 }
+
+func TestDeviceRenameAndExpiry(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	uid := mustUser(t, s, "devuser")
+	if ok, err := s.RegisterDevice(ctx, uid, 0, "fp1", Device{Client: "hiddify", OSVersion: "Android 14"}); !ok || err != nil {
+		t.Fatal(err)
+	}
+	ds, _ := s.ListDevices(ctx, uid)
+	if len(ds) != 1 || ds[0].OSVersion != "Android 14" {
+		t.Fatalf("%+v", ds)
+	}
+	if err := s.RenameDevice(ctx, uid, ds[0].ID, "Sara's phone"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RenameDevice(ctx, uid, ds[0].ID, "<script>"); err == nil {
+		t.Fatal("markup accepted in a device name")
+	}
+	if err := s.RenameDevice(ctx, uid+1, ds[0].ID, "x"); err != ErrNotFound {
+		t.Fatal("another user's device renamed")
+	}
+	if d, _ := s.GetDevice(ctx, uid, ds[0].ID); d.Name != "Sara's phone" {
+		t.Fatalf("name %q", d.Name)
+	}
+	if n := s.PruneDevices(ctx, 0); n != 0 {
+		t.Fatal("0 days must keep every device")
+	}
+	s.DB.ExecContext(ctx, `UPDATE sub_devices SET last_seen=last_seen-40*86400`)
+	if n := s.PruneDevices(ctx, 30); n != 1 {
+		t.Fatalf("expired devices removed: %d", n)
+	}
+}
