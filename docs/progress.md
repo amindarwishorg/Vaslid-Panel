@@ -1,5 +1,22 @@
 # Progress log
 
+## Session 10 (2026-12-03): v1.1.0 (branch dev/v1.1.0)
+
+Done: IP access modes (dedicated/selected/public, schema 0010, agent
+feature ip-access), IP sync (AWS IMDSv2, Hetzner metadata), main IP entity,
+automatic core & host wizard (job, per-item results), bulk IP/host
+operations, create-group option, device management (names, OS version,
+disconnect, expiry; schema 0011), iOS Connect On Demand profile, Android
+always-on guidance, idle-node lease cap, release rulesets + release
+environment. Real tests on Hetzner and AWS (test-evidence session 10); two
+bugs found by real tests and fixed (shaped user on shared IP; RBAC of the
+wizard). rc.1 published; rc.2 built (workflow artifact) and installed with
+--bundle (publication waits for the owner's approval).
+
+Blocked on the owner: AWS session expired (`aws login --profile
+vaslid-test`) — needed for security-group ports, staged load tests on a
+bigger instance and the clean-install test; release approvals in GitHub.
+
 ## Session 1 (2026-11-22)
 
 Done and pushed (branch `claude/affectionate-hamilton-u6wtld`):
