@@ -63,7 +63,7 @@ function download(item, file) {
   const base = links.value.sub_url
   window.open(`${base}/file/${item.host_id}/${file.kind}`, '_blank', 'noopener')
 }
-const protoTitle = { vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan', shadowsocks: 'Shadowsocks', hysteria2: 'Hysteria2', wireguard: 'WireGuard', ikev2: 'IKEv2', l2tp: 'L2TP/IPsec', ipsec: 'IPsec', pptp: 'PPTP' }
+const protoTitle = { vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan', shadowsocks: 'Shadowsocks', hysteria2: 'Hysteria2', wireguard: 'WireGuard', ikev2: 'IKEv2', l2tp: 'L2TP/IPsec', ipsec: 'IPsec', pptp: 'PPTP (removed)' }
 </script>
 
 <template>

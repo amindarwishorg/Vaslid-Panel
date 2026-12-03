@@ -8,16 +8,18 @@ import { t } from '../lib/i18n.js'
 import Modal from './Modal.vue'
 import UserPicker from './UserPicker.vue'
 
-const props = defineProps({ nodeId: Number, ip: Object, names: Object, accessSupported: Boolean })
+const props = defineProps({ nodeId: Number, ip: Object, names: Object, accessSupported: Boolean, endpoint: Boolean, ipCores: Boolean })
 const emit = defineEmits(['close', 'done'])
 const main = props.ip.kind === 'primary'
+// v1.2.0 model: the main IP is an independent IP (its own access mode)
+const mainFixed = main && !props.endpoint
 const opts = ref({ xray: [], shadowsocks: [], default_reality_sni: 'www.apple.com' })
 const groups = ref([]), gq = ref('')
 const inService = props.ip.status === 'assigned'
 const f = ref({
-  access: main ? 'keep' : inService ? 'keep' : 'dedicated',
+  access: mainFixed ? 'keep' : inService ? 'keep' : 'dedicated',
   users: props.ip.access === 'selected' ? [...props.ip.user_ids] : props.ip.owner_user_id ? [props.ip.owner_user_id] : [],
-  xray: [], ss: [], hysteria2: false, wireguard: false, ikev2: false, ipsec: false, l2tp: false, pptp: false,
+  xray: [], ss: [], hysteria2: false, wireguard: false, ikev2: false, ipsec: false, l2tp: false,
   group: 0, reality_sni: '',
 })
 const step = ref(1), lines = ref([]), result = ref(null), running = ref(false), err = ref('')
@@ -36,7 +38,18 @@ const recentGroups = computed(() => {
   return q ? all.filter((g) => g.name.toLowerCase().includes(q)).slice(0, 20) : all.slice(0, 5)
 })
 const toggleIn = (arr, v) => { const i = arr.indexOf(v); i >= 0 ? arr.splice(i, 1) : arr.push(v) }
-const nothing = computed(() => !f.value.xray.length && !f.value.ss.length && !['hysteria2', 'wireguard', 'ikev2', 'ipsec', 'l2tp', 'pptp'].some((k) => f.value[k]))
+const nothing = computed(() => !f.value.xray.length && !f.value.ss.length && !['hysteria2', 'wireguard', 'ikev2', 'ipsec', 'l2tp'].some((k) => f.value[k]))
+// why a protocol cannot be created on this IP ('' = it can)
+const ipsecWhy = computed(() => !main && !props.ipCores ? t('ایجنت این نود هسته IPsec مستقل برای هر IP ندارد؛ نود را به v1.2.0 آپدیت کنید') : '')
+const xrayWhy = (v) => v.needs_domain && !hasDomain.value ? t('TLS به دامنه این IP نیاز دارد') : ''
+// "select all": every combination valid on this IP (no TLS without a domain,
+// no transport without encryption, no IPsec on an agent without IP cores)
+function selectAllValid() {
+  f.value.xray = opts.value.xray.filter((v) => !v.insecure && !xrayWhy(v)).map((v) => v.id)
+  f.value.ss = [...opts.value.shadowsocks]
+  f.value.hysteria2 = f.value.wireguard = true
+  f.value.ikev2 = f.value.ipsec = f.value.l2tp = !ipsecWhy.value
+}
 function check() {
   const a = f.value.access
   if (a === 'dedicated' && f.value.users.length !== 1) return t('برای IP اختصاصی دقیقاً یک کاربر انتخاب کنید')
@@ -50,7 +63,7 @@ async function run() {
   if (err.value) return
   const x = f.value
   const body = { access: x.access, user_ids: x.access === 'public' || x.access === 'keep' ? [] : x.users, xray: x.xray, shadowsocks: x.ss,
-    hysteria2: x.hysteria2, wireguard: x.wireguard, ikev2: x.ikev2, ipsec: x.ipsec, l2tp: x.l2tp, pptp: x.pptp, group_id: Number(x.group) || 0, reality_sni: x.reality_sni }
+    hysteria2: x.hysteria2, wireguard: x.wireguard, ikev2: x.ikev2, ipsec: x.ipsec, l2tp: x.l2tp, group_id: Number(x.group) || 0, reality_sni: x.reality_sni }
   try {
     const r = await post(`/nodes/${props.nodeId}/ips/${props.ip.id}/provision`, body)
     step.value = 3; running.value = true; lines.value = []
@@ -67,15 +80,16 @@ const stLabel = (s) => t({ ok: 'اجرا شد', warn: 'اجرا شد، در دس
   <Modal :title="t('ایجاد خودکار Coreها') + ' — ' + ip.public_ip" size="wide" data-testid="ip-wizard" @close="emit('close')">
     <div v-if="step === 1" class="stack" style="gap:10px">
       <div class="small muted">{{ t('مرحله ۱ از ۲: چه کسانی از این IP استفاده کنند؟') }}</div>
-      <div v-if="main" class="alert small">{{ t('IP اصلی نود همیشه عمومی است (ترافیک کاربران اشتراکی از آن خارج می‌شود). هسته‌ها به‌صورت مشترک ساخته می‌شوند؛ دسترسی را با گروه هاست‌ها تعیین کنید.') }}</div>
+      <div v-if="mainFixed" class="alert small">{{ t('IP اصلی نود همیشه عمومی است (ترافیک کاربران اشتراکی از آن خارج می‌شود). هسته‌ها به‌صورت مشترک ساخته می‌شوند؛ دسترسی را با گروه هاست‌ها تعیین کنید.') }}</div>
       <template v-else>
+        <div v-if="main" class="hint small" data-testid="wz-main-hint">{{ t('IP اصلی نود: حالت دسترسی فقط هسته‌های این IP را محدود می‌کند؛ مدیریت نود (SSH، ایجنت، گواهی) همیشه برقرار می‌ماند.') }}</div>
         <div class="row" style="gap:12px;flex-wrap:wrap" data-testid="wz-access">
           <label v-if="inService" class="row" style="gap:4px"><input type="radio" value="keep" v-model="f.access"> {{ t('حفظ دسترسی فعلی') }}</label>
           <label class="row" style="gap:4px"><input type="radio" value="dedicated" v-model="f.access" data-testid="wz-dedicated"> {{ t('اختصاصی (یک کاربر)') }}</label>
           <label class="row" style="gap:4px"><input type="radio" value="selected" v-model="f.access" data-testid="wz-selected"> {{ t('اشتراکی برای کاربران منتخب') }}</label>
           <label class="row" style="gap:4px"><input type="radio" value="public" v-model="f.access" data-testid="wz-public"> {{ t('عمومی (همه کاربران مجاز)') }}</label>
         </div>
-        <div class="hint small">{{ { keep: t('دسترسی فعلی IP تغییر نمی‌کند.'), dedicated: t('فقط همین کاربر از IP استفاده می‌کند و همه ترافیک او روی این نود از همین IP خارج می‌شود.'), selected: t('فقط کاربران انتخاب‌شده از این IP استفاده می‌کنند؛ هر کس از طریق این IP وصل شود از همین IP خارج می‌شود.'), public: t('همه کاربرانی که به هاست‌های این IP دسترسی دارند (به‌جز صاحبان IP اختصاصی همین نود) از این IP خارج می‌شوند.') }[f.access] }}</div>
+        <div class="hint small">{{ { keep: t('دسترسی فعلی IP تغییر نمی‌کند.'), dedicated: endpoint ? t('فقط همین کاربر از این IP استفاده می‌کند؛ اتصال‌های او به این IP از همین IP خارج می‌شوند و دسترسی او به IPهای دیگر حفظ می‌شود.') : t('فقط همین کاربر از IP استفاده می‌کند و همه ترافیک او روی این نود از همین IP خارج می‌شود.'), selected: t('فقط کاربران انتخاب‌شده از این IP استفاده می‌کنند؛ هر کس از طریق این IP وصل شود از همین IP خارج می‌شود.'), public: endpoint ? t('همه کاربرانی که به هاست‌های این IP دسترسی دارند (صاحبان IP اختصاصی هم) از طریق این IP وصل و از همین IP خارج می‌شوند.') : t('همه کاربرانی که به هاست‌های این IP دسترسی دارند (به‌جز صاحبان IP اختصاصی همین نود) از این IP خارج می‌شوند.') }[f.access] }}</div>
         <UserPicker v-if="f.access === 'dedicated' || f.access === 'selected'" v-model="f.users" :names="names" :single="f.access === 'dedicated'" />
       </template>
       <div class="small muted" style="margin-top:6px">{{ t('گروه هاست‌ها') }}</div>
@@ -88,7 +102,9 @@ const stLabel = (s) => t({ ok: 'اجرا شد', warn: 'اجرا شد، در دس
       <div class="hint small" v-else>{{ t('انتخاب گروه مالکیت IP را تغییر نمی‌دهد: هاست‌های این IP فقط برای کاربران مجاز همین IP نمایش داده می‌شوند.') }}</div>
     </div>
     <div v-else-if="step === 2" class="stack" style="gap:10px">
-      <div class="small muted">{{ t('مرحله ۲ از ۲: پروتکل‌ها') }}</div>
+      <div class="row between"><span class="small muted">{{ t('مرحله ۲ از ۲: پروتکل‌ها') }}</span>
+        <span class="row" style="gap:4px"><button type="button" class="sm" data-testid="wz-all" @click="selectAllValid">{{ t('انتخاب همه ترکیب‌های معتبر') }}</button>
+          <button type="button" class="sm" @click="f.xray = []; f.ss = []; f.hysteria2 = f.wireguard = f.ikev2 = f.ipsec = f.l2tp = false">{{ t('هیچ') }}</button></span></div>
       <div class="alert small" v-if="!hasDomain">{{ t('این IP دامنه ندارد: ترکیب‌های TLS غیرفعال‌اند. برای TLS معتبر ابتدا دامنه IP را (رکورد A مستقیم، DNS only) ثبت کنید.') }}</div>
       <div><b>Xray</b> <button type="button" class="sm" @click="f.xray = opts.xray.filter((v) => !v.insecure && (hasDomain || !v.needs_domain)).map((v) => v.id)">{{ t('همه ترکیب‌های امن') }}</button>
         <button type="button" class="sm" @click="f.xray = []">{{ t('هیچ') }}</button></div>
@@ -96,6 +112,7 @@ const stLabel = (s) => t({ ok: 'اجرا شد', warn: 'اجرا شد، در دس
         <label v-for="v in opts.xray" :key="v.id" class="row small" style="gap:4px" :class="{ muted: v.needs_domain && !hasDomain }">
           <input type="checkbox" :disabled="v.needs_domain && !hasDomain" :checked="f.xray.includes(v.id)" @change="toggleIn(f.xray, v.id)" :data-testid="'wz-x-' + v.id">
           <span class="ltr">{{ label(v) }}</span><span v-if="v.insecure" class="badge b-offline">{{ t('بدون رمزنگاری انتقال') }}</span>
+          <span v-if="xrayWhy(v)" class="muted small" data-testid="wz-why">({{ xrayWhy(v) }})</span>
         </label>
       </div>
       <label class="f" style="max-width:320px" v-if="f.xray.some((x) => x.includes('reality'))">{{ t('SNI سایت پوششی REALITY') }}<input v-model.trim="f.reality_sni" class="ltr"></label>
@@ -107,13 +124,13 @@ const stLabel = (s) => t({ ok: 'اجرا شد', warn: 'اجرا شد، در دس
       <div class="row" style="gap:12px;flex-wrap:wrap" data-testid="wz-others">
         <label class="row" style="gap:4px"><input type="checkbox" v-model="f.hysteria2" data-testid="wz-hy2"> Hysteria2</label>
         <label class="row" style="gap:4px"><input type="checkbox" v-model="f.wireguard" data-testid="wz-wg"> WireGuard</label>
-        <label class="row" style="gap:4px"><input type="checkbox" v-model="f.ikev2"> IKEv2</label>
-        <label class="row" style="gap:4px"><input type="checkbox" v-model="f.ipsec"> IPsec XAuth</label>
-        <label class="row" style="gap:4px"><input type="checkbox" v-model="f.l2tp"> L2TP/IPsec</label>
-        <label class="row" style="gap:4px"><input type="checkbox" v-model="f.pptp"> PPTP</label>
+        <label class="row" style="gap:4px" :class="{ muted: ipsecWhy }"><input type="checkbox" v-model="f.ikev2" :disabled="!!ipsecWhy" data-testid="wz-ikev2"> IKEv2</label>
+        <label class="row" style="gap:4px" :class="{ muted: ipsecWhy }"><input type="checkbox" v-model="f.ipsec" :disabled="!!ipsecWhy" data-testid="wz-xauth"> IPsec XAuth</label>
+        <label class="row" style="gap:4px" :class="{ muted: ipsecWhy }"><input type="checkbox" v-model="f.l2tp" :disabled="!!ipsecWhy" data-testid="wz-l2tp"> L2TP/IPsec</label>
       </div>
-      <div class="alert bad small" v-if="f.pptp">{{ t('PPTP رمزنگاری ضعیف (MS-CHAPv2/MPPE) دارد و امن نیست؛ فقط برای تست کنترل‌شده یا دستگاه‌های قدیمی فعال کنید.') }}</div>
-      <div class="hint small">{{ t('IKEv2، XAuth، L2TP و PPTP روی هر نود یک سرویس مشترک دارند؛ برای این IP هاست جدا ساخته می‌شود و فقط کاربران مجاز IP پذیرفته می‌شوند.') }}</div>
+      <div class="hint small bad-text" v-if="ipsecWhy" data-testid="wz-ipsec-why">{{ ipsecWhy }}</div>
+      <div class="hint small" v-else>{{ t('IKEv2، XAuth و L2TP برای این IP هسته مستقل می‌گیرند (شناسه سرور = دامنه همین IP، گواهی و PSK جدا). XAuth و L2TP روی یک IP یک PSK مشترک دارند (محدودیت IKEv1)؛ IPهای مختلف PSK مستقل دارند.') }}</div>
+      <div class="hint small" v-if="f.ikev2 && !ip.domain">{{ t('بدون دامنه، IKEv2 گواهی خودامضا می‌گیرد که گوشی‌ها بدون نصب گواهی نمی‌پذیرند؛ برای IKEv2 روی این IP دامنه تعریف کنید.') }}</div>
     </div>
     <div v-else class="stack" style="gap:8px" data-testid="wz-progress">
       <div class="small muted">{{ running ? t('در حال اجرا…') : t('پایان عملیات') }}</div>

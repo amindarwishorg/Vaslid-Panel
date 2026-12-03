@@ -14,7 +14,7 @@ const err = ref('')
 const candidates = ref([])
 const search = ref('')
 const xrayProtos = ['vless', 'vmess', 'trojan', 'shadowsocks']
-const others = ['ikev2', 'l2tp', 'ipsec', 'pptp', 'hysteria2', 'wireguard']
+const others = ['ikev2', 'l2tp', 'ipsec', 'hysteria2', 'wireguard']
 
 async function load() {
   data.value = await get('/groups')

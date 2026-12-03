@@ -1522,6 +1522,20 @@ func (a *Agent) Usage(ack int64, ackEpoch string) (*contract.UsageResponse, erro
 }
 
 // Status reports health.
+// State returns a copy of the state the agent applied last (nil before
+// the first apply). Tests and diagnostics.
+func (a *Agent) State() *contract.NodeState {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.state == nil {
+		return nil
+	}
+	b, _ := json.Marshal(a.state)
+	var out contract.NodeState
+	json.Unmarshal(b, &out)
+	return &out
+}
+
 func (a *Agent) Status() *contract.Status {
 	a.mu.Lock()
 	defer a.mu.Unlock()

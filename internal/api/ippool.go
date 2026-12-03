@@ -103,13 +103,18 @@ func (s *Server) listNodeIPs(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"ips": ips, "counts": counts, "total": len(ips), "events": events,
-		"supported":  protocols.NodeHasFeature(n, protocols.FeatureIPPool),
-		"access":     protocols.NodeHasFeature(n, protocols.FeatureIPAccess),
-		"l2tp":       protocols.NodeHasFeature(n, protocols.FeatureL2TPPool),
-		"features":   nodeFeatures(n),
-		"synced_at":  syncedAt,
-		"sync_error": syncErr,
-		"user_names": s.S.UsernamesByIDs(r.Context(), uids),
+		"supported": protocols.NodeHasFeature(n, protocols.FeatureIPPool),
+		"access":    protocols.NodeHasFeature(n, protocols.FeatureIPAccess),
+		"l2tp":      protocols.NodeHasFeature(n, protocols.FeatureL2TPPool),
+		"ip_cores":  protocols.NodeHasFeature(n, protocols.FeatureIPCores),
+		// v1.2.0 model: every IP (main included) independent, a session
+		// leaves from the IP it connected to
+		"endpoint":     protocols.NodeHasFeature(n, protocols.FeatureIPCores) && !n.OwnerEgress,
+		"owner_egress": n.OwnerEgress,
+		"features":     nodeFeatures(n),
+		"synced_at":    syncedAt,
+		"sync_error":   syncErr,
+		"user_names":   s.S.UsernamesByIDs(r.Context(), uids),
 	})
 }
 
@@ -538,4 +543,32 @@ func (s *Server) checkIPModeAllowed(ctx context.Context, n *store.Node, ip *stor
 		}
 	}
 	return nil
+}
+
+// setEgressMode: POST /api/nodes/{id}/egress-mode {owner_egress} — switch a
+// node between the v1.2.0 endpoint model and the v1.1.0 owner model.
+func (s *Server) setEgressMode(w http.ResponseWriter, r *http.Request) {
+	n, _, ok := s.nodeAndIP(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		OwnerEgress bool `json:"owner_egress"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if !in.OwnerEgress && !protocols.NodeHasFeature(n, protocols.FeatureIPCores) {
+		badRequest(w, "ایجنت این نود v1.2.0 نیست؛ ابتدا نود را آپدیت کنید")
+		return
+	}
+	if err := s.S.SetNodeOwnerEgress(r.Context(), n.ID, in.OwnerEgress, principal(r).Username); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.audit(r, "node_egress_mode", n.Name, map[bool]string{true: "owner (v1.1.0)", false: "endpoint (v1.2.0)"}[in.OwnerEgress])
+	s.changed(r)
+	go s.Nodes.SyncNow(context.Background(), n.ID)
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }

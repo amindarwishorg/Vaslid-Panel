@@ -23,7 +23,7 @@ onBeforeUnmount(() => clearInterval(timer))
 
 const sys = computed(() => d.value?.system || {})
 const statuses = ['active', 'limited', 'expired', 'on_hold', 'disabled']
-const protoOrder = ['vless', 'vmess', 'trojan', 'shadowsocks', 'wireguard', 'hysteria2', 'ikev2', 'ipsec', 'l2tp', 'pptp']
+const protoOrder = ['vless', 'vmess', 'trojan', 'shadowsocks', 'wireguard', 'hysteria2', 'ikev2', 'ipsec', 'l2tp']
 const connMax = computed(() => Math.max(1, ...Object.values(d.value?.connections || {})))
 const flag = (cc) => (cc && cc.length === 2 ? String.fromCodePoint(...[...cc.toUpperCase()].map((c) => 127397 + c.charCodeAt(0))) : '🌐')
 </script>

@@ -610,12 +610,27 @@ func (s *Server) getCore(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"core": v, "inbound_secrets": ibSecrets})
 }
 
+// corePlacement (v1.2.0, new cores only): where the core runs — one node,
+// optionally one IP of it (the core then serves only that IP and its
+// users), and the group its hosts join (0 = Ungrouped: usable by nobody
+// until access is given). Done in the same request; a failed step removes
+// the new core again, so no half-configured core or stray host is left.
+type corePlacement struct {
+	NodeID  int64 `json:"node_id"`
+	IPID    int64 `json:"ip_id"`
+	GroupID int64 `json:"group_id"`
+}
+
 func (s *Server) saveCore(w http.ResponseWriter, r *http.Request) {
-	var in protocols.CoreInput
-	if err := decode(r, &in); err != nil {
+	var body struct {
+		protocols.CoreInput
+		Placement *corePlacement `json:"placement"`
+	}
+	if err := decode(r, &body); err != nil {
 		writeErr(w, err)
 		return
 	}
+	in := body.CoreInput
 	var prev *store.Core
 	if r.PathValue("id") != "" {
 		id, err := pathID(r, "id")
@@ -650,9 +665,54 @@ func (s *Server) saveCore(w http.ResponseWriter, r *http.Request) {
 			c.Config = prev.Config
 		}
 	}
+	pl := body.Placement
+	if pl != nil && (prev != nil || pl.NodeID == 0) {
+		pl = nil // placement only when creating, and only with a node
+	}
+	if pl != nil {
+		n, err := s.S.GetNode(r.Context(), pl.NodeID)
+		if err != nil {
+			badRequest(w, "نود انتخاب‌شده وجود ندارد")
+			return
+		}
+		if pl.IPID != 0 {
+			ip, err := s.S.GetNodeIP(r.Context(), pl.IPID)
+			if err != nil || ip.NodeID != n.ID {
+				badRequest(w, "IP انتخاب‌شده متعلق به این نود نیست")
+				return
+			}
+			if !bindable(in.Protocol) {
+				badRequest(w, "این پروتکل به IP متصل نمی‌شود")
+				return
+			}
+			if !ip.IsMain() && (in.Protocol == contract.ProtoIKEv2 || in.Protocol == contract.ProtoIPsec || in.Protocol == contract.ProtoL2TP) && !protocols.NodeHasFeature(n, protocols.FeatureIPCores) {
+				badRequest(w, "ایجنت این نود هسته IPsec مستقل برای هر IP ندارد؛ ابتدا نود را به v1.2.0 آپدیت کنید")
+				return
+			}
+		}
+		if pl.GroupID != 0 {
+			if _, err := s.S.GetGroup(r.Context(), pl.GroupID); err != nil {
+				badRequest(w, "گروه انتخاب‌شده وجود ندارد")
+				return
+			}
+		}
+	}
 	out, err := s.S.SaveCore(r.Context(), c)
 	if err != nil {
 		writeErr(w, err)
+		return
+	}
+	if pl != nil {
+		if err := s.placeCore(r.Context(), out, pl); err != nil {
+			s.S.DeleteCore(r.Context(), out.ID)
+			writeErr(w, err)
+			return
+		}
+		s.audit(r, "core_saved", out.Name, fmt.Sprintf("%s node %d ip %d group %d", out.Protocol, pl.NodeID, pl.IPID, pl.GroupID))
+		s.changed(r)
+		go s.Nodes.SyncNow(context.Background(), pl.NodeID)
+		out, _ = s.S.GetCore(r.Context(), out.ID)
+		writeJSON(w, 200, s.view(out, true))
 		return
 	}
 	if err := s.checkCoreNodes(r.Context(), out, nil); err != nil {
@@ -1317,4 +1377,42 @@ func panelCertIn(cfg json.RawMessage) bool {
 
 func ownerOnlyPanelCert(w http.ResponseWriter) {
 	writeJSON(w, 403, map[string]string{"error": "استفاده از گواهی خود پنل روی نودها (کلید خصوصی دامنه پنل به نودها کپی می‌شود) فقط برای ادمین اصلی مجاز است؛ گواهی Let's Encrypt هر نود یا خودامضا را انتخاب کنید"})
+}
+
+// placeCore activates a new core on one node (bound to one IP if given),
+// creates its hosts and adds them to the group.
+func (s *Server) placeCore(ctx context.Context, c *store.Core, pl *corePlacement) error {
+	var bindings map[string]int64
+	if pl.IPID != 0 {
+		bindings = map[string]int64{strconvI(pl.NodeID): pl.IPID}
+	}
+	if err := s.checkCoreNodes(ctx, c, []int64{pl.NodeID}, bindings); err != nil {
+		return err
+	}
+	if err := s.S.SetCoreNodes(ctx, c.ID, []int64{pl.NodeID}); err != nil {
+		return err
+	}
+	if err := s.applyCoreBindings(ctx, c, bindings); err != nil {
+		return err
+	}
+	s.autoHosts(ctx, []int64{c.ID}, true)
+	if pl.GroupID == 0 {
+		return nil
+	}
+	hosts, err := s.S.ListHosts(ctx, "")
+	if err != nil {
+		return err
+	}
+	var ids []int64
+	for _, h := range hosts {
+		if h.CoreID == c.ID {
+			ids = append(ids, h.ID)
+		}
+	}
+	for id, e := range s.S.BulkHostAccess(ctx, ids, store.HostAccessChange{Mode: "add_group", GroupID: pl.GroupID}) {
+		if e != nil {
+			return fmt.Errorf("host %d: %w", id, e)
+		}
+	}
+	return nil
 }

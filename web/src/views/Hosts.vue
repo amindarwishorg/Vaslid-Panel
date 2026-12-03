@@ -6,7 +6,7 @@ import { toFa } from '../lib/format.js'
 import Modal from '../components/Modal.vue'
 import Switch from '../components/Switch.vue'
 
-const protos = ['vless', 'vmess', 'trojan', 'shadowsocks', 'ikev2', 'ipsec', 'l2tp', 'pptp', 'hysteria2', 'wireguard']
+const protos = ['vless', 'vmess', 'trojan', 'shadowsocks', 'ikev2', 'ipsec', 'l2tp', 'hysteria2', 'wireguard']
 const xrayProtos = ['vless', 'vmess', 'trojan', 'shadowsocks']
 const data = ref({ hosts: [], counts: {} })
 const cores = ref([])
@@ -50,7 +50,7 @@ const total = computed(() => data.value.hosts.length)
 const coreById = (id) => cores.value.find((c) => c.id === id)
 const nodeById = (id) => nodes.value.find((n) => n.id === id)
 const inboundById = (id) => { for (const c of cores.value) for (const ib of c.inbounds || []) if (ib.id === id) return ib; return null }
-const hostPort = (h) => { if (h.port) return h.port; const ib = h.inbound_id && inboundById(h.inbound_id); if (ib) return ib.port; return { ikev2: 500, ipsec: 500, l2tp: 1701, pptp: 1723 }[h.protocol] || (coreById(h.core_id)?.config?.port ?? '') }
+const hostPort = (h) => { if (h.port) return h.port; const ib = h.inbound_id && inboundById(h.inbound_id); if (ib) return ib.port; return { ikev2: 500, ipsec: 500, l2tp: 1701 }[h.protocol] || (coreById(h.core_id)?.config?.port ?? '') }
 
 function blank(p = 'vless') {
   return { id: 0, remark: '{USERNAME} - {PROTOCOL} - {NODE_NAME}', address: '', protocol: p, core_id: null, inbound_id: null, node_id: null, port: null, sni: '', alpn: '',
