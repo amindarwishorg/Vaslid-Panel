@@ -65,6 +65,10 @@ jobs:
   publish:
     needs: build
     runs-on: ubuntu-24.04
+    # environment "release" (repository settings): only tags v* may deploy
+    # to it and a required reviewer (the owner) approves every publication,
+    # so a pushed tag alone never publishes a release (v1.1.0)
+    environment: release
     permissions:
       contents: write
       id-token: write      # build provenance (sigstore)
