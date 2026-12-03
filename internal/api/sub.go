@@ -123,11 +123,16 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request, prefix str
 					return
 				}
 			}
-		case "mobileconfig":
-			mc, err := sc.MobileConfig(host)
+		case "mobileconfig", "mobileconfig-ondemand":
+			od := parts[3] == "mobileconfig-ondemand"
+			mc, err := sc.MobileConfigMode(host, od)
 			if err == nil {
+				name := "vaslid-" + u.Username
+				if od {
+					name += "-ondemand"
+				}
 				w.Header().Set("Content-Type", "application/x-apple-aspen-config")
-				w.Header().Set("Content-Disposition", `attachment; filename="vaslid-`+u.Username+`.mobileconfig"`)
+				w.Header().Set("Content-Disposition", `attachment; filename="`+name+`.mobileconfig"`)
 				w.Write([]byte(mc))
 				return
 			}

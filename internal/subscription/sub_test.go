@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/xml"
 	"net/url"
 	"strings"
 	"testing"
@@ -164,6 +165,21 @@ func TestBuildAllProtocols(t *testing.T) {
 	mc, err := c.MobileConfig(ikev2Host)
 	if err != nil || !strings.Contains(mc, "com.apple.vpn.managed") || !strings.Contains(mc, "com.apple.security.root") {
 		t.Fatalf("mobileconfig %v", err)
+	}
+	// v1.1.0: Connect On Demand variant — a valid plist, its own
+	// identifiers (both profiles can be installed), rules for Wi-Fi and
+	// cellular; the standard profile has no on-demand rules
+	od, err := c.MobileConfigMode(ikev2Host, true)
+	if err != nil || !strings.Contains(od, "<key>OnDemandEnabled</key><integer>1</integer>") || !strings.Contains(od, "<string>Cellular</string>") ||
+		!strings.Contains(od, "<string>WiFi</string>") || strings.Contains(mc, "OnDemandEnabled") {
+		t.Fatalf("on-demand profile: %v", err)
+	}
+	if err := xml.Unmarshal([]byte(od), new(struct{})); err != nil {
+		t.Fatalf("on-demand profile is not valid XML: %v", err)
+	}
+	idOf := func(p string) string { i := strings.Index(p, "com.vaslid.vpn."); return p[i : i+52] }
+	if idOf(od) == idOf(mc) {
+		t.Fatal("on-demand profile must have its own payload identifier")
 	}
 	sw, err := c.SSwan(ikev2Host)
 	if err != nil || !strings.Contains(sw, "ikev2-eap") {

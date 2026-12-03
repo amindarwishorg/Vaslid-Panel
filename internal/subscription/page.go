@@ -112,8 +112,11 @@ var pageTpl = template.Must(template.New("sub").Funcs(template.FuncMap{
 	"lt": func(fa, en string) L { return L{fa, en} },
 	"fa": func(n int) string { return faDigits(strconv.Itoa(n)) },
 	"ext": func(kind string) string {
-		if kind == "wg" {
+		switch kind {
+		case "wg":
 			return "conf"
+		case "mobileconfig-ondemand":
+			return "mobileconfig (On Demand)"
 		}
 		return kind
 	},

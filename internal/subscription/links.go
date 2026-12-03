@@ -414,11 +414,14 @@ func (c *Context) Build() []Item {
 				lines = append(lines, "احراز هویت سرور: گواهی", "احراز هویت کاربر: نام کاربری و رمز (EAP-MSCHAPv2)")
 			}
 			it.Text = strings.Join(lines, "\n")
-			it.Files = []File{{Name: safeName(it.Remark) + ".mobileconfig", Kind: "mobileconfig"}}
+			it.Files = []File{{Name: safeName(it.Remark) + ".mobileconfig", Kind: "mobileconfig"},
+				{Name: safeName(it.Remark) + "-ondemand.mobileconfig", Kind: "mobileconfig-ondemand"}}
 			if ic.AuthMode == "cert" {
 				it.Files = append(it.Files, File{Name: safeName(it.Remark) + ".sswan", Kind: "sswan"})
 			}
+			it.Notes = []string{noteIKEv2OnDemand, noteAndroidAlwaysOn}
 		case contract.ProtoL2TP:
+			it.Notes = []string{noteNativeNoKillSwitch}
 			it.Port = 1701
 			it.Security = "ipsec"
 			it.Text = strings.Join([]string{"نوع: L2TP/IPsec PSK", "سرور: " + h.Address, "کلید مشترک (IPsec PSK): " + core.Secrets["psk"],
@@ -489,3 +492,10 @@ func UserInfoHeader(u *store.User) string {
 	}
 	return fmt.Sprintf("upload=0; download=%d; total=%d; expire=%d", u.UsedBytes, u.DataLimit, exp)
 }
+
+// Fixed guidance on the subscription page (translations in pagefmt.go).
+const (
+	noteIKEv2OnDemand      = "آیفون/مک: فایل «ondemand» اتصال را در Wi‑Fi و داده همراه خودکار برقرار می‌کند و بعد از تغییر شبکه یا ری‌استارت دوباره وصل می‌شود. این Kill Switch نیست: تا برقراری دوباره اتصال، برنامه‌ها ممکن است مستقیم به اینترنت دسترسی داشته باشند (قفل کامل فقط روی دستگاه Supervised با MDM ممکن است)."
+	noteAndroidAlwaysOn    = "اندروید (strongSwan): تنظیمات ← شبکه ← VPN ← چرخ‌دنده strongSwan ← «VPN همیشه روشن» و «مسدود کردن اتصال‌های بدون VPN» را روشن کنید؛ این قفل سیستم‌عامل است و فایل اشتراک نمی‌تواند آن را خودکار فعال کند."
+	noteNativeNoKillSwitch = "کلاینت داخلی L2TP در iOS/اندروید جدید وجود ندارد یا Always‑on ندارد؛ اتصال مجدد خودکار، Kill Switch محسوب نمی‌شود."
+)
