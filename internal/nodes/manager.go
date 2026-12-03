@@ -447,12 +447,29 @@ func (m *Manager) updateCoreStatuses(ctx context.Context, n *store.Node, st *con
 			svcByCore[c] = s
 		}
 	}
+	// an agent without ip-cores (< v1.2.0) serves every IKEv2/XAuth/L2TP
+	// core of a kind through one connection (the first core, with the
+	// union of the users): the other cores of that kind share its status
+	legacy := !protocols.NodeHasFeature(n, protocols.FeatureIPCores)
+	svcByProto := map[string]contract.ServiceStatus{}
+	if legacy {
+		for _, c := range cores {
+			if s, ok := svcByCore[c.ID]; ok && isIPsec(c.Protocol) {
+				if _, seen := svcByProto[c.Protocol]; !seen {
+					svcByProto[c.Protocol] = s
+				}
+			}
+		}
+	}
 	for _, c := range cores {
 		for _, cn := range c.Nodes {
 			if cn.NodeID != n.ID {
 				continue
 			}
 			s, ok := svcByCore[c.ID]
+			if !ok && legacy && isIPsec(c.Protocol) {
+				s, ok = svcByProto[c.Protocol]
+			}
 			switch {
 			case ok && s.Running && s.Error == "":
 				m.S.SetCoreNodeStatus(ctx, c.ID, n.ID, "running", "")
@@ -465,6 +482,10 @@ func (m *Manager) updateCoreStatuses(ctx context.Context, n *store.Node, st *con
 			}
 		}
 	}
+}
+
+func isIPsec(p string) bool {
+	return p == contract.ProtoIKEv2 || p == contract.ProtoIPsec || p == contract.ProtoL2TP
 }
 
 func firstNonEmpty(v ...string) string {
