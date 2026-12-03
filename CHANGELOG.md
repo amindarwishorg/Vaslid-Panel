@@ -5,6 +5,65 @@ All notable changes of Vaslid Panel. Versions follow [semver](https://semver.org
 [docs/release-readiness.md](docs/release-readiness.md)). Every release on GitHub
 carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
 
+## [1.1.0] — 2026-12-03
+
+Upgrade from v1.0.0, v1.0.1 or v1.0.2 keeps every user's links, credentials,
+groups and dedicated IPs (real tests: docs/test-evidence.md session 10).
+Update the panel first, then the nodes. Database schema 11; agent feature
+`ip-access` for shared/public IPs. Guide: [docs/upgrade-1.1.0.md](docs/upgrade-1.1.0.md).
+
+### IP pool: every IP is managed on its own
+- **Access modes**, independent of the IP's status: *dedicated* (one user,
+  as before), *selected* (a set of users share the IP), *public* (every
+  allowed user except owners of a dedicated IP on the node). Whoever
+  connects through a selected/public IP leaves from it, on every protocol
+  (Xray all variants, Shadowsocks, Hysteria2, WireGuard, IKEv2, XAuth,
+  L2TP per-address daemons, PPTP). Fail-closed: free/disabled addresses
+  accept nobody; agents without `ip-access` serve nobody on shared IPs.
+  Verified on AWS (selected, public, tamper, agent stopped, NAT flushed,
+  reboot).
+- **IP sync**: one button reads every address of the node (AWS: Elastic IP
+  per private address and ENI from IMDSv2; Hetzner: metadata service), adds
+  new ones as available, marks missing ones (history kept), never
+  duplicates or overwrites admin fields. The node's main IP is listed and
+  always public; it is never sent to agents as a pool address.
+- **Automatic cores & hosts** (wizard on every IP): users and access mode,
+  protocols, every supported Xray protocol/transport/security variant,
+  group (or Ungrouped = usable by nobody); runs as a job with real
+  progress, the node's apply result and a client-like check per host;
+  idempotent. Manual core creation stays; every protocol can now be bound
+  to an IP (IKEv2/XAuth/L2TP/PPTP: the node's daemon then serves that IP's
+  users only).
+- **Bulk operations** with one result per item: IPs (release, disable,
+  enable, access), hosts (add/move/remove group, Ungroup, Public);
+  filters by access, provider, kind, node; IP list across nodes.
+
+### Users, devices, mobile
+- New user: **"create a group with the same name"** (one transaction).
+- Devices: admin names, OS version when the client states it, live session
+  count, **disconnect a device**, automatic removal of inactive devices
+  (setting).
+- iOS/macOS: second IKEv2 profile with **Connect On Demand**; subscription
+  page explains Android Always-on/"Block connections without VPN" and that
+  reconnection or on-demand is not a kill switch (docs/mobile-profiles.md).
+
+### Accounting
+- Idle nodes keep at most 1 MiB of the rest while the user is active on
+  another node (early stop near the end of the quota: 1.3–1.5 MiB → ≤ 1 MiB).
+  Measured overshoot: 100 Mbit/s +2.3 MiB, 394 Mbit/s +4.9 MiB, 869 Mbit/s
+  +16.1 MiB, client and panel within 0.04 MiB.
+
+### Fixed
+- A user with a speed limit lost traffic on a core bound to a shared IP
+  after a live update (outbound missing; found on a real node).
+- The IP wizard required only the `nodes` permission (now nodes + cores +
+  hosts).
+
+### Release security
+- Tag rulesets (v* tags immutable; created by admins only) and the publish
+  job behind the `release` environment with the owner as required
+  reviewer.
+
 ## [1.0.2] — 2026-12-02
 
 Upgrade from v1.0.0 or v1.0.1 keeps every user's configs, credentials and
