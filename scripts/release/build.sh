@@ -13,6 +13,16 @@ V="${1:?usage: build.sh VERSION [REPO]}"
 REPO="${2:-amindarwishorg/Vaslid-Panel}"
 [[ "$V" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "invalid version '$V'" >&2; exit 1; }
 XRAY_MODULE_VERSION="${XRAY_MODULE_VERSION:-v1.260327.0}" # Xray-core v26.3.27
+# Security updates of Xray's dependencies on top of the pinned release
+# (govulncheck, v1.3.0): gRPC server panic / HTTP/2 memory exhaustion
+# (GO-2026-6443, -6348, -6061), compress and brotli decoders (GO-2026-6865,
+# -6888), websocket mask PRNG (GO-2026-6278), golang.org/x/net, crypto and
+# text fixes. The Xray version itself stays
+# (newer releases change server defaults; see docs/engineering-decisions.md).
+XDEPS="golang.org/x/net@v0.63.0 golang.org/x/crypto@v0.60.0 golang.org/x/text@v0.44.0"
+XRAY_DEP_PINS="${XRAY_DEP_PINS:-google.golang.org/grpc@v1.85.0 github.com/klauspost/compress@v1.20.5 github.com/andybalholm/brotli@v1.3.0 github.com/gorilla/websocket@v1.5.4-0.20240701034025-d67f41855da4 $XDEPS}"
+# the same for Hysteria v2.14.0 (newest release; its go.mod lags behind)
+HYSTERIA_DEP_PINS="${HYSTERIA_DEP_PINS:-github.com/klauspost/compress@v1.20.5 github.com/andybalholm/brotli@v1.3.0 $XDEPS}"
 HYSTERIA_TAG="${HYSTERIA_TAG:-app/v2.14.0}"
 # the commit the tag pointed to when it was reviewed: a moved tag (taken-over
 # repository or account) must fail the build, not ship as a pinned bundle
@@ -29,13 +39,20 @@ mkdir -p dist "$OUT"
 if [ "${SKIP_WEB:-0}" != 1 ]; then make web; fi
 
 # --- data planes from pinned source ------------------------------------
-if [ ! -d "$OUT/src" ]; then
-  mkdir -p "$OUT/src"
-  (cd "$OUT/src" && go mod init vaslid-xray-build >/dev/null 2>&1 && go get "github.com/xtls/xray-core/main@${XRAY_MODULE_VERSION}")
+XRAY_STAMP="$XRAY_MODULE_VERSION $XRAY_DEP_PINS"
+if [ ! -d "$OUT/src" ] || [ "$(cat "$OUT/src/.pins" 2>/dev/null)" != "$XRAY_STAMP" ]; then
+  rm -rf "$OUT/src"; mkdir -p "$OUT/src"
+  # shellcheck disable=SC2086
+  (cd "$OUT/src" && go mod init vaslid-xray-build >/dev/null 2>&1 && go get "github.com/xtls/xray-core/main@${XRAY_MODULE_VERSION}" $XRAY_DEP_PINS)
+  echo "$XRAY_STAMP" > "$OUT/src/.pins"
 fi
 if [ ! -d "$OUT/hysteria" ]; then
   git clone -q --depth 1 --branch "${HYSTERIA_TAG}" https://github.com/apernet/hysteria "$OUT/hysteria"
 fi
+# dependency security updates on the reviewed commit (go.mod only)
+git -C "$OUT/hysteria" checkout -q -- app/go.mod app/go.sum
+# shellcheck disable=SC2086
+(cd "$OUT/hysteria/app" && go get $HYSTERIA_DEP_PINS >/dev/null 2>&1 && go mod tidy >/dev/null 2>&1) || { echo "hysteria dependency update failed" >&2; exit 1; }
 HY_VER="${HYSTERIA_TAG#app/}"
 HY_COMMIT="$(git -C "$OUT/hysteria" rev-parse HEAD)"
 if [ "$HY_COMMIT" != "$HYSTERIA_COMMIT" ]; then

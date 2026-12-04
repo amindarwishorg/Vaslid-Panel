@@ -49,6 +49,7 @@
     <string name="delay_failed">Failed</string>
     <string name="not_in_app">Not supported in this app</string>
     <string name="reason_legacy_vpn">Android no longer lets apps use L2TP or IPsec XAuth. Use another protocol from this list or another device profile.</string>
+    <string name="reason_plain_unencrypted">This server works without encryption (no TLS or REALITY): your traffic would cross the internet unencrypted, and current Xray versions refuse it. Pick another server from this list.</string>
     <string name="reason_ikev2_psk_eap">This IKEv2 server uses a pre-shared key with EAP, which Android\'s built-in client lacks. Use strongSwan or another protocol.</string>
     <string name="reason_ikev2_android11">Android\'s built-in IKEv2 needs Android 11 or later.</string>
     <string name="access_dedicated">Dedicated IP</string>

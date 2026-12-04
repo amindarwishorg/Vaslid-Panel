@@ -1,5 +1,25 @@
 # Security review
 
+## v1.3.0 round (2026-12-04, in progress)
+
+Review of the v1.3.0 changes (byte lease v2, App API and Android app,
+login codes, APK stamping and downloads, Hetzner Cloud token, IP location
+editor) by the agent that implemented them. This is the project's own
+review, **not independent and not an external penetration test**.
+Real-server checks: docs/test-evidence.md session 12.
+
+Threat model additions: (1) the App API as a new unauthenticated surface
+(login-code guessing, enrolment replay, token theft and reuse); (2) the APK
+supply path (stamping outside the signed data, update tickets, signer
+pinning); (3) a cloud API token stored in the panel; (4) a stale client
+configuration used against an IP that was disabled or reassigned.
+
+| # | Severity | Finding | Fix | Test |
+|---|---|---|---|---|
+| 100 | Medium | `GET /api/settings` returned every row of the settings table to admins with the `settings` permission, including sealed secrets (panel SSH private key, the login-code HMAC key). Sealed values need the master key to open, but they left the server and appeared in the browser. | Secret keys and every sealed value (`vsb1:`) are filtered from the response (`store.IsSecretSetting`); dedicated endpoints return only public parts. | `TestSettingsNeverReturnSecrets` |
+| 101 | Low | (real finding, §20 test) charon loads `xauth` and `eap` secrets as one credential type. A user who may still use an XAuth core (here on the public main IP) completed IKEv2 EAP authentication on the IKEv2 core of their **disabled** dedicated IP with a configuration fetched before the disable. | No credential change possible without new client usernames (profiles must stay valid). The two outer layers hold and were verified: the agent ends the session as soon as charon reports it ("not authorized on this core", same second), and the disabled IP's data-plane rules pass no traffic (0/2 probes, observer saw nothing). Documented as a property of per-user EAP/XAuth secrets. | real: test-evidence session 12 (disabled IP); `swanCoreAllows` tests |
+| 102 | Info | (design) Hetzner Cloud token. | Owner-only, checked with a call that reads no project resource, sealed, never returned; only GET requests, only the node's own server and its Floating IPs (no project-wide lists that would expose other servers); errors never contain the token or URL; a missing or revoked token never affects users. | `TestHetznerTokenAndDiscovery`, `TestServerFloatingIPsReadsOnlyThatServer`, `TestErrorsNeverContainToken` |
+
 ## v1.2.0 round (2026-12-03)
 
 Review of the v1.2.0 changes (main IP as a pool entity, endpoint egress,

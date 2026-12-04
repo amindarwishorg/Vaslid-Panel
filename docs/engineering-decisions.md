@@ -271,3 +271,22 @@ cloud credentials.
 **ED-17 PPTP removed.** MS-CHAPv2/MPPE is broken; the migration deletes
 PPTP cores and hosts (usage history kept, audit entry) and the node updater
 removes only a Vaslid-managed pptpd.
+
+## v1.3.0: Xray versions (2026-12-04)
+
+- **App engine: Xray-core v26.11.9** (commit 676eaf66, pseudo-version
+  `v1.260327.1-0.20261109052709-676eaf66f8f0`: the release tags are not
+  valid Go module versions), gRPC 1.85, websocket fix: `govulncheck` of the
+  engine is clean. Consequences handled: Xray ≥ 26.11 refuses unencrypted
+  VLESS/Trojan to public addresses (the panel marks those endpoints
+  `plain_unencrypted` for the app); `freedom.domainStrategy` replaced by
+  `targetStrategy`.
+- **Nodes: Xray-core v26.3.27 + dependency pins** (release build script,
+  `XRAY_DEP_PINS`, Hysteria v2.14.0 with `HYSTERIA_DEP_PINS`). A node
+  Xray upgrade changes server behaviour (private targets blocked by
+  default on proxy inbounds, deprecations) and needs a full real protocol
+  regression; the dependency pins close the server-side DoS issues (gRPC
+  panic and HTTP/2 memory exhaustion) without that risk. Remaining:
+  GO-2026-6651 (known gaps 60).
+- Client/server compatibility (app 26.11.9 ⇄ node 26.3.27) is checked on
+  real nodes from the emulator (test evidence session 12).

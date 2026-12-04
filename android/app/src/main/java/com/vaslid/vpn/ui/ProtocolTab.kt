@@ -87,6 +87,7 @@ private fun EndpointRow(ep: Endpoint, selected: Boolean, delay: Long?, fa: Boole
             Text(when (ep.reason) {
                 "legacy_vpn" -> stringResource(R.string.reason_legacy_vpn)
                 "ikev2_psk_eap" -> stringResource(R.string.reason_ikev2_psk_eap)
+                "plain_unencrypted" -> stringResource(R.string.reason_plain_unencrypted)
                 else -> ep.reason
             }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }

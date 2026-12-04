@@ -93,7 +93,19 @@ func TestAppConfigEndpoints(t *testing.T) {
 			}
 		}
 	}
-	if engines["xray"] < 10 || engines["ikev2"] != 1 || engines["none"] != 3 {
+	plain := 0
+	for _, e := range cfg.Endpoints {
+		if e.Reason == "plain_unencrypted" {
+			plain++
+			if e.Outbound != nil || !strings.Contains(e.Variant, "vless") {
+				t.Errorf("plain endpoint %+v", e)
+			}
+		}
+	}
+	if plain != 1 {
+		t.Fatalf("plain VLESS endpoints marked: %d", plain)
+	}
+	if engines["xray"] < 10 || engines["ikev2"] != 1 || engines["none"] != 4 {
 		t.Fatalf("engines %v", engines)
 	}
 	if e := byVariant["ikev2-psk"]; e.Engine != "none" || e.Reason != "ikev2_psk_eap" {
@@ -192,6 +204,39 @@ func sortStrings(s []string) {
 	for i := 1; i < len(s); i++ {
 		for j := i; j > 0 && s[j] < s[j-1]; j-- {
 			s[j], s[j-1] = s[j-1], s[j]
+		}
+	}
+}
+
+// Xray ≥ 26.11 refuses unencrypted VLESS/Trojan to public addresses: the
+// app lists them as unsupported instead of failing to start.
+func TestPlainOverInternet(t *testing.T) {
+	vless := func(addr, sec, enc string) map[string]any {
+		return map[string]any{"settings": map[string]any{"vnext": []any{map[string]any{"address": addr,
+			"users": []any{map[string]any{"encryption": enc}}}}}, "streamSettings": map[string]any{"security": sec}}
+	}
+	trojan := func(addr, sec string) map[string]any {
+		return map[string]any{"settings": map[string]any{"servers": []any{map[string]any{"address": addr}}},
+			"streamSettings": map[string]any{"security": sec}}
+	}
+	for _, c := range []struct {
+		proto string
+		ob    map[string]any
+		want  bool
+	}{
+		{"vless", vless("203.0.113.5", "none", "none"), true},
+		{"vless", vless("node.example.com", "", ""), true},
+		{"vless", vless("node.example.com", "tls", "none"), false},
+		{"vless", vless("node.example.com", "reality", "none"), false},
+		{"vless", vless("node.example.com", "none", "mlkem768x25519plus.native.0rtt.abc"), false},
+		{"vless", vless("10.0.0.5", "none", "none"), false},
+		{"trojan", trojan("203.0.113.5", "none"), true},
+		{"trojan", trojan("203.0.113.5", "tls"), false},
+		{"vmess", vless("203.0.113.5", "none", "none"), false},
+		{"shadowsocks", trojan("203.0.113.5", "none"), false},
+	} {
+		if got := plainOverInternet(c.proto, c.ob); got != c.want {
+			t.Errorf("%s %v: got %v", c.proto, c.ob, got)
 		}
 	}
 }

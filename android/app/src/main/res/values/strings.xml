@@ -58,6 +58,7 @@
     <string name="delay_failed">ناموفق</string>
     <string name="not_in_app">در این برنامه پشتیبانی نمی‌شود</string>
     <string name="reason_legacy_vpn">L2TP و IPsec XAuth در نسخه‌های جدید اندروید برای برنامه‌ها در دسترس نیست. از برنامه‌های دیگر (مثلاً با پروفایل iOS/macOS) یا پروتکل‌های دیگر این فهرست استفاده کنید.</string>
+    <string name="reason_plain_unencrypted">این سرور بدون رمزنگاری (بدون TLS یا REALITY) کار می‌کند و ترافیک شما در اینترنت بدون رمز جابه‌جا می‌شد؛ هسته Xray نسخه‌های جدید آن را نمی‌پذیرد. یک سرور دیگر از این فهرست انتخاب کنید.</string>
     <string name="reason_ikev2_psk_eap">این سرور IKEv2 با کلید مشترک (PSK + EAP) کار می‌کند که کلاینت داخلی اندروید ندارد. از strongSwan یا پروتکل دیگر استفاده کنید.</string>
     <string name="reason_ikev2_android11">IKEv2 داخلی اندروید از اندروید ۱۱ به بعد در دسترس است.</string>
     <string name="access_dedicated">IP اختصاصی</string>

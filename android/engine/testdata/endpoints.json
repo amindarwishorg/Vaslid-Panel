@@ -19,7 +19,7 @@
               {
                 "encryption": "none",
                 "flow": "xtls-rprx-vision",
-                "id": "15250859-589b-4566-ba01-c381c9f97317"
+                "id": "5a14b99e-50e4-4c07-bceb-eda4efd82961"
               }
             ]
           }
@@ -29,9 +29,9 @@
         "network": "tcp",
         "realitySettings": {
           "fingerprint": "chrome",
-          "publicKey": "qFYtzgbFrhWN4C3W2mYcPI5rPIFfyyEP8m5KHrebHl0",
+          "publicKey": "U_dGvo8XUl75B8qHKmc6OL6j4hOKr2ozOzQLoJ_N6WI",
           "serverName": "www.speedtest.net",
-          "shortId": "5b105cdf4136cbdf",
+          "shortId": "801a019cf687fd9d",
           "spiderX": ""
         },
         "security": "reality"
@@ -57,7 +57,7 @@
             "port": 443,
             "users": [
               {
-                "id": "15250859-589b-4566-ba01-c381c9f97317",
+                "id": "5a14b99e-50e4-4c07-bceb-eda4efd82961",
                 "security": "auto"
               }
             ]
@@ -109,7 +109,7 @@
         "servers": [
           {
             "address": "de.example.com",
-            "password": "k3jXBBi7lyBQZO9K7qOM",
+            "password": "BUiqozNymyM6ev6BpxbY",
             "port": 2053
           }
         ]
@@ -144,7 +144,7 @@
           {
             "address": "de.example.com",
             "method": "2022-blake3-aes-128-gcm",
-            "password": "KJfgNLFyLAlnP5ZzpeszvA==:7kmXCoheCxqOuXkvPrRbHg==",
+            "password": "siN4SDRy4Xjh2pks/whZ7g==:qS8J3CU+QMS6RmC3h8TsGg==",
             "port": 8388
           }
         ]
@@ -177,10 +177,10 @@
             ],
             "endpoint": "de.example.com:51820",
             "keepAlive": 25,
-            "publicKey": "A0W6c06FbAYgW8/jPVwjaMFnnRjfp4IKrosraWFrOh8="
+            "publicKey": "CsTihDCPwIq1n0azgWd6YeqE46mh+fbm0DFT9iw/T1Y="
           }
         ],
-        "secretKey": "KYNClkTVO3wRTCBEVc8Q8zISUYDrDqdgmvIDisjNkH0="
+        "secretKey": "1PrdFEKoV1z+Yo9RWK6i2VZbQO0ttSXCx9SMGRT2iIQ="
       },
       "tag": "proxy"
     }
@@ -213,7 +213,7 @@
           ]
         },
         "hysteriaSettings": {
-          "auth": "k3jXBBi7lyBQZO9K7qOM",
+          "auth": "BUiqozNymyM6ev6BpxbY",
           "version": 2
         },
         "network": "hysteria",
@@ -222,7 +222,7 @@
           "alpn": [
             "h3"
           ],
-          "pinnedPeerCertSha256": "4c77f3d0d705b771066fde0020ac6162236549209cd202e9a0cf4e34477726a4",
+          "pinnedPeerCertSha256": "503dcfc2ae6949a0f29e6c17af63d80dd8a7a79e5783a7a4be789a2e8ac85ddd",
           "serverName": "www.bing.com"
         }
       },
@@ -249,7 +249,7 @@
               {
                 "encryption": "none",
                 "flow": "xtls-rprx-vision",
-                "id": "15250859-589b-4566-ba01-c381c9f97317"
+                "id": "5a14b99e-50e4-4c07-bceb-eda4efd82961"
               }
             ]
           }
@@ -260,7 +260,7 @@
         "security": "tls",
         "tlsSettings": {
           "fingerprint": "chrome",
-          "pinnedPeerCertSha256": "63242f439ecafc317c592dd7c740f87d1cf4423a5c16f1cb8f0efd912272265d",
+          "pinnedPeerCertSha256": "57d72b9d126cce3e49347b6d21ea732e96dfc54548f3da1205693bf9991d1ec6",
           "serverName": "self.example.com"
         }
       },
@@ -286,7 +286,7 @@
             "users": [
               {
                 "encryption": "none",
-                "id": "15250859-589b-4566-ba01-c381c9f97317"
+                "id": "5a14b99e-50e4-4c07-bceb-eda4efd82961"
               }
             ]
           }
@@ -299,46 +299,12 @@
         "network": "grpc",
         "realitySettings": {
           "fingerprint": "chrome",
-          "publicKey": "V7GW6pxwMi_gJ6n0g83xj4jW6rkK6_74rZSx-e54EmE",
+          "publicKey": "WyQGIOZGxwHxKaYSrSwIjlxe6Sg8b9M8kaxLoqBle1Y",
           "serverName": "www.microsoft.com",
-          "shortId": "6e8096cbe77171fa",
+          "shortId": "a17400963decd755",
           "spiderX": ""
         },
         "security": "reality"
-      },
-      "tag": "proxy"
-    }
-  },
-  {
-    "id": 12,
-    "protocol": "vless",
-    "variant": "vless · ws",
-    "remark": "vws-plain",
-    "address": "de.example.com",
-    "port": 9080,
-    "security": "none",
-    "engine": "xray",
-    "outbound": {
-      "protocol": "vless",
-      "settings": {
-        "vnext": [
-          {
-            "address": "de.example.com",
-            "port": 9080,
-            "users": [
-              {
-                "encryption": "none",
-                "id": "15250859-589b-4566-ba01-c381c9f97317"
-              }
-            ]
-          }
-        ]
-      },
-      "streamSettings": {
-        "network": "ws",
-        "wsSettings": {
-          "path": "/v"
-        }
       },
       "tag": "proxy"
     }
@@ -358,7 +324,7 @@
         "servers": [
           {
             "address": "de.example.com",
-            "password": "k3jXBBi7lyBQZO9K7qOM",
+            "password": "BUiqozNymyM6ev6BpxbY",
             "port": 9445
           }
         ]
@@ -392,7 +358,7 @@
             "port": 9081,
             "users": [
               {
-                "id": "15250859-589b-4566-ba01-c381c9f97317",
+                "id": "5a14b99e-50e4-4c07-bceb-eda4efd82961",
                 "security": "auto"
               }
             ]
@@ -421,7 +387,7 @@
           {
             "address": "de.example.com",
             "method": "chacha20-ietf-poly1305",
-            "password": "k3jXBBi7lyBQZO9K7qOM",
+            "password": "BUiqozNymyM6ev6BpxbY",
             "port": 9388
           }
         ]

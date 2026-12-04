@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net"
 	"sort"
 	"strings"
 
@@ -114,6 +115,12 @@ func (c *Context) AppConfig(meta map[int64]HostMeta) AppConfig {
 			}
 			e.Engine, e.Outbound = "xray", ob
 			e.Variant = xrayVariant(ib, eff, it.Link)
+			if plainOverInternet(it.Protocol, ob) {
+				// Xray ≥ 26.11 (the app's engine) refuses VLESS without
+				// TLS/REALITY/encryption and Trojan without TLS to a public
+				// address: the traffic would cross the internet unencrypted.
+				e.Engine, e.Reason, e.Outbound, e.Extra = "none", "plain_unencrypted", nil, nil
+			}
 		case contract.ProtoHysteria2:
 			var hc protocols.HysteriaConfig
 			json.Unmarshal(core.Config, &hc)
@@ -200,4 +207,46 @@ func xrayVariant(ib *store.Inbound, e effective, link string) string {
 		parts = append(parts, "vision")
 	}
 	return strings.Join(parts, " · ")
+}
+
+// plainOverInternet: a VLESS (without VLESS encryption) or Trojan outbound
+// with no transport security to a non-private server address.
+func plainOverInternet(proto string, ob map[string]any) bool {
+	if proto != "vless" && proto != "trojan" {
+		return false
+	}
+	if ss, _ := ob["streamSettings"].(map[string]any); ss != nil {
+		if sec, _ := ss["security"].(string); sec != "" && sec != "none" {
+			return false
+		}
+	}
+	settings, _ := ob["settings"].(map[string]any)
+	var addr string
+	if proto == "vless" {
+		vn, _ := settings["vnext"].([]any)
+		if len(vn) == 0 {
+			return true
+		}
+		v, _ := vn[0].(map[string]any)
+		addr, _ = v["address"].(string)
+		if users, _ := v["users"].([]any); len(users) > 0 {
+			if u, _ := users[0].(map[string]any); u != nil {
+				if enc, _ := u["encryption"].(string); enc != "" && enc != "none" {
+					return false
+				}
+			}
+		}
+	} else {
+		sv, _ := settings["servers"].([]any)
+		if len(sv) == 0 {
+			return true
+		}
+		v, _ := sv[0].(map[string]any)
+		addr, _ = v["address"].(string)
+	}
+	if ip := net.ParseIP(addr); ip != nil {
+		return !ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast()
+	}
+	a := strings.TrimSuffix(strings.ToLower(addr), ".")
+	return a != "localhost" && !strings.HasSuffix(a, ".local") && !strings.HasSuffix(a, ".lan") && !strings.HasSuffix(a, ".internal")
 }

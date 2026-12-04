@@ -101,7 +101,7 @@ func BuildConfig(endpointJSON, optionsJSON string) (string, error) {
 		}
 	}
 	outbounds = append(outbounds,
-		map[string]any{"tag": "direct", "protocol": "freedom", "settings": map[string]any{"domainStrategy": "UseIPv4"}},
+		map[string]any{"tag": "direct", "protocol": "freedom", "settings": map[string]any{"targetStrategy": "UseIPv4"}},
 		map[string]any{"tag": "block", "protocol": "blackhole"},
 		map[string]any{"tag": "dns-out", "protocol": "dns", "settings": map[string]any{"nonIPQuery": "skip"}},
 	)

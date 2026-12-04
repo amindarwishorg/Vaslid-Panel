@@ -133,7 +133,9 @@ func TestEngineCarriesTraffic(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			srvCfg, _ := json.Marshal(map[string]any{"log": map[string]any{"loglevel": "warning"}, "inbounds": []any{in},
-				"outbounds": []any{map[string]any{"protocol": "freedom"}}})
+				// Xray ≥ 26.11 blocks private targets on proxy inbounds by
+				// default; the test target is a local address
+				"outbounds": []any{map[string]any{"protocol": "freedom", "settings": map[string]any{"finalRules": []any{map[string]any{"action": "allow"}}}}}})
 			srv, err := core.StartInstance("json", srvCfg)
 			if err != nil {
 				t.Fatalf("server: %v", err)
@@ -192,7 +194,9 @@ func TestEngineCarriesTraffic(t *testing.T) {
 		})
 		tested++
 	}
-	if tested < 5 {
+	// VMess, Shadowsocks (AEAD, 2022), WireGuard; plain VLESS is not given
+	// to the app any more (Xray ≥ 26.11 refuses it to public addresses)
+	if tested < 4 {
 		t.Fatalf("only %d variants carried traffic", tested)
 	}
 }
