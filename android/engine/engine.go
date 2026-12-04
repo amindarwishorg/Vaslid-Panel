@@ -88,6 +88,7 @@ func Start(configJSON string, tunFd int, p Platform) error {
 	mu.Lock()
 	defer mu.Unlock()
 	if inst != nil {
+		closeTunStack(inst)
 		inst.Close()
 		inst = nil
 	}
@@ -123,14 +124,22 @@ func Stop() error {
 	if inst == nil {
 		return nil
 	}
+	closeTunStack(inst)
 	err := inst.Close()
 	inst = nil
 	logf(1, "engine stopped")
-	// sockets of later probes need no protection (no VPN): never call into
-	// a VpnService that is gone
-	plat.Store(nil)
+	// the platform stays attached: a restart (network change, reconnect)
+	// must never let a socket out unprotected, or it goes into the TUN and
+	// loops (and Go's resolver would make later lookups wait for it).
+	// Detach when the VpnService goes away.
 	debug.FreeOSMemory()
 	return err
+}
+
+// Detach forgets the platform (the VpnService is being destroyed): later
+// sockets (probes without VPN) are not protected, which they do not need.
+func Detach() {
+	plat.Store(nil)
 }
 
 // Running reports whether an instance is up.
@@ -210,4 +219,24 @@ func Probe(endpointJSON, url string, timeoutMs int) int64 {
 // dialThrough dials addr through an instance's default outbound.
 func dialThrough(ctx context.Context, in *core.Instance, network, addr string) (net.Conn, error) {
 	return dialVia(ctx, in, network, addr)
+}
+
+// Check fetches url (an HTTP 204 page) through the running engine's proxy
+// outbound and returns milliseconds, or -1. The app verifies a connection
+// with it: the request leaves through the tunnel by construction, and the
+// name is resolved by the server (no local DNS cache can make it fail
+// after a network change).
+func Check(url string, timeoutMs int) int64 {
+	mu.Lock()
+	in := inst
+	mu.Unlock()
+	if in == nil {
+		return -1
+	}
+	ms, err := probeThrough(in, url, time.Duration(timeoutMs)*time.Millisecond)
+	if err != nil {
+		logf(1, "check: %v", err)
+		return -1
+	}
+	return ms
 }

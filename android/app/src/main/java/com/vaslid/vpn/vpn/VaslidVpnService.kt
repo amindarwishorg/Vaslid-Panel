@@ -62,6 +62,7 @@ class VaslidVpnService : VpnService(), Platform {
 
     override fun onDestroy() {
         teardown()
+        runCatching { Engine.detach() }
         instance = null
         super.onDestroy()
     }

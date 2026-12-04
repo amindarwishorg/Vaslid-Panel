@@ -66,13 +66,26 @@ func BuildConfig(endpointJSON, optionsJSON string) (string, error) {
 		opt.MTU = 1500
 	}
 	var dns []any
+	// The server's own domain must not be resolved through the proxy (that
+	// needs the server address first): Xray's dialer uses its DNS module, so
+	// those names go to "localhost" = the system resolver, which in this
+	// engine is the bootstrap resolver over protected sockets (resolver.go).
+	if names := serverDomains(ep); len(names) > 0 {
+		full := make([]string, 0, len(names))
+		for _, n := range names {
+			full = append(full, "full:"+n)
+		}
+		dns = append(dns, map[string]any{"address": "localhost", "domains": full, "skipFallback": true})
+	}
+	user := 0
 	for _, d := range opt.DNS {
 		if net.ParseIP(strings.TrimSpace(d)) != nil {
 			dns = append(dns, strings.TrimSpace(d))
+			user++
 		}
 	}
-	if len(dns) == 0 {
-		dns = []any{"1.1.1.1", "8.8.8.8"}
+	if user == 0 {
+		dns = append(dns, "1.1.1.1", "8.8.8.8")
 	}
 	proxy := map[string]any{}
 	for k, v := range ep.Outbound {
@@ -146,4 +159,50 @@ func BuildConfig(endpointJSON, optionsJSON string) (string, error) {
 	cfg["routing"].(map[string]any)["rules"] = append([]any{map[string]any{"type": "field", "inboundTag": []string{"dns-internal"}, "outboundTag": "proxy"}}, rules...)
 	b, err := json.Marshal(cfg)
 	return string(b), err
+}
+
+// serverDomains returns the domain names (not IPs) of the servers an
+// endpoint dials: its address and every "address"/"endpoint" in the
+// outbounds (VLESS/VMess vnext, Trojan/SS servers, Hysteria, WireGuard peers).
+func serverDomains(ep Endpoint) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(h string) {
+		h = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(h)), ".")
+		if h == "" || net.ParseIP(strings.Trim(h, "[]")) != nil || seen[h] || strings.ContainsAny(h, " /:@") {
+			return
+		}
+		seen[h] = true
+		out = append(out, h)
+	}
+	add(ep.Address)
+	var walk func(v any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			for k, val := range x {
+				if s, ok := val.(string); ok {
+					switch k {
+					case "address":
+						add(s)
+					case "endpoint":
+						if h, _, err := net.SplitHostPort(s); err == nil {
+							add(h)
+						}
+					}
+				} else {
+					walk(val)
+				}
+			}
+		case []any:
+			for _, e := range x {
+				walk(e)
+			}
+		}
+	}
+	walk(ep.Outbound)
+	for _, x := range ep.Extra {
+		walk(x)
+	}
+	return out
 }

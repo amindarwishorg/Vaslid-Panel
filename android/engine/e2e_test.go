@@ -179,8 +179,13 @@ func TestEngineCarriesTraffic(t *testing.T) {
 			if p.protected.Load() == 0 {
 				t.Fatal("no socket was protected")
 			}
+			// the connection check goes through the running engine
+			if ms := Check(web.URL, 5000); ms < 0 {
+				t.Fatal("check through the running engine failed")
+			}
 			// the delay probe (no VPN running) reaches the same server
 			Stop()
+			Detach()
 			if ms := Probe(string(epb), web.URL, 5000); ms < 0 {
 				t.Fatal("probe failed")
 			}

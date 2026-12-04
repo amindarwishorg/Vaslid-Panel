@@ -10,7 +10,11 @@ import com.vaslid.vpn.data.ApiException
 import com.vaslid.vpn.data.Endpoint
 import com.vaslid.vpn.data.Session
 import com.vaslid.vpn.location.MockLocation
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -23,8 +27,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 
 /**
  * The connection state machine.
@@ -49,6 +51,7 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
     val rates = MutableStateFlow<JSONObject?>(null)
 
     private var job: Job? = null
+    private val generation = java.util.concurrent.atomic.AtomicLong()
     private var pending: Endpoint? = null
     private var dns: List<String> = emptyList()
     private val ikev2 by lazy { if (Build.VERSION.SDK_INT >= 30) Ikev2Controller(ctx) else null }
@@ -141,17 +144,30 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
         job = scope.launch { runXray(svc, ep) }
     }
 
-    /** Runs the Xray connection until cancelled: start, verify, watch, recover. */
+    /**
+     * Runs the Xray connection until cancelled: start, verify, watch, recover.
+     *
+     * Only the newest run may touch the engine: a network change cancels the
+     * running job and starts a new one, and a cancelled job that is still
+     * inside a blocking check must not stop the engine its successor just
+     * started (generation check; cancellation is never swallowed).
+     */
     private suspend fun runXray(svc: VaslidVpnService, ep: Endpoint) {
+        val gen = generation.incrementAndGet()
+        fun mine() = generation.get() == gen
         var attempt = 0
-        while (scope.isActive && session.wantConnected) {
+        while (currentCoroutineContext().isActive && session.wantConnected && mine()) {
             val ok = try {
                 svc.startEngine(ep, dns)
                 verify()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 if (e.message == "vpn_permission") return fail("consent_denied")
                 false
             }
+            currentCoroutineContext().ensureActive()
+            if (!mine()) return
             if (ok) {
                 attempt = 0
                 set(VpnState.Connected(ep, System.currentTimeMillis()))
@@ -159,7 +175,7 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
                 // watch: two failed checks in a row = connection lost
                 var misses = 0
                 var beat = 0
-                while (scope.isActive && session.wantConnected && _state.value is VpnState.Connected) {
+                while (currentCoroutineContext().isActive && session.wantConnected && mine() && _state.value is VpnState.Connected) {
                     delay(5_000)
                     rates.value = runCatching { JSONObject(Engine.stats()) }.getOrNull()
                     if (++beat % 4 == 0) {
@@ -168,6 +184,8 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
                     }
                     if (beat % 60 == 0) heartbeat(ep)
                 }
+                currentCoroutineContext().ensureActive()
+                if (!mine()) return
                 if (_state.value !is VpnState.Connected && _state.value !is VpnState.Reconnecting) return
             }
             if (!session.wantConnected) return
@@ -179,25 +197,20 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
             }
             attempt++
             set(VpnState.Reconnecting(ep, attempt, if (ok) "lost" else "failed"))
+            // the TUN stays up while the engine restarts: traffic is held, not leaked
             svc.stopEngine()
             delay(BACKOFF[minOf(attempt - 1, BACKOFF.size - 1)] * 1000L)
         }
     }
 
-    /** True when the internet is reachable through the tunnel. */
-    private fun verify(): Boolean {
-        for (u in CHECK_URLS) {
-            try {
-                val c = URL(u).openConnection() as HttpURLConnection
-                c.connectTimeout = 6_000; c.readTimeout = 6_000
-                c.instanceFollowRedirects = false
-                c.useCaches = false
-                val code = c.responseCode
-                c.disconnect()
-                if (code in 200..399) return true
-            } catch (_: Exception) {}
-        }
-        return false
+    /**
+     * True when the internet is reachable through the tunnel (cancellable).
+     * The request goes through the engine's proxy outbound: the server
+     * resolves the name, so no local (possibly negatively cached) DNS answer
+     * from the offline period can fail it.
+     */
+    private suspend fun verify(): Boolean = runInterruptible(Dispatchers.IO) {
+        CHECK_URLS.any { u -> runCatching { Engine.check(u, 6_000) }.getOrDefault(-1L) >= 0 }
     }
 
     private suspend fun afterConnected(ep: Endpoint) {

@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"net"
 	"os"
+	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	xtun "github.com/xtls/xray-core/proxy/tun"
 	"golang.org/x/net/dns/dnsmessage"
 )
 
@@ -164,5 +167,91 @@ func TestBootstrapResolverUsesConfiguredServer(t *testing.T) {
 	}
 	if len(addrs) != 1 || addrs[0].IP.String() != "192.0.2.7" {
 		t.Fatalf("addrs %v", addrs)
+	}
+}
+
+// Server domains resolve outside the proxy: a "localhost" DNS rule for every
+// server name, never for IP servers; the user's DNS servers follow.
+func TestServerDomainsUseSystemResolver(t *testing.T) {
+	ep := `{"engine":"xray","address":"de.example.com","outbound":{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"de.example.com","port":443}]}}}`
+	cfg, err := BuildConfig(ep, `{"tun":false,"dns":["9.9.9.9"]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c struct {
+		DNS struct {
+			Servers []any `json:"servers"`
+		} `json:"dns"`
+	}
+	json.Unmarshal([]byte(cfg), &c)
+	first, _ := c.DNS.Servers[0].(map[string]any)
+	if first["address"] != "localhost" || first["domains"].([]any)[0] != "full:de.example.com" || c.DNS.Servers[1] != "9.9.9.9" || len(c.DNS.Servers) != 2 {
+		t.Fatalf("dns servers %v", c.DNS.Servers)
+	}
+	wg := Endpoint{Address: "203.0.113.5", Outbound: map[string]any{"settings": map[string]any{"peers": []any{map[string]any{"endpoint": "wg.example.net:51820"}}}}}
+	if got := serverDomains(wg); len(got) != 1 || got[0] != "wg.example.net" {
+		t.Fatalf("wireguard %v", got)
+	}
+	if got := serverDomains(Endpoint{Address: "198.51.100.1"}); len(got) != 0 {
+		t.Fatalf("ip %v", got)
+	}
+	for _, raw := range endpoints(t) {
+		cfg, err := BuildConfig(string(raw), `{"tun":false}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if msg := Validate(cfg); msg != "" {
+			t.Fatalf("invalid with localhost DNS rule: %s", msg)
+		}
+	}
+}
+
+type countPlatform struct{ n atomic.Int32 }
+
+func (c *countPlatform) Protect(int) bool { c.n.Add(1); return true }
+func (c *countPlatform) Log(int, string)  {}
+
+// A restart (Stop, then Start) must never let a socket out unprotected:
+// inside the VPN it would loop into the TUN (found on the emulator after a
+// network change). Only Detach (service destroyed) drops the platform.
+func TestSocketsStayProtectedAcrossStop(t *testing.T) {
+	cp := &countPlatform{}
+	plat.Store(&platformBox{cp})
+	defer Detach()
+	Stop()
+	d := net.Dialer{Control: protectedControl}
+	c, err := d.Dial("udp", "127.0.0.1:9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	if cp.n.Load() != 1 {
+		t.Fatalf("protect calls after Stop: %d", cp.n.Load())
+	}
+	Detach()
+	c, err = d.Dial("udp", "127.0.0.1:9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	if cp.n.Load() != 1 {
+		t.Fatal("protect called after Detach")
+	}
+}
+
+// closeTunStack relies on proxy/tun.Handler's unexported "stack" field (an
+// interface with Close): an Xray upgrade that changes it must fail here,
+// not silently bring back the stale TUN readers.
+func TestTunHandlerStackField(t *testing.T) {
+	f, ok := reflect.TypeOf(xtun.Handler{}).FieldByName("stack")
+	if !ok || f.Type.Kind() != reflect.Interface {
+		t.Fatal("proxy/tun.Handler has no interface field \"stack\": review tunfix.go")
+	}
+	if _, ok := f.Type.MethodByName("Close"); !ok {
+		t.Fatal("tun stack has no Close: review tunfix.go")
+	}
+	// and the handler still has no Close of its own (else use it instead)
+	if _, ok := reflect.TypeOf(&xtun.Handler{}).MethodByName("Close"); ok {
+		t.Log("proxy/tun.Handler now has Close: tunfix.go may be removable")
 	}
 }
