@@ -27,6 +27,26 @@ unless noted; the debug build only for engine logs.
 | English / Persian UI | all three tabs in English (no Persian left), Persian restored; sizes like "792.55 MiB" were shown reversed in Persian (fixed with LTR isolates) |
 | Unit tests | Format (bytes, rates, durations, code normalisation) and Jalali (leap years) 7/7 |
 
+### Real servers (v1.3.0-dev.3/dev.4 on the test panel)
+
+| Check | Result |
+|---|---|
+| **IKEv2 PSK + EAP** (§17, gap 54): new core `vt-ikev2-psk-fip1` in PSK mode on the Hetzner Floating IP 167.233.177.86, next to that IP's XAuth and L2TP connections on the same charon; strongSwan client on the test panel, observer (`tests/real/echo`) on the AWS node, reachable only from the Hetzner node and its FIP (security group) | by name and by IP: IKE SA + child SA up, virtual IP 10.73.0.1, TCP and UDP to the observer leave as **167.233.177.86** (2/2) |
+| IKEv2 PSK, wrong PSK | refused: `AUTH_FAILED`, no child SA, no traffic |
+| IKEv2 PSK after the FIP was moved away and back (below) | up again, egress 167.233.177.86 |
+| **Hetzner FIP discovery through the API** (§19): token stored through `PUT /api/settings/hetzner` (sealed; `GET /api/settings` does not contain it) | discovery reads only `/servers/178582253` (the node's own server, id from the metadata service) and its Floating IPs: 167.233.177.86, location nbg1. **Bug found and fixed** (86e0c30): the real API returns `home_location` as an object; the fake test API had a string |
+| FIP unassigned (hcloud, test FIP only) | sync: "Hetzner does not report this Floating IP as assigned to this server"; discovery lists nothing |
+| FIP assigned to the test panel server | same note on the node; nothing else changed |
+| FIP back on the node | note gone, discovery lists it again, traffic restored |
+| New temporary FIP `vt-fip2` (167.233.191.168) assigned to the node | discovery shows it as "(not configured)" with location nbg1; added to the pool as kind floating → the agent configured it on eth0 (`os_state ok`) → TCP and UDP from that address reach the AWS observer as 167.233.191.168. Removed from the pool → the agent removed it from the OS; FIP and its temporary security-group rule deleted |
+
+The token used was the test project's CLI token (read and write): Hetzner
+creates tokens only in the Cloud Console, so a read-only token is an owner
+action (documented in the admin guide). The panel only sends GET requests
+(tests check every path and method). The token was removed from the test
+panel after the test.
+
+
 ## Session 11 — v1.2.0 (2026-12-03): every IP independent, per-IP cores, PPTP removed
 
 Environment: test panel paneltest.vaslid.com (Hetzner, also the test
