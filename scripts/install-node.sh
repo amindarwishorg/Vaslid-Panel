@@ -150,14 +150,6 @@ fi
 echo "$SHA  $tmp/node.tgz" | sha256sum -c - >/dev/null 2>&1 || die "checksum mismatch for the node bundle - aborting"
 tar -xzf "$tmp/node.tgz" -C "$tmp"
 
-# PPTP: Ubuntu 24.04 dropped pptpd, so the bundle carries Debian 12's pptpd
-# (built for the same ppp 2.4.9 ABI; sha256-pinned at release build time).
-if ls "$tmp"/debs/*.deb >/dev/null 2>&1; then
-  info "installing pptpd from the release bundle (PPTP is insecure: enable it only if you must) ..."
-  apt-get install -y -qq "$tmp"/debs/*.deb >/dev/null || warn "pptpd could not be installed: PPTP will not work on this node"
-  systemctl disable --now pptpd >/dev/null 2>&1 || true   # started by the agent only when a core needs it
-fi
-
 BIN=/usr/local/lib/vaslid/bin
 install -d -m 755 "$BIN" /etc/vaslid-agent /var/lib/vaslid-agent
 for f in vaslid-agent xray hysteria; do install -m 755 "$tmp/$f" "$BIN/$f"; done
@@ -167,7 +159,6 @@ install -m 644 "$tmp/systemd/"*.service /etc/systemd/system/
 install -m 644 "$tmp/sysctl.conf" /etc/sysctl.d/90-vaslid-node.conf
 sysctl -q --system >/dev/null 2>&1 || true
 modprobe wireguard 2>/dev/null || warn "wireguard kernel module not available"
-modprobe nf_conntrack_pptp 2>/dev/null || true
 modprobe l2tp_ppp 2>/dev/null || warn "l2tp_ppp kernel module not available (L2TP disabled on this node)"
 systemctl daemon-reload
 

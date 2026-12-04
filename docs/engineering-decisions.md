@@ -215,3 +215,59 @@ fallback without the ifb module and for client uploads.
   interval) would remove most of the remaining overshoot at the cost of
   denying bytes the user paid for; it was not adopted. The overshoot is
   reported as measured instead (known-gaps item 4).
+
+## v1.2.0: every IP independent, endpoint egress, one core per IP
+
+**ED-11 The main IP is a pool entity.** Every IPv4 of a node, the main one
+included, has an ownership mode (available, dedicated, selected, public,
+disabled) separate from its operational status. The main address also
+carries the management plane (agent API, SSH, ACME on port 80); the agent
+never filters those, so restricting the main IP only removes users from the
+cores on it. Alternative rejected: keeping the main IP always public (the
+v1.1.0 limitation the owner asked to remove).
+
+**ED-12 Egress by endpoint.** A session leaves from the IP it connected to
+(Xray per-inbound `sendThrough`, SNAT per tunnel source for IPsec/L2TP/
+WireGuard, one Hysteria2 process per core bound to its IP). This is what lets one user own
+several IPs and use shared and public IPs at the same time. Nodes that had
+dedicated owners keep the v1.1.0 owner-egress model after the upgrade
+(`nodes.owner_egress`) until the admin switches them: changing how existing
+customers leave the node is an operator decision, not an upgrade side
+effect.
+
+**ED-13 One core per node + IP + protocol + variant.** IKEv2, XAuth and
+L2TP become separate strongSwan connections bound with `local_addrs`, each
+with its own identity, certificate and PSK; L2TP runs one xl2tpd per IP.
+IKEv1 main mode selects the PSK by address before any identity is known, so
+XAuth and L2TP on the same IP must share it (enforced by the panel);
+different IPs are independent. charon's EAP secrets are global: an IKEv2
+user of another IP can finish EAP on a foreign connection, so the agent
+terminates such IKE SAs on the up event (measured 20–60 ms, no traffic
+mapped). The split of old shared cores is a SQL data migration (0012) so it
+runs exactly once, inside the schema transaction, keeping host ids.
+
+**ED-14 Old agents get a compatible state, fail-closed.** A node without
+the `ip-cores` feature receives the v1.1.0 shape (one IPsec connection per
+kind with the union of users, main IP outside the pool). Modes only the new
+model can serve are refused by the API for such nodes; when they already
+exist (agent rolled back), the main IP's mode still limits the node-wide
+cores and the union (security review 96). Dropping such users entirely was
+rejected: it would cut customers who keep a valid path.
+
+**ED-15 Targeted revocation measured with server pacing.** Removing a user
+from an IP ends only the sessions on that IP's cores (Xray per-inbound
+`ss -K` from the access log, IPsec SA/xl2tpd per core, Hysteria2 per core).
+The measurement uses an observer that paces its sending (`/bytes?rate=`):
+a client-side limit lets megabytes queue in the server's socket buffer and
+measures that backlog, not the revocation (the v1.1.0 figure of 6.5 s was
+mostly that; v1.2.0 measures 0.30 s).
+
+**ED-16 No cloud credentials in the panel.** IP sync uses instance metadata
+(AWS IMDSv2) and the node's own interfaces; the wizard prints the provider
+firewall ports and ready `aws`/`hcloud` commands with placeholders instead
+of holding AWS or Hetzner tokens. Users keep their VPN whatever happens to
+cloud credentials.
+
+**ED-17 PPTP removed.** MS-CHAPv2/MPPE is broken; the migration deletes
+PPTP cores and hosts (usage history kept, audit entry) and the node updater
+removes only a Vaslid-managed pptpd.

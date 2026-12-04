@@ -1,5 +1,313 @@
 # Test evidence
 
+## Session 11 — v1.2.0 (2026-12-03): every IP independent, per-IP cores, PPTP removed
+
+Environment: test panel paneltest.vaslid.com (Hetzner, also the test
+client), Hetzner node nodetest (Floating IP 167.233.177.86), AWS eu-north-1
+node t4g.small (main 13.63.157.39, ip1 86.112.0.33, ip2 13.61.70.13, ip3
+13.63.243.249, ip4 51.20.221.254). Observer (`tests/real/echo`) on the
+Hetzner node. Build: **v1.2.0-rc.2** (published pre-release from the
+workflow; SHA256SUMS and provenance verified; rc.1's build had failed on a
+test data race and was not published). Production server and DNS untouched.
+
+### Upgrade v1.1.0 → rc.2 (real panel and both nodes, official commands)
+- Panel: pre-update backup, schema 12, healthy. Every one of the 8 test
+  users' subscriptions **byte-identical** before/after (sha256 of the sorted
+  link list; 41–49 links each).
+- Migration on real data: the shared IKEv2/XAuth/L2TP cores were split into
+  14 per-IP cores (`xauth-hz · ip3.awstest…`, `l2tp-hz · fip1.hztest…`, …;
+  same port/PSK/identity); PPTP core and its 7 hosts removed; both nodes
+  kept the v1.1.0 egress model (`owner_egress`, they had dedicated owners).
+- Nodes: updater removed pptpd ("removing pptpd …"), agent rc.2; charon
+  shows one connection per IP (`vaslid-l2tp-37..40`, `vaslid-xauth-28..31`,
+  `vaslid-ikev2-32..34`). All 40 core activations `running` after the node
+  update. Finding: while a node still ran agent v1.1.0 the split cores were
+  shown `pending` (the old agent serves them through one union connection);
+  fixed after rc.2 (`TestLegacyAgentSharesIPsecCoreStatus`).
+- Kept v1.1.0 model after the upgrade: ded3 main/ip3/ip4 as before, ded2
+  (dedicated ip2) leaves from 13.61.70.13 on every AWS core, own1 from its
+  Floating IP on every Hetzner core.
+
+### §13 combined access (AWS node switched to the endpoint model)
+`tests/real/ippool/v120_scenario.sh`: users scA/scB/scC; main → A
+(released, confirmed by the node, dedicated), ip2 → B, ip3 → {A, C}, ip4
+public, ip1 available; IP wizard on main, ip2, ip3, ip4 (REALITY, Trojan-TLS
+with the IP's domain, Hysteria2, WireGuard, IKEv2, XAuth, L2TP). The agent
+API and SSH on the main address kept working while it was dedicated. The
+wizard created only the selected IP's cores and hosts, reused the split
+per-IP IPsec cores, and ended with the ports and `aws ec2
+authorize-security-group-ingress` commands; 2053/udp (Hysteria2) was the
+one port the test security group lacked and was opened from that output.
+The agent's pool: main owner A, ip2 owner B, ip3 selected [A, C], ip4
+public, ip1 inactive.
+
+**Xray + Hysteria2, TCP and UDP egress seen by the observer** (139
+configs, no failure):
+
+| User | main 13.63.157.39 | ip2 13.61.70.13 | ip3 13.63.243.249 | ip4 51.20.221.254 | ip1 (available) |
+|---|---|---|---|---|---|
+| A | 10 configs | not in subscription | 9 | 6 | never |
+| B | not in subscription | 6 | not in subscription | 6 | never |
+| C | not in subscription | not in subscription | 9 | 6 | never |
+
+**IKEv2** (EAP, certificate; client trusts the ISRG roots like a phone's
+system store): A main/ip3/ip4, B ip2/ip4, C ip3/ip4 — each up with TCP and
+UDP egress from that IP; every other combination has no profile in the
+user's subscription.
+
+**Tamper** (`v120_tamper.sh`, own credentials): C's and B's UUID on the main
+core, B's on ip3's core, C's on ip2's core, A's main link dialled at ip2 and
+at ip1, B's ip4 link at ip3 and at main, A's ip3 link at ip1 — all
+**REFUSED**; baselines A main 13.63.157.39, B ip4 51.20.221.254. IKEv2 with
+an own profile dialled at another IP (A→ip2, B→ip3, C→main, A→ip1,
+B→main): A→ip2 and B→main refused at authentication; the others complete
+EAP (charon's EAP secrets are global) and the agent terminates the SA
+20–60 ms after establishment ("IPsec session refused: terminating … not
+authorized on this core"); no traffic in any case.
+
+**XAuth and L2TP** (credentials read from each user's own subscription
+page, `pppsub.sh`): A main/ip3/ip4, B ip2/ip4, C ip3/ip4 — every tunnel up
+with TCP and UDP egress from that IP (one TCP probe of B XAuth→ip4 failed
+once, two reruns passed); every other combination has no item in the
+user's page. **WireGuard**: A main/ip3/ip4, B ip2/ip4, C ip3/ip4 with
+egress from that IP; instance metadata unreachable (IMDS=000); no config
+for the other combinations.
+
+### Hetzner node (nodetest) in the endpoint model; Floating IP (§18)
+`POST /nodes/1/egress-mode {owner_egress:false}` on rc.2; observer on the
+AWS node. The Floating IP 167.233.177.86 is dedicated to own1; the agent
+adds it (`ippool-addrs.json`), it is in no netplan/networkd file.
+
+| Check | own1 via the FIP cores (REALITY, Hysteria2) | own1 / shared1 via the main cores |
+|---|---|---|
+| endpoint model, before reboot | egress 167.233.177.86 | egress 91.107.244.174 |
+| reboot (up 19:35:48, agent 19:36:02) | FIP back on eth0; egress FIP | main |
+| `systemctl restart systemd-networkd` | agent log "ip pool rules or addresses changed outside the agent; re-applying"; FIP back after 5 s; egress FIP | — |
+| agent stopped | REALITY egress FIP; Hysteria2 new login refused (known: auth needs the agent) | — |
+| NAT + mangle tables flushed | egress FIP (no main fallback) | — |
+| agent stopped and FIP deleted from eth0 | both refused (no leak via main) | — |
+| agent started again | FIP re-added in 2 s; egress FIP | — |
+
+At boot the FIP Hysteria2 process failed once with "bind: cannot assign
+requested address" (it started before the agent added the address) and
+was running 2 s later (agent apply); no user-visible effect after boot.
+
+### §24–25, §27 Accounting, quota overshoot and speed limits (rc.3)
+Client: the test panel host (hiddify-core, one stream, VLESS-REALITY on the
+Hetzner node's main IP); observer on the AWS node (an observer on the node
+itself goes over loopback and bypasses the shaper: not a valid setup).
+`overshoot3.sh` (subscription URL over stdin only).
+
+| Speed limit | Quota | Rate reached (separate 30 s run) | Client got vs quota | Panel vs quota | Client − panel |
+|---|---|---|---|---|---|
+| 20 Mbit/s | 50 MiB | — (shaper: 37.1/40 Mbit/s below) | −0.35 MiB (idle node's ≤ 1 MiB slice; user active, reconnect gets it) | −0.34 MiB | −0.011 MiB |
+| 100 Mbit/s | 200 MiB | — | +0.42 MiB | +0.44 MiB | −0.018 MiB |
+| 500 Mbit/s | 500 MiB | 448 Mbit/s | +10.84 MiB (2.2 %) | +10.86 MiB | −0.020 MiB |
+| 1000 Mbit/s | 1000 MiB | **~620 Mbit/s: the path's maximum** (unlimited: 614) — the limit did not bind | +25.44 MiB (2.5 %) | +25.46 MiB | −0.020 MiB |
+
+Client and panel agree within 0.02 MiB in every case (nothing lost or
+double counted). A real 1000 Mbit/s rate was not reached on this path
+(EXTERNAL LIMITATION; load instances on AWS need the expired AWS session).
+Note: the first runs were split about half/half between the two nodes:
+12,682 bytes charged on the AWS node at its agent update made it "recently
+active" for 15 min (lease design: a node used in the last 15 min keeps a
+proportional share); the table was measured after that window.
+
+**Real finding (fixed, rc.4): speed limits on an IP of a second network
+interface.** own1 with 40 Mbit/s, per-node scope, two downloads at once:
+Hetzner main IP 37.1 Mbit/s, AWS ip4 (second ENI, ens6) **533 Mbit/s** — the
+shaper existed only on the main interface. With the fixed agent (dev build
+of the branch): 37.1 + 37.4 Mbit/s. Security review 97.
+
+**§27 shared limit across nodes** (scope "total", own1 40 Mbit/s, both
+nodes at once, 60 s averages including the ramp from the floor share):
+Hetzner 17.6 + AWS 15.7 = **33.3 Mbit/s** in total (per-node scope: 74.4);
+one node alone 33.7 Mbit/s.
+
+### §28 Device limit across IPs; §25 accounting through a strongSwan restart
+`device_test.sh` (client: test panel host; device A = its IPv4 on the
+Floating IP core `fip-reality`, device B = its IPv6 on a main-IP core
+`m-vless-tcp-reality` of the same node; observer paced at 2 MB/s):
+
+| own1 device limit | Device A (60 s) | Device B (starts after 10 s) |
+|---|---|---|
+| 1 | 117 MB, undisturbed | cut after **0.7 s** (1.3 MB), refused |
+| removed right after the kick, rc.3 agent | 116 MB | **0 bytes** — still blocked (10 min block) |
+| removed right after the kick, fixed agent (rc.3+dev2) | 117 MB | **50 s, 97 MB** — at once |
+
+Real finding (fixed): a device-limit block (10 min on the node) outlived the
+admin's change of the limit. The agent now ends the blocks of a user whose
+limit was removed or raised when the panel's device leases arrive
+(`TestDeviceKicksLiftedWhenLimitLoosened`).
+
+IKEv2 accounting (scA, AWS node): 400,000,000 bytes downloaded → 416,445,205
+charged (104.11 %: inner IP packets incl. TCP/IP headers). A 3 GB download
+cut by `systemctl restart strongswan` after 1,484,645,024 bytes → 1,545,970,773
+charged (104.13 %): the restart neither lost nor double counted bytes.
+
+### §37 Load on the v1.2.0 model (rc.5)
+Client: test panel host (Hetzner); users ld1…ld20, one Xray client each,
+300 MB download per user at once; REALITY on the Hetzner node's main IP
+(observer on AWS) and on the AWS node's ip4 (second ENI, observer on
+Hetzner); 55 cores on the AWS node, all v1.2.0 per-IP cores active. CPU =
+average and maximum of the busy seconds (mpstat), both nodes 2 vCPU.
+
+| Node | Users | Complete | Aggregate | CPU avg / max | RAM used | Panel counted |
+|---|---|---|---|---|---|---|
+| Hetzner (2 vCPU) | 1 | 1/1 | 800 Mbit/s | 27 % / 56 % | 451 MiB | payload + 459 B |
+| Hetzner | 10 | 10/10 | 3.48 Gbit/s | 67 % / 99 % | 465 MiB | payload + 459 B/user |
+| Hetzner | 20 | 20/20 | 3.24 Gbit/s | 77 % / 100 % | 467 MiB | payload + 459 B/user |
+| AWS t4g.small (arm64) | 1 | 1/1 | 706 Mbit/s | 26 % / 45 % | 464 MiB | payload + 462 B |
+| AWS t4g.small | 10 | 10/10 | 2.73 Gbit/s | 66 % / 99 % | 492 MiB | payload + 462 B/user |
+| AWS t4g.small | 20 | 20/20 | 0.99 Gbit/s (48 s) | 59 % / 99 % | 473 MiB | payload + 462 B/user |
+
+Every user left from the expected address (Hetzner main, AWS ip4). The
+AWS 20-user run took 48 s (burstable CPU credits and the cross-region path;
+earlier same-region figures in session 10). Idle nodes on rc.5: Hetzner
+10.0 %, AWS 8.6 % CPU busy, 4 collections in 20 s each (rc.4: 28 %, 23
+collections in 5 s). Not a capacity guarantee for other paths or sizes.
+
+### rc.4 on the test servers; idle-node CPU (real finding)
+rc.4 published (build, tests, SHA256SUMS, provenance; checksum and
+attestation verified), test panel and both nodes updated with the published
+updaters (checksum checked). Regression on rc.4:
+- §13 scenario: 49/49 Xray/Hysteria2 links of scA, scB, scC with the
+  expected egress (A: main, ip3, ip4; B: ip2, ip4; C: ip3, ip4); tamper
+  script 9/9 refused, baselines up; IKEv2, XAuth, L2TP, WireGuard of B and
+  C up from their IPs (metadata service unreachable).
+- PSK matrix 10/10; rotation of ip4's PSK through its L2TP core only: the
+  XAuth core followed, ip3 unchanged; on the node the new key works on ip4
+  (XAuth, L2TP), the old one is refused, the main IP keeps its key.
+- Second ENI shaped: own1 40 Mbit/s → 36.9 (Hetzner) + 37.4 (AWS ip4).
+- Full subscriptions: own1 40/40, shared1 37/37 (32/29 through
+  hiddify-core, 6 VMess, 2 WireGuard each) with the right egress.
+- Device limit 1: second device cut after 3.2 s; admitted at once after the
+  limit was removed.
+
+**Real finding (fixed, rc.5): an idle node collected 4–5 times per
+second.** Idle Hetzner node (2 vCPU): 28.3–28.9 % CPU busy; `strace`: 23
+full collections (`xray api statsquery -reset`, `wg show`, …) in 5 s
+instead of one per 5 s. Cause: every idle user with a quota holds the
+panel's 1 MiB idle lease, below the agent's 2 MiB "near the ceiling"
+margin, so the node counted as near the limit forever and collected on
+every 100 ms tick. Fix: only transferring users can be near (a user
+starting from idle is caught by the 100 ms lease watch). With the fixed
+agent (rc.4+dev1): 11.5 % idle CPU (agent 2.2 %), 2 collections in 10 s;
+quota cut from idle unchanged: 20 Mbit/s −0.49 MiB, 100 Mbit/s +0.71 MiB,
+500 Mbit/s +6.74 MiB (client − panel ≤ 0.03 MiB). A 20 Mbit/s run 840 s
+after the user's last use of the other node stopped 9.8 MiB early (the
+15-minute recent-use lease split, known-gaps 56), the rerun after the
+window −0.49 MiB.
+
+### §17 Independent PSKs per IP on the real charon (AWS node)
+ip3's XAuth and L2TP cores got a new PSK through the API (generated
+locally, never printed); ip4 and the main IP kept theirs. Client: scA, the
+credentials of each host as its own subscription page shows them;
+`PSKHID` = take the PSK of another host of the page.
+
+| Agent | Own key: ip3 XAuth / L2TP | Own key: ip4 XAuth / L2TP, main XAuth | Other IP's key (ip3↔ip4 XAuth and L2TP, ip3's on main) |
+|---|---|---|---|
+| rc.3 | **refused / refused** (charon: "decryption failed") | up / up, — | **ip3 accepted ip4's key** (XAuth and L2TP); ip4 refused ip3's |
+| fixed (rc.3+dev3) | up (13.63.243.249) / up | up (51.20.221.254) / up, up (13.63.157.39) | **refused in all 5 cases** |
+
+Cause: charon's IKEv1 responder ranks shared keys by the client-side match
+first; the main IP's key was loaded for `%any` and beat the key owned only
+by ip3's address. Fixed keys: `loaded IKE shared key ... for:
+'172.31.19.50', '%any'` (one per address, main included). IKEv2 (cert
+mode) unchanged: scA on ip3, main, ip4 and scB on ip2 up with the right
+egress. IKEv2 in PSK mode: render test only (no PSK-mode IKEv2 core on the
+test nodes). The API first saved the refused XAuth PSK change (finding
+99); now the PSK of an IP is changed for both IKEv1 cores in one request.
+
+### rc.3 on the test servers
+Panel and both nodes updated with the published rc.3 scripts (checksums
+checked; provenance attestation verified). Before the AWS agent update, the
+rc.3 panel with the **v1.1.0 agent** (finding 96 fix): node-wide main cores
+serve only A; ip2 B; ip3 A, C; ip4 everyone but B (v1.1.0 owner rule);
+merged IPsec connection A, B. Traffic: A main→13.63.157.39, ip3, ip4; B
+ip2; C ip3, ip4; tamper script: every cross-IP attempt REFUSED; C IKEv2 on
+ip3 refused (not in the merged connection; the link is hidden from C since
+the next build). After the agent update to rc.3: endpoint model back (B
+again on ip4), all 55 cores running; the v1.1.0 updater's `pptpd` package
+stayed installed and disabled (default config, not Vaslid-marked) and was
+purged by hand.
+
+**Full subscription in the Hiddify engine (§30)**: own1 has 40 links (12
+VLESS, 12 Trojan, 6 VMess, 4 Shadowsocks, 4 Hysteria2, 2 WireGuard) over
+both nodes: **38/38** through hiddify-core with TCP and UDP egress (23 from
+the Hetzner main IP, 3 from own1's Floating IP, 6 from AWS ip4, 6 VMess from
+the Hetzner main IP) and the 2 WireGuard links through WireGuard tools in a
+namespace (Hetzner main IP, AWS ip4; metadata service unreachable): 40/40.
+Not run in the Hiddify app on a phone.
+
+### §34 Upgrade paths to rc.3 (temporary Hetzner CX23 `Vaslid-Mig-Test`, mig1.hztest.vaslid.com)
+Published installers/updaters only (SHA256SUMS checked each time); installer
+output kept in a root-only log (credentials never printed). Data seeded on
+v1.0.0 (5 users with limits/groups/device limit, 2 groups, a node, one core
+per protocol incl. PPTP, hosts) and on v1.0.1 (main + 2 pool IPs, IKEv2/
+XAuth/PPTP hosts per IP created by v1.0.1, IKEv2/L2TP hosts on pool IPs
+with groups). A snapshot (users with limits, groups and token hashes;
+groups; cores; hosts with core and groups) compared after every step.
+
+| Path | Result |
+|---|---|
+| v1.0.0 → v1.0.1 → v1.0.2 → v1.1.0 (chain) | every step healthy; snapshot unchanged at each step |
+| v1.1.0 → rc.3 (end of chain) | healthy, schema 12; users/groups unchanged; PPTP core + 5 hosts removed; IKEv2/XAuth/L2TP split into 5 per-IP cores; every IPsec host kept (remark, groups) on its IP's core; main-IP hosts on the original cores; audit `migration_pptp_removed`, `migration_ip_cores` |
+| v1.0.0 → rc.3 (direct, from v1.0.0's pre-update backup) | healthy; only PPTP removed (1 core, 1 host); `migration_hosts_public` (v1.0.0 hosts without a group made public, as in v1.0.1) |
+| v1.0.1 → rc.3 (direct) | same result as the chain |
+| v1.0.2 → rc.3 (direct) | same result as the chain |
+
+Going back to each older version used its own binary and `setup --restore`
+of its pre-update backup; the restored data equalled that version's
+snapshot every time. Not covered here: dedicated-IP ownership (needs an
+enrolled agent; covered on the real nodes, v1.1.0 → rc.2 above).
+
+### §34 Rollback (test panel and AWS node)
+Panel (rc.2, schema 12): backup of the current state kept outside the
+backup directory; published v1.1.0 binary (SHA256SUMS checked) started on
+the schema-12 database: **refused** ("database schema v12 is newer than
+this binary (v11)"), database unchanged (users 11, cores 51 before/after).
+`setup --restore` of the automatic pre-update backup with v1.1.0: healthy,
+v1.1.0 data back (shared IPsec cores, the PPTP core, 8 users); both nodes
+online with rc.2 agents under the v1.1.0 panel, all cores running; Xray and
+Hysteria2 egress checked (own1 from its FIP on every core, v1.1.0 model;
+shared1 from the main IP). Forward again: rc.2 binary + restore of the
+schema-12 backup: healthy, 11 users, per-IP cores and AWS IP modes intact.
+Observed and documented (upgrade-1.2.0.md §2): the nodes refused the
+restored panel until **take over nodes** (split-brain guard), and the
+post-restore review then disabled every user and the dedicated IPs whose
+state had changed on the nodes meanwhile (re-enabled by hand).
+
+Node (AWS) rolled back to agent v1.1.0 with the v1.2.0 panel while the
+main IP was dedicated to A: **finding 96** — the panel's compatible state
+refused A on the whole node and served every other user on the node-wide
+cores (A's main address). No traffic left that way in the test (the users
+were held by the review at the time), but the state was wrong. Fixed in
+rc.3 (main IP mode kept on node-wide cores and on the merged IPsec
+connection; `TestLegacyAgentKeepsMainIPMode`).
+
+### §26 Targeted revocation (C removed from ip3 while connected to ip3 and ip4)
+`v120_revoke.sh`: two downloads at once through the same node's Xray (ip3
+REALITY via hiddify-core, ip4 REALITY via the Xray client), observer
+paced at 2 MB/s (`/bytes?rate=`), then `POST …/ips/{ip3}/access {selected:
+[A]}`:
+
+| Run | ip3 transfer cut after the API call | ip4 transfer |
+|---|---|---|
+| 1 | 0.30 s | completed (60 MB) |
+| 2 | 0.31 s | completed (60 MB) |
+| 3 | 0.30 s | completed (60 MB) |
+
+Agent log: "xray: closing connections on an inbound the users may no
+longer use" for each ip3 inbound at the apply (0.75 s after the call in
+the panel log; the API returns after the push). IKEv2 C→ip3 held with a
+probe every 2 s: last egress 19:32:09, API call 19:32:09.97, no egress from
+19:32:11. **Measurement note**: with the client-side rate limit used until
+v1.1.0 (`curl --limit-rate`), the server's socket had ~3.4 MB queued
+(`ss` Send-Q) and the client kept reading that backlog for 6–7 s after the
+cut; the v1.1.0 figure (6.5 s, known gap 43) measured the backlog, not the
+revocation. Server-paced sending removes the artefact.
+
 ## Session 10 — v1.1.0 (2026-12-03): IP access modes, IP sync, wizard, devices, overshoot
 
 Environment: test panel paneltest.vaslid.com (Hetzner, 91.107.244.251; also

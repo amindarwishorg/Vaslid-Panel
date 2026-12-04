@@ -88,12 +88,14 @@ if [ -n "$need" ]; then
   apt-get install -y -qq $need >/dev/null 2>&1 || echo "Vaslid: some packages could not be installed:$need" >&2
   systemctl disable --now strongswan-starter >/dev/null 2>&1 || true
 fi
-if ! dpkg -s pptpd >/dev/null 2>&1 && ls "$tmp"/debs/*.deb >/dev/null 2>&1; then
-  info "installing pptpd from the release bundle ..."
-  apt-get install -y -qq "$tmp"/debs/*.deb >/dev/null 2>&1 || echo "Vaslid: pptpd could not be installed" >&2
-  # the package's postinst starts and enables pptpd; PPTP stays off until a
-  # PPTP core is enabled on this node (the agent starts it then)
+# PPTP was removed in v1.2.0 (insecure). A pptpd that an older Vaslid
+# installed and configured is stopped and its packages removed; a pptpd the
+# administrator configured (no Vaslid marker) is left alone. The agent also
+# stops a Vaslid pptpd and deletes its configuration at its first apply.
+if dpkg -s pptpd >/dev/null 2>&1 && { [ ! -f /etc/pptpd.conf ] || grep -q "Managed by vaslid-agent" /etc/pptpd.conf; }; then
+  info "removing pptpd (PPTP is no longer offered by Vaslid) ..."
   systemctl disable --now pptpd >/dev/null 2>&1 || true
+  apt-get purge -y -qq pptpd bcrelay >/dev/null 2>&1 || echo "Vaslid: pptpd could not be removed" >&2
 fi
 
 info "current: $("$BIN/vaslid-agent" version)"

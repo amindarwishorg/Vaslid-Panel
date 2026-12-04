@@ -1,5 +1,36 @@
 # Known gaps and risks (honest list)
 
+## v1.2.0 (measured on v1.2.0-rc.2 … rc.4 and dev builds, docs/test-evidence.md session 11)
+
+50. **Speed limits on an IP of a second network interface** — Fixed and
+    Verified (security review 97): shaped only on the main interface
+    before (533 Mbit/s with 40); now 37.4 Mbit/s on the second ENI.
+51. **Independent IKEv1 PSKs per IP** — Fixed and Verified (security review
+    98): on a real charon the main IP's key was used for every IP; now each
+    IP accepts only its own key (5/5 wrong-key attempts refused).
+52. **Device-limit block outlived a limit change** — Fixed and Verified: a
+    refused device stayed blocked for 10 minutes after the admin removed
+    the limit; now admitted at once.
+53. **Refused core change was saved** — Fixed (security review 99): the
+    node check runs before the save; the PSK of an IP's XAuth/L2TP pair is
+    changed in one request.
+54. **IKEv2 in PSK mode next to per-IP IKEv1 keys**: the key layout is
+    covered by the render test only; no PSK-mode IKEv2 core on the test
+    nodes (cert mode verified on real servers). Supported with Limitation.
+55. **1000 Mbit/s speed limit** could not be measured: the test path
+    (Hetzner ↔ AWS Stockholm, one stream) reached about 620 Mbit/s without a
+    limit (External Limitation). Overshoot measured: +0.42 MiB at 100,
+    +10.8 MiB at 500 (2.2 %), +25.4 MiB at ~620 Mbit/s (2.5 %); client and
+    panel agree within 0.02 MiB.
+57. **Idle node collected continuously** — Fixed and Verified: idle users
+    with a quota kept the agent collecting every 100 ms (28 % CPU of 2
+    vCPUs on an idle node); now 11.5 %, one collection per 5 s.
+56. **Byte lease split after recent use** (design, item 40): a node used in
+    the last 15 minutes keeps a share of the remaining quota; a user who
+    then downloads through only one node is cut early on it (measured: the
+    whole quota usable again after the 15 minutes, or by connecting to the
+    other node).
+
 ## v1.1.0 (measured on v1.1.0-rc.1/rc.2, docs/test-evidence.md session 10)
 
 Status of every item: **Fixed and Verified**, **Supported with
@@ -25,12 +56,19 @@ Limitation**, **Not Supported**, **Requires Manual Device Test** or
    `ip-access`); on older agents they are inactive (nobody served on them,
    fail-closed). Rolling a node back below v1.1.0 makes its shared IPs
    unusable until it is updated again (dedicated IPs keep v1.0.2's guard).
-42. **Main IP access** (Supported with Limitation): the main address is
-   always public (every shared user leaves from it); who may use cores on
-   it is controlled by host groups, not by IP access.
-43. **Member removal from a shared IP** ends the user's sessions on every
-   node (the revoke is per user), measured 6.5 s until the transfer
-   stopped; the user reconnects to what it may still use.
+42. **Main IP access** — FIXED in v1.2.0: with a v1.2.0 agent in the
+   endpoint model the main IP is an entity like the others (public,
+   dedicated, selected, free, disabled); the management plane on it is never
+   filtered. With a v1.1.0 agent or the v1.1.0 egress model it stays public
+   and cannot be changed (a mode kept after an agent rollback still limits
+   the node-wide cores: security review item 96).
+43. **Member removal from an IP** — FIXED in v1.2.0: only the sessions on
+   that IP's cores end; the user's sessions on other IPs continue. Measured
+   on rc.2 (server-paced observer): transfer through the removed IP cut
+   0.30–0.31 s after the API call, the transfer through another IP of the
+   same node completed (test-evidence session 11). The v1.1.0 figure of
+   6.5 s was mostly data already queued in socket buffers (client-side rate
+   limit), not revocation delay.
 44. **Wizard connection check** is TCP and TLS from the panel; UDP
    protocols (Hysteria2, WireGuard, IKEv2/XAuth/L2TP) are reported as
    "tested by a real client", and ports closed by the provider's firewall
@@ -59,18 +97,18 @@ Limitation**, **Not Supported**, **Requires Manual Device Test** or
 
 | Limitation | Status | Note |
 |---|---|---|
-| Cross-node aggregate speed limit | Supported with Limitation | demand-based split (item 1); not a single global shaper |
+| Cross-node aggregate speed limit | Supported with Limitation | demand-based split (item 1); not a single global shaper; v1.2.0: 40 Mbit/s total → 17.6 + 15.7 = 33.3 Mbit/s over two nodes (60 s average) |
 | Dedicated IPv6 | Not Supported | owners' outbounds are IPv4-only, tunnels carry no IPv6 (item 24) |
 | DNS resolver egress | Supported with Limitation | proxied DNS follows the user's egress; names resolved by the node itself use the main address (item 25) |
 | Xray client port detection | Supported with Limitation | devices grouped by source address (PPP by session) |
 | Hysteria2 agent dependency | Supported with Limitation | logins need the agent (item 2); agent down = new Hysteria2 logins refused (fail-closed, measured) |
 | Hysteria2 self-signed certificate | Supported with Limitation | `acme` mode recommended; self-signed links carry pinSHA256 (item 6) |
 | IKEv2 server identity per core | Supported with Limitation | one identity per core for every node/IP (items 13, 28) |
-| strongSwan accounting during restart | Supported with Limitation | at most one poll interval of IKEv2 bytes (item 14) |
-| L2TP/XAuth PSK | Supported with Limitation | one PSK per node for both (IKEv1, enforced; item 8) |
-| PPTP security | Not Supported as secure | off by default, warning in panel and wizard (item 9) |
+| strongSwan accounting during restart | Supported with Limitation | at most one poll interval of IKEv2 bytes (item 14); v1.2.0 measurement: restart during 1.48 GB charged 104.13 % (clean run 104.11 %), nothing lost |
+| L2TP/XAuth PSK | Supported with Limitation | v1.2.0: one PSK per IP for both (IKEv1, enforced); different IPs independent (verified on charon, item 51) |
+| PPTP | Removed in v1.2.0 | insecure (MS-CHAPv2/MPPE); cores/hosts deleted by migration 0012, usage history kept (item 9) |
 | PPP shaping delay | Supported with Limitation | new PPP sessions shaped at the next collection (item 16) |
-| Delayed session revocation | Supported with Limitation | node kick 2–3 s, member removal from a shared IP 6.5 s (items 32, 43) |
+| Delayed session revocation | Supported with Limitation | node kick 2–3 s; removal from one IP 0.3 s, other IPs kept (items 32, 43) |
 | Bulk operation latency | Supported with Limitation | thousands of users: 7–16 s applies (item 21) |
 | systemd-networkd restart (unattended upgrades) | Supported with Limitation | agent re-applies within a minute (item 20) |
 | Ubuntu 26.04 | Not Supported | installer refuses it (item 15) |
@@ -149,10 +187,12 @@ release URL.
    `UseIPv4`) are resolved by the node's resolver from its main address; the
    connections then leave from the owner's IP. Client-side DNS through the
    tunnel (IKEv2/WireGuard/PPP) leaves from the owner's IP.
-26. **IP Pool, IPsec ingress**: the IKEv2/XAuth/PPTP daemons are shared per
-   node; a session that dialed another owner's dedicated address is refused
-   (IKE SA terminated at once; its traffic is never mapped, so nothing passes
-   meanwhile). PPTP reads the dialed address from pptpctrl's TCP 1723 socket.
+26. **IP Pool, IPsec ingress** (v1.2.0: one strongSwan connection per IP,
+   `local_addrs`, PSK per address): charon's EAP secrets are global, so an
+   IKEv2 user of another IP can complete EAP on a foreign IP's connection;
+   the agent terminates that IKE SA within 20–60 ms (measured) and no
+   traffic is ever mapped for it. With a v1.1.0 agent: one connection per
+   kind on every address (see upgrade-1.2.0.md §2).
 27. **IP Pool capacity** is the provider's (Elastic IP quota, IPs per ENI);
    tested with 4 Elastic IPs on one c7i-flex.large (Free plan account: larger
    instance types refused). Load: see test-evidence.md.
@@ -181,7 +221,7 @@ Supported: Ubuntu 24.04 (amd64/arm64) for panel and nodes; validated with up to
    Mbit/s). Client uploads are still policed. Default scope is *per node*.
 1b. **Device limit** (device leases, round 2): the node itself refuses a
    device beyond the limit — at login for Hysteria2, at `ip-up` for
-   L2TP/PPTP, on the up event for IKEv2/XAuth (ms after the handshake),
+   L2TP, on the up event for IKEv2/XAuth (ms after the handshake),
    within ~0.2–0.7 s for Xray (no login hook in xray; measured: 0.51 s,
    131 KB through before the cut). Two new devices on two nodes within one
    poll cycle can both get in; the panel then rejects the newer one (~4 s).
@@ -189,12 +229,12 @@ Supported: Ubuntu 24.04 (amd64/arm64) for panel and nodes; validated with up to
    as one device); a device that changes its address while its old session
    is still open is refused until the old one ends.
 1c. **Disk full on a node** (round 2): fail-closed on every protocol — Xray
-   and WireGuard remove users live, Hysteria2 and L2TP/PPTP decide in the
+   and WireGuard remove users live, Hysteria2 and L2TP decide in the
    agent, IKEv2/XAuth secrets are removed from charon's memory (measured:
    all four refused for a disabled user while the stale files still listed
    it). Usage is kept in memory and charged once the disk has space; the
    node shows the journal error. While the agent restarts, new Hysteria2 and
-   L2TP/PPTP logins are refused (fail-closed). Re-verified on rc.18: 4/4
+   L2TP logins are refused (fail-closed). Re-verified on rc.18: 4/4
    refused on a full disk, also after an agent restart, 0 bytes in the tunnel,
    0 charged. The PPP decision is taken in `ip-pre-up`, before the interface
    comes up, and a refused interface drops all traffic (fixed in v1.0.0; on
@@ -220,7 +260,7 @@ Supported: Ubuntu 24.04 (amd64/arm64) for panel and nodes; validated with up to
    500 MiB). With 5000 extra users: +7.8–19.6 MiB at 500,
    **+26.8–35.2 MiB without a limit (max 7 %)**. It is bounded per lease end
    (a user cannot repeat it: a held user stays out until the panel grants
-   bytes that really remain). IKEv2/XAuth/L2TP/PPTP are read at the 1–5 s
+   bytes that really remain). IKEv2/XAuth/L2TP are read at the 1–5 s
    collections (lower rates). An early hold would deny bytes the user paid
    for; not adopted.
 11. *(v1.0.1: automatic hosts set the SNI of Let's Encrypt inbounds to the
@@ -244,15 +284,15 @@ Supported: Ubuntu 24.04 (amd64/arm64) for panel and nodes; validated with up to
    everything in the test).
 7. **WARP registration, GeoIP lookups via third parties, Clash/sing-box
    subscription formats, IPv6 client pools** — unchanged from session 1.
-8. **L2TP + IPsec XAuth** on one node must share the PSK (IKEv1 limitation, enforced).
-9. **PPTP is insecure** (MS-CHAPv2/MPPE). It is offered only for legacy
-   devices, off by default, with a warning on the subscription page.
+8. **L2TP + IPsec XAuth** on one IP must share the PSK (IKEv1 limitation, enforced; v1.2.0: per IP, before per node).
+9. **PPTP removed in v1.2.0** (MS-CHAPv2/MPPE, insecure). A rollback to
+   v1.1.0 restores PPTP cores only from a backup taken before the upgrade.
 10. **Single admin session store in SQLite**; no SSO.
 15. **Ubuntu 26.04 is not supported yet.** The installer refuses it (only
    24.04 is validated); some providers now offer 26.04 as the default image.
    Panel support is likely simple (static binary); node support needs
-   pptpd/strongSwan/kernel-module validation.
-16. **New PPP (L2TP/PPTP) sessions** are shaped at the next collection
+   strongSwan/xl2tpd/kernel-module validation.
+16. **New L2TP sessions** are shaped at the next collection
    (≤ 5 s); IKEv2/XAuth are shaped at once (VICI events), Xray/WireGuard/
    Hysteria2 by configuration.
 17. **Real devices**: confirmed by the owner on an iPhone in the earlier
@@ -264,7 +304,7 @@ Supported: Ubuntu 24.04 (amd64/arm64) for panel and nodes; validated with up to
 19. **Revocation of open sessions** (disable, delete, expiry): the node
    removes the user and closes its open connections itself — Xray at the
    apply (rc.18: 0.37–0.50 s, 1.9–2.1 s with 5000 extra users); IKEv2/XAuth,
-   L2TP/PPTP and Hysteria2 sessions the panel has already seen are kicked at
+   L2TP and Hysteria2 sessions the panel has already seen are kicked at
    once, newer ones at the node's next collection (rc.18: IKEv2 SA ended
    4.4–6.3 s after the disable). New logins are refused immediately.
 20. **Automatic OS upgrades restart systemd-networkd** (seen on all three

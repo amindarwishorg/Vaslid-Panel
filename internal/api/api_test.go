@@ -357,6 +357,7 @@ func TestEnrollAndSyncWithRealAgent(t *testing.T) {
 	if code, m = h.do("POST", "/api/hosts", map[string]any{"remark": "wg-germany-host", "address": "de.example.com", "protocol": "wireguard", "core_id": coreID, "node_id": nodeID, "public": true}, true); code != 200 {
 		t.Fatal(m)
 	}
+	wgHost := int64(m["id"].(float64))
 	u, _ := h.s.CreateUser(ctx, store.UserInput{Username: "wguser", DataLimitGB: 1}, 0)
 	h.s.BumpRevisions(ctx, nil)
 
@@ -402,6 +403,12 @@ func TestEnrollAndSyncWithRealAgent(t *testing.T) {
 	}
 	if !got.Online {
 		t.Fatal("wireguard session must mark the user online")
+	}
+	// v1.2.0 status levels (§21): every level from its own evidence
+	hst, _ := h.s.GetHost(ctx, wgHost)
+	lv := h.srv.runHostCheck(ctx, hst).Levels
+	if lv.Configured != "yes" || lv.Listening != "yes" || lv.Reachable != "unknown" || lv.Authenticated != "yes" || lv.TrafficVerified != "yes" {
+		t.Fatalf("levels %+v", lv)
 	}
 	code, m = h.do("GET", fmt.Sprintf("/api/nodes/%d", nodeID), nil, false)
 	if code != 200 || m["today_bytes"].(float64) != 14000 {

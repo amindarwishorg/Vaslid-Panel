@@ -264,7 +264,7 @@ func SameHostSettings(a, b *Host) bool {
 }
 
 // HostProtocols are the selectable host protocols.
-var HostProtocols = []string{"vless", "vmess", "trojan", "shadowsocks", "ikev2", "ipsec", "l2tp", "pptp", "hysteria2", "wireguard"}
+var HostProtocols = []string{"vless", "vmess", "trojan", "shadowsocks", "ikev2", "ipsec", "l2tp", "hysteria2", "wireguard"} // PPTP removed in v1.2.0
 
 // IsXrayProto reports whether p is an xray inbound protocol.
 func IsXrayProto(p string) bool {

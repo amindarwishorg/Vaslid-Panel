@@ -54,7 +54,18 @@ with an MDM).
   only in the on-demand profile, distinct identifiers). The standard profile
   still works with the IKEv2 test harness (it parses the profile:
   `tests/real/ippool/ike_test.sh`).
-- **Not tested on a physical iPhone or Android device** in v1.1.0: Connect
-  On Demand behaviour after network changes, sleep and reboot, Always-on and
-  the block, DNS/IPv6 leaks on phones. These need the owner's devices
-  (docs/known-gaps.md, items 46–47).
+- **Owner's manual test on a real phone after the v1.1.0 release:
+  successful** (reported by the owner; device model, OS version and the
+  individual steps were not recorded here and are not assumed).
+- Not run by the development sessions on any physical device: Connect On
+  Demand behaviour after network changes, sleep and reboot, Always-on and
+  the block, DNS/IPv6 leaks on phones (docs/known-gaps.md, items 46–47).
+
+## v1.2.0
+- IKEv2 cores are per IP: every IP has its own connection, server identity
+  and certificate, so the subscription page offers one profile (standard
+  and on-demand) per IKEv2 host; a profile only works on the IP it was
+  made for. Profile generation is unchanged (same unit tests); on a real
+  client the per-IP IKEv2 profiles were checked with the strongSwan harness
+  (test-evidence session 11), not on a phone.
+- No claim changed: Connect On Demand is still not a kill switch.

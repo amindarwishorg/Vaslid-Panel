@@ -22,7 +22,9 @@ func usersOf(st *contract.NodeState) (xray, wg, hy, ike int) {
 	for _, h := range st.Hysteria2 {
 		hy += len(h.Users)
 	}
-	return xray, wg, hy, len(st.StrongSwan.IKEv2.Users)
+	ss := st.StrongSwan.Clone()
+	ss.Normalize()
+	return xray, wg, hy, len(ss.IKEv2Cores[0].Users)
 }
 
 // Byte leases: the node holds a user locally the moment its cumulative
@@ -123,6 +125,21 @@ func TestNearLimitSpeedsUpCollection(t *testing.T) {
 	a.mu.Unlock()
 	if !a.nearLimit() {
 		t.Fatal("within 6 s of the ceiling must collect every second")
+	}
+	// an idle user on its small idle lease (1 MiB left) is not near: the
+	// node must not collect continuously for every idle user with a quota
+	a.journal.ApplyPolicy(contract.Policy{Epoch: epoch, ByteLimits: map[int64]int64{7: 100 << 20, 8: 1 << 20}})
+	a.mu.Lock()
+	a.rates[7] = 0
+	a.mu.Unlock()
+	if a.nearLimit() {
+		t.Fatal("idle users with an idle lease kept the node collecting continuously")
+	}
+	a.mu.Lock()
+	a.rates[8] = 1 << 10
+	a.mu.Unlock()
+	if !a.nearLimit() {
+		t.Fatal("a transferring user 1 MiB before its ceiling is near")
 	}
 }
 

@@ -42,8 +42,13 @@ const (
 
 var xrayAccessRe = regexp.MustCompile(`from (?:tcp:)?(\[[0-9A-Fa-f:.]+\]|[0-9.]+):(\d+) accepted .* email: (\S+)`)
 
+// xrayAccessTagRe reads the inbound tag of an access log line
+// ("[in-tag >> out-tag]" or "[in-tag -> out-tag]").
+var xrayAccessTagRe = regexp.MustCompile(`\[([A-Za-z0-9_.:-]+) (?:>>|->) `)
+
 type xrayConn struct {
 	uid  int64
+	tag  string // inbound tag ("" = unknown)
 	seen time.Time
 }
 
@@ -89,7 +94,11 @@ func parseXrayAccess(b []byte, now time.Time, into map[string]xrayConn) {
 		if !ok {
 			continue
 		}
-		into[canonIP(m[1])+"|"+m[2]] = xrayConn{uid: uid, seen: now}
+		tag := ""
+		if t := xrayAccessTagRe.FindStringSubmatch(line); t != nil {
+			tag = t[1]
+		}
+		into[canonIP(m[1])+"|"+m[2]] = xrayConn{uid: uid, tag: tag, seen: now}
 	}
 }
 
@@ -152,10 +161,20 @@ func (t *xrayConnTracker) prune(live map[string]bool, now time.Time) {
 // of returns the "ip|port" keys of the given users' known connections
 // (optionally only from one IP).
 func (t *xrayConnTracker) of(uids map[int64]bool, onlyIP string) []string {
+	return t.ofTags(uids, onlyIP, nil)
+}
+
+// ofTags is of limited to connections accepted by the given inbounds
+// (tags nil = every inbound; a connection with an unknown tag never
+// matches a tag filter).
+func (t *xrayConnTracker) ofTags(uids map[int64]bool, onlyIP string, tags map[string]bool) []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	var out []string
 	for k, c := range t.conns {
+		if tags != nil && !tags[c.tag] {
+			continue
+		}
 		if uids[c.uid] && (onlyIP == "" || strings.HasPrefix(k, onlyIP+"|")) {
 			out = append(out, k)
 		}
@@ -322,6 +341,76 @@ func (a *Agent) killXrayUsers(ctx context.Context, spec *contract.XraySpec, uids
 		a.Log.Info("xray cut by source IP (connection not in the access log)", "ips", len(fb))
 		a.KillXraySockets(ctx, spec, fb)
 	}
+}
+
+// killXrayScoped closes the connections of users that a new state removed
+// from some inbounds only (they keep the others): per inbound, the users'
+// connections accepted by that inbound, by client ip:port. Connections
+// whose log line was lost are left to the client (the inbound no longer
+// accepts the user, so a reconnect fails); other inbounds of the same user
+// are never touched.
+func (a *Agent) killXrayScoped(ctx context.Context, spec *contract.XraySpec, removed map[string][]int64) {
+	if a.Cfg.DryRun || spec == nil || len(removed) == 0 {
+		return
+	}
+	port := map[string]int{}
+	for _, ib := range spec.Inbounds {
+		port[ib.Tag] = ib.Port
+	}
+	for tag, uids := range removed {
+		want := map[int64]bool{}
+		for _, u := range uids {
+			want[u] = true
+		}
+		conns := a.xconn.ofTags(want, "", map[string]bool{tag: true})
+		p, ok := port[tag]
+		a.Log.Info("xray: closing connections on an inbound the users may no longer use", "inbound", tag, "users", uids, "connections", len(conns))
+		if !ok || len(conns) == 0 {
+			continue
+		}
+		for len(conns) > 0 {
+			n := min(len(conns), xrayKillBatch)
+			args := []string{"-K", "-t", "("}
+			for i, k := range conns[:n] {
+				if i > 0 {
+					args = append(args, "or")
+				}
+				j := strings.LastIndexByte(k, '|')
+				ip, cport := k[:j], k[j+1:]
+				if strings.Contains(ip, ":") {
+					ip = "[" + ip + "]"
+				}
+				args = append(args, "(", "dst", ip, "and", "dport", "=", ":"+cport, ")")
+			}
+			args = append(args, ")", "and", "sport", "=", ":"+strconv.Itoa(p))
+			a.Runner.Run(ctx, "ss", args...)
+			conns = conns[n:]
+		}
+	}
+}
+
+// xrayInboundsLeft: per inbound tag, users of before that after no longer
+// has on that inbound but still serves on another inbound.
+func xrayInboundsLeft(before, after *contract.XraySpec) map[string][]int64 {
+	nowOn := map[string]map[int64]bool{}
+	served := map[int64]bool{}
+	for _, ib := range after.Inbounds {
+		m := map[int64]bool{}
+		for _, u := range ib.Users {
+			m[u.UserID] = true
+			served[u.UserID] = true
+		}
+		nowOn[ib.Tag] = m
+	}
+	out := map[string][]int64{}
+	for _, ib := range before.Inbounds {
+		for _, u := range ib.Users {
+			if served[u.UserID] && !nowOn[ib.Tag][u.UserID] {
+				out[ib.Tag] = append(out[ib.Tag], u.UserID)
+			}
+		}
+	}
+	return out
 }
 
 // ensureXrayAccessDir creates the root-only tmpfs directory of the access

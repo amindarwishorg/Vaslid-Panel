@@ -1,5 +1,43 @@
 # Security review
 
+## v1.2.0 round (2026-12-03)
+
+Review of the v1.2.0 changes (main IP as a pool entity, endpoint egress,
+per-IP IPsec cores, targeted revocation, core placement, user group
+options, host status levels, wizard firewall hints, PPTP removal) by the
+agent that implemented them. This is the project's own review, **not
+independent and not an external penetration test** (none was run for
+v1.2.0); real-server checks: docs/test-evidence.md session 11.
+
+Threat model additions: (1) a user of one IP reaching another IP's egress
+or core (cross-IP isolation, also on the main IP now that it can be
+dedicated); (2) an admin with partial permissions widening access through
+the new combined endpoints; (3) the agent's new session-ending paths fed
+with untrusted log data; (4) the management plane on the main IP locked out
+by ownership changes.
+
+| # | Severity | Finding | Fix | Test |
+|---|---|---|---|---|
+| 90 | Medium | `POST /api/cores` with `placement.group_id` added the new core's hosts to a group (deciding which users may use them) with only the `cores` permission; host access normally needs `hosts` (cf. item 79). | Placement with a group requires `hosts`; the UI hides the group picker without it; a refused request creates nothing. | `TestWizardAndBulkRBAC` |
+| 91 | Medium | (design) With the main IP dedicated, a filter on the main address could cut the agent API, SSH or ACME and lock the panel out of its node. | The agent never filters the main address's management plane: only VPN sessions on it are checked against the IP's users (`Main` entry, `PoolDrift` heals). | `TestMainIPNeverFiltered`; session 11 (agent reachable while the main IP was dedicated) |
+| 92 | Medium | (design) With one strongSwan connection per IP, an IKEv1 client could pick another IP's PSK by address. | PSK per local address (`ike-v1addr-N`), connections bound with `local_addrs`; XAuth and L2TP on one IP must use the same PSK (IKEv1 main mode limit), enforced by the panel. | `TestSwanctlIndependentCores`, `TestPortConflictsPerIP`, `TestV120MainIPAndIPCoresWithRealAgent` |
+| 93 | Low | Targeted Xray cut builds `ss -K` filters from access-log data. | Only addresses matching the access-log regex (`[0-9A-Fa-f:.]` / digits) are used; argv without a shell; port from the panel's state. | `TestXrayScopedCutByInbound` |
+| 94 | Low | Wizard firewall hints print provider commands with stored values (region). | Region validated on input (`^[a-z0-9-]{0,32}$`); placeholders for the security group / firewall; no credentials involved. | `TestCorePortsForProviderFirewall` |
+| 95 | Info | PPTP (MS-CHAPv2/MPPE, broken) removed from the data plane; the updater removes only a Vaslid-managed pptpd. | — | `TestPPTPRemovedOnUpdate` |
+| 96 | Medium | (real finding, agent rollback test) A node whose agent went back to v1.1.0 after its main IP was dedicated: the main IP's ownership was taken as an inactive pool IP (the owner refused on the whole node) while every other user was served on the node-wide cores and the merged IPsec connection, which leave from the owner's main address. | Outside the endpoint model the main IP's mode limits the node-wide cores (owner / members; nobody while free or disabled) and the legacy IPsec union keeps only users leaving from their own active IP or allowed by the main IP. | `TestLegacyAgentKeepsMainIPMode`; real check on the AWS node (session 11) |
+| 97 | Medium | (real finding, §27 test) Per-user speed limits were shaped only on the node's main interface; an IP on a second interface (AWS second ENI) carried users at line rate (533 Mbit/s with a 40 Mbit/s limit). Present since dedicated IPs on a second ENI (v1.0.2); in v1.2.0 shared/public IPs there serve many users. | The shaper covers every egress interface (main + pool NICs); download of all interfaces goes to the one IFB (one limit per user and node); a removed interface loses its shaper. | `TestRenderTCShapesEveryEgressInterface`, `TestRealTCAcceptsRenderedShaper` (second interface, real tc in CI); real: 37.4 Mbit/s on ens6 |
+| 98 | Medium | (real finding, §17 test on charon) Independent IKEv1 PSKs per IP did not take effect: charon's main-mode responder ranks keys by the client-side match first, so the key owned by the local address alone (client match NONE) lost to the main IP's `%any` key. After an IP's PSK was changed, clients with the new key were refused and the old (main IP's) key kept working — a rotated, possibly leaked PSK stayed valid. Invisible while all keys were equal (every migrated core kept the node's PSK). | Per-address keys are owned by (address, `%any`): equal client match, the local address decides; node-wide cores on a node with bound cores get the main address's key (no `%any` key left there); IKEv2 PSKs also list `%any` so their own lookup still prefers them. | `TestSwanctlIndependentCores`; real: own key on ip3, ip4, main up; the other IP's key refused on all five (XAuth, L2TP) |
+| 99 | Medium | (real finding) An edit of an existing core was saved before the node check ran: a refused change (e.g. an XAuth PSK differing from the same IP's L2TP) stayed stored, and the node's state could no longer be rendered. XAuth/L2TP PSKs of one IP could also not be changed at all (each single change was refused). | The node check runs before the save; a changed IKEv1 PSK is set on the same IP's partner core in one transaction (audited). | `TestRefusedCoreChangeNotSaved` (fails without the fix), PSK rotation in `TestV120MainIPAndIPCoresWithRealAgent` |
+
+Reviewed without change: `create_group` on user creation requires the
+`groups` permission (item 79 pattern); egress-mode switch requires `nodes`
+and refuses states the target model cannot enforce; the IKEv2 `acme`
+source accepts only a domain; the migration copies sealed secrets between
+rows of the same panel (secretbox without associated data: same master key,
+no cross-panel exposure); old agents get the v1.1.0-compatible state
+(per-IP IPsec cores merged into one connection per kind; item 96 limits
+who is in it).
+
 ## v1.1.0 round (2026-12-03)
 
 Review of the v1.1.0 changes (IP access modes, IP sync, wizard, bulk

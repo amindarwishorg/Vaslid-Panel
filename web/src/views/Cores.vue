@@ -6,12 +6,12 @@ import { toFa } from '../lib/format.js'
 import Modal from '../components/Modal.vue'
 import CoreForm from '../components/CoreForm.vue'
 import XrayEditor from '../components/XrayEditor.vue'
+import PlacementPicker from '../components/PlacementPicker.vue'
 
 const protos = [
   { id: 'xray', title: 'Xray', desc: 'VLESS · VMess · Trojan · Shadowsocks' },
   { id: 'ikev2', title: 'IKEv2', desc: 'IPsec IKEv2 (EAP)' },
   { id: 'l2tp', title: 'L2TP', desc: 'L2TP/IPsec PSK' },
-  { id: 'pptp', title: 'PPTP', desc: 'legacy / insecure' },
   { id: 'hysteria2', title: 'Hysteria2', desc: 'QUIC / UDP' },
   { id: 'wireguard', title: 'WireGuard', desc: 'UDP' },
   { id: 'ipsec', title: 'IPsec', desc: 'IKEv1 Xauth PSK' },
@@ -21,7 +21,7 @@ const nodes = ref([])
 const meta = ref({})
 const sel = ref(localStorage.getItem('vsl_core_tab') || 'xray')
 const adding = ref(false)
-const xrayName = ref({ name: '', note: '' }), addErr = ref('')
+const xrayName = ref({ name: '', note: '' }), addErr = ref(''), xrayPlace = ref({ node_id: 0, ip_id: 0, group_id: 0 })
 const editing = ref(0)
 const editSecrets = ref({})
 let timer
@@ -36,16 +36,17 @@ async function loadPools() {
     try { pools.value[n.id] = (await get(`/nodes/${n.id}/ips`)).ips } catch { pools.value[n.id] = [] }
   }
 }
-// v1.1.0: every protocol can be bound to an IP (IKEv2/XAuth/L2TP/PPTP: the
-// node's daemon then serves only that IP's users, hosts point at that IP)
-const bindable = (c) => ['xray', 'hysteria2', 'wireguard', 'ikev2', 'ipsec', 'l2tp', 'pptp'].includes(c.protocol)
-const daemon = (c) => ['ikev2', 'ipsec', 'l2tp', 'pptp'].includes(c.protocol)
+// every protocol can be bound to an IP; v1.2.0 agents run each IPsec core
+// as its own connection on that IP (one IKEv2/XAuth/L2TP core per IP)
+const bindable = (c) => ['xray', 'hysteria2', 'wireguard', 'ikev2', 'ipsec', 'l2tp'].includes(c.protocol)
+const daemon = (c) => ['ikev2', 'ipsec', 'l2tp'].includes(c.protocol)
 async function bindIP(c, nid, ipid) {
   const ids = c.nodes.map((n) => n.node_id)
   await act(() => put(`/cores/${c.id}/nodes`, { node_ids: ids, ip_bindings: { [nid]: Number(ipid) || 0 } }), t('IP هسته روی نود تغییر کرد؛ در حال اعمال…'))
   load()
 }
-const accessLabel = (ip) => ip.kind === 'primary' ? t('IP اصلی (عمومی)') : ip.access === 'public' && ip.status === 'assigned' ? t('عمومی')
+const accessLabel = (ip) => (ip.kind === 'primary' ? t('IP اصلی') + ': ' : '') + modeOf(ip)
+const modeOf = (ip) => ip.access === 'public' && ip.status === 'assigned' ? t('عمومی')
   : ip.access === 'selected' && ip.status === 'assigned' ? t('کاربران منتخب') + ' (' + ip.user_ids.length + ')' : ip.owner_name || t('بدون مالک')
 const ipLabel = (ip) => ip.public_ip + (ip.domain ? ' (' + ip.domain + ')' : '') + ' — ' + accessLabel(ip)
 onMounted(async () => { meta.value = await get('/meta'); await load(); loadPools(); timer = setInterval(load, 5000) })
@@ -69,7 +70,9 @@ async function edit(c) {
 }
 async function createXray() {
   addErr.value = ''
-  try { const r = await post('/cores', { protocol: 'xray', name: xrayName.value.name, note: xrayName.value.note, config: { rules: [] } }); adding.value = false; xrayName.value = { name: '', note: '' }; await load(); editing.value = r.id } catch (e) { addErr.value = e.message }
+  const body = { protocol: 'xray', name: xrayName.value.name, note: xrayName.value.note, config: { rules: [] } }
+  if (xrayPlace.value.node_id) body.placement = { ...xrayPlace.value, group_id: 0 }
+  try { const r = await post('/cores', body); adding.value = false; xrayName.value = { name: '', note: '' }; xrayPlace.value = { node_id: 0, ip_id: 0, group_id: 0 }; await load(); editing.value = r.id } catch (e) { addErr.value = e.message }
 }
 const coreNodesText = (c) => (c.nodes.length ? c.nodes.map((n) => nodes.value.find((x) => x.id === n.node_id)?.name).join('، ') : t('روی هیچ نودی فعال نیست'))
 const statusBadge = (s) => ({ running: 'b-online', error: 'b-error', pending: 'b-pending' }[s] || '')
@@ -102,7 +105,6 @@ const statusBadge = (s) => ({ running: 'b-online', error: 'b-error', pending: 'b
               <button class="icon danger" data-testid="core-delete" @click="remove(c)" :title="t('حذف')">🗑</button>
             </div>
           </div>
-          <div v-if="c.protocol === 'pptp'" class="alert bad small" style="margin-top:8px">⚠ {{ t('PPTP امن نیست: احراز هویت MS-CHAPv2 و رمزنگاری MPPE شکسته شده‌اند و ترافیک قابل شنود است. فقط برای دستگاه‌های قدیمی که پروتکل دیگری ندارند فعال کنید؛ برای کاربران عادی IKEv2، WireGuard یا Xray را انتخاب کنید.') }}</div>
           <div class="sep"></div>
           <div class="small muted" style="margin-bottom:6px">{{ t('با انتخاب هر نود، هسته بلافاصله روی آن فعال می‌شود') }}</div>
           <div class="row">
@@ -124,7 +126,7 @@ const statusBadge = (s) => ({ running: 'b-online', error: 'b-error', pending: 'b
               </label>
             </template>
             <span class="hint" v-if="c.nodes.some((cn) => cn.ip_id)">{{ t('هسته متصل به یک IP فقط به کاربران مجاز همان IP (مالک، کاربران منتخب یا همه در حالت عمومی) سرویس می‌دهد و ترافیک آن‌ها از همان IP خارج می‌شود؛ پورت یکسان روی IPهای متفاوت مجاز است.') }}</span>
-            <span class="hint" v-if="daemon(c)">{{ t('این پروتکل یک سرویس مشترک روی هر نود دارد: بدون انتخاب IP، برای هر IP فعال Pool یک هاست جدا ساخته می‌شود؛ با انتخاب IP، سرویس فقط برای کاربران همان IP است.') }}</span>
+            <span class="hint" v-if="daemon(c)">{{ t('هر هسته IPsec روی نودهای v1.2.0 اتصال مستقل خود را روی IP انتخاب‌شده دارد (بدون انتخاب: IP اصلی نود). برای هر IP یک هسته جدا بسازید؛ روی نودهای قدیمی‌تر یک سرویس مشترک برای همه IPها اجرا می‌شود.') }}</span>
           </div>
           <div v-for="cn in c.nodes.filter((x) => x.error)" :key="cn.node_id" class="alert bad small" style="margin-top:6px">{{ nodes.find((x) => x.id === cn.node_id)?.name }}: {{ cn.error }}</div>
           <div style="margin-top:12px" v-if="editing === c.id" data-testid="core-inline-edit">
@@ -142,6 +144,7 @@ const statusBadge = (s) => ({ running: 'b-online', error: 'b-error', pending: 'b
       <div v-if="sel === 'xray'" class="form">
         <label class="f">{{ t('نام هسته') }}<input data-testid="xray-core-name" v-model.trim="xrayName.name" required></label>
         <label class="f">{{ t('یادداشت') }}<input v-model="xrayName.note"></label>
+        <PlacementPicker v-model="xrayPlace" protocol="xray" :with-group="false" />
         <div class="full muted small">{{ t('پس از ساخت، اینباندها، خروجی‌ها و مسیریابی را در همین صفحه تنظیم کنید.') }}</div>
         <div class="alert bad full" v-if="addErr">{{ addErr }}</div>
         <div class="full row" style="justify-content:flex-end"><button @click="adding = false">{{ t('انصراف') }}</button><button class="primary" data-testid="xray-core-create" @click="createXray">{{ t('ساخت هسته') }}</button></div>

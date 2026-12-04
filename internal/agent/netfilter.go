@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -365,55 +366,8 @@ func burst(mbps int) string {
 // Download direction is shaped with HTB on egress; upload is policed on ingress.
 func RenderTC(p NetPlan) string {
 	var b strings.Builder
-	dev := p.MainIface
-	fmt.Fprintf(&b, "qdisc del dev %s root\nqdisc del dev %s ingress\n", dev, dev)
-	if len(p.XrayShape) > 0 || len(p.VIPShape) > 0 || len(p.HyShape) > 0 {
-		fmt.Fprintf(&b, "qdisc add dev %s root handle 1: htb default ffff\nclass add dev %s parent 1: classid 1:ffff htb rate 100gbit\n", dev, dev)
-		fmt.Fprintf(&b, "qdisc add dev %s handle ffff: ingress\nfilter add dev %s parent ffff: prio 1 protocol all matchall action connmark continue\n", dev, dev)
-		minor := 0x10
-		for _, uid := range sortedUIDs(p.XrayShape) {
-			mbps := p.XrayShape[uid]
-			// egress (client upload leaving to the internet via xray)
-			fmt.Fprintf(&b, "class add dev %s parent 1: classid 1:%x htb rate %dmbit ceil %dmbit\n", dev, minor, mbps, mbps)
-			fmt.Fprintf(&b, "filter add dev %s parent 1: prio 2 protocol all handle 0x%x fw flowid 1:%x\n", dev, ShapedMark(uid), minor)
-			// ingress (replies from the internet = client download), restored connmark
-			if p.IFB != "" {
-				// shaped on the IFB device: a policer drops whole bursts and
-				// TCP backs off far below the limit on long paths (measured:
-				// 13 of 20 Mbit/s through one node); a queue keeps the rate
-				fmt.Fprintf(&b, "filter add dev %s parent ffff: prio 2 protocol all handle 0x%x fw action mirred egress redirect dev %s\n", dev, ShapedMark(uid), p.IFB)
-			} else {
-				fmt.Fprintf(&b, "filter add dev %s parent ffff: prio 2 protocol all handle 0x%x fw action police rate %dmbit burst %s drop\n", dev, ShapedMark(uid), mbps, burst(mbps))
-			}
-			minor++
-		}
-		for i, ip := range sortedKeys(p.VIPShape) {
-			mbps := p.VIPShape[ip]
-			fmt.Fprintf(&b, "class add dev %s parent 1: classid 1:%x htb rate %dmbit ceil %dmbit\n", dev, minor, mbps, mbps)
-			fmt.Fprintf(&b, "filter add dev %s parent 1: prio 3 protocol all handle 0x%x fw flowid 1:%x\n", dev, vipMark(i), minor)
-			minor++
-		}
-		// Hysteria2: the QUIC flow to/from each client address of the user.
-		// Download (node -> client) shares one HTB class per user; upload is
-		// policed per client flow on ingress.
-		for _, uid := range sortedHy(p.HyShape) {
-			hs := p.HyShape[uid]
-			fmt.Fprintf(&b, "class add dev %s parent 1: classid 1:%x htb rate %dmbit ceil %dmbit\n", dev, minor, hs.Mbps, hs.Mbps)
-			for _, addr := range hs.Addrs {
-				host, port, err := net.SplitHostPort(addr)
-				if err != nil || net.ParseIP(host) == nil {
-					continue
-				}
-				// one tc priority holds one protocol: IPv4 on prio 4, IPv6 on 5
-				prio, proto, m, plen := 4, "ip", "ip", "32"
-				if strings.Contains(host, ":") {
-					prio, proto, m, plen = 5, "ipv6", "ip6", "128"
-				}
-				fmt.Fprintf(&b, "filter add dev %s parent 1: prio %d protocol %s u32 match %s dst %s/%s match %s dport %s 0xffff flowid 1:%x\n", dev, prio, proto, m, host, plen, m, port, minor)
-				fmt.Fprintf(&b, "filter add dev %s parent ffff: prio %d protocol %s u32 match %s src %s/%s match %s sport %s 0xffff police rate %dmbit burst %s drop flowid :1\n", dev, prio, proto, m, host, plen, m, port, hs.Mbps, burst(hs.Mbps))
-			}
-			minor++
-		}
+	for _, dev := range p.shapeIfaces() {
+		renderIfaceTC(&b, p, dev)
 	}
 	if p.IFB != "" {
 		fmt.Fprintf(&b, "qdisc del dev %s root\n", p.IFB)
@@ -454,6 +408,83 @@ func RenderTC(p NetPlan) string {
 	return b.String()
 }
 
+// renderIfaceTC shapes one egress interface: HTB classes for marked
+// traffic (xray users, IKEv2/XAuth virtual IPs), Hysteria2 client flows,
+// and the ingress hook that sends xray users' download to the shared IFB
+// (one download limit per user for every interface of the node).
+func renderIfaceTC(b *strings.Builder, p NetPlan, dev string) {
+	fmt.Fprintf(b, "qdisc del dev %s root\nqdisc del dev %s ingress\n", dev, dev)
+	if len(p.XrayShape) > 0 || len(p.VIPShape) > 0 || len(p.HyShape) > 0 {
+		fmt.Fprintf(b, "qdisc add dev %s root handle 1: htb default ffff\nclass add dev %s parent 1: classid 1:ffff htb rate 100gbit\n", dev, dev)
+		fmt.Fprintf(b, "qdisc add dev %s handle ffff: ingress\nfilter add dev %s parent ffff: prio 1 protocol all matchall action connmark continue\n", dev, dev)
+		minor := 0x10
+		for _, uid := range sortedUIDs(p.XrayShape) {
+			mbps := p.XrayShape[uid]
+			// egress (client upload leaving to the internet via xray)
+			fmt.Fprintf(b, "class add dev %s parent 1: classid 1:%x htb rate %dmbit ceil %dmbit\n", dev, minor, mbps, mbps)
+			fmt.Fprintf(b, "filter add dev %s parent 1: prio 2 protocol all handle 0x%x fw flowid 1:%x\n", dev, ShapedMark(uid), minor)
+			// ingress (replies from the internet = client download), restored connmark
+			if p.IFB != "" {
+				// shaped on the IFB device: a policer drops whole bursts and
+				// TCP backs off far below the limit on long paths (measured:
+				// 13 of 20 Mbit/s through one node); a queue keeps the rate
+				fmt.Fprintf(b, "filter add dev %s parent ffff: prio 2 protocol all handle 0x%x fw action mirred egress redirect dev %s\n", dev, ShapedMark(uid), p.IFB)
+			} else {
+				fmt.Fprintf(b, "filter add dev %s parent ffff: prio 2 protocol all handle 0x%x fw action police rate %dmbit burst %s drop\n", dev, ShapedMark(uid), mbps, burst(mbps))
+			}
+			minor++
+		}
+		for i, ip := range sortedKeys(p.VIPShape) {
+			mbps := p.VIPShape[ip]
+			fmt.Fprintf(b, "class add dev %s parent 1: classid 1:%x htb rate %dmbit ceil %dmbit\n", dev, minor, mbps, mbps)
+			fmt.Fprintf(b, "filter add dev %s parent 1: prio 3 protocol all handle 0x%x fw flowid 1:%x\n", dev, vipMark(i), minor)
+			minor++
+		}
+		// Hysteria2: the QUIC flow to/from each client address of the user.
+		// Download (node -> client) shares one HTB class per user; upload is
+		// policed per client flow on ingress.
+		for _, uid := range sortedHy(p.HyShape) {
+			hs := p.HyShape[uid]
+			fmt.Fprintf(b, "class add dev %s parent 1: classid 1:%x htb rate %dmbit ceil %dmbit\n", dev, minor, hs.Mbps, hs.Mbps)
+			for _, addr := range hs.Addrs {
+				host, port, err := net.SplitHostPort(addr)
+				if err != nil || net.ParseIP(host) == nil {
+					continue
+				}
+				// one tc priority holds one protocol: IPv4 on prio 4, IPv6 on 5
+				prio, proto, m, plen := 4, "ip", "ip", "32"
+				if strings.Contains(host, ":") {
+					prio, proto, m, plen = 5, "ipv6", "ip6", "128"
+				}
+				fmt.Fprintf(b, "filter add dev %s parent 1: prio %d protocol %s u32 match %s dst %s/%s match %s dport %s 0xffff flowid 1:%x\n", dev, prio, proto, m, host, plen, m, port, minor)
+				fmt.Fprintf(b, "filter add dev %s parent ffff: prio %d protocol %s u32 match %s src %s/%s match %s sport %s 0xffff police rate %dmbit burst %s drop flowid :1\n", dev, prio, proto, m, host, plen, m, port, hs.Mbps, burst(hs.Mbps))
+			}
+			minor++
+		}
+	}
+}
+
+// shapeIfaces: the interfaces per-user limits must cover: the main one
+// and every other interface a pool address leaves through (a second ENI).
+// Found on a real AWS node: an IP on a second ENI carried users unshaped
+// (533 Mbit/s with a 40 Mbit/s limit).
+// validIface: a kernel interface name (rendered into the tc batch script).
+func validIface(s string) bool { return ifaceNameRe.MatchString(s) }
+
+func (p NetPlan) shapeIfaces() []string {
+	out := []string{p.MainIface}
+	seen := map[string]bool{p.MainIface: true}
+	var extra []string
+	for _, r := range p.NICs {
+		if r.Iface != "" && !seen[r.Iface] && validIface(r.Iface) {
+			seen[r.Iface] = true
+			extra = append(extra, r.Iface)
+		}
+	}
+	sort.Strings(extra)
+	return append(out, extra...)
+}
+
 // Netfilter applies NAT, forwarding and shaping.
 type Netfilter struct {
 	Runner Runner
@@ -462,8 +493,10 @@ type Netfilter struct {
 	// IFB device state: 0 unknown, 1 ready, -1 unavailable (retried later)
 	ifbState int
 	ifbTried time.Time
-	lastIPT  string
-	lastIP6  string
+	// shapedIfaces: interfaces the last applied shaper covered
+	shapedIfaces []string
+	lastIPT      string
+	lastIP6      string
 	// last applied IP pool egress map (conntrack flush on change)
 	lastEgress map[string]string
 	lastShared string
@@ -640,7 +673,16 @@ func (n *Netfilter) Apply(ctx context.Context, p NetPlan) error {
 	if len(p.XrayShape) > 0 {
 		p.IFB = n.ensureIFB(ctx)
 	}
-	tc := RenderTC(p)
+	// an interface that is no longer an egress interface (pool address
+	// moved or removed) loses its shaper too
+	cur := p.shapeIfaces()
+	var pre strings.Builder
+	for _, old := range n.shapedIfaces {
+		if !slices.Contains(cur, old) {
+			fmt.Fprintf(&pre, "qdisc del dev %s root\nqdisc del dev %s ingress\n", old, old)
+		}
+	}
+	tc := pre.String() + RenderTC(p)
 	if tc != n.lastTC {
 		f, err := os.CreateTemp(n.TmpDir, "tc-*")
 		if err != nil {
@@ -654,6 +696,7 @@ func (n *Netfilter) Apply(ctx context.Context, p NetPlan) error {
 			errs = append(errs, "shaper: "+lastLines(string(out), 3))
 		} else {
 			n.lastTC = tc
+			n.shapedIfaces = cur
 		}
 	}
 	if st, err := n.Runner.Run(ctx, "ufw", "status"); err == nil && strings.Contains(string(st), "Status: active") {

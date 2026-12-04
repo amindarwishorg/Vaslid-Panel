@@ -1,6 +1,6 @@
 <script setup>
 // Create / edit a single user (same fields both ways, per spec).
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
 import Modal from './Modal.vue'
 import JalaliDate from './JalaliDate.vue'
 import Switch from './Switch.vue'
@@ -21,8 +21,20 @@ const f = ref({
   note: u?.note || '',
   onHold: !!u?.on_hold,
   groups: [...(u?.group_ids || [])],
-  createGroup: false,
+  // v1.2.0 (§23): none | same (group named like the user) | custom (new
+  // group with another name); existing groups are joined in any mode
+  newGroup: 'none', groupName: '',
 })
+const gq = ref('')
+// last 5 groups (newest first) and the selected ones; search finds the rest
+const shownGroups = computed(() => {
+  const all = [...(props.groups || [])].sort((a, b) => b.id - a.id)
+  const q = gq.value.trim().toLowerCase()
+  if (q) return all.filter((g) => g.name.toLowerCase().includes(q)).slice(0, 30)
+  const recent = all.slice(0, 5)
+  return [...recent, ...all.filter((g) => f.value.groups.includes(g.id) && !recent.includes(g))]
+})
+const groupName = (id) => props.groups?.find((g) => g.id === id)?.name || '#' + id
 const err = ref(''), busy = ref(false)
 const toggle = (id) => { const i = f.value.groups.indexOf(id); i >= 0 ? f.value.groups.splice(i, 1) : f.value.groups.push(id) }
 async function save() {
@@ -32,7 +44,13 @@ async function save() {
   if (Number.isNaN(gb)) { err.value = t('حجم نامعتبر است'); return }
   const body = { username: f.value.username, data_limit_gb: gb, expire_at: f.value.expire, device_limit: Number(f.value.devices) || 0,
     speed_limit_mbps: Number(f.value.speed) || 0, note: f.value.note, on_hold: f.value.onHold && !!f.value.expire, group_ids: f.value.groups }
-  if (!u && f.value.createGroup) body.create_group = true
+  if (!u && f.value.newGroup !== 'none') {
+    const name = f.value.newGroup === 'same' ? f.value.username : f.value.groupName.trim()
+    if (!name) { err.value = t('نام گروه جدید را وارد کنید'); return }
+    if ((props.groups || []).some((g) => g.name === name)) { err.value = t('گروهی با این نام وجود دارد؛ آن را از فهرست گروه‌ها انتخاب کنید'); return }
+    body.create_group = true
+    body.group_name = name
+  }
   busy.value = true
   try {
     const r = u ? await put(`/users/${u.id}`, body) : await post('/users', body)
@@ -52,13 +70,23 @@ async function save() {
       <div class="full"><Switch v-model="f.onHold" :label="t('شروع انقضا از اولین اتصال')" /><div class="hint muted small" v-if="f.onHold && !f.expire">{{ t('برای این گزینه تاریخ انقضا را انتخاب کنید؛ مدت آن از اولین اتصال حساب می‌شود') }}</div></div>
       <label class="f full">{{ t('یادداشت') }}<textarea data-testid="uf-note" v-model="f.note" maxlength="1000" style="min-height:60px"></textarea></label>
       <div class="full">
-        <div class="small" style="margin-bottom:6px">{{ t('گروه‌ها ') }}</div>
-        <div class="row" v-if="groups?.length"><span v-for="g in groups" :key="g.id" class="chip" data-testid="uf-group" :class="{ on: f.groups.includes(g.id) }" @click="toggle(g.id)">{{ g.name }}</span></div>
+        <div class="small" style="margin-bottom:6px">{{ t('عضویت در گروه‌های موجود') }}</div>
+        <div class="row" style="gap:6px;flex-wrap:wrap" v-if="groups?.length">
+          <input v-model="gq" :placeholder="t('جستجوی گروه')" style="max-width:180px" data-testid="uf-group-search">
+          <span v-for="g in shownGroups" :key="g.id" class="chip" data-testid="uf-group" :class="{ on: f.groups.includes(g.id) }" @click="toggle(g.id)">{{ g.name }}</span>
+        </div>
         <div v-else class="muted small">{{ t('هنوز گروهی ساخته نشده است') }}</div>
+        <div class="hint small" v-if="f.groups.length" data-testid="uf-group-selected">{{ t('انتخاب‌شده') }}: {{ f.groups.map(groupName).join('، ') }}</div>
       </div>
       <div class="full" v-if="!u && can('groups')" data-testid="uf-create-group">
-        <Switch v-model="f.createGroup" :label="t('گروهی با همین نام ساخته شود؟')" />
-        <div class="hint muted small" v-if="f.createGroup">{{ t('گروه') }} «<span class="ltr">{{ f.username || 'u1_amir' }}</span>» {{ t('ساخته و کاربر عضو آن می‌شود (برای هاست‌ها و IP اختصاصی همین کاربر).') }}</div>
+        <div class="small" style="margin-bottom:6px">{{ t('گروه جدید') }}</div>
+        <div class="row" style="gap:12px;flex-wrap:wrap">
+          <label class="row" style="gap:4px"><input type="radio" value="none" v-model="f.newGroup" data-testid="uf-ng-none"> {{ t('بدون گروه جدید') }}</label>
+          <label class="row" style="gap:4px"><input type="radio" value="same" v-model="f.newGroup" data-testid="uf-ng-same"> {{ t('گروه هم‌نام کاربر') }}</label>
+          <label class="row" style="gap:4px"><input type="radio" value="custom" v-model="f.newGroup" data-testid="uf-ng-custom"> {{ t('گروه با نام دلخواه') }}</label>
+        </div>
+        <input v-if="f.newGroup === 'custom'" v-model.trim="f.groupName" maxlength="64" :placeholder="t('نام گروه جدید')" data-testid="uf-group-name" style="max-width:240px;margin-top:6px">
+        <div class="hint muted small" v-if="f.newGroup !== 'none'">{{ t('گروه') }} «<span class="ltr">{{ f.newGroup === 'same' ? (f.username || 'u1_amir') : (f.groupName || '…') }}</span>» {{ t('هم‌زمان با کاربر ساخته و کاربر عضو آن می‌شود؛ اگر ساخت یکی ناموفق باشد هیچ‌کدام ساخته نمی‌شود.') }}</div>
       </div>
       <div class="alert bad full" data-testid="uf-error" v-if="err">{{ err }}</div>
     </form>

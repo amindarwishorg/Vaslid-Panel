@@ -335,3 +335,50 @@ func (c *CertManager) accountKey() (*ecdsa.PrivateKey, error) {
 	}
 	return k, nil
 }
+
+// acmeCertFor returns the Let's Encrypt certificate (full chain PEM) and
+// key of domain once issued; until then it schedules the order and
+// returns ok false (the caller keeps its inline certificate).
+func (a *Agent) acmeCertFor(ctx context.Context, domain, local string) (string, string, bool) {
+	if a.certs == nil || domain == "" {
+		return "", "", false
+	}
+	cp, kp, err := a.certs.Ensure(ctx, &contract.TLSSource{Mode: "acme", Domain: domain})
+	want, _ := a.certs.paths("acme-" + domain)
+	if cp != want || !valid(cp, 0) {
+		if err != nil && a.Log != nil {
+			a.Log.Info("IKEv2 certificate", "domain", domain, "note", err.Error())
+		}
+		return "", "", false
+	}
+	c, err1 := os.ReadFile(cp)
+	k, err2 := os.ReadFile(kp)
+	if err1 != nil || err2 != nil {
+		return "", "", false
+	}
+	return string(c), string(k), true
+}
+
+// splitPEMChain returns the first certificate of a PEM bundle and the rest
+// (intermediates).
+func splitPEMChain(bundle string) (string, []string) {
+	var leaf string
+	var rest []string
+	b := []byte(bundle)
+	for {
+		blk, r := pem.Decode(b)
+		if blk == nil {
+			break
+		}
+		if blk.Type == "CERTIFICATE" {
+			s := string(pem.EncodeToMemory(blk))
+			if leaf == "" {
+				leaf = s
+			} else {
+				rest = append(rest, s)
+			}
+		}
+		b = r
+	}
+	return leaf, rest
+}

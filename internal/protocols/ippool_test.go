@@ -297,10 +297,11 @@ func TestIPPoolConcurrentAssign(t *testing.T) {
 	if ok != 1 {
 		t.Fatalf("%d concurrent assignments of one IP succeeded", ok)
 	}
-	// one dedicated IP per user per node
+	// v1.2.0: a user may own several IPs of one node (the API allows it only
+	// with endpoint egress)
 	ip2, _ := f.s.AddNodeIP(ctx, f.node.ID, store.NodeIPInput{PublicIP: "198.51.100.13", LocalIP: "172.31.0.13"}, "t")
-	if _, err := f.s.AssignNodeIP(ctx, ip2.ID, f.uA.ID, "t"); err == nil {
-		t.Fatal("second dedicated IP for one user on one node")
+	if _, err := f.s.AssignNodeIP(ctx, ip2.ID, f.uA.ID, "t"); err != nil {
+		t.Fatal(err)
 	}
 }
 

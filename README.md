@@ -5,15 +5,15 @@
 
 Multi-node VPN management panel for Ubuntu Server 24.04:
 **Xray (VLESS · VMess · Trojan · Shadowsocks · REALITY), Hysteria2, WireGuard,
-IKEv2, IPsec (XAuth), L2TP/IPsec and PPTP** on any number of nodes, with **one
+IKEv2, IPsec (XAuth) and L2TP/IPsec** on any number of nodes, with **one
 shared traffic quota across every node and protocol**, cross-node device
 limits, per-user speed limits (per node or shared), a Persian-first (RTL)
 responsive admin UI with Jalali dates, subscription pages and checksum-pinned
 one-command installers.
 
-> **Status: v1.1.0 — stable** (upgrading, rollback, migration: [docs/upgrade-1.1.0.md](docs/upgrade-1.1.0.md)). Supported platform: **Ubuntu 24.04** (amd64,
+> **Status: v1.2.0 — stable** (upgrading, rollback, migration: [docs/upgrade-1.2.0.md](docs/upgrade-1.2.0.md); every IP of a node independent: [docs/ip-pool.md](docs/ip-pool.md) §10). Supported platform: **Ubuntu 24.04** (amd64,
 > arm64) for panel and nodes. Validated on real servers: one-command panel
-> install, node install by command and from the panel over SSH, all 7
+> install, node install by command and from the panel over SSH, all
 > protocol families with real traffic, shared quota/device/speed limits
 > across nodes, fail-closed enforcement (also with a full disk), revocation,
 > 5000-user load, backup/restore, updates and forced rollbacks
@@ -38,7 +38,7 @@ one-command installers.
   per node, WS/gRPC/TCP), outbounds (share links, WireGuard, WARP), routing,
   JSON import. Hysteria2 with a valid certificate per node (works in V2Box) or
   a pinned self-signed one. IKEv2 profiles for iOS/macOS (`.mobileconfig`) and
-  Android (`.sswan`). PPTP only for legacy devices, with a warning.
+  Android (`.sswan`). PPTP was removed in v1.2.0 (insecure).
 - **Users**: single and bulk creation, groups, data limit, expiry (Jalali),
   "start expiry at first connection", device limit, speed limit, link reset,
   devices, online sessions, connection report, top consumers, expiring soon.
@@ -72,7 +72,7 @@ one-command installers.
             ┌────────────────────┼─────────────────────┐
             ▼                    ▼                     ▼
       vaslid-agent         vaslid-agent          vaslid-agent      (Ubuntu 24.04 nodes)
-      Xray · Hysteria2 · WireGuard · strongSwan (IKEv2/XAuth/L2TP) · xl2tpd · pptpd
+      Xray · Hysteria2 · WireGuard · strongSwan (IKEv2/XAuth/L2TP) · xl2tpd
       netfilter/tc shaping · usage journal · agent port open to the panel only
 ```
 Details: [architecture](docs/architecture.md) · [developer guide](docs/developer-guide.md) ·
@@ -88,7 +88,7 @@ Server 24.04.
 | Step | Command (from the release notes) | What it does |
 |---|---|---|
 | 1. Panel | *Install the panel* | Asks for the panel domain (or `--domain`), checks DNS and ports 80/443, installs the panel, database and service, obtains a Let's Encrypt certificate, and prints the login URL (secret path), username `admin` and a generated password **on the terminal only**. Re-running keeps data. |
-| 2. Node | Panel → Nodes → *Install command* (one-time token, 1 h) — or Panel → Nodes → *SSH* → *Auto install* | Installs the agent, Xray, Hysteria2, strongSwan, xl2tpd, pptpd and WireGuard tools, enrols with the token (mTLS certificate), starts the services; the node turns green in the panel. |
+| 2. Node | Panel → Nodes → *Install command* (one-time token, 1 h) — or Panel → Nodes → *SSH* → *Auto install* | Installs the agent, Xray, Hysteria2, strongSwan, xl2tpd and WireGuard tools, enrols with the token (mTLS certificate), starts the services; the node turns green in the panel. |
 | 3. Update panel | *Update the panel* | Backup → replace binary → migrate → health check; automatic rollback of binary **and** database on failure. |
 | 4. Update node | *Update a node* (or Panel → Nodes → SSH → *Update*) | Replaces agent and data planes; rolls back if the agent is not stable for 8 s or Xray fails. |
 
@@ -145,8 +145,7 @@ line. Panel and nodes keep working without GitHub after installation.
 ## Versions
 Semantic versions (v1.x keeps the API, the agent contract and the install commands compatible); tags with a suffix (`-rc.N`) are pre-releases. See [CHANGELOG.md](CHANGELOG.md).
 Pinned data planes: Xray-core v26.3.27 (built from source), Hysteria v2.14.0,
-strongSwan/xl2tpd/WireGuard from Ubuntu 24.04, pptpd 1.4.0 (Debian 12 package
-with sha256 pin).
+strongSwan/xl2tpd/WireGuard from Ubuntu 24.04 (pptpd removed in v1.2.0).
 
 ## Troubleshooting
 See the Persian admin guide, section *رفع خطا*: [docs/admin-guide-fa.md](docs/admin-guide-fa.md#۱۰-رفع-خطا).
@@ -176,8 +175,7 @@ Honest list in [docs/known-gaps.md](docs/known-gaps.md). Highlights:
 - Xray connections are cut per connection (other users behind the same IP
   stay connected); a connection without a known client port (e.g. behind a
   CDN) is cut by IP only when no other user is known on that IP.
-- PPTP is insecure by design (MS-CHAPv2/MPPE): off by default, shown with a
-  warning, only for legacy devices.
+- PPTP (insecure by design, MS-CHAPv2/MPPE) was removed in v1.2.0.
 - Not covered by v1.0.0: Ubuntu 26.04, more than 5000 users or 2 nodes
   (not measured), physical client devices other than iPhone.
 
@@ -197,8 +195,8 @@ adding endpoints/protocols, migrations, replacing the UI) and
 ---
 
 ## خلاصه فارسی
-پنل وصلید یک پنل مدیریت VPN چندنودی است: Xray (VLESS/VMess/Trojan/Shadowsocks/REALITY)، Hysteria2، WireGuard، IKEv2، IPsec، L2TP و PPTP روی هر تعداد نود، با **یک حجم مشترک بین همه نودها و پروتکل‌ها**، محدودیت دستگاه و سرعت، رابط فارسی راست‌به‌چپ با تقویم شمسی و نصب یک‌دستوری.
+پنل وصلید یک پنل مدیریت VPN چندنودی است: Xray (VLESS/VMess/Trojan/Shadowsocks/REALITY)، Hysteria2، WireGuard، IKEv2، IPsec و L2TP روی هر تعداد نود، با **یک حجم مشترک بین همه نودها و پروتکل‌ها**، محدودیت دستگاه و سرعت، رابط فارسی راست‌به‌چپ با تقویم شمسی و نصب یک‌دستوری.
 
 - نصب: دستورهای نسخه‌دار و دارای checksum در صفحه [Releases](https://github.com/amindarwishorg/Vaslid-Panel/releases).
 - راهنمای کامل مدیر: [docs/admin-guide-fa.md](docs/admin-guide-fa.md)
-- وضعیت: نسخه پایدار v1.1.0 (راهنمای ارتقا، بازگشت و انتقال: [docs/upgrade-1.1.0.md](docs/upgrade-1.1.0.md))؛ IP اختصاصی هر کاربر: [docs/ip-pool.md](docs/ip-pool.md)؛ سیستم‌عامل پشتیبانی‌شده: Ubuntu 24.04 برای پنل و نودها. محدودیت‌های اندازه‌گیری‌شده در [docs/known-gaps.md](docs/known-gaps.md).
+- وضعیت: نسخه پایدار v1.2.0 (راهنمای ارتقا، بازگشت و انتقال: [docs/upgrade-1.2.0.md](docs/upgrade-1.2.0.md))؛ IP اختصاصی هر کاربر: [docs/ip-pool.md](docs/ip-pool.md)؛ سیستم‌عامل پشتیبانی‌شده: Ubuntu 24.04 برای پنل و نودها. محدودیت‌های اندازه‌گیری‌شده در [docs/known-gaps.md](docs/known-gaps.md).

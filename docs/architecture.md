@@ -23,7 +23,7 @@
    ├─ WireGuard (wg-quick per core, live `wg syncconf`)
    ├─ Hysteria2 (one unit per core, userpass + trafficStats/kick)
    ├─ strongSwan swanctl (IKEv2 EAP, IKEv1 XAuth, L2TP transport)
-   ├─ xl2tpd / pptpd + pppd hooks (per-session accounting)
+   ├─ xl2tpd (one per IP) + pppd hooks (per-session accounting)
    ├─ netfilter: NAT for client pools, tc/iptables per-user shaping
    └─ usage journal (seq + epoch, crash-safe baselines)
 ```
@@ -85,8 +85,8 @@ engineering-decisions.md for per-protocol identity limits).
 
 ## Address pools
 WireGuard core subnet default 10.66.0.0/16 (user IP = base + 1 + user id),
-IKEv2 10.73.0.0/16, IPsec XAuth 10.72.0.0/16, L2TP 10.71.0.10-10.71.3.250,
-PPTP 10.74.0.10-10.74.3.250.
+IKEv2 10.73.0.0/16, IPsec XAuth 10.72.0.0/16, L2TP 10.71.0.10-10.71.3.250
+(PPTP 10.74.x was removed in v1.2.0).
 
 ## Files
 Panel: `/usr/local/bin/vaslid-panel`, `/etc/vaslid/{master.key,pki/,panel.env}`,

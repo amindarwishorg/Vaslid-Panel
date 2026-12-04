@@ -269,3 +269,85 @@ reported `ok`, `warn` (running on the node but the port is not reachable
 from the internet or the certificate is not valid yet), `skipped` or
 `error`. The manual way (Cores page) stays; there every protocol can now
 be bound to an IP.
+
+## 10. v1.2.0: every IP independent, one core per IP, PPTP removed
+
+### 10.1 Model
+- **Every IPv4 of a node is a pool entity, the main IP included**, with
+  its own domain, provider ids (ENI, allocation), ownership mode, users,
+  cores, hosts, health, last sync and audit trail. Ownership modes for
+  every IP: *available* (nobody), *dedicated* (one user), *selected* (the
+  listed users), *public* (every user without a dedicated IP on the node),
+  *disabled*. Operational states (releasing, error, missing) are separate.
+- **The main IP's management plane is never filtered**: the agent API,
+  SSH and ACME (port 80) on the main address keep working whatever its
+  ownership. Restricting the main IP removes users from the cores on it,
+  never the address itself.
+- **Egress = endpoint**: a session leaves from the IP it connected to. A
+  user may own several dedicated IPs (also on one node) and use shared and
+  public IPs at the same time. Mandatory scenario (§13): main → A, IP2 → B,
+  IP3 → {A, C}, IP4 public, IP5 available ⇒ A uses main, IP3, IP4; B uses
+  IP2, IP4; C uses IP3, IP4; IP5 nobody.
+- **Compatibility**: nodes that had dedicated owners before v1.2.0 keep
+  the v1.1.0 model ("an owner leaves from its own IP on every node-wide
+  core", `nodes.owner_egress = 1`) after the upgrade, so nothing changes
+  for existing users. The IP pool page switches a node to the endpoint
+  model (*Egress mode*); switching back is refused while a user owns two
+  IPs of the node or the main IP is not public. Main-IP ownership modes and
+  several dedicated IPs per user need the endpoint model and an agent that
+  announces `ip-cores` (v1.2.0); older agents keep v1.1.0 behaviour.
+- **One core per (node, IP, protocol, variant)**. IKEv2, XAuth and L2TP
+  cores are separate strongSwan connections (`local_addrs` = the IP's
+  local address, own identity, certificate and PSK) in one charon; L2TP
+  gets one xl2tpd per IP. The IP wizard creates only the cores and hosts
+  of the IP it runs on (keys `ip<id>:<protocol>`; a second run reuses
+  them).
+- **IKEv1 limitation**: L2TP and XAuth on the *same* IP share the PSK
+  (main mode chooses the PSK by address before any identity is known);
+  different IPs have independent PSKs. The panel enforces both: changing
+  the PSK of one of the two cores of an IP changes it on the other in the
+  same request. On the node each address's key is loaded for (address,
+  `%any`), so charon picks the key of the address the client dialled
+  (a key for the address alone lost to a `%any` key: security review 98).
+- **Upgrade**: migration 0012 splits every shared IPsec core of v1.0.x /
+  v1.1.0 that had hosts on pool IPs into one core per IP (same config,
+  credentials, port and server identity; hosts keep their ids and groups;
+  audit `migration_ip_cores`).
+
+### 10.2 What the node enforces
+- The agent's pool spec contains the main IP as an entry (`main`) when the
+  node uses the endpoint model; ingress filtering by local address and
+  core, egress SNAT per entry. A session on an IP the user may not use is
+  refused (fail-closed), never sent out of another IP.
+- **Targeted revocation**: when a user loses an IP (release, member
+  removal, ownership change) the agent ends only the sessions that the new
+  state no longer allows: IPsec SAs of that IP's connection, L2TP sessions
+  of that IP's xl2tpd, Hysteria2 sessions of that core, Xray connections of
+  the removed inbound (`ss -K` by inbound port, source address from the
+  access log). The user's sessions on other IPs stay up. Old agents get the
+  v1.1.0 node-wide kick.
+- **Addresses the agent added** (Hetzner Floating IP, AWS secondary private
+  address) are added again on start and whenever they disappear (heal loop
+  every minute, e.g. after a systemd-networkd restart).
+
+### 10.3 PPTP
+Removed (MS-CHAPv2/MPPE is not secure). Migration 0012 deletes PPTP cores
+and hosts (audit `migration_pptp_removed`, usage history kept); the node
+updater removes a Vaslid-managed pptpd. **Rollback effect**: a panel
+rolled back to v1.1.0 restores PPTP only from a backup taken before the
+upgrade; the v1.1.0 node installer installs pptpd again.
+
+### 10.4 Status levels of a host (§21)
+The host check reports *Configured* (core applied on the node),
+*Listening* (daemon running with the port, from the agent), *Reachable*
+(TCP/TLS from the panel; UDP cannot be proven from the panel), and
+*Authenticated* / *Traffic verified* (a session / counted bytes of the
+protocol on the node: per node and protocol, not per host). Each level has
+its own evidence; none is inferred from another. Firewalls: the agent
+opens the OS firewall (ufw, when active) for every core port. Cloud
+firewalls (AWS security group, Hetzner Firewall) are not changed by the
+panel — it holds no cloud credentials (security decision: cloud APIs stay
+out of the panel and the data plane). The IP wizard ends with the exact
+ports of the cores it created and ready `aws ec2
+authorize-security-group-ingress` / `hcloud firewall add-rule` commands for
+the admin.

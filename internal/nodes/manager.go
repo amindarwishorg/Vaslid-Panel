@@ -447,12 +447,29 @@ func (m *Manager) updateCoreStatuses(ctx context.Context, n *store.Node, st *con
 			svcByCore[c] = s
 		}
 	}
+	// an agent without ip-cores (< v1.2.0) serves every IKEv2/XAuth/L2TP
+	// core of a kind through one connection (the first core, with the
+	// union of the users): the other cores of that kind share its status
+	legacy := !protocols.NodeHasFeature(n, protocols.FeatureIPCores)
+	svcByProto := map[string]contract.ServiceStatus{}
+	if legacy {
+		for _, c := range cores {
+			if s, ok := svcByCore[c.ID]; ok && isIPsec(c.Protocol) {
+				if _, seen := svcByProto[c.Protocol]; !seen {
+					svcByProto[c.Protocol] = s
+				}
+			}
+		}
+	}
 	for _, c := range cores {
 		for _, cn := range c.Nodes {
 			if cn.NodeID != n.ID {
 				continue
 			}
 			s, ok := svcByCore[c.ID]
+			if !ok && legacy && isIPsec(c.Protocol) {
+				s, ok = svcByProto[c.Protocol]
+			}
 			switch {
 			case ok && s.Running && s.Error == "":
 				m.S.SetCoreNodeStatus(ctx, c.ID, n.ID, "running", "")
@@ -465,6 +482,10 @@ func (m *Manager) updateCoreStatuses(ctx context.Context, n *store.Node, st *con
 			}
 		}
 	}
+}
+
+func isIPsec(p string) bool {
+	return p == contract.ProtoIKEv2 || p == contract.ProtoIPsec || p == contract.ProtoL2TP
 }
 
 func firstNonEmpty(v ...string) string {
@@ -593,6 +614,54 @@ func (m *Manager) Revoke(uids ...int64) {
 		m.revoke(ctx, uids)
 		m.Trigger()
 	}()
+}
+
+// RevokeOnNode takes users off some IPs/cores of one node (IP access
+// changed, IP released): the node's new state is pushed at once. A v1.2.0
+// agent (FeatureIPCores) ends at that apply exactly the sessions on the
+// cores the users lost and keeps their other sessions (IPs, cores, nodes);
+// an older agent cannot scope it, so the users' sessions on that node are
+// kicked (they reconnect on what they still may use). Other nodes are
+// untouched.
+func (m *Manager) RevokeOnNode(nodeID int64, uids ...int64) {
+	if len(uids) == 0 {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		t0 := time.Now()
+		n, err := m.S.GetNode(ctx, nodeID)
+		if err != nil || !n.Enrolled || n.Status == "offline" {
+			return
+		}
+		if err := m.pushState(ctx, nodeID); err != nil {
+			m.Log.Warn("scoped revoke: state push", "node", n.Name, "err", err)
+		}
+		if !nodeFeature(n, contract.FeatureIPCores) {
+			for _, uid := range uids {
+				m.call(ctx, n, http.MethodPost, "/v1/kick", contract.KickRequest{UserID: uid}, nil, 10*time.Second)
+			}
+		}
+		m.Log.Info("scoped revoke applied", "node", n.Name, "users", len(uids), "ms", time.Since(t0).Milliseconds())
+		m.Trigger()
+	}()
+}
+
+// nodeFeature reports whether a node's agent announced a capability.
+func nodeFeature(n *store.Node, f string) bool {
+	var h struct {
+		Features []string `json:"features"`
+	}
+	if json.Unmarshal(n.Health, &h) != nil {
+		return false
+	}
+	for _, x := range h.Features {
+		if x == f {
+			return true
+		}
+	}
+	return false
 }
 
 // revoke pushes the current state to every live node, then kicks the users.

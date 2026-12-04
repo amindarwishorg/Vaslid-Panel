@@ -1,9 +1,10 @@
 <script setup>
-// Form for non-Xray cores (IKEv2, L2TP, IPsec, PPTP, Hysteria2, WireGuard).
+// Form for non-Xray cores (IKEv2, L2TP, IPsec, Hysteria2, WireGuard).
 // Used in the "add" popup and inline (same page) when editing.
 import { ref, computed } from 'vue'
-import { post, put, get } from '../lib/api.js'
+import { post, put, get, can } from '../lib/api.js'
 import { t } from '../lib/i18n.js'
+import PlacementPicker from './PlacementPicker.vue'
 
 const props = defineProps({ protocol: String, core: Object, secrets: Object })
 const emit = defineEmits(['saved', 'cancel'])
@@ -18,6 +19,7 @@ const f = ref({
 })
 const certInfo = ref(c && cfg.cert_path ? { cert_path: cfg.cert_path, key_path: cfg.key_path, not_after: cfg.cert_not_after } : null)
 const err = ref(''), busy = ref(false)
+const placement = ref({ node_id: 0, ip_id: 0, group_id: 0 })
 const p = props.protocol
 async function usePanelCert() {
   err.value = ''
@@ -38,6 +40,7 @@ const body = computed(() => {
   } else if (p === 'l2tp' || p === 'ipsec') b.secrets = { psk: v.psk }
   else if (p === 'hysteria2') { b.config = { port: Number(v.port), bandwidth_mbps: Number(v.bw) || 0, sni: v.sni, tls_mode: v.tls_mode }; b.secrets = { obfs_password: v.obfs } }
   else if (p === 'wireguard') b.config = { port: Number(v.port), mtu: Number(v.mtu) || 1420 }
+  if (!c && placement.value.node_id) b.placement = placement.value
   return b
 })
 async function save() {
@@ -66,7 +69,9 @@ async function save() {
         <div class="row">
           <button type="button" :class="{ primary: f.cert_source === 'panel' }" @click="usePanelCert">{{ t('استفاده از گواهی دامنه پنل') }}</button>
           <button type="button" :class="{ primary: f.cert_source === 'self' }" @click="selfSigned">{{ t('ساخت گواهی خودامضا') }}</button>
+          <button type="button" :class="{ primary: f.cert_source === 'acme' }" data-testid="cf-acme" @click="f.cert_source = 'acme'; certInfo = null">{{ t('Let’s Encrypt روی نود (دامنه همین هسته)') }}</button>
         </div>
+        <div class="hint small" v-if="f.cert_source === 'acme'">{{ t('نود برای دامنه «دامنه یا IP سرور» گواهی معتبر می‌گیرد (پورت 80 همان IP باید باز باشد)؛ تا صدور، گواهی خودامضا استفاده می‌شود.') }}</div>
         <div v-if="certInfo" class="small" style="margin-top:8px">
           <div>{{ t('مسیر گواهی روی نود') }}: <code class="ltr">{{ certInfo.cert_path }}</code></div>
           <div>{{ t('مسیر کلید خصوصی روی نود') }}: <code class="ltr">{{ certInfo.key_path }}</code></div>
@@ -76,7 +81,7 @@ async function save() {
     </template>
     <label class="f full" v-if="p === 'l2tp' || p === 'ipsec'">{{ t('کلید مشترک IPsec (PSK)') }}
       <div class="row" style="flex-wrap:nowrap"><input data-testid="cf-psk" v-model="f.psk" class="ltr" required><button type="button" class="sm" @click="f.psk = rnd()">🎲</button></div></label>
-    <div class="full alert bad" v-if="p === 'pptp'">⚠ {{ t('PPTP منسوخ و ناامن است (MS-CHAPv2 قابل شکستن است). فقط برای دستگاه‌های قدیمی که پروتکل دیگری پشتیبانی نمی‌کنند فعال کنید.') }}</div>
+    <div class="full hint small" v-if="p === 'l2tp' || p === 'ipsec'">{{ t('XAuth و L2TP روی یک IP یک PSK مشترک دارند (محدودیت IKEv1): تغییر PSK اینجا، هسته دیگرِ همان IP را هم تغییر می‌دهد. IPهای مختلف PSK مستقل دارند.') }}</div>
     <template v-if="p === 'hysteria2'">
       <label class="f">{{ t('پورت UDP') }}<input data-testid="cf-port" v-model="f.port" type="number" min="1" max="65535" class="ltr" required></label>
       <label class="f">{{ t('رمز استتار (obfs)') }}<div class="row" style="flex-wrap:nowrap"><input v-model="f.obfs" class="ltr"><button type="button" class="sm" @click="f.obfs = rnd()">🎲</button></div></label>
@@ -96,6 +101,7 @@ async function save() {
       <label class="f">{{ t('پورت UDP') }}<input data-testid="cf-port" v-model="f.port" type="number" min="1" max="65535" class="ltr" required></label>
       <label class="f">MTU<input v-model="f.mtu" type="number" min="1280" max="1500" class="ltr"></label>
     </template>
+    <PlacementPicker v-if="!c" v-model="placement" :protocol="p" :with-group="can('hosts')" />
     <div class="alert bad full" data-testid="cf-error" v-if="err">{{ err }}</div>
     <div class="full row" style="justify-content:flex-end">
       <button type="button" data-testid="cf-cancel" @click="emit('cancel')">{{ t('انصراف') }}</button>

@@ -1,6 +1,11 @@
 package api
 
-import "testing"
+import (
+	"context"
+	"testing"
+
+	"github.com/amindarwishorg/vaslid-panel/internal/store"
+)
 
 // The OS version is shown only when the client states it; nothing is guessed.
 func TestOSVersionFromUserAgent(t *testing.T) {
@@ -45,6 +50,29 @@ func TestWizardAndBulkRBAC(t *testing.T) {
 	}
 	if code, _ := h.do("POST", "/api/users", map[string]any{"username": "u1_amir"}, true); code != 200 {
 		t.Fatalf("plain user creation must still work: %d", code)
+	}
+	// v1.2.0 core placement: hosts into a group needs the hosts permission
+	ctx := context.Background()
+	n, _ := h.s.CreateNode(ctx, store.NodeInput{Name: "rbac-n", Address: "rbac.example.test", AgentPort: 62050, UsageRatio: 1})
+	g, _ := h.s.SaveGroup(ctx, 0, store.GroupInput{Name: "rbac-g"})
+	h.do("POST", "/api/auth/logout", nil, true)
+	h.login("owner", "owner-password-1", "")
+	h.do("POST", "/api/admins", map[string]any{"username": "coreops", "password": "coreops-pass-1", "permissions": []string{"cores"}}, true)
+	h.do("POST", "/api/auth/logout", nil, true)
+	h.login("coreops", "coreops-pass-1", "")
+	wg := func(name string, group int64) int {
+		code, _ := h.do("POST", "/api/cores", map[string]any{"name": name, "protocol": "wireguard", "config": map[string]any{"port": 51990, "mtu": 1420},
+			"placement": map[string]any{"node_id": n.ID, "group_id": group}}, true)
+		return code
+	}
+	if code := wg("wg-rbac-g", g.ID); code != 403 {
+		t.Fatalf("cores-only admin gave new hosts to a group: %d", code)
+	}
+	if cs, _ := h.s.ListCores(ctx, "wireguard"); len(cs) != 0 {
+		t.Fatal("refused placement left a core")
+	}
+	if code := wg("wg-rbac", 0); code != 200 {
+		t.Fatalf("placement without a group must work with the cores permission: %d", code)
 	}
 }
 

@@ -96,6 +96,10 @@ type UserInput struct {
 	// CreateGroup (create only, v1.1.0): also create a group named exactly
 	// like the user and make the user its member, in the same transaction
 	CreateGroup bool `json:"create_group"`
+	// GroupName (create only, v1.2.0): with CreateGroup, the new group's
+	// name ("" = the username). Created in the same transaction as the user
+	// (an existing name is refused: nothing is created).
+	GroupName string `json:"group_name"`
 }
 
 func (in *UserInput) validate(now int64) error {
@@ -231,12 +235,20 @@ func (s *Store) CreateUser(ctx context.Context, in UserInput, createdBy int64) (
 			return err
 		}
 		if in.CreateGroup {
-			var n int
-			tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM groups WHERE name=?`, in.Username).Scan(&n)
-			if n > 0 {
-				return errf("گروهی با نام «%s» وجود دارد؛ گزینه ساخت گروه را بردارید یا کاربر را به همان گروه اضافه کنید", in.Username)
+			name := strings.TrimSpace(in.GroupName)
+			if name == "" {
+				name = in.Username
 			}
-			res, err := tx.ExecContext(ctx, `INSERT INTO groups(name,note,created_at) VALUES(?,?,?)`, in.Username, "created with user "+in.Username, s.now())
+			gi := GroupInput{Name: name}
+			if err := gi.validate(); err != nil {
+				return err
+			}
+			var n int
+			tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM groups WHERE name=?`, name).Scan(&n)
+			if n > 0 {
+				return errf("گروهی با نام «%s» وجود دارد؛ نام دیگری انتخاب کنید یا کاربر را به همان گروه اضافه کنید", name)
+			}
+			res, err := tx.ExecContext(ctx, `INSERT INTO groups(name,note,created_at) VALUES(?,?,?)`, name, "created with user "+in.Username, s.now())
 			if err != nil {
 				return mapErr(err)
 			}

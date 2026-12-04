@@ -20,8 +20,6 @@ const (
 	PoolXAuth   = "10.72.0.0/16"
 	L2TPLocalIP = "10.71.0.1"
 	L2TPRange   = "10.71.0.10-10.71.3.250"
-	PPTPLocalIP = "10.74.0.1"
-	PPTPRange   = "10.74.0.10-10.74.3.250"
 )
 
 // hostAccess answers "may user U use host H": the host access rule
@@ -334,33 +332,32 @@ func (sn *Snapshot) BuildNodeState(nodeID, revision int64) *contract.NodeState {
 			for _, u := range us {
 				onNode[u.ID] = true
 			}
+			local, acme := "", ""
+			if b := sn.IPs.BoundIP(c.ID, nodeID); b != nil {
+				local = b.LocalIP
+			} else if m := sn.IPs.MainIP(nodeID); m != nil && sn.IPs.EffectiveIP(c.ID, nodeID) == m {
+				if _, bound := sn.IPs.bind[[2]int64{c.ID, nodeID}]; bound {
+					local = m.LocalIP // explicitly bound to the main IP
+				}
+			}
 			switch c.Protocol {
 			case contract.ProtoIKEv2:
-				if st.StrongSwan.IKEv2 != nil {
-					continue // one IKEv2 core per node (enforced at activation)
-				}
 				var ic IKEv2Config
 				json.Unmarshal(c.Config, &ic)
-				st.StrongSwan.IKEv2 = &contract.IKEv2Spec{CoreID: c.ID, Mode: ic.AuthMode, ServerID: ic.ServerAddress, PSK: c.Secrets["psk"],
-					CertPEM: c.Secrets["cert_pem"], KeyPEM: c.Secrets["key_pem"], Pool: PoolIKEv2, DNS: sn.DNS, Users: passUsers(us)}
+				if ic.CertSource == "acme" {
+					acme = ic.ServerAddress
+				}
+				st.StrongSwan.IKEv2Cores = append(st.StrongSwan.IKEv2Cores, contract.IKEv2Spec{CoreID: c.ID, Mode: ic.AuthMode, ServerID: ic.ServerAddress, PSK: c.Secrets["psk"],
+					CertPEM: c.Secrets["cert_pem"], KeyPEM: c.Secrets["key_pem"], Pool: PoolIKEv2, DNS: sn.DNS, Users: passUsers(us), Local: local, ACMEDomain: acme})
 			case contract.ProtoIPsec:
-				if st.StrongSwan.XAuth == nil {
-					st.StrongSwan.XAuth = &contract.XAuthSpec{CoreID: c.ID, PSK: c.Secrets["psk"], Pool: PoolXAuth, DNS: sn.DNS, Users: passUsers(us)}
-				}
+				st.StrongSwan.XAuthCores = append(st.StrongSwan.XAuthCores, contract.XAuthSpec{CoreID: c.ID, PSK: c.Secrets["psk"], Pool: PoolXAuth, DNS: sn.DNS, Users: passUsers(us), Local: local})
 			case contract.ProtoL2TP:
-				if st.StrongSwan.L2TP == nil {
-					st.StrongSwan.L2TP = &contract.L2TPSpec{CoreID: c.ID, PSK: c.Secrets["psk"], LocalIP: L2TPLocalIP, Range: L2TPRange, DNS: sn.DNS, Users: passUsers(us)}
-				}
-			}
-		case contract.ProtoPPTP:
-			if st.PPTP == nil {
-				us := auth[authKey{c.ID, 0}]
-				for _, u := range us {
-					onNode[u.ID] = true
-				}
-				st.PPTP = &contract.PPTPSpec{CoreID: c.ID, LocalIP: PPTPLocalIP, Range: PPTPRange, DNS: sn.DNS, Users: passUsers(us)}
+				st.StrongSwan.L2TPCores = append(st.StrongSwan.L2TPCores, contract.L2TPSpec{CoreID: c.ID, PSK: c.Secrets["psk"], LocalIP: L2TPLocalIP, Range: L2TPRange, DNS: sn.DNS, Users: passUsers(us), Local: local})
 			}
 		}
+	}
+	if st.StrongSwan != nil && !sn.IPs.IPCores(nodeID) {
+		st.StrongSwan = legacyStrongSwan(st.StrongSwan, func(uid int64) bool { return sn.IPs.LegacyUnionAllows(nodeID, uid) })
 	}
 	if xs != nil {
 		sort.Slice(xs.Inbounds, func(i, j int) bool { return xs.Inbounds[i].Tag < xs.Inbounds[j].Tag })
@@ -378,6 +375,56 @@ func (sn *Snapshot) BuildNodeState(nodeID, revision int64) *contract.NodeState {
 		}
 	}
 	return st
+}
+
+// legacyStrongSwan renders IPsec for an agent without independent IP cores
+// (before v1.2.0: one connection per kind and node, on every address): the
+// first core of each kind with the users of every core of that kind, i.e.
+// exactly what such a node served before the per-IP split.
+func legacyStrongSwan(ss *contract.StrongSwanSpec, allow func(uid int64) bool) *contract.StrongSwanSpec {
+	union := func(lists ...[]contract.PassUser) []contract.PassUser {
+		seen := map[int64]bool{}
+		out := []contract.PassUser{}
+		for _, l := range lists {
+			for _, u := range l {
+				if !seen[u.UserID] && allow(u.UserID) {
+					seen[u.UserID] = true
+					out = append(out, u)
+				}
+			}
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].UserID < out[j].UserID })
+		return out
+	}
+	out := &contract.StrongSwanSpec{}
+	if len(ss.IKEv2Cores) > 0 {
+		k := ss.IKEv2Cores[0]
+		var all [][]contract.PassUser
+		for _, c := range ss.IKEv2Cores {
+			all = append(all, c.Users)
+		}
+		k.Users, k.Local, k.ACMEDomain = union(all...), "", ""
+		out.IKEv2 = &k
+	}
+	if len(ss.XAuthCores) > 0 {
+		k := ss.XAuthCores[0]
+		var all [][]contract.PassUser
+		for _, c := range ss.XAuthCores {
+			all = append(all, c.Users)
+		}
+		k.Users, k.Local = union(all...), ""
+		out.XAuth = &k
+	}
+	if len(ss.L2TPCores) > 0 {
+		k := ss.L2TPCores[0]
+		var all [][]contract.PassUser
+		for _, c := range ss.L2TPCores {
+			all = append(all, c.Users)
+		}
+		k.Users, k.Local = union(all...), ""
+		out.L2TP = &k
+	}
+	return out
 }
 
 // PortConflicts checks whether activating the given cores together on one
@@ -399,16 +446,53 @@ func PortConflictsBound(cores []*store.Core, bindIP func(coreID int64) string) e
 // (FeatureSharedMainListen): one shared core of a protocol may then share a
 // port with cores of the same protocol bound to dedicated IPs.
 func PortConflictsBoundMain(cores []*store.Core, bindIP func(coreID int64) string, sharedMain bool) error {
+	return PortConflictsNode(cores, bindIP, sharedMain, false, "")
+}
+
+// PortConflictsNode is the full check. ipCores: the node's agent runs
+// independent IPsec cores (v1.2.0): one IKEv2, one XAuth and one L2TP core
+// per address (a node-wide core counts as the main address mainLocal), and
+// XAuth and L2TP on one address must share the PSK (IKEv1 main mode picks
+// the key by address before any identity is known). Older agents: one core
+// of each kind per node.
+func PortConflictsNode(cores []*store.Core, bindIP func(coreID int64) string, sharedMain, ipCores bool, mainLocal string) error {
 	type use struct{ core, bind, proto string }
 	used := map[string][]use{}
 	single := map[string]string{}
+	ikev1PSK := map[string]string{} // address -> PSK of an XAuth/L2TP core there
+	ikev1Core := map[string]string{}
 	for _, c := range cores {
 		switch c.Protocol {
-		case contract.ProtoIKEv2, contract.ProtoIPsec, contract.ProtoL2TP, contract.ProtoPPTP:
-			if other, ok := single[c.Protocol]; ok {
+		case contract.ProtoPPTP:
+			return verr("PPTP در v1.2.0 حذف شده است (هسته %s)", c.Name)
+		case contract.ProtoIKEv2, contract.ProtoIPsec, contract.ProtoL2TP:
+			key, where := c.Protocol, ""
+			if ipCores {
+				where = ""
+				if bindIP != nil {
+					where = bindIP(c.ID)
+				}
+				if where == "" {
+					where = mainLocal
+				}
+				key += "@" + where
+			}
+			if other, ok := single[key]; ok {
+				if ipCores {
+					return verr("روی هر IP فقط یک هسته %s قابل فعال‌سازی است (%s روی همین IP فعال است)", c.Protocol, other)
+				}
 				return verr("روی هر نود فقط یک هسته %s قابل فعال‌سازی است (%s فعال است)", c.Protocol, other)
 			}
-			single[c.Protocol] = c.Name
+			single[key] = c.Name
+			if c.Protocol != contract.ProtoIKEv2 && c.Secrets["psk"] != "" {
+				if p, ok := ikev1PSK[where]; ok && p != c.Secrets["psk"] {
+					if ipCores {
+						return verr("هسته‌های L2TP و IPsec/XAuth روی یک IP باید PSK یکسان داشته باشند (محدودیت IKEv1: کلید پیش از شناسایی کاربر بر اساس آدرس انتخاب می‌شود): %s و %s", ikev1Core[where], c.Name)
+					}
+					return verr("روی یک نود، هسته‌های L2TP و IPsec باید کلید مشترک (PSK) یکسان داشته باشند (محدودیت IKEv1 در شناسایی کلید)")
+				}
+				ikev1PSK[where], ikev1Core[where] = c.Secrets["psk"], c.Name
+			}
 			continue // 500/4500 are shared by the strongSwan daemon
 		}
 		bind := ""

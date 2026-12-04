@@ -301,7 +301,9 @@ func TestSwanFailClosedUnloadsHeldSecrets(t *testing.T) {
 	loaded := map[string]bool{"eap-u7": true, "xauth-u7": true, "eap-u8": true, "ike-v1psk-0": true}
 	a.swan.Dial = fakeViciShared(t, loaded, &mu)
 	a.Cfg.DryRun = false
-	if out := RenderSwanctl(sampleState().StrongSwan, nil); !strings.Contains(out, "  eap-u7 {") || !strings.Contains(out, "  xauth-u7 {") {
+	ss0 := sampleState().StrongSwan
+	ss0.Normalize()
+	if out := RenderSwanctl(ss0, nil, ""); !strings.Contains(out, "  eap-u7 {") || !strings.Contains(out, "  xauth-u7 {") {
 		t.Fatalf("secrets must be named per user:\n%s", out)
 	}
 	epoch, _, _ := a.journal.CumSnapshot()

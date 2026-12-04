@@ -76,9 +76,11 @@ const (
 // that, a public IP with host groups is the tool).
 const MaxIPUsers = 1000
 
-// IsMain: the node's own main address (kind primary). It is managed like
-// the other IPs (hosts, automatic cores) but is always public: every shared
-// user leaves the node from it, so it can never be restricted or dedicated.
+// IsMain: the node's own main address (kind primary). Since v1.2.0 it is an
+// IP like the others (dedicated / selected / public / free / disabled) on a
+// node whose agent has independent IP cores; the management plane on it
+// (agent API, SSH, ACME) is never affected by its mode. On older nodes it
+// stays public (enforced by the API).
 func (ip *NodeIP) IsMain() bool { return ip != nil && ip.Kind == "primary" }
 
 // InService: the IP carries traffic for its users (assigned, not disabled,
@@ -444,9 +446,10 @@ func (s *Store) DeleteNodeIP(ctx context.Context, id int64, actor string) error 
 }
 
 // AssignNodeIP gives an available (or reserved) IP to a user. One owner per
-// IP (the row), one dedicated IP per user per node (unique index); the
-// conditional UPDATE makes two concurrent assignments of the same IP
-// impossible (the second changes no row).
+// IP (the row; since v1.2.0 a user may own several IPs, also of one node:
+// the API allows that only on nodes with endpoint egress); the conditional
+// UPDATE makes two concurrent assignments of the same IP impossible (the
+// second changes no row).
 func (s *Store) AssignNodeIP(ctx context.Context, id, userID int64, actor string) (*NodeIP, error) {
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
 		var nodeID int64
@@ -464,9 +467,6 @@ func (s *Store) AssignNodeIP(ctx context.Context, id, userID int64, actor string
 		now := s.now()
 		var kind string
 		tx.QueryRowContext(ctx, `SELECT kind FROM node_ips WHERE id=?`, id).Scan(&kind)
-		if kind == "primary" {
-			return errf("IP اصلی نود همیشه عمومی است و به کاربر اختصاص داده نمی‌شود")
-		}
 		res, err := tx.ExecContext(ctx, `UPDATE node_ips SET status=?,owner_user_id=?,access=?,updated_at=? WHERE id=? AND status IN (?,?) AND owner_user_id IS NULL`,
 			IPAssigned, userID, IPAccessDedicated, now, id, IPAvailable, IPReserved)
 		if mapErr(err) == ErrConflict {
@@ -502,9 +502,7 @@ func (s *Store) ReleaseNodeIP(ctx context.Context, id int64, actor string) (*Nod
 		var access, kind string
 		var owner sql.NullInt64
 		tx.QueryRowContext(ctx, `SELECT access,kind,owner_user_id FROM node_ips WHERE id=?`, id).Scan(&access, &kind, &owner)
-		if kind == "primary" {
-			return errf("IP اصلی نود آزاد نمی‌شود")
-		}
+		_ = kind
 		switch st {
 		case IPReserved:
 			_, err := tx.ExecContext(ctx, `UPDATE node_ips SET status=?,updated_at=? WHERE id=?`, IPAvailable, s.now(), id)
@@ -618,9 +616,6 @@ func (s *Store) SetNodeIPAccess(ctx context.Context, id int64, access string, us
 		if err := tx.QueryRowContext(ctx, `SELECT node_id,status,access,kind,owner_user_id FROM node_ips WHERE id=?`, id).Scan(&nodeID, &st, &cur, &kind, &owner); err != nil {
 			return mapErr(err)
 		}
-		if kind == "primary" && access != IPAccessPublic {
-			return errf("IP اصلی نود همیشه عمومی است: همه کاربران اشتراکی از آن خارج می‌شوند")
-		}
 		if owner.Valid {
 			return errf("این IP به یک کاربر اختصاص دارد؛ ابتدا آن را آزاد کنید")
 		}
@@ -629,7 +624,7 @@ func (s *Store) SetNodeIPAccess(ctx context.Context, id int64, access string, us
 		case IPAvailable, IPReserved:
 			next = IPAssigned
 		case IPAssigned, IPDisabled, IPError:
-			if st == IPAssigned && cur == IPAccessDedicated && kind != "primary" {
+			if st == IPAssigned && cur == IPAccessDedicated {
 				return errf("وضعیت IP ناسازگار است؛ ابتدا آن را آزاد کنید")
 			}
 		default:

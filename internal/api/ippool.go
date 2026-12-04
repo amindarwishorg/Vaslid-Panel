@@ -39,15 +39,15 @@ func (s *Server) coresOnNode(ctx context.Context, nodeID int64) []int64 {
 	return ids
 }
 
-// bindable: protocols whose core can be bound to one pool IP. Xray,
-// Hysteria2 and WireGuard listen on that address. IKEv2/XAuth/L2TP/PPTP
-// (v1.1.0) run one daemon per node: binding restricts the core to the IP —
-// its hosts point at that IP only and only the users the IP allows are
-// served (the agent maps each session by the address it dialed).
+// bindable: protocols whose core can be bound to one IP (every protocol
+// since PPTP was removed). Xray, Hysteria2 and WireGuard listen on that
+// address; IKEv2/XAuth/L2TP (v1.2.0 agents) get their own strongSwan
+// connection (and xl2tpd) on it; older agents run one daemon per node and
+// map each session by the address it dialed.
 func bindable(proto string) bool {
 	switch proto {
 	case contract.ProtoXray, contract.ProtoHysteria2, contract.ProtoWireGuard,
-		contract.ProtoIKEv2, contract.ProtoIPsec, contract.ProtoL2TP, contract.ProtoPPTP:
+		contract.ProtoIKEv2, contract.ProtoIPsec, contract.ProtoL2TP:
 		return true
 	}
 	return false
@@ -103,13 +103,18 @@ func (s *Server) listNodeIPs(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"ips": ips, "counts": counts, "total": len(ips), "events": events,
-		"supported":  protocols.NodeHasFeature(n, protocols.FeatureIPPool),
-		"access":     protocols.NodeHasFeature(n, protocols.FeatureIPAccess),
-		"l2tp":       protocols.NodeHasFeature(n, protocols.FeatureL2TPPool),
-		"features":   nodeFeatures(n),
-		"synced_at":  syncedAt,
-		"sync_error": syncErr,
-		"user_names": s.S.UsernamesByIDs(r.Context(), uids),
+		"supported": protocols.NodeHasFeature(n, protocols.FeatureIPPool),
+		"access":    protocols.NodeHasFeature(n, protocols.FeatureIPAccess),
+		"l2tp":      protocols.NodeHasFeature(n, protocols.FeatureL2TPPool),
+		"ip_cores":  protocols.NodeHasFeature(n, protocols.FeatureIPCores),
+		// v1.2.0 model: every IP (main included) independent, a session
+		// leaves from the IP it connected to
+		"endpoint":     protocols.NodeHasFeature(n, protocols.FeatureIPCores) && !n.OwnerEgress,
+		"owner_egress": n.OwnerEgress,
+		"features":     nodeFeatures(n),
+		"synced_at":    syncedAt,
+		"sync_error":   syncErr,
+		"user_names":   s.S.UsernamesByIDs(r.Context(), uids),
 	})
 }
 
@@ -203,6 +208,9 @@ func (s *Server) ipAction(w http.ResponseWriter, r *http.Request) {
 			badRequest(w, "آدرس محلی این IP روی نود تنظیم نشده است؛ ابتدا آن را روی سرور تنظیم و همگام‌سازی کنید")
 			return
 		}
+		if err = s.checkIPModeAllowed(r.Context(), n, ip, store.IPAccessDedicated, []int64{in.UserID}); err != nil {
+			break
+		}
 		out, err = s.S.AssignNodeIP(r.Context(), ip.ID, in.UserID, actor)
 		if err == store.ErrConflict {
 			writeJSON(w, 409, map[string]string{"error": "این IP هم‌زمان به کاربر دیگری اختصاص یافت؛ صفحه را تازه کنید"})
@@ -225,24 +233,29 @@ func (s *Server) ipAction(w http.ResponseWriter, r *http.Request) {
 			badRequest(w, "آدرس محلی این IP روی نود تنظیم نشده است؛ ابتدا آن را روی سرور تنظیم و همگام‌سازی کنید")
 			return
 		}
+		if err = s.checkIPModeAllowed(r.Context(), n, ip, in.Access, in.UserIDs); err != nil {
+			break
+		}
 		var removed []int64
 		out, removed, err = s.S.SetNodeIPAccess(r.Context(), ip.ID, in.Access, in.UserIDs, actor)
-		for _, u := range removed {
-			s.Nodes.Revoke(u) // their sessions on the address end now
-		}
+		s.Nodes.RevokeOnNode(n.ID, removed...) // their sessions on this address end now, others stay
 	case "release":
-		out, err = s.S.ReleaseNodeIP(r.Context(), ip.ID, actor)
-		if err == nil && ip.OwnerUserID != nil {
-			// close the old owner's sessions on the node right away
-			s.Nodes.Revoke(*ip.OwnerUserID)
+		if err = s.checkIPModeAllowed(r.Context(), n, ip, "release", nil); err != nil {
+			break
 		}
+		out, err = s.S.ReleaseNodeIP(r.Context(), ip.ID, actor)
 		if err == nil {
-			for _, u := range ip.UserIDs {
-				s.Nodes.Revoke(u)
-			}
+			// close the previous users' sessions on this IP right away
+			s.Nodes.RevokeOnNode(n.ID, ipUsers(ip)...)
 		}
 	case "disable":
+		if err = s.checkIPModeAllowed(r.Context(), n, ip, "disable", nil); err != nil {
+			break
+		}
 		out, err = s.S.SetNodeIPDisabled(r.Context(), ip.ID, true, actor)
+		if err == nil {
+			s.Nodes.RevokeOnNode(n.ID, ipUsers(ip)...)
+		}
 	case "enable":
 		out, err = s.S.SetNodeIPDisabled(r.Context(), ip.ID, false, actor)
 	case "reserve":
@@ -406,27 +419,34 @@ func (s *Server) bulkNodeIPs(w http.ResponseWriter, r *http.Request) {
 		}
 		switch in.Action {
 		case "release":
+			if err = s.checkIPModeAllowed(r.Context(), n, ip, "release", nil); err != nil {
+				break
+			}
 			_, err = s.S.ReleaseNodeIP(r.Context(), id, actor)
 			if err == nil {
-				if ip.OwnerUserID != nil {
-					s.Nodes.Revoke(*ip.OwnerUserID)
-				}
-				for _, u := range ip.UserIDs {
-					s.Nodes.Revoke(u)
-				}
+				s.Nodes.RevokeOnNode(n.ID, ipUsers(ip)...)
 			}
 		case "disable", "enable":
+			if in.Action == "disable" {
+				if err = s.checkIPModeAllowed(r.Context(), n, ip, "disable", nil); err != nil {
+					break
+				}
+			}
 			_, err = s.S.SetNodeIPDisabled(r.Context(), id, in.Action == "disable", actor)
+			if err == nil && in.Action == "disable" {
+				s.Nodes.RevokeOnNode(n.ID, ipUsers(ip)...)
+			}
 		case "access":
 			if !protocols.NodeHasFeature(n, protocols.FeatureIPAccess) {
 				err = &store.ValidationError{Msg: "ایجنت این نود از IP اشتراکی/عمومی پشتیبانی نمی‌کند"}
 				break
 			}
+			if err = s.checkIPModeAllowed(r.Context(), n, ip, in.Access, in.UserIDs); err != nil {
+				break
+			}
 			var removed []int64
 			_, removed, err = s.S.SetNodeIPAccess(r.Context(), id, in.Access, in.UserIDs, actor)
-			for _, u := range removed {
-				s.Nodes.Revoke(u)
-			}
+			s.Nodes.RevokeOnNode(n.ID, removed...)
 		default:
 			badRequest(w, "عملیات نامعتبر است")
 			return
@@ -489,4 +509,66 @@ func (s *Server) applyCoreBindings(ctx context.Context, c *store.Core, bindings 
 		}
 	}
 	return nil
+}
+
+// ipUsers: the users an IP currently admits by name (owner, selected).
+// A public IP has no list: its users lose it through the new node state
+// (v1.2.0 agents end their sessions on it at the apply).
+func ipUsers(ip *store.NodeIP) []int64 {
+	var out []int64
+	if ip.OwnerUserID != nil {
+		out = append(out, *ip.OwnerUserID)
+	}
+	return append(out, ip.UserIDs...)
+}
+
+// checkIPModeAllowed refuses IP changes only the v1.2.0 model can serve:
+// a main IP that is not public (dedicated, selected, released = free,
+// disabled) and a second dedicated IP of one user on one node need a node
+// with an ip-cores agent in the endpoint egress model; otherwise the main
+// IP is the shared source of every user and an owner leaves from its one
+// IP on every core (v1.1.0 semantics, unchanged).
+func (s *Server) checkIPModeAllowed(ctx context.Context, n *store.Node, ip *store.NodeIP, access string, userIDs []int64) error {
+	endpoint := protocols.NodeHasFeature(n, protocols.FeatureIPCores) && !n.OwnerEgress
+	why := "ایجنت نود باید v1.2.0 باشد و حالت خروجی «از همان IP اتصال» (endpoint) فعال باشد"
+	if ip.IsMain() && access != "keep" && access != store.IPAccessPublic && !endpoint {
+		return &store.ValidationError{Msg: "تغییر حالت IP اصلی نود ممکن نیست: " + why}
+	}
+	if access == store.IPAccessDedicated && len(userIDs) == 1 && !endpoint {
+		ips, _ := s.S.ListNodeIPs(ctx, n.ID)
+		for _, x := range ips {
+			if x.ID != ip.ID && x.OwnerUserID != nil && *x.OwnerUserID == userIDs[0] && x.Access == store.IPAccessDedicated {
+				return &store.ValidationError{Msg: "این کاربر روی این نود قبلاً یک IP اختصاصی دارد؛ چند IP اختصاصی برای یک کاربر: " + why}
+			}
+		}
+	}
+	return nil
+}
+
+// setEgressMode: POST /api/nodes/{id}/egress-mode {owner_egress} — switch a
+// node between the v1.2.0 endpoint model and the v1.1.0 owner model.
+func (s *Server) setEgressMode(w http.ResponseWriter, r *http.Request) {
+	n, _, ok := s.nodeAndIP(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		OwnerEgress bool `json:"owner_egress"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if !in.OwnerEgress && !protocols.NodeHasFeature(n, protocols.FeatureIPCores) {
+		badRequest(w, "ایجنت این نود v1.2.0 نیست؛ ابتدا نود را آپدیت کنید")
+		return
+	}
+	if err := s.S.SetNodeOwnerEgress(r.Context(), n.ID, in.OwnerEgress, principal(r).Username); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.audit(r, "node_egress_mode", n.Name, map[bool]string{true: "owner (v1.1.0)", false: "endpoint (v1.2.0)"}[in.OwnerEgress])
+	s.changed(r)
+	go s.Nodes.SyncNow(context.Background(), n.ID)
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }

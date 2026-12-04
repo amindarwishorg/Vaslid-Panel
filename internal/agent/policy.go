@@ -25,10 +25,15 @@ const nearLimitWindow = 6 * time.Second
 
 // SetPolicy applies a policy update from the panel.
 func (a *Agent) SetPolicy(ctx context.Context, p contract.Policy) error {
-	a.setDeviceLeases(p)
+	lifted := a.setDeviceLeases(p)
 	bytesChanged, speedChanged, err := a.journal.ApplyPolicy(p)
 	if err != nil {
 		return err
+	}
+	if lifted {
+		if err := a.reapply(ctx); err != nil {
+			a.Log.Warn("reapply after device limit change", "err", err)
+		}
 	}
 	if bytesChanged {
 		a.watchFull.Store(true)
@@ -174,7 +179,13 @@ func (a *Agent) nearLimit() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for uid, ceiling := range lim {
-		if a.held[uid] {
+		// an idle user is not near its ceiling: every idle user with a
+		// quota holds a small lease (the panel's idle cap, 1 MiB) below the
+		// margin, which made an idle node collect on every 100 ms tick
+		// (real finding, v1.2.0: ~28 % CPU of 2 vCPUs, 4–5 full collections
+		// per second). A user starting from idle is caught by the lease
+		// watch (uncollected counters every 100 ms) until its rate is known.
+		if a.held[uid] || a.rates[uid] <= 0 {
 			continue
 		}
 		left := ceiling - cum[uid]
@@ -296,28 +307,17 @@ func (a *Agent) effectiveState(st *contract.NodeState) *contract.NodeState {
 		return out
 	}
 	if st.StrongSwan != nil {
-		ss := *st.StrongSwan
-		if ss.IKEv2 != nil {
-			k := *ss.IKEv2
-			k.Users = pass(k.Users)
-			ss.IKEv2 = &k
+		ss := st.StrongSwan.Clone()
+		for i := range ss.IKEv2Cores {
+			ss.IKEv2Cores[i].Users = pass(ss.IKEv2Cores[i].Users)
 		}
-		if ss.XAuth != nil {
-			x := *ss.XAuth
-			x.Users = pass(x.Users)
-			ss.XAuth = &x
+		for i := range ss.XAuthCores {
+			ss.XAuthCores[i].Users = pass(ss.XAuthCores[i].Users)
 		}
-		if ss.L2TP != nil {
-			l := *ss.L2TP
-			l.Users = pass(l.Users)
-			ss.L2TP = &l
+		for i := range ss.L2TPCores {
+			ss.L2TPCores[i].Users = pass(ss.L2TPCores[i].Users)
 		}
-		c.StrongSwan = &ss
-	}
-	if st.PPTP != nil {
-		p := *st.PPTP
-		p.Users = pass(p.Users)
-		c.PPTP = &p
+		c.StrongSwan = ss
 	}
 	return &c
 }

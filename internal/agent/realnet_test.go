@@ -58,8 +58,8 @@ func TestRealTCAcceptsRenderedShaper(t *testing.T) {
 	if _, err := exec.LookPath("tc"); err != nil {
 		t.Skip("tc not installed")
 	}
-	dev, wg, ppp := "vsltc0", "vsltc1", "vsltc2"
-	for _, d := range []string{dev, wg, ppp} {
+	dev, wg, ppp, nic := "vsltc0", "vsltc1", "vsltc2", "vsltc3"
+	for _, d := range []string{dev, wg, ppp, nic} {
 		exec.Command("ip", "link", "del", d).Run()
 		if out, err := exec.Command("ip", "link", "add", d, "type", "dummy").CombinedOutput(); err != nil {
 			t.Skipf("no dummy interfaces: %v %s", err, out)
@@ -80,7 +80,9 @@ func TestRealTCAcceptsRenderedShaper(t *testing.T) {
 	p := NetPlan{MainIface: dev, IFB: ifb, XrayShape: map[int64]int{7: 5}, VIPShape: map[string]int{"10.73.0.2": 5},
 		HyShape:  map[int64]HyShaped{8: {Mbps: 5, Addrs: []string{"198.51.100.7:40000", "[2001:db8::5]:41000"}}},
 		WGShape:  map[string]map[string]int{wg: {"10.66.0.2": 5, "10.66.0.3": 20}},
-		PPPShape: map[string]int{ppp: 5}}
+		PPPShape: map[string]int{ppp: 5},
+		// a pool address on a second interface (AWS second ENI) is shaped too
+		NICs: []NICRoute{{Iface: nic, Index: 9, Locals: []string{"172.31.18.246"}}}}
 	// Without the leading "del" lines (they fail on a fresh device) every
 	// remaining command must succeed: run without -force so tc stops at the
 	// first error.
@@ -98,6 +100,9 @@ func TestRealTCAcceptsRenderedShaper(t *testing.T) {
 	show, _ := exec.Command("tc", "filter", "show", "dev", dev).CombinedOutput()
 	if !strings.Contains(string(show), "flowid 1:") {
 		t.Fatalf("filters missing after apply:\n%s", show)
+	}
+	if show, _ := exec.Command("tc", "filter", "show", "dev", nic).CombinedOutput(); !strings.Contains(string(show), "flowid 1:") {
+		t.Fatalf("second interface not shaped:\n%s", show)
 	}
 	if ifb != "" {
 		in, _ := exec.Command("tc", "filter", "show", "dev", dev, "ingress").CombinedOutput()

@@ -54,7 +54,18 @@ const FeatureIPAccess = "ip-access"
 var strictPools = []string{"10.73.0.0/16", "10.72.0.0/16", "10.71.0.0/16", "10.74.0.0/22"}
 
 // poolInfo is the pool of the applied state, derived once per apply.
+//
+// v1.2.0 (IPPoolSpec.EndpointEgress): every session leaves from the
+// address it reached; ownership only decides who may use an address. The
+// node's main address can be a pool address too (PoolIP.Main): its
+// management plane is never filtered, its VPN users are restricted like on
+// every other address. Without EndpointEgress (older panels, or nodes kept
+// in the v1.1.0 model) an owner of a dedicated IP leaves from it on every
+// core of the node (ownerLocal) and is held off the node while that IP is
+// out of service (blocked).
 type poolInfo struct {
+	endpoint   bool             // v1.2.0 endpoint egress
+	mainLocal  string           // the main address when managed as a pool address
 	active     bool             // at least one IP has an owner or is shared and active
 	ownerLocal map[int64]string // owner -> local address (IP active)
 	blocked    map[int64]bool   // owners of inactive IPs: no traffic at all
@@ -62,12 +73,17 @@ type poolInfo struct {
 	// v1.1.0: selected/public addresses (any state) and the ones in service
 	shared     map[string]contract.PoolIP
 	sharedLive map[string]bool
+	dedLive    map[string]bool // endpoint model: dedicated addresses in service
 	pool       map[string]bool // every pool address (not the main one)
 	ips        []contract.PoolIP
 }
 
-// isOwner: uid owns a dedicated IP on the node (any state).
+// isOwner: uid owns a dedicated IP on the node (any state). In the
+// endpoint model owners are ordinary users of public addresses.
 func (p poolInfo) isOwner(uid int64) bool {
+	if p.endpoint {
+		return false
+	}
 	for _, o := range p.ownerOf {
 		if o == uid {
 			return true
@@ -90,7 +106,17 @@ func (p poolInfo) sessionEgress(local string, uid int64) (string, bool) {
 	if p.blocked[uid] {
 		return EgressDrop, false
 	}
+	isMain := p.mainLocal != "" && local == p.mainLocal
 	if owner, ok := p.ownerOf[local]; ok {
+		if p.endpoint {
+			if owner != uid || !p.dedLive[local] {
+				return EgressDrop, false
+			}
+			if isMain {
+				return EgressShared, true
+			}
+			return local, true
+		}
 		if owner != uid || p.ownerLocal[uid] == "" {
 			return EgressDrop, false
 		}
@@ -100,12 +126,16 @@ func (p poolInfo) sessionEgress(local string, uid int64) (string, bool) {
 		if !p.sharedLive[local] || !ip.Allows(uid, p.isOwner(uid)) {
 			return EgressDrop, false
 		}
+		if isMain {
+			return EgressShared, true
+		}
 		return local, true
 	}
-	if p.pool[local] {
+	if p.pool[local] || isMain {
+		// a free, disabled, releasing or failed address (main included)
 		return EgressDrop, false
 	}
-	if l := p.ownerLocal[uid]; l != "" {
+	if l := p.ownerLocal[uid]; l != "" && !p.endpoint {
 		return l, true
 	}
 	return EgressShared, true
@@ -125,27 +155,45 @@ func (a *Agent) mainSource(ctx context.Context) string {
 	return ""
 }
 
-// computePool derives the pool of a state. An IP whose local address is the
-// node's main source address cannot be dedicated (every shared user leaves
-// from it): its owner is held off (warning), never served from it.
+// computePool derives the pool of a state. Before v1.2.0 an IP whose local
+// address is the node's main source address could not be dedicated (every
+// shared user leaves from it): its owner is held off (warning). In the
+// endpoint model the main address is a pool address like the others
+// (PoolIP.Main) and may be dedicated, shared, public, free or disabled.
 func computePool(spec *contract.IPPoolSpec, mainSrc string) (poolInfo, []string) {
 	p := poolInfo{ownerLocal: map[int64]string{}, blocked: map[int64]bool{}, ownerOf: map[string]int64{},
-		shared: map[string]contract.PoolIP{}, sharedLive: map[string]bool{}, pool: map[string]bool{}}
+		shared: map[string]contract.PoolIP{}, sharedLive: map[string]bool{}, pool: map[string]bool{}, dedLive: map[string]bool{}}
 	var warns []string
 	if spec == nil {
 		return p, nil
 	}
+	p.endpoint = spec.EndpointEgress
 	p.ips = spec.IPs
 	for _, ip := range spec.IPs {
-		if net.ParseIP(ip.LocalIP) != nil && (ip.LocalIP != mainSrc || mainSrc == "") {
+		if ip.Main && p.endpoint && net.ParseIP(ip.LocalIP) != nil {
+			p.mainLocal = ip.LocalIP
+		}
+	}
+	for _, ip := range spec.IPs {
+		valid := net.ParseIP(ip.LocalIP) != nil
+		isMain := p.mainLocal != "" && ip.LocalIP == p.mainLocal
+		onMainSrc := ip.LocalIP == mainSrc && mainSrc != ""
+		if valid && !isMain && !onMainSrc {
 			p.pool[ip.LocalIP] = true
 		}
-		if ip.Shared() {
-			if net.ParseIP(ip.LocalIP) == nil {
-				continue
+		if onMainSrc && !isMain {
+			// the kernel's main source is not managed as the main IP: it
+			// stays every node-wide user's address
+			if ip.Shared() || ip.Owner != 0 {
+				warns = append(warns, "IP pool: "+ip.LocalIP+" is the node's main address and cannot be restricted by an older panel")
+				if ip.Owner != 0 && !p.endpoint {
+					p.blocked[ip.Owner] = true
+				}
 			}
-			if ip.LocalIP == mainSrc && mainSrc != "" {
-				warns = append(warns, "IP pool: "+ip.LocalIP+" is the node's main address and cannot be a pool address")
+			continue
+		}
+		if ip.Shared() {
+			if !valid {
 				continue
 			}
 			p.shared[ip.LocalIP] = ip
@@ -156,21 +204,28 @@ func computePool(spec *contract.IPPoolSpec, mainSrc string) (poolInfo, []string)
 			continue
 		}
 		if ip.Owner == 0 {
+			if isMain {
+				p.active = true // nobody may use the main address now
+			}
 			continue
 		}
 		p.active = true
-		if ip.LocalIP != mainSrc || mainSrc == "" {
-			// the main address is never someone's: its sessions stay shared
+		if valid {
 			p.ownerOf[ip.LocalIP] = ip.Owner
 		}
+		if p.endpoint {
+			if valid && ip.Active {
+				p.dedLive[ip.LocalIP] = true
+			}
+			continue
+		}
 		switch {
-		case net.ParseIP(ip.LocalIP) == nil:
+		case !valid:
 			p.blocked[ip.Owner] = true
-		case ip.LocalIP == mainSrc && mainSrc != "":
-			p.blocked[ip.Owner] = true
-			warns = append(warns, "IP pool: "+ip.LocalIP+" is the node's main address (shared by every user) and cannot be dedicated")
 		case ip.Active:
-			p.ownerLocal[ip.Owner] = ip.LocalIP
+			if _, dup := p.ownerLocal[ip.Owner]; !dup {
+				p.ownerLocal[ip.Owner] = ip.LocalIP
+			}
 		default:
 			p.blocked[ip.Owner] = true
 		}
@@ -215,6 +270,27 @@ func (a *Agent) poolXrayEgress() map[int64]string {
 		out[k] = v
 	}
 	return out
+}
+
+// poolAddrDrift: an address the agent added for the pool (a Floating IP,
+// an AWS secondary private IP) is no longer on the node, e.g. removed by a
+// systemd-networkd restart (unattended upgrades). The heal loop re-applies,
+// which adds it again (v1.2.0, §18).
+func (a *Agent) poolAddrDrift(ctx context.Context) bool {
+	added := map[string]string{}
+	if b, err := os.ReadFile(a.poolAddedPath()); err != nil || json.Unmarshal(b, &added) != nil || len(added) == 0 {
+		return false
+	}
+	present := map[string]bool{}
+	for _, x := range a.localAddrs(ctx) {
+		present[x.ip] = true
+	}
+	for ip := range added {
+		if !present[ip] {
+			return true
+		}
+	}
+	return false
 }
 
 // ---- local addresses ----
@@ -342,6 +418,11 @@ func (a *Agent) applyPool(ctx context.Context, st *contract.NodeState, plan *Net
 			delete(p.sharedLive, local) // its sessions are refused (fail-closed)
 		}
 	}
+	for local := range p.dedLive {
+		if !presentOK[local] {
+			delete(p.dedLive, local)
+		}
+	}
 	shared := ""
 	if st.IPPool != nil && len(st.IPPool.IPs) > 0 {
 		if ms := a.mainSource(ctx); net.ParseIP(ms) != nil {
@@ -375,8 +456,12 @@ func (a *Agent) applyPool(ctx context.Context, st *contract.NodeState, plan *Net
 		plan.SharedSrc = mainSrc
 	}
 	for _, ip := range st.IPPool.IPs {
-		if ip.LocalIP == mainSrc || net.ParseIP(ip.LocalIP) == nil {
-			continue // never restrict the node's own management address
+		if ip.LocalIP == mainSrc || ip.LocalIP == p.mainLocal || net.ParseIP(ip.LocalIP) == nil {
+			// never filter the node's own management address (agent API,
+			// SSH, ACME): VPN users of the main IP are restricted by the
+			// cores' user lists and the session checks, not by dropping
+			// packets to the address
+			continue
 		}
 		// 80/tcp: Let's Encrypt HTTP-01 for the IP's own domain (the agent
 		// answers only ACME challenges there). Found on a real EC2 node: with
@@ -393,7 +478,7 @@ func (a *Agent) applyPool(ctx context.Context, st *contract.NodeState, plan *Net
 	// dedicated addresses on another interface (second ENI): policy routing
 	var locals []string
 	for _, ip := range st.IPPool.IPs {
-		if ip.LocalIP != mainSrc && net.ParseIP(ip.LocalIP) != nil {
+		if ip.LocalIP != mainSrc && ip.LocalIP != p.mainLocal && net.ParseIP(ip.LocalIP) != nil {
 			locals = append(locals, ip.LocalIP)
 		}
 	}
@@ -413,10 +498,28 @@ func (a *Agent) applyPool(ctx context.Context, st *contract.NodeState, plan *Net
 	}
 	for _, w := range st.WireGuard {
 		_, boundShared := p.shared[w.BindIP]
+		_, boundDed := p.ownerOf[w.BindIP]
 		for _, peer := range w.Peers {
 			src := strings.TrimSuffix(peer.AllowedIP, "/32")
 			switch {
-			case boundShared:
+			case p.endpoint:
+				// every peer leaves from the core's address (node-wide
+				// cores: the main one); nobody while it is out of service
+				local := w.BindIP
+				if local == "" {
+					local = p.mainLocal
+				}
+				if local == "" {
+					continue // node-wide core, unmanaged main: shared NAT
+				}
+				if eg, ok := p.sessionEgress(local, peer.UserID); ok {
+					if eg != EgressShared {
+						plan.Egress[src] = eg
+					}
+				} else {
+					plan.Egress[src] = EgressDrop
+				}
+			case boundShared || boundDed:
 				// a core bound to a selected/public address: its peers
 				// (the users the address allows, filtered by the panel)
 				// leave from it; nobody while it is not in service
@@ -450,7 +553,9 @@ func (a *Agent) poolInboundEgress(ibs []contract.XrayInbound) map[string]string 
 		switch {
 		case p.sharedLive[ib.Listen]:
 			out[ib.Tag] = ib.Listen
-		case p.ownerOf[ib.Listen] != 0 && p.ownerLocal[p.ownerOf[ib.Listen]] == ib.Listen:
+		case p.endpoint && p.dedLive[ib.Listen]:
+			out[ib.Tag] = ib.Listen
+		case !p.endpoint && p.ownerOf[ib.Listen] != 0 && p.ownerLocal[p.ownerOf[ib.Listen]] == ib.Listen:
 			out[ib.Tag] = ib.Listen
 		default:
 			out[ib.Tag] = EgressDrop
@@ -505,7 +610,7 @@ func (a *Agent) poolDynamic(ctx context.Context, sas []IKESA, plan *NetPlan) {
 		if !ok || sa.VirtualIP == "" || sa.State != "ESTABLISHED" {
 			continue
 		}
-		if !poolIngressOK(p, sa.LocalIP, uid) {
+		if !poolIngressOK(p, sa.LocalIP, uid) || !a.swanCoreAllows(sa.Conn, uid) {
 			plan.Egress[sa.VirtualIP] = EgressDrop
 			continue
 		}
@@ -531,9 +636,9 @@ func (a *Agent) poolDynamic(ctx context.Context, sas []IKESA, plan *NetPlan) {
 }
 
 // pppSessionDialed: the node address a live PPP session dialed: the
-// instance's address for a per-address L2TP daemon, the address recorded at
-// admission, else (agent restarted) read again for PPTP; "" = the main
-// address (the shared L2TP daemon listens there only).
+// instance's address for a per-address L2TP daemon, else the address
+// recorded at admission; "" = the main address (the shared L2TP daemon
+// listens there only).
 func (a *Agent) pppSessionDialed(ctx context.Context, s PPPSession) string {
 	if l2tpParamSlot(s.Param) > 0 {
 		if l, ok := a.l2tpSlotAddr(s.Param); ok {
@@ -545,16 +650,6 @@ func (a *Agent) pppSessionDialed(ctx context.Context, s PPPSession) string {
 	d, ok := a.pppDialed[s.Remote]
 	a.mu.Unlock()
 	if ok {
-		return d
-	}
-	if s.Param == "vaslid-pptp" {
-		d = a.pppDialedAddr(ctx, s.Param, "", s.PID)
-		a.mu.Lock()
-		if a.pppDialed == nil {
-			a.pppDialed = map[string]string{}
-		}
-		a.pppDialed[s.Remote] = d
-		a.mu.Unlock()
 		return d
 	}
 	return ""
@@ -624,40 +719,10 @@ func (a *Agent) pppPoolAdmitDedicated(ctx context.Context, uid int64, tunnelIP, 
 	return a.pppPoolAdmit(ctx, uid, tunnelIP, dialed)
 }
 
-// pppDialedAddr finds the node address a PPP client dialed: PPTP from the
-// control connection (TCP 1723) of its outer address, L2TP from the IPsec
-// transport SA of its outer address. "" when unknown.
+// pppDialedAddr finds the node address an L2TP client dialed, from the
+// IPsec transport SA of its outer address. "" when unknown.
 func (a *Agent) pppDialedAddr(ctx context.Context, proto, outer, pppdPID string) string {
-	if proto == "vaslid-pptp" {
-		// pppd's parent is pptpctrl, which holds the client's TCP 1723
-		// control connection: its local address is the one dialed
-		if ppid := parentPID(a.Cfg.sys("/proc"), pppdPID); ppid != "" {
-			if out, err := a.Runner.Run(ctx, "ss", "-Htnp", "state", "established", "( sport = :1723 )"); err == nil {
-				if l := pptpLocalFor(string(out), ppid); l != "" {
-					return l
-				}
-			}
-		}
-	}
 	if net.ParseIP(outer) == nil {
-		return ""
-	}
-	if proto == "vaslid-pptp" {
-		out, err := a.Runner.Run(ctx, "ss", "-Htn", "state", "established", "( sport = :1723 )")
-		if err != nil {
-			return ""
-		}
-		for _, l := range strings.Split(string(out), "\n") {
-			f := strings.Fields(l)
-			if len(f) < 4 {
-				continue
-			}
-			lh, _, _ := net.SplitHostPort(f[len(f)-2])
-			ph, _, _ := net.SplitHostPort(f[len(f)-1])
-			if ph == outer {
-				return lh
-			}
-		}
 		return ""
 	}
 	sas, err := a.swan.ListSAs(ctx)
@@ -683,7 +748,7 @@ func (a *Agent) poolTerminateForeign(ctx context.Context, sas []IKESA) {
 	}
 	for _, sa := range sas {
 		uid, ok := contract.ParseUserEmail(sa.Identity)
-		if !ok || poolIngressOK(p, sa.LocalIP, uid) {
+		if !ok || (poolIngressOK(p, sa.LocalIP, uid) && a.swanCoreAllows(sa.Conn, uid)) {
 			continue
 		}
 		a.Log.Info("ip pool: session on another user's dedicated address refused", "user", uid, "local", sa.LocalIP)
@@ -835,49 +900,6 @@ func (a *Agent) DiscoverIPs(ctx context.Context) contract.DiscoverResponse {
 	return res
 }
 
-// parentPID reads the parent of pid from /proc (digits only).
-func parentPID(proc, pid string) string {
-	if pid == "" || strings.Trim(pid, "0123456789") != "" {
-		return ""
-	}
-	b, err := os.ReadFile(filepath.Join(proc, pid, "stat"))
-	if err != nil {
-		return ""
-	}
-	// pid (comm) state ppid ...; comm may contain spaces: split after ')'
-	s := string(b)
-	i := strings.LastIndexByte(s, ')')
-	if i < 0 {
-		return ""
-	}
-	f := strings.Fields(s[i+1:])
-	if len(f) < 2 {
-		return ""
-	}
-	return f[1]
-}
-
-// pptpLocalFor finds the local address of the TCP 1723 connection owned by
-// pid in `ss -Htnp` output.
-func pptpLocalFor(out, pid string) string {
-	for _, l := range strings.Split(out, "\n") {
-		if !strings.Contains(l, "pid="+pid+",") {
-			continue
-		}
-		f := strings.Fields(l)
-		for _, x := range f {
-			if h, p, err := net.SplitHostPort(x); err == nil && p == "1723" {
-				if ip := net.ParseIP(strings.Trim(h, "[]")); ip != nil {
-					if v4 := ip.To4(); v4 != nil {
-						return v4.String()
-					}
-				}
-			}
-		}
-	}
-	return ""
-}
-
 // ---- L2TP on dedicated IPs (ppp.go: RenderXL2TPDInstance) ----
 
 func (a *Agent) l2tpSlotsPath() string { return filepath.Join(a.Cfg.DataDir, "l2tp-slots.json") }
@@ -908,6 +930,13 @@ func (a *Agent) l2tpWantSlots(ctx context.Context) map[string]int {
 	if shared == "" || len(locals) == 0 {
 		return nil // no main address to move the shared daemon to
 	}
+	return a.l2tpSlotsFor(locals)
+}
+
+// l2tpSlotsFor assigns stable slots to the given addresses (each runs its
+// own xl2tpd): local -> slot.
+func (a *Agent) l2tpSlotsFor(locals []string) map[string]int {
+	locals = append([]string(nil), locals...)
 	sort.Strings(locals)
 	old := a.loadL2TPSlots()
 	used := map[int]bool{}
@@ -934,10 +963,10 @@ func (a *Agent) l2tpWantSlots(ctx context.Context) map[string]int {
 }
 
 // applyL2TPInstances runs one xl2tpd per wanted slot and stops the others
-// (spec nil: stop all).
-func (a *Agent) applyL2TPInstances(ctx context.Context, spec *contract.L2TPSpec, want map[string]int) {
+// (specOf nil: stop all). specOf gives the L2TP core of an address.
+func (a *Agent) applyL2TPInstances(ctx context.Context, specOf func(local string) *contract.L2TPSpec, want map[string]int) {
 	old := a.loadL2TPSlots()
-	if spec == nil {
+	if specOf == nil {
 		want = nil
 	}
 	var warns []string
@@ -947,6 +976,10 @@ func (a *Agent) applyL2TPInstances(ctx context.Context, spec *contract.L2TPSpec,
 		}
 	}
 	for local, n := range want {
+		spec := specOf(local)
+		if spec == nil {
+			continue
+		}
 		conf, opts, ok := RenderXL2TPDInstance(spec, n, local)
 		if !ok {
 			continue

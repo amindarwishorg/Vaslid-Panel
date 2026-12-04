@@ -21,19 +21,85 @@ func swanStr(s string) string {
 	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
 }
 
-// RenderSwanctl renders /etc/swanctl/conf.d/vaslid.conf for every IPsec based core.
-func RenderSwanctl(s *contract.StrongSwanSpec, blocked map[int64]bool) string {
+// Connection names (v1.2.0): one strongSwan connection per core,
+// "vaslid-<kind>-<core id>" (IKEv2 cores with an additional PSK
+// connection: "vaslid-ikev2psk-<core id>"). Every name starts with the
+// pre-v1.2.0 prefix, so accounting (swanProto) is unchanged.
+func swanConnName(kind string, coreID int64) string {
+	return "vaslid-" + kind + "-" + strconv.FormatInt(coreID, 10)
+}
+
+// SwanConnCore returns the core id of a vaslid connection name (0 for the
+// pre-v1.2.0 names without an id).
+func SwanConnCore(conn string) int64 {
+	i := strings.LastIndexByte(conn, '-')
+	if i < 0 || !strings.HasPrefix(conn, "vaslid-") {
+		return 0
+	}
+	v, err := strconv.ParseInt(conn[i+1:], 10, 64)
+	if err != nil || v <= 0 {
+		return 0
+	}
+	return v
+}
+
+// IKEv2CertFile is the swanctl file name of a core's server certificate
+// (in x509/) and key (in private/).
+func IKEv2CertFile(coreID int64) string {
+	return "vaslid-ikev2-" + strconv.FormatInt(coreID, 10) + ".pem"
+}
+
+// swanLocalAddrs: the addresses a core's connection answers on. A core
+// bound to an address answers only there. A node-wide core (Local "")
+// answers on the node's main address when the node also has cores bound to
+// addresses (mainOnly), otherwise on every address (pre-v1.2.0 behaviour:
+// owners of dedicated IPs dial the shared connection on their own IP).
+func swanLocalAddrs(local, mainOnly string) string {
+	if local != "" {
+		return "    local_addrs = " + local + "\n"
+	}
+	if mainOnly != "" {
+		return "    local_addrs = " + mainOnly + "\n"
+	}
+	return ""
+}
+
+// RenderSwanctl renders /etc/swanctl/conf.d/vaslid.conf for every IPsec
+// based core (s normalized: lists only).
+//
+// IKEv1 (XAuth, L2TP) pre-shared keys are selected by charon in main mode
+// before any identity is known, from the local address: each IKEv1
+// connection bound to an address gets the local identity = that address
+// and its PSK is stored under that identity. Two IKEv1 cores on the same
+// address therefore need the same PSK (the panel enforces it); cores on
+// different addresses have independent PSKs.
+func RenderSwanctl(s *contract.StrongSwanSpec, blocked map[int64]bool, mainOnly string) string {
 	var b strings.Builder
 	b.WriteString("# Managed by vaslid-agent. Do not edit.\nconnections {\n")
 	pools := []string{}
-	if k := s.IKEv2; k != nil {
-		local := "    local {\n      auth = pubkey\n      certs = vaslid-ikev2.pem\n      id = " + swanStr(k.ServerID) + "\n    }\n"
+	bound := false
+	for _, k := range s.IKEv2Cores {
+		bound = bound || k.Local != ""
+	}
+	for _, x := range s.XAuthCores {
+		bound = bound || x.Local != ""
+	}
+	for _, l := range s.L2TPCores {
+		bound = bound || l.Local != ""
+	}
+	if !bound {
+		mainOnly = ""
+	}
+	ikev2 := sortedIKEv2(s.IKEv2Cores)
+	for _, k := range ikev2 {
+		local := "    local {\n      auth = pubkey\n      certs = " + IKEv2CertFile(k.CoreID) + "\n      id = " + swanStr(k.ServerID) + "\n    }\n"
 		if k.Mode == "psk" {
 			local = "    local {\n      auth = psk\n      id = " + swanStr(k.ServerID) + "\n    }\n"
 		}
-		fmt.Fprintf(&b, `  vaslid-ikev2 {
+		name := swanConnName("ikev2", k.CoreID)
+		fmt.Fprintf(&b, `  %s {
     version = 2
-    proposals = aes256gcm16-prfsha384-ecp384,aes256gcm16-prfsha256-ecp256,aes256-sha256-modp2048,aes128-sha256-modp2048,aes256-sha1-modp2048,default
+%s    proposals = aes256gcm16-prfsha384-ecp384,aes256gcm16-prfsha256-ecp256,aes256-sha256-modp2048,aes128-sha256-modp2048,aes256-sha1-modp2048,default
     pools = vaslid-ikev2-pool
     send_cert = always
     unique = never
@@ -46,7 +112,7 @@ func RenderSwanctl(s *contract.StrongSwanSpec, blocked map[int64]bool) string {
       eap_id = %%any
     }
     children {
-      vaslid-ikev2 {
+      %s {
         local_ts = 0.0.0.0/0
         esp_proposals = aes256gcm16,aes128gcm16,aes256-sha256,aes128-sha256,aes256-sha1,default
         dpd_action = clear
@@ -54,12 +120,13 @@ func RenderSwanctl(s *contract.StrongSwanSpec, blocked map[int64]bool) string {
       }
     }
   }
-`, local)
+`, name, swanLocalAddrs(k.Local, mainOnly), local, name)
 		if k.Mode == "cert" && k.PSK != "" {
 			// Optional second connection for clients that only support PSK + EAP.
-			fmt.Fprintf(&b, `  vaslid-ikev2-psk {
+			pname := swanConnName("ikev2psk", k.CoreID)
+			fmt.Fprintf(&b, `  %s {
     version = 2
-    proposals = aes256gcm16-prfsha256-ecp256,aes256-sha256-modp2048,aes128-sha256-modp2048,default
+%s    proposals = aes256gcm16-prfsha256-ecp256,aes256-sha256-modp2048,aes128-sha256-modp2048,default
     pools = vaslid-ikev2-pool
     unique = never
     fragmentation = yes
@@ -74,59 +141,69 @@ func RenderSwanctl(s *contract.StrongSwanSpec, blocked map[int64]bool) string {
       eap_id = %%any
     }
     children {
-      vaslid-ikev2-psk {
+      %s {
         local_ts = 0.0.0.0/0
         esp_proposals = aes256gcm16,aes256-sha256,aes128-sha256,default
         dpd_action = clear
       }
     }
   }
-`, swanStr("psk."+k.ServerID))
+`, pname, swanLocalAddrs(k.Local, mainOnly), swanStr("psk."+k.ServerID), pname)
 		}
+	}
+	if len(ikev2) > 0 {
+		k := ikev2[0]
 		pools = append(pools, fmt.Sprintf("  vaslid-ikev2-pool {\n    addrs = %s\n    dns = %s\n  }\n", k.Pool, strings.Join(k.DNS, ",")))
 	}
-	if x := s.XAuth; x != nil {
-		fmt.Fprintf(&b, `  vaslid-xauth {
+	v1local := func(local string) string {
+		if local == "" {
+			return "    local {\n      auth = psk\n    }\n"
+		}
+		return "    local {\n      auth = psk\n      id = " + local + "\n    }\n"
+	}
+	xauth := sortedXAuth(s.XAuthCores)
+	for _, x := range xauth {
+		name := swanConnName("xauth", x.CoreID)
+		fmt.Fprintf(&b, `  %s {
     version = 1
-    proposals = aes256-sha256-modp2048,aes256-sha1-modp2048,aes128-sha1-modp2048,aes256-sha1-modp1024,aes128-sha1-modp1024,3des-sha1-modp1024,default
+%s    proposals = aes256-sha256-modp2048,aes256-sha1-modp2048,aes128-sha1-modp2048,aes256-sha1-modp1024,aes128-sha1-modp1024,3des-sha1-modp1024,default
     pools = vaslid-xauth-pool
     unique = never
     encap = yes
     dpd_delay = 30s
-    local {
-      auth = psk
-    }
-    remote {
+%s    remote {
       auth = psk
     }
     remote-xauth {
       auth = xauth
     }
     children {
-      vaslid-xauth {
+      %s {
         local_ts = 0.0.0.0/0
         esp_proposals = aes256-sha256,aes256-sha1,aes128-sha1,3des-sha1,default
         dpd_action = clear
       }
     }
   }
-`)
+`, name, swanLocalAddrs(x.Local, mainOnly), v1local(x.Local), name)
+	}
+	if len(xauth) > 0 {
+		x := xauth[0]
 		pools = append(pools, fmt.Sprintf("  vaslid-xauth-pool {\n    addrs = %s\n    dns = %s\n  }\n", x.Pool, strings.Join(x.DNS, ",")))
 	}
-	if s.L2TP != nil {
-		b.WriteString(`  vaslid-l2tp {
+	l2tp := sortedL2TP(s.L2TPCores)
+	for _, l := range l2tp {
+		name := swanConnName("l2tp", l.CoreID)
+		fmt.Fprintf(&b, `  %s {
     version = 1
-    proposals = aes256-sha1-modp2048,aes128-sha1-modp2048,aes256-sha1-modp1024,aes128-sha1-modp1024,3des-sha1-modp1024,default
+%s    proposals = aes256-sha1-modp2048,aes128-sha1-modp2048,aes256-sha1-modp1024,aes128-sha1-modp1024,3des-sha1-modp1024,default
     unique = never
     encap = yes
-    local {
-      auth = psk
-    }
-    remote {
+%s    remote {
       auth = psk
     }
     children {
-      vaslid-l2tp {
+      %s {
         mode = transport
         local_ts = dynamic[udp/1701]
         remote_ts = dynamic[udp]
@@ -135,50 +212,76 @@ func RenderSwanctl(s *contract.StrongSwanSpec, blocked map[int64]bool) string {
       }
     }
   }
-`)
+`, name, swanLocalAddrs(l.Local, mainOnly), v1local(l.Local), name)
 	}
 	b.WriteString("}\n\npools {\n")
 	for _, p := range pools {
 		b.WriteString(p)
 	}
+	// IKEv1 PSKs: per address (first core wins; the panel keeps them equal);
+	// node-wide cores answer only on the main address when other cores are
+	// bound (mainOnly), so their key is that address's; otherwise (no bound
+	// core) one key without an identity.
+	//
+	// charon's IKEv1 main-mode responder looks the key up by (local address,
+	// client address) and ranks candidates by the CLIENT side match first:
+	// a key owned by the local address alone does not match the client
+	// (NONE) and lost against a key for %any (ANY). Real finding (v1.2.0):
+	// ip3 with its own PSK was refused and accepted the main IP's key. So
+	// every per-address key also lists %any: same client match (ANY), the
+	// local address decides (PERFECT > ANY). IKEv2 PSKs get %any too when
+	// per-address keys exist, so an IKEv2 lookup (by the server identity)
+	// still prefers its own key.
+	byAddr := map[string]string{}
+	anyPSK := map[string]bool{}
+	add := func(local, psk string) {
+		if local == "" {
+			local = mainOnly
+		}
+		if local == "" {
+			anyPSK[psk] = true
+		} else if _, ok := byAddr[local]; !ok {
+			byAddr[local] = psk
+		}
+	}
+	for _, x := range xauth {
+		add(x.Local, x.PSK)
+	}
+	for _, l := range l2tp {
+		add(l.Local, l.PSK)
+	}
+	addrs := make([]string, 0, len(byAddr))
+	for a := range byAddr {
+		addrs = append(addrs, a)
+	}
+	sort.Strings(addrs)
+	anyID := ""
+	if len(addrs) > 0 {
+		anyID = "    id-any = %any\n"
+	}
 	b.WriteString("}\n\nsecrets {\n")
-	n := 0
-	if k := s.IKEv2; k != nil {
+	for _, k := range ikev2 {
+		id := strconv.FormatInt(k.CoreID, 10)
 		if k.Mode == "psk" {
-			fmt.Fprintf(&b, "  ike-ikev2 {\n    id = %s\n    secret = %s\n  }\n", swanStr(k.ServerID), swanStr(k.PSK))
+			fmt.Fprintf(&b, "  ike-ikev2-%s {\n    id = %s\n%s    secret = %s\n  }\n", id, swanStr(k.ServerID), anyID, swanStr(k.PSK))
 		} else if k.PSK != "" {
-			fmt.Fprintf(&b, "  ike-ikev2psk {\n    id = %s\n    secret = %s\n  }\n", swanStr("psk."+k.ServerID), swanStr(k.PSK))
+			fmt.Fprintf(&b, "  ike-ikev2psk-%s {\n    id = %s\n%s    secret = %s\n  }\n", id, swanStr("psk."+k.ServerID), anyID, swanStr(k.PSK))
 		}
 		if k.Mode == "cert" {
-			b.WriteString("  private-ikev2 {\n    file = vaslid-ikev2.pem\n  }\n")
-		}
-		for _, u := range sortedUsers(k.Users) {
-			if blocked[u.UserID] {
-				continue
-			}
-			n++
-			// The section name is the secret's unique id in charon: per user,
-			// so a held user's secret can be unloaded from memory (VICI
-			// unload-shared) even when this file cannot be rewritten.
-			fmt.Fprintf(&b, "  %s {\n    id = %s\n    secret = %s\n  }\n", SwanSecretID("eap", u.UserID), swanStr(u.Name), swanStr(u.Password))
+			fmt.Fprintf(&b, "  private-ikev2-%s {\n    file = %s\n  }\n", id, IKEv2CertFile(k.CoreID))
 		}
 	}
-	psks := map[string]bool{}
-	if x := s.XAuth; x != nil {
-		psks[x.PSK] = true
-		for _, u := range sortedUsers(x.Users) {
-			if blocked[u.UserID] {
-				continue
-			}
-			n++
-			fmt.Fprintf(&b, "  %s {\n    id = %s\n    secret = %s\n  }\n", SwanSecretID("xauth", u.UserID), swanStr(u.Name), swanStr(u.Password))
-		}
+	for _, sec := range sortedSecrets(swanUserSecretsOf(s, blocked)) {
+		// The section name is the secret's unique id in charon: per user,
+		// so a held user's secret can be unloaded from memory (VICI
+		// unload-shared) even when this file cannot be rewritten.
+		fmt.Fprintf(&b, "  %s {\n    id = %s\n    secret = %s\n  }\n", sec.id, swanStr(sec.Owner), swanStr(sec.Secret))
 	}
-	if s.L2TP != nil {
-		psks[s.L2TP.PSK] = true
+	for i, a := range addrs {
+		fmt.Fprintf(&b, "  ike-v1addr-%d {\n    id-addr = %s\n    id-any = %%any\n    secret = %s\n  }\n", i, a, swanStr(byAddr[a]))
 	}
-	keys := make([]string, 0, len(psks))
-	for k := range psks {
+	keys := make([]string, 0, len(anyPSK))
+	for k := range anyPSK {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
@@ -187,6 +290,128 @@ func RenderSwanctl(s *contract.StrongSwanSpec, blocked map[int64]bool) string {
 	}
 	b.WriteString("}\n")
 	return b.String()
+}
+
+// IKEv1PSKConflicts lists bound addresses whose IKEv1 cores (XAuth, L2TP)
+// carry different PSKs (only the first can work; the panel prevents it).
+func IKEv1PSKConflicts(s *contract.StrongSwanSpec) []string {
+	psk := map[string]string{}
+	bad := map[string]bool{}
+	check := func(local, p string) {
+		if local == "" {
+			return
+		}
+		if q, ok := psk[local]; ok && q != p {
+			bad[local] = true
+		}
+		psk[local] = p
+	}
+	for _, x := range sortedXAuth(s.XAuthCores) {
+		check(x.Local, x.PSK)
+	}
+	for _, l := range sortedL2TP(s.L2TPCores) {
+		check(l.Local, l.PSK)
+	}
+	out := make([]string, 0, len(bad))
+	for a := range bad {
+		out = append(out, a)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func sortedIKEv2(in []contract.IKEv2Spec) []contract.IKEv2Spec {
+	out := append([]contract.IKEv2Spec(nil), in...)
+	sort.Slice(out, func(i, j int) bool { return out[i].CoreID < out[j].CoreID })
+	return out
+}
+
+func sortedXAuth(in []contract.XAuthSpec) []contract.XAuthSpec {
+	out := append([]contract.XAuthSpec(nil), in...)
+	sort.Slice(out, func(i, j int) bool { return out[i].CoreID < out[j].CoreID })
+	return out
+}
+
+func sortedL2TP(in []contract.L2TPSpec) []contract.L2TPSpec {
+	out := append([]contract.L2TPSpec(nil), in...)
+	sort.Slice(out, func(i, j int) bool { return out[i].CoreID < out[j].CoreID })
+	return out
+}
+
+type namedSecret struct {
+	id string
+	SwanSecret
+}
+
+func sortedSecrets(m map[string]SwanSecret) []namedSecret {
+	out := make([]namedSecret, 0, len(m))
+	for id, s := range m {
+		out = append(out, namedSecret{id, s})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].id < out[j].id })
+	return out
+}
+
+// swanUserSecretsOf are the EAP and XAuth secrets charon must hold: one
+// per user (a user's password is the same on every core).
+func swanUserSecretsOf(ss *contract.StrongSwanSpec, blocked map[int64]bool) map[string]SwanSecret {
+	out := map[string]SwanSecret{}
+	if ss == nil {
+		return out
+	}
+	if ss.IKEv2 != nil || ss.XAuth != nil || ss.L2TP != nil {
+		ss = ss.Clone()
+		ss.Normalize()
+	}
+	for _, k := range ss.IKEv2Cores {
+		for _, u := range k.Users {
+			if !blocked[u.UserID] {
+				out[SwanSecretID("eap", u.UserID)] = SwanSecret{Type: "EAP", Owner: u.Name, Secret: u.Password}
+			}
+		}
+	}
+	for _, x := range ss.XAuthCores {
+		for _, u := range x.Users {
+			if !blocked[u.UserID] {
+				out[SwanSecretID("xauth", u.UserID)] = SwanSecret{Type: "XAUTH", Owner: u.Name, Secret: u.Password}
+			}
+		}
+	}
+	return out
+}
+
+// swanCoreUsers: core id -> users allowed on that core's connections
+// (s normalized). A session on a core's connection by any other user is
+// terminated (the user secrets are shared by every connection).
+func swanCoreUsers(s *contract.StrongSwanSpec) map[int64]map[int64]bool {
+	out := map[int64]map[int64]bool{}
+	add := func(core int64, us []contract.PassUser) {
+		m := out[core]
+		if m == nil {
+			m = map[int64]bool{}
+			out[core] = m
+		}
+		for _, u := range us {
+			m[u.UserID] = true
+		}
+	}
+	if s == nil {
+		return out
+	}
+	if s.IKEv2 != nil || s.XAuth != nil || s.L2TP != nil {
+		s = s.Clone()
+		s.Normalize()
+	}
+	for _, k := range s.IKEv2Cores {
+		add(k.CoreID, k.Users)
+	}
+	for _, x := range s.XAuthCores {
+		add(x.CoreID, x.Users)
+	}
+	for _, l := range s.L2TPCores {
+		add(l.CoreID, l.Users)
+	}
+	return out
 }
 
 // SwanSecretID is the swanctl section name (= charon's unique id) of a
@@ -329,7 +554,7 @@ func swanProto(conn string) string {
 	switch {
 	case strings.HasPrefix(conn, "vaslid-ikev2"):
 		return contract.ProtoIKEv2
-	case conn == "vaslid-xauth":
+	case strings.HasPrefix(conn, "vaslid-xauth"):
 		return contract.ProtoIPsec
 	}
 	return ""

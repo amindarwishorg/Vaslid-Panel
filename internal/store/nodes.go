@@ -48,6 +48,11 @@ type Node struct {
 	UpdatedAt       int64           `json:"updated_at"`
 	Enrolled        bool            `json:"enrolled"`
 	HasSSH          bool            `json:"has_ssh"`
+	// OwnerEgress (v1.2.0): the node keeps the v1.0.1–v1.1.0 egress model
+	// (an owner of a dedicated IP leaves from it on every core of the node)
+	// instead of "a session leaves from the IP it connected to". Set by the
+	// upgrade on nodes that already had dedicated owners.
+	OwnerEgress bool `json:"owner_egress"`
 }
 
 // NodeInput is the editable part of a node.
@@ -82,14 +87,14 @@ func (in *NodeInput) validate() error {
 }
 
 const nodeCols = `id,name,address,agent_port,usage_ratio,status,last_error,last_sync_at,last_seen_at,agent_version,xray_version,public_ip,country,country_code,provider,cert_pem,next_cert_pem,desired_revision,applied_revision,last_usage_seq,usage_epoch,health_json,created_at,updated_at,
-	EXISTS(SELECT 1 FROM node_ssh s WHERE s.node_id=nodes.id),install_error,install_error_at`
+	EXISTS(SELECT 1 FROM node_ssh s WHERE s.node_id=nodes.id),install_error,install_error_at,owner_egress`
 
 func scanNode(r scanner) (*Node, error) {
 	var n Node
 	var ls, lse sql.NullInt64
 	var health string
 	if err := r.Scan(&n.ID, &n.Name, &n.Address, &n.AgentPort, &n.UsageRatio, &n.Status, &n.LastError, &ls, &lse, &n.AgentVersion, &n.XrayVersion,
-		&n.PublicIP, &n.Country, &n.CountryCode, &n.Provider, &n.CertPEM, &n.NextCertPEM, &n.DesiredRevision, &n.AppliedRevision, &n.LastUsageSeq, &n.UsageEpoch, &health, &n.CreatedAt, &n.UpdatedAt, &n.HasSSH, &n.InstallError, &n.InstallErrorAt); err != nil {
+		&n.PublicIP, &n.Country, &n.CountryCode, &n.Provider, &n.CertPEM, &n.NextCertPEM, &n.DesiredRevision, &n.AppliedRevision, &n.LastUsageSeq, &n.UsageEpoch, &health, &n.CreatedAt, &n.UpdatedAt, &n.HasSSH, &n.InstallError, &n.InstallErrorAt, &n.OwnerEgress); err != nil {
 		return nil, mapErr(err)
 	}
 	n.LastSyncAt, n.LastSeenAt = ptrInt(ls), ptrInt(lse)
@@ -468,4 +473,29 @@ func CleanReport(msg string) string {
 		n++
 	}
 	return strings.TrimSpace(b.String())
+}
+
+// SetNodeOwnerEgress switches a node between the v1.2.0 endpoint egress
+// model (false) and the v1.1.0 owner egress model (true). Refused while a
+// user owns several dedicated IPs of the node or owns the main IP (only
+// the endpoint model can serve that).
+func (s *Store) SetNodeOwnerEgress(ctx context.Context, id int64, on bool, actor string) error {
+	return s.Tx(ctx, func(tx *sql.Tx) error {
+		if on {
+			var multi, mainOwned int
+			tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT owner_user_id FROM node_ips WHERE node_id=? AND owner_user_id IS NOT NULL GROUP BY owner_user_id HAVING COUNT(*)>1)`, id).Scan(&multi)
+			tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM node_ips WHERE node_id=? AND kind='primary' AND NOT (access='public' AND status='assigned')`, id).Scan(&mainOwned)
+			if multi > 0 || mainOwned > 0 {
+				return errf("حالت قدیمی خروجی (مالک از IP خودش) با چند IP اختصاصی برای یک کاربر یا IP اصلی غیرعمومی سازگار نیست")
+			}
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE nodes SET owner_egress=?,desired_revision=desired_revision+1,updated_at=? WHERE id=?`, on, s.now(), id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
 }

@@ -78,7 +78,11 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r, "user_created", u.Username, "")
 	if in.CreateGroup {
-		s.audit(r, "group_created", u.Username, "with user "+u.Username)
+		g := strings.TrimSpace(in.GroupName)
+		if g == "" {
+			g = u.Username
+		}
+		s.audit(r, "group_created", g, "with user "+u.Username)
 	}
 	s.changed(r)
 	writeJSON(w, 200, u)

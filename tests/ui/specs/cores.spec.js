@@ -3,7 +3,7 @@
 // with previous values, delete).
 import { test, expect, open, confirmDialog, uid, isApi, toFa } from '../helpers.js'
 
-const PROTOS = [['xray', 'Xray'], ['ikev2', 'IKEv2'], ['l2tp', 'L2TP'], ['pptp', 'PPTP'], ['hysteria2', 'Hysteria2'], ['wireguard', 'WireGuard'], ['ipsec', 'IPsec']]
+const PROTOS = [['xray', 'Xray'], ['ikev2', 'IKEv2'], ['l2tp', 'L2TP'], ['hysteria2', 'Hysteria2'], ['wireguard', 'WireGuard'], ['ipsec', 'IPsec']]
 const port = () => 20000 + Math.floor(Math.random() * 20000)
 const coreItem = (page, name) => page.getByTestId('core-item').filter({ has: page.getByTestId('core-name').getByText(name, { exact: true }) })
 
@@ -26,7 +26,7 @@ test('CORE-01 one box per protocol with core counts', async ({ page, api }) => {
     await expect(box).toContainText(title)
     await expect(box.getByTestId('core-proto-count')).toHaveText(`${toFa(data.counts[id] || 0)} هسته`)
   }
-  await expect(page.locator('[data-testid^="core-proto-"]:not([data-testid="core-proto-count"])')).toHaveCount(7)
+  await expect(page.locator('[data-testid^="core-proto-"]:not([data-testid="core-proto-count"])')).toHaveCount(6)
   for (const [id, title] of PROTOS) {
     await page.getByTestId('core-proto-' + id).click()
     await expect(page.getByTestId('core-list-title')).toHaveText(title)

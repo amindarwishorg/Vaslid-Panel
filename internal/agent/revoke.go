@@ -46,7 +46,7 @@ func (a *Agent) endSessions(ctx context.Context, prev *contract.NodeState, gone 
 		return
 	}
 	n := 0
-	if ss := prev.StrongSwan; ss != nil && (ss.IKEv2 != nil || ss.XAuth != nil) {
+	if ss := prev.StrongSwan; ss != nil && (len(ss.IKEv2Cores) > 0 || len(ss.XAuthCores) > 0) {
 		if sas, err := a.swan.ListSAs(ctx); err == nil {
 			for _, sa := range sas {
 				if uid, ok := contract.ParseUserEmail(sa.Identity); ok && gone[uid] {
@@ -56,7 +56,7 @@ func (a *Agent) endSessions(ctx context.Context, prev *contract.NodeState, gone 
 			}
 		}
 	}
-	if l2tpOf(prev) != nil || prev.PPTP != nil {
+	if len(l2tpCores(prev)) > 0 {
 		n += a.ppp.KickUsers(ctx, gone)
 	}
 	if len(prev.Hysteria2) > 0 {
@@ -71,6 +71,90 @@ func (a *Agent) endSessions(ctx context.Context, prev *contract.NodeState, gone 
 	}
 	if n > 0 {
 		a.Log.Info("sessions of users removed from this node ended at the apply", "users", len(gone), "sessions", n)
+	}
+}
+
+// endScoped ends the sessions of users that a new state removed from some
+// cores but still serves on others (v1.2.0: a user taken off one IP keeps
+// its sessions on the other IPs and nodes): IPsec SAs on the connections of
+// those cores, L2TP sessions on those daemons, Hysteria2 clients of those
+// cores. Xray connections are closed per inbound in applyXray. Users gone
+// from the node entirely are handled by endSessions.
+func (a *Agent) endScoped(ctx context.Context, prev, next *contract.NodeState, gone map[int64]bool) {
+	if a.Cfg.DryRun || prev == nil || next == nil {
+		return
+	}
+	a.mu.Lock()
+	held := make(map[int64]bool, len(a.held))
+	for u := range a.held {
+		held[u] = true
+	}
+	a.mu.Unlock()
+	keepOut := func(uid int64) bool { return gone[uid] || held[uid] }
+	n := 0
+	// IPsec: core id -> users removed from it
+	if prev.StrongSwan != nil {
+		before, after := swanCoreUsers(prev.StrongSwan), swanCoreUsers(next.StrongSwan)
+		removed := map[int64]map[int64]bool{}
+		for core, us := range before {
+			for uid := range us {
+				if !after[core][uid] && !keepOut(uid) {
+					if removed[core] == nil {
+						removed[core] = map[int64]bool{}
+					}
+					removed[core][uid] = true
+				}
+			}
+		}
+		if len(removed) > 0 {
+			if sas, err := a.swan.ListSAs(ctx); err == nil {
+				for _, sa := range sas {
+					uid, ok := contract.ParseUserEmail(sa.Identity)
+					if ok && removed[SwanConnCore(sa.Conn)][uid] {
+						a.Runner.Run(ctx, "swanctl", "--terminate", "--ike-id", strconv.Itoa(sa.ID), "--force")
+						n++
+					}
+				}
+			}
+		}
+	}
+	// L2TP: a live session whose daemon no longer admits its user
+	if len(l2tpCores(prev)) > 0 {
+		for _, s := range a.ppp.Live() {
+			uid, ok := contract.ParseUserEmail(s.User)
+			if !ok || keepOut(uid) || s.PID == "" || !a.ppp.isPPPD(s.PID) {
+				continue
+			}
+			if us, known := a.l2tpUsersFor(next, s.Param); !known || !us[uid] {
+				a.Runner.Run(ctx, "kill", "-TERM", s.PID)
+				n++
+			}
+		}
+	}
+	// Hysteria2: per core
+	nextHy := map[int64]map[int64]bool{}
+	for _, h := range next.Hysteria2 {
+		m := map[int64]bool{}
+		for _, u := range h.Users {
+			m[u.UserID] = true
+		}
+		nextHy[h.CoreID] = m
+	}
+	for _, h := range prev.Hysteria2 {
+		var uids []int64
+		for _, u := range h.Users {
+			if !nextHy[h.CoreID][u.UserID] && !keepOut(u.UserID) {
+				uids = append(uids, u.UserID)
+			}
+		}
+		if len(uids) > 0 {
+			sort.Slice(uids, func(i, j int) bool { return uids[i] < uids[j] })
+			a.hy.Kick(ctx, h.CoreID, uids)
+			n += len(uids)
+		}
+	}
+	if n > 0 {
+		a.Log.Info("sessions on cores a user may no longer use ended at the apply (other cores kept)", "sessions", n)
 	}
 }
 

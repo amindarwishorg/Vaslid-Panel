@@ -355,26 +355,6 @@ func TestPoolSharedSourceNeverDedicated(t *testing.T) {
 	}
 }
 
-func TestPPTPDialedAddr(t *testing.T) {
-	dir := t.TempDir()
-	os.MkdirAll(filepath.Join(dir, "4242"), 0o755)
-	os.WriteFile(filepath.Join(dir, "4242", "stat"), []byte("4242 (pppd) S 4100 4100 4100 0 -1"), 0o644)
-	if p := parentPID(dir, "4242"); p != "4100" {
-		t.Fatalf("ppid %q", p)
-	}
-	if parentPID(dir, "../x") != "" {
-		t.Fatal("non-numeric pid accepted")
-	}
-	out := `0      0      172.31.18.183:1723   91.107.244.251:40312 users:(("pptpctrl",pid=4100,fd=0),("pptpctrl",pid=4100,fd=1))
-0      0      172.31.26.200:1723   91.107.244.251:40400 users:(("pptpctrl",pid=4111,fd=0))`
-	if l := pptpLocalFor(out, "4100"); l != "172.31.18.183" {
-		t.Fatalf("local %q", l)
-	}
-	if l := pptpLocalFor(out, "41"); l != "" {
-		t.Fatalf("pid prefix matched: %q", l)
-	}
-}
-
 func TestL2TPSlotNet(t *testing.T) {
 	l, r, ok := L2TPSlotNet(1)
 	if !ok || l != "10.71.4.1" || r != "10.71.4.2-10.71.4.62" {
@@ -605,8 +585,8 @@ func TestPPPHookHardening(t *testing.T) {
 			t.Fatalf("L2TP address %q outside the range: %s", ip, got)
 		}
 	}
-	if got := ask(hookReq(a, "/ppp/up?iface=ppp5&proto=vaslid-pptp&ip=10.74.0.20&user=u7")); got != "ok" {
-		t.Fatalf("PPTP in range: %s", got)
+	if got := ask(hookReq(a, "/ppp/up?iface=ppp5&proto=vaslid-pptp&ip=10.74.0.20&user=u7")); got != "deny" {
+		t.Fatalf("PPTP (removed in v1.2.0) admitted: %s", got)
 	}
 	// one address, two users: dropped, never the last writer's egress
 	a.mu.Lock()
