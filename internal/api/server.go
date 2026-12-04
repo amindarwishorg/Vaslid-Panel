@@ -182,8 +182,8 @@ func (l *rateLimiter) allow(key string, max int, window time.Duration) bool {
 }
 
 // rateLimitMaxWindow bounds the windows passed to allow (login, enrolment,
-// install report: 10 min; subscription: 1 min).
-const rateLimitMaxWindow = 15 * time.Minute
+// install report: 10 min; subscription: 1 min; app login budget: 1 hour).
+const rateLimitMaxWindow = time.Hour
 
 // count returns the hits of key within window (without adding one).
 func (l *rateLimiter) count(key string, window time.Duration) int {
@@ -320,6 +320,7 @@ func (s *Server) Handler() http.Handler {
 	root.HandleFunc("POST /api/auth/login", s.login)
 	root.HandleFunc("POST /api/agent/enroll", s.enroll)
 	root.HandleFunc("POST /api/agent/install-report", s.installReport)
+	s.appRoutes(root)
 	root.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
 	root.Handle("/api/", authed)
 	root.HandleFunc("/", s.front)

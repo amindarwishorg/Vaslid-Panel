@@ -618,7 +618,7 @@ func TestMigrationSkipsTheDNSCheck(t *testing.T) {
 // it without bound.
 func TestRateLimiterForgetsInertKeys(t *testing.T) {
 	l := &rateLimiter{hits: map[string][]time.Time{}}
-	old := time.Now().Add(-time.Hour)
+	old := time.Now().Add(-2 * time.Hour)
 	for i := 0; i < 5000; i++ {
 		l.hits[fmt.Sprintf("sub:198.51.%d.%d", i/256, i%256)] = []time.Time{old}
 	}

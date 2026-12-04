@@ -1,0 +1,203 @@
+package subscription
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"sort"
+	"strings"
+
+	"github.com/amindarwishorg/vaslid-panel/internal/contract"
+	"github.com/amindarwishorg/vaslid-panel/internal/protocols"
+	"github.com/amindarwishorg/vaslid-panel/internal/store"
+)
+
+// App configuration (v1.3.0): the endpoints the Vaslid app may use, with
+// everything its engines need. Built from the same hosts as the
+// subscription (Build), so the app never sees a host the user may not use.
+// docs/app-api.md documents the format.
+
+// AppEndpoint is one connection choice in the app.
+type AppEndpoint struct {
+	ID       int64  `json:"id"` // host id
+	Protocol string `json:"protocol"`
+	// Variant: e.g. "vless · reality · tcp · vision", "hysteria2", "wireguard"
+	Variant  string `json:"variant"`
+	Remark   string `json:"remark"`
+	Address  string `json:"address"`
+	Port     int    `json:"port"`
+	Security string `json:"security"`
+	NodeID   int64  `json:"node_id,omitempty"`
+	NodeName string `json:"node_name,omitempty"`
+	Country  string `json:"country,omitempty"`
+	// Access: dedicated|selected|public (the IP's mode) when known.
+	Access string `json:"access,omitempty"`
+	// Engine: xray (Xray core in the app: proxies, Hysteria2, WireGuard),
+	// ikev2 (Android's built-in IKEv2), none (not available in the app:
+	// Reason says why and which external route works).
+	Engine string `json:"engine"`
+	Reason string `json:"reason,omitempty"`
+	// Outbound: the Xray outbound (tag "proxy") for Engine xray.
+	Outbound map[string]any `json:"outbound,omitempty"`
+	// Extra: further outbounds the proxy needs (the TLS fragment dialer).
+	Extra []map[string]any `json:"extra_outbounds,omitempty"`
+	// IKEv2: for Engine ikev2.
+	IKEv2 *AppIKEv2 `json:"ikev2,omitempty"`
+}
+
+// AppIKEv2 is what Android's Ikev2VpnProfile needs (EAP-MSCHAPv2 with
+// server certificate authentication).
+type AppIKEv2 struct {
+	Server   string `json:"server"`
+	RemoteID string `json:"remote_id"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+	// CACert: PEM of the server's self-signed certificate; empty = the
+	// server presents a publicly trusted certificate (system trust).
+	CACert string `json:"ca_cert,omitempty"`
+}
+
+// AppConfig is the answer of GET /api/app/v1/config.
+type AppConfig struct {
+	Version   string        `json:"version"` // digest: unchanged config, unchanged version
+	DNS       []string      `json:"dns"`
+	Endpoints []AppEndpoint `json:"endpoints"`
+}
+
+// HostMeta adds node/IP facts to endpoints (looked up by the API layer).
+type HostMeta struct {
+	NodeID   int64
+	NodeName string
+	Country  string
+	Access   string
+}
+
+// AppConfig builds the app configuration from the user's items.
+func (c *Context) AppConfig(meta map[int64]HostMeta) AppConfig {
+	out := AppConfig{DNS: c.DNS, Endpoints: []AppEndpoint{}}
+	if len(out.DNS) == 0 {
+		out.DNS = []string{"1.1.1.1", "8.8.8.8"}
+	}
+	hosts := map[int64]*store.Host{}
+	for _, h := range c.Hosts {
+		hosts[h.ID] = h
+	}
+	for _, it := range c.Build() {
+		h := hosts[it.HostID]
+		if h == nil {
+			continue
+		}
+		e := AppEndpoint{ID: it.HostID, Protocol: it.Protocol, Remark: it.Remark, Address: it.Address, Port: it.Port, Security: it.Security}
+		if m, ok := meta[it.HostID]; ok {
+			e.NodeID, e.NodeName, e.Country, e.Access = m.NodeID, m.NodeName, m.Country, m.Access
+		}
+		core := c.Cores[h.CoreID]
+		switch it.Protocol {
+		case "vless", "vmess", "trojan", "shadowsocks":
+			ib := c.Inbounds[*h.InboundID]
+			po, err := protocols.ParseOutboundLink("proxy", it.Link)
+			if err != nil {
+				e.Engine, e.Reason = "none", "unsupported link"
+				break
+			}
+			ob := po.Config
+			eff := resolve(h, ib)
+			if h.FragmentEnabled && eff.security == "tls" {
+				ss, _ := ob["streamSettings"].(map[string]any)
+				if ss == nil {
+					ss = map[string]any{}
+					ob["streamSettings"] = ss
+				}
+				ss["sockopt"] = map[string]any{"dialerProxy": "fragment"}
+				e.Extra = append(e.Extra, map[string]any{"tag": "fragment", "protocol": "freedom",
+					"settings": map[string]any{"fragment": map[string]any{"packets": h.FragmentPackets, "length": h.FragmentLength, "interval": h.FragmentInterval}}})
+			}
+			e.Engine, e.Outbound = "xray", ob
+			e.Variant = xrayVariant(ib, eff, it.Link)
+		case contract.ProtoHysteria2:
+			var hc protocols.HysteriaConfig
+			json.Unmarshal(core.Config, &hc)
+			tls := map[string]any{"alpn": []string{"h3"}}
+			if d := protocols.HysteriaTLSDomain(h); hc.TLSMode == "acme" && d != "" {
+				tls["serverName"] = d
+			} else {
+				// self-signed: pinned by the certificate hash, never "insecure"
+				tls["serverName"] = hc.SNI
+				tls["pinnedPeerCertSha256"] = hc.CertPin
+			}
+			ss := map[string]any{"network": "hysteria", "security": "tls", "tlsSettings": tls,
+				"hysteriaSettings": map[string]any{"version": 2, "auth": c.User.Secret}}
+			if o := core.Secrets["obfs_password"]; o != "" {
+				ss["finalmask"] = map[string]any{"udp": []any{map[string]any{"type": "salamander", "settings": map[string]any{"password": o}}}}
+			}
+			e.Engine, e.Variant = "xray", "hysteria2"
+			e.Outbound = map[string]any{"tag": "proxy", "protocol": "hysteria",
+				"settings": map[string]any{"version": 2, "address": h.Address, "port": hc.Port}, "streamSettings": ss}
+		case contract.ProtoWireGuard:
+			var wc protocols.WireGuardConfig
+			json.Unmarshal(core.Config, &wc)
+			ip, err := protocols.WireGuardPeerIP(wc.Subnet, c.User.ID)
+			if err != nil {
+				continue
+			}
+			e.Engine, e.Variant = "xray", "wireguard"
+			e.Outbound = map[string]any{"tag": "proxy", "protocol": "wireguard", "settings": map[string]any{
+				"secretKey": c.User.WGPrivateKey, "address": []string{ip + "/32"}, "mtu": wc.MTU, "noKernelTun": true,
+				"peers": []any{map[string]any{"publicKey": wc.PublicKey, "endpoint": joinHostPort(h.Address, wc.Port), "keepAlive": 25, "allowedIPs": []string{"0.0.0.0/0", "::/0"}}}}}
+		case contract.ProtoIKEv2:
+			var ic protocols.IKEv2Config
+			json.Unmarshal(core.Config, &ic)
+			e.Variant = "ikev2 · eap-mschapv2"
+			if ic.AuthMode == "psk" {
+				// Android's built-in IKEv2 offers EAP with a server
+				// certificate or PSK alone, not PSK + EAP (this core's mode)
+				e.Engine, e.Reason, e.Variant = "none", "ikev2_psk_eap", "ikev2 · psk + eap"
+				break
+			}
+			ik := &AppIKEv2{Server: h.Address, RemoteID: ic.ServerAddress, Username: contract.UserEmail(c.User.ID), Password: c.User.Secret}
+			if ic.CertSource != "panel" && ic.CertSource != "acme" {
+				ik.CACert = core.Secrets["cert_pem"]
+			}
+			e.Engine, e.IKEv2 = "ikev2", ik
+		case contract.ProtoL2TP:
+			e.Engine, e.Reason, e.Variant = "none", "legacy_vpn", "l2tp/ipsec"
+		case contract.ProtoIPsec:
+			e.Engine, e.Reason, e.Variant = "none", "legacy_vpn", "ipsec xauth psk"
+		default:
+			continue
+		}
+		out.Endpoints = append(out.Endpoints, e)
+	}
+	sort.SliceStable(out.Endpoints, func(i, j int) bool {
+		ri, rj := engineRank(out.Endpoints[i].Engine), engineRank(out.Endpoints[j].Engine)
+		return ri < rj
+	})
+	b, _ := json.Marshal(out)
+	h := sha256.Sum256(b)
+	out.Version = hex.EncodeToString(h[:8])
+	return out
+}
+
+func engineRank(e string) int {
+	switch e {
+	case "xray":
+		return 0
+	case "ikev2":
+		return 1
+	}
+	return 2
+}
+
+func xrayVariant(ib *store.Inbound, e effective, link string) string {
+	parts := []string{ib.Protocol}
+	if e.security != "" && e.security != "none" {
+		parts = append(parts, e.security)
+	}
+	if ib.Transport != "" {
+		parts = append(parts, ib.Transport)
+	}
+	if strings.Contains(link, "flow=xtls-rprx-vision") {
+		parts = append(parts, "vision")
+	}
+	return strings.Join(parts, " · ")
+}

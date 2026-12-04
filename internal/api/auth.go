@@ -27,6 +27,9 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("DELETE /api/apikeys/{id}", ownerOnly(s.deleteAPIKey))
 	m.HandleFunc("GET /api/notifications", s.notifications)
 
+	// Vaslid app (v1.3.0)
+	s.appAdminRoutes(m)
+
 	// dashboard
 	m.HandleFunc("GET /api/dashboard", s.dashboard)
 	m.HandleFunc("GET /api/dashboard/traffic", s.trafficSeries)
