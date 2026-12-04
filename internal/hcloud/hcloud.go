@@ -1,7 +1,9 @@
-// Package hcloud reads Floating IPs and servers from the Hetzner Cloud API
-// (v1.3.0, §19). Read only: the panel never assigns, creates or deletes
-// anything at Hetzner; a token with "Read" permission is enough and
-// recommended. The token is sealed in the panel database and sent only to
+// Package hcloud reads one server and its Floating IPs from the Hetzner
+// Cloud API (v1.3.0, §19). Read only: the panel never assigns, creates or
+// deletes anything at Hetzner; a token with "Read" permission is enough and
+// recommended. Least data: only the node's own server (id from the Hetzner
+// metadata service) and the Floating IPs assigned to it are read, never a
+// project-wide list. The token is sealed in the panel database and sent only to
 // api.hetzner.cloud over TLS.
 package hcloud
 
@@ -122,82 +124,65 @@ func (c *Client) get(ctx context.Context, path string, q url.Values, out any) er
 	return json.Unmarshal(b, out)
 }
 
-// pages walks a paginated list (at most 20 pages of 50).
-func (c *Client) pages(ctx context.Context, path string, each func(raw json.RawMessage) error, key string) error {
-	for page := 1; page <= 20; page++ {
-		var out map[string]json.RawMessage
-		q := url.Values{"page": {strconv.Itoa(page)}, "per_page": {"50"}}
-		if err := c.get(ctx, path, q, &out); err != nil {
-			return err
-		}
-		if err := each(out[key]); err != nil {
-			return err
-		}
-		var meta struct {
-			Pagination struct {
-				NextPage *int `json:"next_page"`
-			} `json:"pagination"`
-		}
-		if m, ok := out["meta"]; ok {
-			json.Unmarshal(m, &meta)
-		}
-		if meta.Pagination.NextPage == nil {
-			return nil
-		}
+// Check verifies the token with a call that reads no project resource
+// (the list of Hetzner locations).
+func (c *Client) Check(ctx context.Context) error {
+	var out map[string]json.RawMessage
+	return c.get(ctx, "/locations", url.Values{"per_page": {"1"}}, &out)
+}
+
+// ServerFloatingIPs reads one server and the Floating IPs assigned to it.
+// Only this server is read: never a project-wide list (other servers of
+// the project, possibly production ones, are none of the panel's business).
+func (c *Client) ServerFloatingIPs(ctx context.Context, serverID int64) (*Server, []FloatingIP, error) {
+	if serverID <= 0 {
+		return nil, nil, errors.New("Hetzner API: unknown server id")
 	}
-	return nil
-}
-
-// FloatingIPs lists the project's IPv4 Floating IPs.
-func (c *Client) FloatingIPs(ctx context.Context) ([]FloatingIP, error) {
-	var all []FloatingIP
-	err := c.pages(ctx, "/floating_ips", func(raw json.RawMessage) error {
-		var list []FloatingIP
-		if err := json.Unmarshal(raw, &list); err != nil {
-			return errors.New("Hetzner API: unexpected answer")
-		}
-		for _, f := range list {
-			ip := net.ParseIP(f.IP)
-			if f.Type != "ipv4" || ip == nil || ip.To4() == nil {
-				continue // dedicated IPv6 is out of scope (v1.3.0 §21)
-			}
-			f.IP = ip.To4().String()
-			f.Name, f.Description = clip(f.Name), clip(f.Description)
-			all = append(all, f)
-		}
-		return nil
-	}, "floating_ips")
-	return all, err
-}
-
-// Servers lists the project's servers with their primary IPv4.
-func (c *Client) Servers(ctx context.Context) ([]Server, error) {
-	var all []Server
-	err := c.pages(ctx, "/servers", func(raw json.RawMessage) error {
-		var list []struct {
+	var sv struct {
+		Server struct {
 			ID        int64  `json:"id"`
 			Name      string `json:"name"`
 			PublicNet struct {
 				IPv4 *struct {
 					IP string `json:"ip"`
 				} `json:"ipv4"`
+				FloatingIPs []int64 `json:"floating_ips"`
 			} `json:"public_net"`
+		} `json:"server"`
+	}
+	if err := c.get(ctx, "/servers/"+strconv.FormatInt(serverID, 10), nil, &sv); err != nil {
+		return nil, nil, err
+	}
+	srv := &Server{ID: sv.Server.ID, Name: clip(sv.Server.Name)}
+	if v := sv.Server.PublicNet.IPv4; v != nil {
+		if ip := net.ParseIP(v.IP); ip != nil && ip.To4() != nil {
+			srv.IPv4 = ip.To4().String()
 		}
-		if err := json.Unmarshal(raw, &list); err != nil {
-			return errors.New("Hetzner API: unexpected answer")
+	}
+	ids := sv.Server.PublicNet.FloatingIPs
+	if len(ids) > 64 {
+		ids = ids[:64]
+	}
+	out := []FloatingIP{}
+	for _, id := range ids {
+		var f struct {
+			FloatingIP FloatingIP `json:"floating_ip"`
 		}
-		for _, s := range list {
-			v := Server{ID: s.ID, Name: clip(s.Name)}
-			if s.PublicNet.IPv4 != nil {
-				if ip := net.ParseIP(s.PublicNet.IPv4.IP); ip != nil && ip.To4() != nil {
-					v.IPv4 = ip.To4().String()
-				}
-			}
-			all = append(all, v)
+		if err := c.get(ctx, "/floating_ips/"+strconv.FormatInt(id, 10), nil, &f); err != nil {
+			return nil, nil, err
 		}
-		return nil
-	}, "servers")
-	return all, err
+		x := f.FloatingIP
+		ip := net.ParseIP(x.IP)
+		if x.Type != "ipv4" || ip == nil || ip.To4() == nil {
+			continue // dedicated IPv6 is out of scope (v1.3.0 §21)
+		}
+		if x.Server == nil || *x.Server != srv.ID {
+			continue // moved between the two calls
+		}
+		x.IP, x.Name, x.Description = ip.To4().String(), clip(x.Name), clip(x.Description)
+		out = append(out, x)
+	}
+	return srv, out, nil
 }
 
 func clip(s string) string {
@@ -206,48 +191,4 @@ func clip(s string) string {
 		s = s[:80]
 	}
 	return s
-}
-
-// Discovery is the Floating IP picture of one server.
-type Discovery struct {
-	ServerID   int64        `json:"server_id"`
-	ServerName string       `json:"server_name"`
-	Here       []FloatingIP `json:"here"`       // assigned to this server
-	Elsewhere  []FloatingIP `json:"elsewhere"`  // assigned to another server of the project
-	Unassigned []FloatingIP `json:"unassigned"` // in the project, not assigned
-}
-
-// Discover finds the server (by its id, else by its primary IPv4) and sorts
-// the project's Floating IPs relative to it.
-func (c *Client) Discover(ctx context.Context, serverID int64, mainIP string) (*Discovery, error) {
-	servers, err := c.Servers(ctx)
-	if err != nil {
-		return nil, err
-	}
-	d := &Discovery{}
-	for _, s := range servers {
-		if (serverID > 0 && s.ID == serverID) || (serverID <= 0 && mainIP != "" && s.IPv4 == mainIP) {
-			d.ServerID, d.ServerName = s.ID, s.Name
-			break
-		}
-	}
-	if d.ServerID == 0 {
-		return nil, errors.New("Hetzner API: this node's server is not in the token's project")
-	}
-	fips, err := c.FloatingIPs(ctx)
-	if err != nil {
-		return nil, err
-	}
-	d.Here, d.Elsewhere, d.Unassigned = []FloatingIP{}, []FloatingIP{}, []FloatingIP{}
-	for _, f := range fips {
-		switch {
-		case f.Server == nil:
-			d.Unassigned = append(d.Unassigned, f)
-		case *f.Server == d.ServerID:
-			d.Here = append(d.Here, f)
-		default:
-			d.Elsewhere = append(d.Elsewhere, f)
-		}
-	}
-	return d, nil
 }

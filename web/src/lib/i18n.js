@@ -12,6 +12,18 @@ if (typeof document !== 'undefined') watchEffect(() => {
 })
 
 export const en = {
+  'برای یافتن Floating IPهایی که در Hetzner به این سرور وصل شده\u200cاند ولی هنوز روی سیستم\u200cعامل نیستند، یک توکن فقط\u200cخواندنی Hetzner در «تنظیمات ← امنیت» ثبت کنید.': 'To find Floating IPs assigned to this server at Hetzner but not configured on the OS yet, add a read-only Hetzner token in Settings → Security.',
+  'Floating IPهای این سرور': 'Floating IPs of this server',
+  'روی سرورهای دیگر': 'on other servers',
+  'وصل\u200cنشده': 'unassigned',
+  'سرورها': 'Servers',
+  'توکن Hetzner Cloud (شناسایی Floating IP)': 'Hetzner Cloud token (Floating IP discovery)',
+  "پنل فقط می‌خواند، و فقط سرور خود هر نود Hetzner و Floating IPهای وصل به آن را (نه فهرست کل پروژه). هیچ IPی را وصل، جدا یا حذف نمی‌کند. در کنسول Hetzner یک API token با دسترسی «Read» بسازید. توکن رمزنگاری‌شده ذخیره می‌شود و دوباره نمایش داده نمی‌شود.": "The panel only reads, and only each Hetzner node's own server and the Floating IPs assigned to it (never a project-wide list). It never assigns, unassigns or deletes anything. Create an API token with \"Read\" permission in the Hetzner console. The token is stored encrypted and never shown again.",
+  'ثبت شده': 'Configured',
+  'ثبت نشده': 'Not configured',
+  'توکن جدید': 'New token',
+  'بررسی و ذخیره': 'Check and save',
+  'فقط مالک پنل می\u200cتواند توکن را تغییر دهد.': 'Only the panel owner can change the token.',
   'عرض و طول جغرافیایی معتبر وارد کنید': 'Enter a valid latitude and longitude',
   'موقعیت حذف شد': 'Location removed',
   'موقعیت تقریبی (برای اپ)': 'Approximate location (for the app)',

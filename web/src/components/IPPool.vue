@@ -136,7 +136,7 @@ async function discover() {
 function addDiscovered(a) {
   disc.value = null
   openForm(null, { public_ip: a.public_ip || '', local_ip: a.local_ip, provider: a.provider || 'manual', region: a.region || '',
-    aws_instance_id: a.instance || '', aws_eni_id: a.eni || '', kind: a.primary ? 'primary' : 'secondary' })
+    aws_instance_id: a.instance || '', aws_eni_id: a.eni || '', kind: a.primary ? 'primary' : a.provider === 'hetzner' ? 'floating' : 'secondary' })
 }
 async function action(ip, a, msg, confirmText) {
   if (busy.value[ip.id]) return
@@ -281,6 +281,13 @@ async function doAssign(u) {
       <template v-else>
         <div class="hint" v-if="disc.note">{{ disc.note }}</div>
         <div class="hint" v-if="disc.instance_type">Instance type: <span class="ltr">{{ disc.instance_type }}</span></div>
+        <div v-if="disc.cloud" class="hint" data-testid="ippool-hetzner">
+          <template v-if="!disc.cloud.configured">{{ t('برای یافتن Floating IPهایی که در Hetzner به این سرور وصل شده‌اند ولی هنوز روی سیستم‌عامل نیستند، یک توکن فقط‌خواندنی Hetzner در «تنظیمات ← امنیت» ثبت کنید.') }}</template>
+          <template v-else-if="disc.cloud.error"><span class="bad-text ltr">{{ disc.cloud.error }}</span></template>
+          <template v-else>Hetzner API: <b class="ltr">{{ disc.cloud.server_name }}</b> —
+            {{ t('Floating IPهای این سرور') }}: <span class="ltr">{{ disc.cloud.here.map((f) => f.ip).join(', ') || '—' }}</span>
+          </template>
+        </div>
         <table class="table" data-testid="ippool-discovered">
           <thead><tr><th>{{ t('IP محلی') }}</th><th>{{ t('IP عمومی') }}</th><th>{{ t('رابط') }}</th><th></th></tr></thead>
           <tbody><tr v-for="a in disc.addrs" :key="a.local_ip">
@@ -314,6 +321,7 @@ async function doAssign(u) {
         <div>{{ t('بدون تغییر') }}: {{ toFa(syncRes.result.unchanged) }}</div>
         <div v-for="x in syncRes.result.skipped" :key="x" class="muted ltr">{{ x }}</div>
         <div v-for="x in syncRes.result.errors" :key="x" class="bad-text ltr">{{ x }}</div>
+        <div v-for="x in syncRes.cloud_notes || []" :key="x" class="bad-text ltr" data-testid="ippool-cloud-note">{{ x }}</div>
         <div class="hint">{{ t('IPهای جدید «آزاد» ثبت می‌شوند و تا تعیین دسترسی برای هیچ کاربری استفاده نمی‌شوند. IPهای دستی هرگز حذف یا بازنویسی نمی‌شوند.') }}</div>
       </div>
     </Modal>

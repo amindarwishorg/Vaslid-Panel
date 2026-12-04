@@ -291,6 +291,7 @@ func (s *Server) discoverNodeIPs(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 502, map[string]string{"error": err.Error()})
 		return
 	}
+	cloud := s.hetznerCloud(r.Context(), res)
 	known, _ := s.S.ListNodeIPs(r.Context(), n.ID)
 	inPool := map[string]bool{}
 	for _, ip := range known {
@@ -304,7 +305,7 @@ func (s *Server) discoverNodeIPs(w http.ResponseWriter, r *http.Request) {
 	for _, a := range res.Addrs {
 		rows = append(rows, row{a, inPool[a.LocalIP]})
 	}
-	writeJSON(w, 200, map[string]any{"addrs": rows, "instance_type": res.InstanceType, "note": res.Note})
+	writeJSON(w, 200, map[string]any{"addrs": rows, "instance_type": res.InstanceType, "note": res.Note, "cloud": cloud})
 }
 
 // nodeFeatures: the capabilities the node's agent announced.
@@ -356,7 +357,15 @@ func (s *Server) syncNodeIPs(w http.ResponseWriter, r *http.Request) {
 		s.autoHosts(r.Context(), s.coresOnNode(r.Context(), n.ID), false)
 	}
 	s.changed(r)
-	writeJSON(w, 200, map[string]any{"result": out, "note": res.Note, "instance_type": res.InstanceType})
+	var cloudNotes []string
+	if cloud := s.hetznerCloud(r.Context(), res); cloud != nil {
+		pool, _ := s.S.ListNodeIPs(r.Context(), n.ID)
+		cloudNotes = hetznerPoolNotes(cloud, pool)
+		if e, ok := cloud["error"].(string); ok {
+			cloudNotes = append(cloudNotes, e)
+		}
+	}
+	writeJSON(w, 200, map[string]any{"result": out, "note": res.Note, "instance_type": res.InstanceType, "cloud_notes": cloudNotes})
 }
 
 // listAllIPs: GET /api/ips — every pool IP of every node (search/filter).
