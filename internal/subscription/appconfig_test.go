@@ -1,0 +1,197 @@
+package subscription
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"flag"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/amindarwishorg/vaslid-panel/internal/protocols"
+	"github.com/amindarwishorg/vaslid-panel/internal/store"
+)
+
+var updateGolden = flag.Bool("update", false, "rewrite android/engine/testdata/endpoints.json")
+
+// goldenPath holds every endpoint variant the panel produces for the app;
+// android/engine's tests load each one through Xray's own config parser
+// (engine.Validate). Regenerate with: go test ./internal/subscription -run AppConfig -update
+const goldenPath = "../../android/engine/testdata/endpoints.json"
+
+func appFixture(t *testing.T) (*fixture, *Context) {
+	f := setup(t)
+	ctx := context.Background()
+	cores, _ := f.s.ListCores(ctx, "xray")
+	xc := cores[0]
+	nodes, _ := f.s.ListNodes(ctx)
+	n := nodes[0]
+	r := protocols.GenerateReality("www.microsoft.com")
+	for _, in := range []protocols.InboundInput{
+		{Tag: "vtls-self", Protocol: "vless", Transport: "tcp", Security: "tls", Port: 9443, SNI: "self.example.com", TLSMode: "self"},
+		{Tag: "vgrpc-r", Protocol: "vless", Transport: "grpc", Security: "reality", Port: 9444, SNI: "www.microsoft.com", ServiceName: "gr", RealityPriv: r.PrivateKey},
+		{Tag: "vws-plain", Protocol: "vless", Transport: "ws", Security: "none", Port: 9080, Path: "/v"},
+		{Tag: "trojan-tcp", Protocol: "trojan", Transport: "tcp", Security: "tls", Port: 9445, SNI: "cdn.example.com"},
+		{Tag: "vmess-tcp", Protocol: "vmess", Transport: "tcp", Security: "none", Port: 9081},
+		{Tag: "ss-chacha", Protocol: "shadowsocks", Port: 9388, SSMethod: "chacha20-ietf-poly1305"},
+	} {
+		ib, err := protocols.NormalizeInbound(xc.ID, in, nil)
+		if err != nil {
+			t.Fatal(in.Tag, err)
+		}
+		ib, err = f.s.SaveInbound(ctx, ib)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := ib.ID
+		if _, err := f.s.SaveHost(ctx, &store.Host{Remark: in.Tag, Address: "de.example.com", Protocol: ib.Protocol, CoreID: xc.ID, InboundID: &id, NodeID: &n.ID, Public: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// IKEv2 in PSK + EAP mode (not available in Android's built-in client)
+	a, _ := protocols.Adapter("ikev2")
+	c, sec, err := a.Normalize(protocols.CoreInput{Config: json.RawMessage(`{"auth_mode":"psk","server_address":"vpn2.example.com","cert_source":"self"}`), Secrets: map[string]string{"psk": "pskpskpsk12"}}, nil, protocols.Env{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	core, _ := f.s.SaveCore(ctx, &store.Core{Name: "ikev2-psk", Protocol: "ikev2", Config: c, Secrets: sec})
+	f.s.SetCoreNodes(ctx, core.ID, []int64{n.ID})
+	f.s.SaveHost(ctx, &store.Host{Remark: "ikev2-psk", Address: "de.example.com", Protocol: "ikev2", CoreID: core.ID, NodeID: &n.ID, Public: true})
+	sc, err := Load(ctx, f.s, f.user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f, sc
+}
+
+func TestAppConfigEndpoints(t *testing.T) {
+	f, sc := appFixture(t)
+	cfg := sc.AppConfig(nil)
+	byVariant := map[string]AppEndpoint{}
+	engines := map[string]int{}
+	for _, e := range cfg.Endpoints {
+		byVariant[e.Remark] = e
+		engines[e.Engine]++
+		switch e.Engine {
+		case "xray":
+			if e.Outbound == nil || e.Outbound["tag"] != "proxy" {
+				t.Errorf("%s: no proxy outbound", e.Remark)
+			}
+			b, _ := json.Marshal(e.Outbound)
+			// never "allowInsecure": Xray 26 rejects it, pinning replaces it
+			if strings.Contains(string(b), "allowInsecure") {
+				t.Errorf("%s: allowInsecure in outbound", e.Remark)
+			}
+		case "ikev2":
+			if e.IKEv2 == nil || e.IKEv2.Password != f.user.Secret || e.IKEv2.CACert == "" {
+				t.Errorf("%s: ikev2 params %+v", e.Remark, e.IKEv2)
+			}
+		case "none":
+			if e.Reason == "" {
+				t.Errorf("%s: no reason", e.Remark)
+			}
+		}
+	}
+	if engines["xray"] < 10 || engines["ikev2"] != 1 || engines["none"] != 3 {
+		t.Fatalf("engines %v", engines)
+	}
+	if e := byVariant["ikev2-psk"]; e.Engine != "none" || e.Reason != "ikev2_psk_eap" {
+		t.Fatalf("ikev2 psk: %+v", e)
+	}
+	if e := byVariant["vtls-self"]; !strings.Contains(mustJSON(e.Outbound), "pinnedPeerCertSha256") {
+		t.Fatalf("self-signed TLS must be pinned: %s", mustJSON(e.Outbound))
+	}
+	if e := byVariant["hysteria2-host"]; !strings.Contains(mustJSON(e.Outbound), `"salamander"`) || !strings.Contains(mustJSON(e.Outbound), "pinnedPeerCertSha256") {
+		t.Fatalf("hysteria2: %s", mustJSON(e.Outbound))
+	}
+	// xray endpoints come first; the version is stable for the same input
+	if cfg.Endpoints[0].Engine != "xray" || sc.AppConfig(nil).Version != cfg.Version {
+		t.Fatal("order or version")
+	}
+	// the user may not use what the subscription does not offer
+	for _, e := range cfg.Endpoints {
+		found := false
+		for _, h := range sc.Hosts {
+			found = found || h.ID == e.ID
+		}
+		if !found {
+			t.Fatalf("endpoint %d not among the user's hosts", e.ID)
+		}
+	}
+	// golden file for the engine tests: secrets of this throwaway fixture
+	// only (in-memory DB, generated keys)
+	var xr []AppEndpoint
+	for _, e := range cfg.Endpoints {
+		if e.Engine == "xray" {
+			xr = append(xr, e)
+		}
+	}
+	b, _ := json.MarshalIndent(xr, "", "  ")
+	if *updateGolden {
+		if err := os.WriteFile(goldenPath, append(b, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	old, err := os.ReadFile(goldenPath)
+	if err != nil {
+		t.Fatalf("%v (run with -update)", err)
+	}
+	var oldList []AppEndpoint
+	json.Unmarshal(old, &oldList)
+	if len(oldList) != len(xr) {
+		t.Fatalf("golden file has %d xray endpoints, the panel produces %d: run go test ./internal/subscription -run AppConfig -update", len(oldList), len(xr))
+	}
+	for i := range xr {
+		if shape(oldList[i].Outbound) != shape(xr[i].Outbound) {
+			t.Errorf("%s: outbound shape changed: run -update and the engine tests", xr[i].Remark)
+		}
+	}
+}
+
+func mustJSON(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+// shape is the JSON key structure (values differ between runs: generated keys).
+func shape(v any) string {
+	raw, _ := json.Marshal(v)
+	json.Unmarshal(raw, &v)
+	var b bytes.Buffer
+	var walk func(any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			keys := make([]string, 0, len(x))
+			for k := range x {
+				keys = append(keys, k)
+			}
+			sortStrings(keys)
+			b.WriteString("{")
+			for _, k := range keys {
+				b.WriteString(k + ":")
+				walk(x[k])
+				b.WriteString(",")
+			}
+			b.WriteString("}")
+		case []any:
+			b.WriteString("[")
+			for _, e := range x {
+				walk(e)
+			}
+			b.WriteString("]")
+		}
+	}
+	walk(v)
+	return b.String()
+}
+
+func sortStrings(s []string) {
+	for i := 1; i < len(s); i++ {
+		for j := i; j > 0 && s[j] < s[j-1]; j-- {
+			s[j], s[j-1] = s[j-1], s[j]
+		}
+	}
+}

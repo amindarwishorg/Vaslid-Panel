@@ -28,3 +28,15 @@ coverage.*
 /tests/ui/test-results/
 /tests/ui/playwright-report/
 /tests/ui/.auth/
+
+# Android (v1.3.0): build outputs and local SDK paths; signing keys live
+# outside the repository (~/.config/vaslid, see android/README.md)
+android/**/build/
+android/.gradle/
+android/**/.gradle/
+android/local.properties
+android/app/libs/*.aar
+android/app/libs/*.jar
+*.jks
+*.keystore
+android/**/keystore.properties
