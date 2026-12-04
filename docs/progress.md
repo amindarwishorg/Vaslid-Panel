@@ -1,5 +1,29 @@
 # Progress log
 
+## Session 12 (2026-12-04): v1.3.0 + Vaslid VPN 1.0.0 (branch dev/v1.3.0)
+
+Done: byte lease v2 (a4db5d4), App backend (login codes, enrolment with
+key attestation, rotating PoP tokens, App API, APK releases, stamped
+downloads), Vaslid VPN Android app (Kotlin/Compose, Go engine with Xray),
+app section on the subscription page, App management UI, IP location
+editor, Hetzner Floating IP discovery through the API (§19), settings never
+return secrets (finding 100). Security updates: app engine on Xray
+v26.11.9; node Xray v26.3.27 and Hysteria v2.14.0 built with patched
+dependencies (govulncheck). CI: Android job.
+
+Real tests (test-evidence session 12): the app on the Android emulator
+(not a real phone: reconnect, kill switch, server switch, revocation,
+disabled account, mock location, in-app update; 5 app bugs found and
+fixed), IKEv2 PSK + EAP on the Hetzner Floating IP (§17), Hetzner FIP API
+discovery with attach/detach/move and a temporary FIP (§19, one bug found
+and fixed), disabled IP on Hetzner FIP, AWS ip3 and AWS main IP with stale
+clients on every protocol (§20, no leak; finding 101).
+
+Own lapses: test credentials printed to the terminal three times (a
+subscription URL, a login code, a VMess UUID of a fresh test user); each
+was rotated at once. The commit d4b3873 went in with a failing docs test
+(fixed in 835cd8f).
+
 ## Session 11 (2026-12-03/04): v1.2.0 (branch dev/v1.2.0)
 
 Done: every IPv4 an independent entity incl. the main IP (migration 0012,
