@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -437,5 +438,43 @@ func TestSubscriptionPageShowsAppCodeAndDownload(t *testing.T) {
 	h.s.PatchAppAccess(ctx, u.ID, store.AppAccessPatch{AppEnabled: ptr(false)})
 	if strings.Contains(page(), `id="vaslid-app"`) {
 		t.Fatal("card shown with app disabled")
+	}
+}
+
+// An app update downloads the release file itself: its sha256 is the one
+// the ticket promised (the app refuses anything else). Found on the emulator:
+// the update was served stamped and failed with hash_mismatch.
+func TestAppUpdateTicketServesPromisedHash(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	h.login("owner", "owner-password-1", "")
+	rel := uploadFixture(t, h)
+	u, _ := h.s.CreateUser(ctx, store.UserInput{Username: "upduser"}, 0)
+	code, err := h.s.SetLoginCode(ctx, u.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := newAppDev(h)
+	st, m := d.enroll(code)
+	if st != 200 {
+		t.Fatalf("enroll %d %v", st, m)
+	}
+	d.take(m)
+	st, tk := d.call("POST", "/api/app/v1/update-ticket", nil, d.access)
+	if st != 200 || tk["sha256"] != rel["sha256"] {
+		t.Fatalf("ticket %d %v", st, tk)
+	}
+	resp, err := h.ts.Client().Get(tk["url"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	sum := sha256.Sum256(body)
+	if resp.StatusCode != 200 || hex.EncodeToString(sum[:]) != tk["sha256"] {
+		t.Fatalf("update download %d: sha256 %x, ticket promised %v", resp.StatusCode, sum, tk["sha256"])
+	}
+	if stamp, err := apk.ReadStamp(body); err != nil || len(stamp) != 0 {
+		t.Fatalf("update download stamped or unreadable: %q %v", stamp, err)
 	}
 }

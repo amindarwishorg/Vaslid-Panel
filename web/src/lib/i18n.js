@@ -12,6 +12,18 @@ if (typeof document !== 'undefined') watchEffect(() => {
 })
 
 export const en = {
+  'عرض و طول جغرافیایی معتبر وارد کنید': 'Enter a valid latitude and longitude',
+  'موقعیت حذف شد': 'Location removed',
+  'موقعیت تقریبی (برای اپ)': 'Approximate location (for the app)',
+  'موقعیت تقریبی IP': 'Approximate location of IP',
+  'اپ Vaslid VPN در حالت «هماهنگ کردن موقعیت» این موقعیت را برای کاربرانی که از این IP خارج می\u200cشوند گزارش می\u200cکند. دقت در حد شهر کافی است.': 'With "Match location to VPN" on, the Vaslid VPN app reports this location for users who exit through this IP. City-level accuracy is enough.',
+  'کد کشور': 'Country code',
+  'استان/منطقه': 'Region',
+  'شهر': 'City',
+  'عرض جغرافیایی': 'Latitude',
+  'طول جغرافیایی': 'Longitude',
+  'دقت (کیلومتر)': 'Accuracy (km)',
+  'حذف موقعیت': 'Remove location',
   // v1.3.0: Vaslid app management
   'نرم‌افزاری': "Software",
   'نسخه بارگذاری شد': "Release uploaded",

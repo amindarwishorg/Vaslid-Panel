@@ -141,7 +141,7 @@ type AppSection struct {
 	ResetAt   string // when the counter resets (display)
 	CSRF      string // binds the download form to this page
 	// PairURL: vaslid://pair?panel=…&code=… (opens an installed app)
-	PairURL template.URL
+	PairURL   template.URL
 	TicketURL string
 }
 

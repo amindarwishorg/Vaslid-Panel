@@ -45,14 +45,14 @@ type AppSettings struct {
 	// ResetTZ: the day boundary of the download counters (IANA name).
 	ResetTZ string `json:"reset_tz"`
 	// Defaults of the per-user policies (-1 in app_access = these).
-	LoginLimit   int  `json:"login_limit"`   // successful code logins, 0 = unlimited
-	MaxDevices   int  `json:"max_devices"`   // registered app devices, 0 = unlimited
-	MaxSessions  int  `json:"max_sessions"`  // concurrent app connections, 0 = unlimited
-	CodeVisible  bool `json:"code_visible"`  // show the code on the subscription page
-	CodeTTLDays  int  `json:"code_ttl_days"` // 0 = no expiry
-	AutoCode     bool `json:"auto_code"`     // give every user a code on first view
-	MinVersion   int  `json:"min_version_code"`
-	MockLocation bool `json:"mock_location"` // feature visible in the app
+	LoginLimit    int  `json:"login_limit"`   // successful code logins, 0 = unlimited
+	MaxDevices    int  `json:"max_devices"`   // registered app devices, 0 = unlimited
+	MaxSessions   int  `json:"max_sessions"`  // concurrent app connections, 0 = unlimited
+	CodeVisible   bool `json:"code_visible"`  // show the code on the subscription page
+	CodeTTLDays   int  `json:"code_ttl_days"` // 0 = no expiry
+	AutoCode      bool `json:"auto_code"`     // give every user a code on first view
+	MinVersion    int  `json:"min_version_code"`
+	MockLocation  bool `json:"mock_location"` // feature visible in the app
 	AutoReconnect bool `json:"auto_reconnect_default"`
 	// Texts and branding (validated, no markup).
 	MaintenanceFa string `json:"maintenance_fa"`

@@ -57,6 +57,8 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
     private var dns: List<String> = emptyList()
     private val ikev2 by lazy { if (Build.VERSION.SDK_INT >= 30) Ikev2Controller(ctx) else null }
     private val mock by lazy { MockLocation(ctx) }
+    /** Mock location state for the UI (off / active / not allowed / no location). */
+    val mockStatus get() = mock.status
 
     private fun set(s: VpnState) {
         _state.value = s
@@ -280,8 +282,9 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
         exit.value = who
         val acc = session.cachedAccount()
         val geo = who?.optJSONObject("geo")
-        if (session.mockLocation && (acc?.mockLocationAllowed != false) && geo != null) {
-            mock.start(geo.optDouble("lat"), geo.optDouble("lon"), geo.optDouble("accuracy_km", 5.0))
+        if (session.mockLocation && (acc?.mockLocationAllowed != false)) {
+            if (geo != null) mock.start(geo.optDouble("lat"), geo.optDouble("lon"), geo.optDouble("accuracy_km", 5.0))
+            else { mock.stop(); mock.status.value = MockLocation.Status.NO_LOCATION }
         }
     }
 

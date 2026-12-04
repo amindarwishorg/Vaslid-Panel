@@ -45,6 +45,29 @@ test('IPP-01 register an IP through the form; duplicates and bad addresses are r
   await expect(page.getByTestId('ipf-error')).toContainText('IPv4')
 })
 
+test('IPP-01b location of an IP for the app: invalid refused, saved, shown, cleared', async ({ page, api }) => {
+  await openNode(page)
+  const row = page.getByTestId('ippool-row').filter({ hasText: fx.pub })
+  await row.getByTestId('ippool-geo-edit').click()
+  await page.getByTestId('ippool-geo-lat').fill('0')
+  await page.getByTestId('ippool-geo-lon').fill('0')
+  await page.getByTestId('ippool-geo-save').click()
+  await expect(page.getByTestId('ippool-geo-form')).toBeVisible() // 0,0 refused, form stays
+  await page.getByTestId('ippool-geo-form').getByLabel('شهر').fill('Falkenstein')
+  await page.getByTestId('ippool-geo-lat').fill('50.4779')
+  await page.getByTestId('ippool-geo-lon').fill('12.3713')
+  await page.getByTestId('ippool-geo-save').click()
+  await expect(row.getByTestId('ippool-geo')).toContainText('Falkenstein')
+  const ip = (await api.get(`/nodes/${fx.node.id}/ips`)).ips.find((x) => x.public_ip === fx.pub)
+  expect(ip.geo.lat).toBeCloseTo(50.4779, 4)
+  expect(ip.geo.manual).toBe(true)
+  // cleared again through the form (the other tests expect a plain row)
+  await row.getByTestId('ippool-geo-edit').click()
+  await page.getByTestId('ippool-geo-clear').click()
+  await expect(row.getByTestId('ippool-geo')).toHaveCount(0)
+  expect((await api.get(`/nodes/${fx.node.id}/ips`)).ips.find((x) => x.public_ip === fx.pub).geo).toBeNull()
+})
+
 test('IPP-02 assignment is refused while the node agent does not support the pool (fail-closed)', async ({ api }) => {
   await expect(api.post(`/nodes/${fx.node.id}/ips/${fx.ip.id}/assign`, { user_id: fx.user.id })).rejects.toThrow(/آپدیت/)
   expect((await api.get(`/nodes/${fx.node.id}/ips`)).ips.find((x) => x.id === fx.ip.id).status).toBe('available')

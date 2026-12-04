@@ -3,7 +3,7 @@
 // access (dedicated / selected users / public), IP sync, the automatic
 // core & host wizard and bulk actions.
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
-import { get, post, put, del, act, confirmBox } from '../lib/api.js'
+import { api, get, post, put, del, act, confirmBox } from '../lib/api.js'
 import { t } from '../lib/i18n.js'
 import { toFa } from '../lib/format.js'
 import Modal from './Modal.vue'
@@ -21,6 +21,29 @@ const q = ref(''), status = ref(''), accessF = ref(''), providerF = ref(''), kin
 const syncRes = ref(null), accessEdit = ref(null), wizard = ref(null), picked = ref([]), bulkRes = ref(null)
 const form = ref(null), formErr = ref('')
 const disc = ref(null)
+// approximate location of an IP (the app's optional mock location uses it)
+const geo = ref(null)
+function openGeo(ip) {
+  const g = ip.geo || {}
+  geo.value = { ip, country: g.country || '', country_code: g.country_code || '', region: g.region || '', city: g.city || '',
+    lat: g.lat ?? '', lon: g.lon ?? '', accuracy_km: g.accuracy_km || 10, err: '' }
+}
+async function saveGeo(clear) {
+  const g = geo.value
+  let body = null
+  if (!clear) {
+    const lat = Number(g.lat), lon = Number(g.lon)
+    if (g.lat === '' || g.lon === '' || !Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180 || (lat === 0 && lon === 0)) {
+      g.err = t('عرض و طول جغرافیایی معتبر وارد کنید'); return
+    }
+    body = { country: g.country, country_code: g.country_code.toUpperCase(), region: g.region, city: g.city, lat, lon, accuracy_km: Number(g.accuracy_km) || 0 }
+  }
+  try {
+    // put() sends {} for null; clearing needs a literal null body
+    await act(() => api('PUT', `/nodes/${props.nodeId}/ips/${g.ip.id}/geo`, body), clear ? t('موقعیت حذف شد') : t('ذخیره شد'))
+    geo.value = null; load()
+  } catch (e) { g.err = e.message }
+}
 const assign = ref(null), users = ref([]), userQ = ref('')
 const showEvents = ref(false)
 const statuses = ['available', 'reserved', 'assigned', 'provisioning', 'releasing', 'error', 'disabled']
@@ -187,6 +210,7 @@ async function doAssign(u) {
           <tr v-for="ip in shown" :key="ip.id" data-testid="ippool-row">
             <td><input type="checkbox" v-if="independent(ip)" :checked="picked.includes(ip.id)" @change="togglePick(ip.id)" data-testid="ippool-pick"></td>
             <td class="ltr"><b>{{ ip.public_ip }}</b> <span v-if="ip.kind === 'primary'" class="badge" data-testid="ippool-main">{{ t('اصلی') }}</span><div class="small muted">{{ ip.provider }}{{ ip.region ? ' · ' + ip.region : '' }} · {{ ip.kind }}{{ ip.iface ? ' · ' + ip.iface : '' }}{{ ip.source === 'sync' ? ' · sync' : '' }}</div>
+              <div class="small muted" v-if="ip.geo" data-testid="ippool-geo">📍 {{ [ip.geo.city, ip.geo.country].filter(Boolean).join('، ') || (ip.geo.lat.toFixed(2) + ', ' + ip.geo.lon.toFixed(2)) }}</div>
               <div class="small muted" v-if="ip.aws_allocation_id">{{ ip.aws_allocation_id }}</div></td>
             <td class="ltr">{{ ip.local_ip }}<div class="small muted" v-if="ip.aws_eni_id">{{ ip.aws_eni_id }}</div></td>
             <td class="ltr">{{ ip.domain || '—' }}</td>
@@ -210,6 +234,7 @@ async function doAssign(u) {
               <button class="sm" v-if="ip.status !== 'disabled' && ip.status !== 'releasing'" :disabled="!!busy[ip.id]" data-testid="ippool-disable" @click="action(ip, 'disable', t('غیرفعال شد'), t('IP غیرفعال شود؟ مالک آن تا فعال‌سازی دوباره روی این نود وصل نمی‌شود.'))">{{ t('غیرفعال') }}</button>
               <button class="sm" v-if="ip.status === 'disabled' || ip.status === 'error'" @click="action(ip, 'enable', t('فعال شد'))">{{ t('فعال‌سازی') }}</button>
               </template>
+              <button class="sm" :title="t('موقعیت تقریبی (برای اپ)')" data-testid="ippool-geo-edit" @click="openGeo(ip)">📍</button>
               <button class="sm" @click="openForm(ip)">✎</button>
               <button class="sm danger" v-if="ip.status !== 'assigned' && ip.status !== 'releasing'" :disabled="!!busy[ip.id]" data-testid="ippool-delete" @click="remove(ip)">🗑</button>
             </td>
@@ -308,5 +333,22 @@ async function doAssign(u) {
     </Modal>
 
     <IPWizard v-if="wizard" :node-id="nodeId" :ip="wizard" :names="data.user_names" :access-supported="data.access" :endpoint="data.endpoint" :ip-cores="data.ip_cores" @close="wizard = null" @done="load" />
-  </div>
+    <Modal v-if="geo" :title="t('موقعیت تقریبی IP') + ' ' + geo.ip.public_ip" @close="geo = null">
+    <p class="muted small">{{ t('اپ Vaslid VPN در حالت «هماهنگ کردن موقعیت» این موقعیت را برای کاربرانی که از این IP خارج می‌شوند گزارش می‌کند. دقت در حد شهر کافی است.') }}</p>
+    <div class="form" data-testid="ippool-geo-form">
+      <label class="f">{{ t('کشور') }}<input v-model="geo.country" maxlength="80"></label>
+      <label class="f">{{ t('کد کشور') }}<input v-model="geo.country_code" maxlength="2" class="ltr mono" placeholder="DE"></label>
+      <label class="f">{{ t('استان/منطقه') }}<input v-model="geo.region" maxlength="80"></label>
+      <label class="f">{{ t('شهر') }}<input v-model="geo.city" maxlength="80"></label>
+      <label class="f">{{ t('عرض جغرافیایی') }}<input v-model="geo.lat" class="ltr mono" inputmode="decimal" placeholder="50.4779" data-testid="ippool-geo-lat"></label>
+      <label class="f">{{ t('طول جغرافیایی') }}<input v-model="geo.lon" class="ltr mono" inputmode="decimal" placeholder="12.3713" data-testid="ippool-geo-lon"></label>
+      <label class="f">{{ t('دقت (کیلومتر)') }}<input v-model="geo.accuracy_km" type="number" min="0" max="5000"></label>
+    </div>
+    <div v-if="geo.err" class="bad-text small">{{ geo.err }}</div>
+    <div class="row" style="margin-top:10px">
+      <button class="primary" data-testid="ippool-geo-save" @click="saveGeo(false)">{{ t('ذخیره') }}</button>
+      <button class="danger" v-if="geo.ip.geo" data-testid="ippool-geo-clear" @click="saveGeo(true)">{{ t('حذف موقعیت') }}</button>
+    </div>
+  </Modal>
+</div>
 </template>

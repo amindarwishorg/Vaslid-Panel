@@ -81,6 +81,24 @@ var stampMu sync.Mutex
 
 // servedFile returns the stamped APK of a release for this panel (built
 // once, cached by release sha and stamp).
+// originalFile returns the stored release APK after checking its sha256.
+func (s *Server) originalFile(rel *store.AppRelease) (string, error) {
+	p := s.releasePath(rel.SHA256)
+	f, err := os.Open(p)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	if hex.EncodeToString(h.Sum(nil)) != rel.SHA256 {
+		return "", errors.New("stored APK does not match its release sha256")
+	}
+	return p, nil
+}
+
 func (s *Server) servedFile(ctx context.Context, r *http.Request, rel *store.AppRelease) (string, error) {
 	payload, _ := json.Marshal(map[string]any{"v": 1, "panel": s.appBase(ctx, r), "api": "/api/app/v1", "name": s.S.AppSettings(ctx).AppName})
 	h := sha256.Sum256(payload)
@@ -293,7 +311,13 @@ func (s *Server) serveTicket(w http.ResponseWriter, r *http.Request, plain strin
 			s.S.AppEvent(ctx, "download.start", t.UserID, 0, clientIP(r), rel.VersionName)
 		}
 	}
-	file, err := s.servedFile(ctx, r, rel)
+	// subscription-page downloads carry the panel stamp; app updates get the
+	// release file itself: the installed app knows its panel, and it checks
+	// the sha256 the update ticket promised (the release's own)
+	file, err := s.originalFile(rel)
+	if limited {
+		file, err = s.servedFile(ctx, r, rel)
+	}
 	if err != nil {
 		s.Log.Error("app download", "err", err)
 		s.S.AppEvent(ctx, "download.error", t.UserID, 0, clientIP(r), err.Error())

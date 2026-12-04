@@ -44,12 +44,12 @@ type Result struct {
 
 // Expect is what the attestation must state.
 type Expect struct {
-	Challenge   []byte // the server nonce of this enrolment
-	PublicKey   []byte // SPKI DER the app sent
-	Package     string // application id (com.vaslid.vpn)
-	SignerSHA   [][]byte
-	Now         time.Time
-	Roots       *x509.CertPool // nil = Google's attestation roots (tests set their own)
+	Challenge []byte // the server nonce of this enrolment
+	PublicKey []byte // SPKI DER the app sent
+	Package   string // application id (com.vaslid.vpn)
+	SignerSHA [][]byte
+	Now       time.Time
+	Roots     *x509.CertPool // nil = Google's attestation roots (tests set their own)
 }
 
 type keyDescription struct {

@@ -40,6 +40,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vaslid.vpn.R
+import com.vaslid.vpn.location.MockLocation
 import com.vaslid.vpn.vpn.VaslidVpnService
 import com.vaslid.vpn.vpn.VpnState
 import com.vaslid.vpn.util.Format
@@ -126,6 +127,13 @@ fun ConnectionTab(vm: MainViewModel, onChoose: () -> Unit) {
         }
         if (acc?.mockLocationAllowed != false) Section {
             Toggle(stringResource(R.string.mock_location), stringResource(R.string.mock_location_desc), mock) { vm.setMockLocation(it) }
+            val ms by vm.connection.mockStatus.collectAsStateWithLifecycle()
+            if (mock) when (ms) {
+                MockLocation.Status.ACTIVE -> Text(stringResource(R.string.mock_location_active), color = Brand.Green, modifier = Modifier.testTag("mock_status"))
+                MockLocation.Status.NOT_ALLOWED -> Text(stringResource(R.string.mock_location_not_allowed), color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("mock_status"))
+                MockLocation.Status.NO_LOCATION -> Text(stringResource(R.string.mock_location_no_geo), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("mock_status"))
+                else -> {}
+            }
             TextButton(onClick = { ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }) {
                 Text(stringResource(R.string.open_developer_settings))
             }
