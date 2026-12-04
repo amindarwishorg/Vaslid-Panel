@@ -145,6 +145,28 @@ charged (104.11 %: inner IP packets incl. TCP/IP headers). A 3 GB download
 cut by `systemctl restart strongswan` after 1,484,645,024 bytes → 1,545,970,773
 charged (104.13 %): the restart neither lost nor double counted bytes.
 
+### §37 Load on the v1.2.0 model (rc.5)
+Client: test panel host (Hetzner); users ld1…ld20, one Xray client each,
+300 MB download per user at once; REALITY on the Hetzner node's main IP
+(observer on AWS) and on the AWS node's ip4 (second ENI, observer on
+Hetzner); 55 cores on the AWS node, all v1.2.0 per-IP cores active. CPU =
+average and maximum of the busy seconds (mpstat), both nodes 2 vCPU.
+
+| Node | Users | Complete | Aggregate | CPU avg / max | RAM used | Panel counted |
+|---|---|---|---|---|---|---|
+| Hetzner (2 vCPU) | 1 | 1/1 | 800 Mbit/s | 27 % / 56 % | 451 MiB | payload + 459 B |
+| Hetzner | 10 | 10/10 | 3.48 Gbit/s | 67 % / 99 % | 465 MiB | payload + 459 B/user |
+| Hetzner | 20 | 20/20 | 3.24 Gbit/s | 77 % / 100 % | 467 MiB | payload + 459 B/user |
+| AWS t4g.small (arm64) | 1 | 1/1 | 706 Mbit/s | 26 % / 45 % | 464 MiB | payload + 462 B |
+| AWS t4g.small | 10 | 10/10 | 2.73 Gbit/s | 66 % / 99 % | 492 MiB | payload + 462 B/user |
+| AWS t4g.small | 20 | 20/20 | 0.99 Gbit/s (48 s) | 59 % / 99 % | 473 MiB | payload + 462 B/user |
+
+Every user left from the expected address (Hetzner main, AWS ip4). The
+AWS 20-user run took 48 s (burstable CPU credits and the cross-region path;
+earlier same-region figures in session 10). Idle nodes on rc.5: Hetzner
+10.0 %, AWS 8.6 % CPU busy, 4 collections in 20 s each (rc.4: 28 %, 23
+collections in 5 s). Not a capacity guarantee for other paths or sizes.
+
 ### rc.4 on the test servers; idle-node CPU (real finding)
 rc.4 published (build, tests, SHA256SUMS, provenance; checksum and
 attestation verified), test panel and both nodes updated with the published
