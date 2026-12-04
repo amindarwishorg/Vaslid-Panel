@@ -230,6 +230,12 @@ type StrongSwanSpec struct {
 // (sessions on its other cores and IPs stay up).
 const FeatureIPCores = "ip-cores"
 
+// FeatureLeaseWait (v1.3.0 agents): GET /v1/wait?since=GEN&timeout=SEC is a
+// long-poll that returns {gen, want} as soon as a user on the node has spent
+// half of its byte lease (or is held); the panel collects that node and
+// re-plans the leases at once (byte lease v2).
+const FeatureLeaseWait = "lease-wait"
+
 // Normalize moves the single (pre-v1.2.0) cores into the lists.
 func (s *StrongSwanSpec) Normalize() {
 	if s == nil {

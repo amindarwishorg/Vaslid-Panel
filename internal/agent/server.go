@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -120,6 +121,16 @@ func (a *Agent) Handler() http.Handler {
 			resp["counted"] = counted // panels without lease accounting ignore it
 		}
 		write(w, 200, resp)
+	})
+	// lease top-up long-poll (leasewant.go): returns when a user asks for
+	// more of its quota (generation above since) or after timeout seconds
+	mux.HandleFunc("GET /v1/wait", func(w http.ResponseWriter, r *http.Request) {
+		since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
+		sec, _ := strconv.Atoi(r.URL.Query().Get("timeout"))
+		if sec <= 0 || sec > 55 {
+			sec = 25
+		}
+		write(w, 200, a.WaitLease(r.Context(), since, time.Duration(sec)*time.Second))
 	})
 	mux.HandleFunc("POST /v1/update", func(w http.ResponseWriter, r *http.Request) {
 		var req UpdateRequest

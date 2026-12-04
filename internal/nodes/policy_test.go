@@ -261,11 +261,66 @@ func TestRecentNodeKeepsMostOfTheRest(t *testing.T) {
 	if v := raise[1].ByteLimits[7] - 100*mb; v < 90*mb {
 		t.Fatalf("the recent node must get most of the 100 MiB left: %d MiB", v/mb)
 	}
-	// 20 minutes later nothing is recent: an even split again
+	// v1.3.0 (byte lease v2): 20 minutes later nothing is recent, but the
+	// node used last stays the anchor and keeps the bulk (before v1.3.0 the
+	// split evened out again, so the next download there was cut at half)
 	policyNow = func() int64 { return 10000 + 20*60 }
 	rows[polKey{1, 7}].ByteLimit = raise[1].ByteLimits[7]
-	if lower := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, false, false); lower[1] == nil || lower[1].ByteLimits[7] >= raise[1].ByteLimits[7] {
-		t.Fatalf("no recent activity: the split evens out again")
+	if lower := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, false, false); lower[1] != nil && lower[1].ByteLimits[7] != 0 {
+		t.Fatalf("the anchor node must not be lowered while nobody is active: %+v", lower[1])
+	}
+}
+
+// Known gap 56 (v1.2.0): a user who used node 1 and then only node 2 was cut
+// early on node 2 because node 1 kept a large share of the rest for 15
+// minutes. Byte lease v2: after leaseRecent seconds without traffic node 1
+// keeps only its seed, and node 2 gets the rest in the same pass pair.
+func TestMovedUserGetsTheRestAfterTheWindow(t *testing.T) {
+	defer func(f func() int64) { policyNow = f }(policyNow)
+	policyNow = func() int64 { return 10000 }
+	nodes := twoNodes()
+	u := store.QuotaUser{ID: 7, DataLimit: 1000 * mb, UsedBytes: 600 * mb, Allowed: true}
+	// node 1: last traffic 31 s ago, still holds 200 MiB; node 2: active now
+	rows := rowsOf(store.PolicyRow{NodeID: 1, UserID: 7, Cum: 300 * mb, ByteLimit: 500 * mb, ActiveAt: 10000 - leaseRecent - 1},
+		store.PolicyRow{NodeID: 2, UserID: 7, Cum: 300 * mb, ByteLimit: 480 * mb, Rate: 50 * mb, ActiveAt: 10000})
+	lower := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, false, false)
+	v, ok := lower[1].ByteLimits[7]
+	if !ok || v-300*mb > leaseIdleCap {
+		t.Fatalf("the node left must keep only its seed (≤ 1 MiB), got %+v", lower[1])
+	}
+	rows[polKey{1, 7}].ByteLimit = v
+	raise := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, false, true)
+	got := raise[2].ByteLimits[7] - 300*mb
+	if got < 400*mb-leaseIdleCap {
+		t.Fatalf("the node in use must get the rest but the seed: %d MiB of 400", got/mb)
+	}
+	// the confirmed leases never exceed the remaining quota
+	if (v-300*mb)+got > 400*mb {
+		t.Fatalf("leases exceed the remaining quota: %d + %d", (v-300*mb)/mb, got/mb)
+	}
+	// inside the window the split is kept (a short pause is not a move)
+	rows = rowsOf(store.PolicyRow{NodeID: 1, UserID: 7, Cum: 300 * mb, ByteLimit: 500 * mb, ActiveAt: 10000 - 10},
+		store.PolicyRow{NodeID: 2, UserID: 7, Cum: 300 * mb, ByteLimit: 480 * mb, Rate: 50 * mb, ActiveAt: 10000})
+	if l := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, false, false); l[1] != nil && l[1].ByteLimits[7] != 0 && l[1].ByteLimits[7]-300*mb < leaseIdleCap {
+		t.Fatalf("a node used 10 s ago must not be lowered to its seed: %+v", l[1])
+	}
+}
+
+// Seeds of idle nodes shrink with the rest: at most half of the remainder
+// is held by seeds, so a small remainder is not locked on idle nodes.
+func TestIdleSeedShrinksWithTheRest(t *testing.T) {
+	defer func(f func() int64) { policyNow = f }(policyNow)
+	policyNow = func() int64 { return 10000 }
+	nodes := twoNodes()
+	u := store.QuotaUser{ID: 7, DataLimit: 101 * mb, UsedBytes: 100 * mb, Allowed: true} // 1 MiB left
+	rows := rowsOf(store.PolicyRow{NodeID: 1, UserID: 7, Cum: 0, ByteLimit: -1},
+		store.PolicyRow{NodeID: 2, UserID: 7, Cum: 0, ByteLimit: -1, Rate: 1 * mb, ActiveAt: 10000})
+	raise := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, false, true)
+	if seed := raise[1].ByteLimits[7]; seed > mb/4 {
+		t.Fatalf("seed of the idle node with 1 MiB left on 2 nodes must be ≤ 256 KiB, got %d", seed)
+	}
+	if raise[1].ByteLimits[7]+raise[2].ByteLimits[7] > mb {
+		t.Fatalf("leases exceed the rest: %d + %d", raise[1].ByteLimits[7], raise[2].ByteLimits[7])
 	}
 }
 

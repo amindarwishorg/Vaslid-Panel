@@ -1,0 +1,166 @@
+package agent
+
+import (
+	"context"
+
+	"github.com/amindarwishorg/vaslid-panel/internal/contract"
+	"sort"
+	"sync"
+	"time"
+)
+
+// Lease top-up requests (v1.3.0, byte lease v2).
+//
+// Before v1.3.0 a node learnt about a bigger lease only at the panel's next
+// poll (5 s) and the panel kept a large share of the rest on every node the
+// user had used in the last 15 minutes, so a user who moved to one node was
+// cut on it while part of the quota sat unused on the other (known gap 56).
+// Now the node asks: as soon as a user has spent half of its current lease
+// (or is held while the panel may have more), the user is put on the want
+// list and a long-poll from the panel (GET /v1/wait) returns at once; the
+// panel collects this node and re-plans the leases (lower first, confirm,
+// then raise), so a node in use gets the rest within about one round trip.
+//
+// The panel → node direction of the API is kept: the node never connects to
+// the panel. A lost wake-up costs at most one poll interval (the regular
+// cycle still runs).
+
+// FeatureLeaseWait announces GET /v1/wait.
+const FeatureLeaseWait = contract.FeatureLeaseWait
+
+// leaseWant is the want list and its wake-up channel.
+type leaseWant struct {
+	mu   sync.Mutex
+	gen  int64           // incremented when a user is added to the list
+	ch   chan struct{}   // closed and replaced on every increment
+	want map[int64]int64 // uid -> ceiling it asked for more at
+	from map[int64]int64 // uid -> counter when its current ceiling was set
+}
+
+func (w *leaseWant) init() {
+	if w.ch == nil {
+		w.ch = make(chan struct{})
+		w.want = map[int64]int64{}
+		w.from = map[int64]int64{}
+	}
+}
+
+// granted records new ceilings: the base of the "half spent" test, and a
+// changed ceiling clears the user's request.
+func (w *leaseWant) granted(limits map[int64]int64, removed []int64, cum map[int64]int64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.init()
+	for uid, c := range limits {
+		if at, ok := w.want[uid]; !ok || at != c {
+			delete(w.want, uid)
+		}
+		w.from[uid] = cum[uid]
+	}
+	for _, uid := range removed {
+		delete(w.want, uid)
+		delete(w.from, uid)
+	}
+}
+
+// check adds users whose lease is at least half spent (counter + pending)
+// or who are held; returns true when the list grew.
+func (w *leaseWant) check(lim, cum, pending map[int64]int64, held map[int64]bool) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.init()
+	grew := false
+	for uid, ceiling := range lim {
+		if _, asked := w.want[uid]; asked {
+			continue
+		}
+		spent := cum[uid] + pending[uid]
+		base, ok := w.from[uid]
+		if !ok || base > ceiling {
+			base = 0
+		}
+		size := ceiling - base
+		need := held[uid] || (pending[uid] > 0 && size > 0 && spent-base >= size/2) || (pending[uid] > 0 && size <= 0)
+		if need {
+			w.want[uid] = ceiling
+			grew = true
+		}
+	}
+	if grew {
+		w.gen++
+		close(w.ch)
+		w.ch = make(chan struct{})
+	}
+	return grew
+}
+
+// snapshot returns the generation, the wake-up channel and the sorted list.
+func (w *leaseWant) snapshot() (int64, <-chan struct{}, []int64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.init()
+	out := make([]int64, 0, len(w.want))
+	for uid := range w.want {
+		out = append(out, uid)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return w.gen, w.ch, out
+}
+
+// WaitResponse is the answer of GET /v1/wait.
+type WaitResponse struct {
+	Gen  int64   `json:"gen"`
+	Want []int64 `json:"want,omitempty"`
+}
+
+// WaitLease blocks until the want generation is above since, ctx ends or
+// max passes.
+func (a *Agent) WaitLease(ctx context.Context, since int64, max time.Duration) WaitResponse {
+	t := time.NewTimer(max)
+	defer t.Stop()
+	for {
+		gen, ch, list := a.want.snapshot()
+		if gen > since {
+			return WaitResponse{Gen: gen, Want: list}
+		}
+		select {
+		case <-ch:
+		case <-t.C:
+			return WaitResponse{Gen: gen, Want: list}
+		case <-ctx.Done():
+			return WaitResponse{Gen: gen}
+		}
+	}
+}
+
+// noteWants evaluates the want list from the journal and the given
+// uncollected counters (nil: none known).
+func (a *Agent) noteWants(pending map[int64]int64) {
+	_, cum, lim := a.journal.CumSnapshot()
+	if len(lim) == 0 {
+		return
+	}
+	a.mu.Lock()
+	held := make(map[int64]bool, len(a.held))
+	for k, v := range a.held {
+		held[k] = v
+	}
+	rates := make(map[int64]int64, len(a.rates))
+	for k, v := range a.rates {
+		rates[k] = v
+	}
+	a.mu.Unlock()
+	if pending == nil {
+		// after a collection nothing is pending; a user transferring now is
+		// one with a rate (its next bytes are about to arrive)
+		pending = map[int64]int64{}
+		for uid, r := range rates {
+			if r > 0 {
+				pending[uid] = 1
+			}
+		}
+	}
+	if a.want.check(lim, cum, pending, held) {
+		a.Log.Debug("lease top-up requested")
+	}
+}

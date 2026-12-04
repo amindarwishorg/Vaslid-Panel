@@ -30,6 +30,10 @@ func (a *Agent) SetPolicy(ctx context.Context, p contract.Policy) error {
 	if err != nil {
 		return err
 	}
+	if len(p.ByteLimits) > 0 || len(p.Remove) > 0 {
+		_, cum, _ := a.journal.CumSnapshot()
+		a.want.granted(p.ByteLimits, p.Remove, cum)
+	}
 	if lifted {
 		if err := a.reapply(ctx); err != nil {
 			a.Log.Warn("reapply after device limit change", "err", err)
@@ -124,6 +128,10 @@ func (a *Agent) evalHolds(ctx context.Context) {
 	a.held = next
 	st := a.state
 	a.mu.Unlock()
+	if len(added) > 0 {
+		// held: the panel may have more of the quota for this node
+		defer a.noteWants(nil)
+	}
 	if !changed || st == nil {
 		return
 	}

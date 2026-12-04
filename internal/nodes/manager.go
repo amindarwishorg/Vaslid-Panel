@@ -63,6 +63,11 @@ type Manager struct {
 	instance atomic.Value
 	seenGen  int64 // newest generation a refusing node reported (under mu)
 	reviewMu sync.Mutex
+	// policyMu serializes lease/speed planning passes (poll cycle, SyncNow,
+	// lease top-up requests): a pass is "lower, confirm, then raise", and
+	// two interleaved passes could raise from each other's stale rows
+	policyMu sync.Mutex
+	waiters  map[int64]bool // nodes with a running lease long-poll (under mu)
 }
 
 // ErrSuperseded: the agent is held by another panel instance (fencing).
@@ -293,6 +298,7 @@ func (m *Manager) cycle(ctx context.Context) {
 	}
 	m.pushPolicies(ctx)
 	m.enforceDevices(ctx)
+	m.startLeaseWaiters(ctx, ns)
 }
 
 // SyncResult is shown after pressing "همگام سازی".

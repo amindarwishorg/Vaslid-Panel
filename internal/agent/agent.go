@@ -105,6 +105,7 @@ type Agent struct {
 	devAdmitted map[int64]map[string]time.Time
 	devCheckAt  time.Time
 	watch       leaseWatcher
+	want        leaseWant // lease top-up requests (leasewant.go)
 	services    map[string]*contract.ServiceStatus
 	kickedUsers map[int64]kick  // device-limit kicks: user blocked on protocols that cannot drop one device
 	kickedXray  map[string]kick // "uid|ip" blocked in xray routing
@@ -1375,6 +1376,7 @@ func (a *Agent) CollectOnce(ctx context.Context) error {
 	}
 	a.mu.Unlock()
 	a.evalHolds(ctx)
+	a.noteWants(nil)
 	a.sweepHeld(ctx, sessions)
 	a.sweepRevoked(ctx, sessions)
 	a.escalateProxyCut(ctx, st, entries)

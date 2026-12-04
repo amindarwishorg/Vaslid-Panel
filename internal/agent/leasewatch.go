@@ -164,6 +164,7 @@ func (a *Agent) leaseWatch(ctx context.Context) bool {
 			}
 		}
 		w.closeSet, w.close, w.at, w.pending = next, len(next) > 0, now, pending
+		a.noteWants(pending)
 	}
 	w.landSet = a.landing(lim, cum, held, pending)
 	return hit

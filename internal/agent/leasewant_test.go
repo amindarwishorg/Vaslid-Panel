@@ -1,0 +1,78 @@
+package agent
+
+import (
+	"context"
+	"testing"
+	"time"
+)
+
+// Byte lease v2: a user that spent half of its current lease asks for more
+// once per ceiling; a new ceiling clears the request; a held user asks too.
+func TestLeaseWantHalfSpentOncePerCeiling(t *testing.T) {
+	var w leaseWant
+	w.granted(map[int64]int64{7: 200, 8: 1000}, nil, map[int64]int64{7: 100, 8: 0})
+	lim := map[int64]int64{7: 200, 8: 1000}
+	if w.check(lim, map[int64]int64{7: 120, 8: 10}, map[int64]int64{7: 10, 8: 10}, nil) {
+		t.Fatal("30 % of the lease spent: no request yet")
+	}
+	if !w.check(lim, map[int64]int64{7: 140, 8: 10}, map[int64]int64{7: 10, 8: 10}, nil) {
+		t.Fatal("half of the lease spent: request")
+	}
+	gen, _, list := w.snapshot()
+	if gen != 1 || len(list) != 1 || list[0] != 7 {
+		t.Fatalf("want list: gen %d %v", gen, list)
+	}
+	if w.check(lim, map[int64]int64{7: 190, 8: 10}, map[int64]int64{7: 5, 8: 10}, nil) {
+		t.Fatal("already asked at this ceiling: no new generation")
+	}
+	// same ceiling sent again: the request stays
+	w.granted(map[int64]int64{7: 200}, nil, map[int64]int64{7: 190})
+	if _, _, l := w.snapshot(); len(l) != 1 {
+		t.Fatalf("an unchanged ceiling must keep the request: %v", l)
+	}
+	// raised: cleared, base moves to the counter at the raise
+	w.granted(map[int64]int64{7: 400}, nil, map[int64]int64{7: 190})
+	lim[7] = 400
+	if _, _, l := w.snapshot(); len(l) != 0 {
+		t.Fatalf("a new ceiling must clear the request: %v", l)
+	}
+	if w.check(lim, map[int64]int64{7: 250, 8: 10}, map[int64]int64{7: 1, 8: 10}, nil) {
+		t.Fatal("29 % of the new lease: no request")
+	}
+	// an idle user is never asked for, even past half
+	if w.check(map[int64]int64{8: 1000}, map[int64]int64{8: 900}, nil, nil) {
+		t.Fatal("idle user (nothing pending) must not ask")
+	}
+	// held: asks even when idle
+	if !w.check(map[int64]int64{8: 1000}, map[int64]int64{8: 1000}, nil, map[int64]bool{8: true}) {
+		t.Fatal("a held user asks for more")
+	}
+	w.granted(nil, []int64{8}, nil)
+	if _, _, l := w.snapshot(); len(l) != 0 {
+		t.Fatalf("a removed lease clears the request: %v", l)
+	}
+}
+
+// GET /v1/wait returns at once for a newer generation, wakes on a request
+// and times out otherwise.
+func TestWaitLeaseWakesOnRequest(t *testing.T) {
+	a := &Agent{}
+	a.want.granted(map[int64]int64{5: 100}, nil, map[int64]int64{5: 0})
+	t0 := time.Now()
+	r := a.WaitLease(context.Background(), 0, 50*time.Millisecond)
+	if r.Gen != 0 || time.Since(t0) < 40*time.Millisecond {
+		t.Fatalf("no request: must time out, got %+v", r)
+	}
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		a.want.check(map[int64]int64{5: 100}, map[int64]int64{5: 60}, map[int64]int64{5: 1}, nil)
+	}()
+	t0 = time.Now()
+	r = a.WaitLease(context.Background(), 0, 2*time.Second)
+	if r.Gen != 1 || len(r.Want) != 1 || time.Since(t0) > time.Second {
+		t.Fatalf("must wake on the request: %+v after %v", r, time.Since(t0))
+	}
+	if r2 := a.WaitLease(context.Background(), 0, time.Second); r2.Gen != 1 {
+		t.Fatalf("an older generation returns at once: %+v", r2)
+	}
+}
