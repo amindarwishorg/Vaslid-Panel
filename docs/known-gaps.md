@@ -22,6 +22,9 @@
     limit (External Limitation). Overshoot measured: +0.42 MiB at 100,
     +10.8 MiB at 500 (2.2 %), +25.4 MiB at ~620 Mbit/s (2.5 %); client and
     panel agree within 0.02 MiB.
+57. **Idle node collected continuously** — Fixed and Verified: idle users
+    with a quota kept the agent collecting every 100 ms (28 % CPU of 2
+    vCPUs on an idle node); now 11.5 %, one collection per 5 s.
 56. **Byte lease split after recent use** (design, item 40): a node used in
     the last 15 minutes keeps a share of the remaining quota; a user who
     then downloads through only one node is cut early on it (measured: the

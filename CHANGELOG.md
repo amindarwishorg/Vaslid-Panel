@@ -60,6 +60,9 @@ the nodes. Database schema 12; agent feature `ip-cores`. Guide:
 - Split IPsec cores served by a v1.1.0 agent's merged connection show its
   status instead of staying "pending".
 - The agent logs the scoped Xray cut (inbound, users, connections).
+- An idle node no longer collects usage several times per second (idle
+  users with a quota kept it "near the limit"): idle CPU 28 % → 11.5 % on a
+  2 vCPU node.
 - Independent IPsec PSKs per IP work on strongSwan: the key of the main IP
   was used for every IP (an IP's own new key was refused, the old one kept
   working).

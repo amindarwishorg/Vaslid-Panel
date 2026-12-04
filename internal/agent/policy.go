@@ -179,7 +179,13 @@ func (a *Agent) nearLimit() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for uid, ceiling := range lim {
-		if a.held[uid] {
+		// an idle user is not near its ceiling: every idle user with a
+		// quota holds a small lease (the panel's idle cap, 1 MiB) below the
+		// margin, which made an idle node collect on every 100 ms tick
+		// (real finding, v1.2.0: ~28 % CPU of 2 vCPUs, 4–5 full collections
+		// per second). A user starting from idle is caught by the lease
+		// watch (uncollected counters every 100 ms) until its rate is known.
+		if a.held[uid] || a.rates[uid] <= 0 {
 			continue
 		}
 		left := ceiling - cum[uid]

@@ -145,6 +145,38 @@ charged (104.11 %: inner IP packets incl. TCP/IP headers). A 3 GB download
 cut by `systemctl restart strongswan` after 1,484,645,024 bytes → 1,545,970,773
 charged (104.13 %): the restart neither lost nor double counted bytes.
 
+### rc.4 on the test servers; idle-node CPU (real finding)
+rc.4 published (build, tests, SHA256SUMS, provenance; checksum and
+attestation verified), test panel and both nodes updated with the published
+updaters (checksum checked). Regression on rc.4:
+- §13 scenario: 49/49 Xray/Hysteria2 links of scA, scB, scC with the
+  expected egress (A: main, ip3, ip4; B: ip2, ip4; C: ip3, ip4); tamper
+  script 9/9 refused, baselines up; IKEv2, XAuth, L2TP, WireGuard of B and
+  C up from their IPs (metadata service unreachable).
+- PSK matrix 10/10; rotation of ip4's PSK through its L2TP core only: the
+  XAuth core followed, ip3 unchanged; on the node the new key works on ip4
+  (XAuth, L2TP), the old one is refused, the main IP keeps its key.
+- Second ENI shaped: own1 40 Mbit/s → 36.9 (Hetzner) + 37.4 (AWS ip4).
+- Full subscriptions: own1 40/40, shared1 37/37 (32/29 through
+  hiddify-core, 6 VMess, 2 WireGuard each) with the right egress.
+- Device limit 1: second device cut after 3.2 s; admitted at once after the
+  limit was removed.
+
+**Real finding (fixed, rc.5): an idle node collected 4–5 times per
+second.** Idle Hetzner node (2 vCPU): 28.3–28.9 % CPU busy; `strace`: 23
+full collections (`xray api statsquery -reset`, `wg show`, …) in 5 s
+instead of one per 5 s. Cause: every idle user with a quota holds the
+panel's 1 MiB idle lease, below the agent's 2 MiB "near the ceiling"
+margin, so the node counted as near the limit forever and collected on
+every 100 ms tick. Fix: only transferring users can be near (a user
+starting from idle is caught by the 100 ms lease watch). With the fixed
+agent (rc.4+dev1): 11.5 % idle CPU (agent 2.2 %), 2 collections in 10 s;
+quota cut from idle unchanged: 20 Mbit/s −0.49 MiB, 100 Mbit/s +0.71 MiB,
+500 Mbit/s +6.74 MiB (client − panel ≤ 0.03 MiB). A 20 Mbit/s run 840 s
+after the user's last use of the other node stopped 9.8 MiB early (the
+15-minute recent-use lease split, known-gaps 56), the rerun after the
+window −0.49 MiB.
+
 ### §17 Independent PSKs per IP on the real charon (AWS node)
 ip3's XAuth and L2TP cores got a new PSK through the API (generated
 locally, never printed); ip4 and the main IP kept theirs. Client: scA, the

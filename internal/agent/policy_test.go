@@ -126,6 +126,21 @@ func TestNearLimitSpeedsUpCollection(t *testing.T) {
 	if !a.nearLimit() {
 		t.Fatal("within 6 s of the ceiling must collect every second")
 	}
+	// an idle user on its small idle lease (1 MiB left) is not near: the
+	// node must not collect continuously for every idle user with a quota
+	a.journal.ApplyPolicy(contract.Policy{Epoch: epoch, ByteLimits: map[int64]int64{7: 100 << 20, 8: 1 << 20}})
+	a.mu.Lock()
+	a.rates[7] = 0
+	a.mu.Unlock()
+	if a.nearLimit() {
+		t.Fatal("idle users with an idle lease kept the node collecting continuously")
+	}
+	a.mu.Lock()
+	a.rates[8] = 1 << 10
+	a.mu.Unlock()
+	if !a.nearLimit() {
+		t.Fatal("a transferring user 1 MiB before its ceiling is near")
+	}
 }
 
 // Regression (real 2-node test): a user going from idle to line rate passed
