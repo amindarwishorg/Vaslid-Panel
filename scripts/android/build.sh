@@ -23,6 +23,7 @@ SIGN="${VASLID_SIGNING:-$HOME/.config/vaslid/android-signing.properties}"
 [ -f "$SIGN" ] || { echo "signing properties not found ($SIGN): refusing to build an unsigned release" >&2; exit 1; }
 
 # engine
+mkdir -p android/app/libs
 (cd android/engine && go test ./... && GOFLAGS=-mod=mod gomobile bind -target=android/arm64,android/arm,android/amd64 \
   -androidapi 26 -javapkg com.vaslid -trimpath -ldflags="-s -w -buildid= -checklinkname=0" -o ../app/libs/vaslid-engine.aar .)
 
