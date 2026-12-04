@@ -26,7 +26,7 @@ func fakeHetzner(t *testing.T) *httptest.Server {
 		case "/servers/7":
 			fmt.Fprint(w, `{"server":{"id":7,"name":"nodetest","public_net":{"ipv4":{"ip":"203.0.113.10"},"floating_ips":[1,3]}}}`)
 		case "/floating_ips/1":
-			fmt.Fprint(w, `{"floating_ip":{"id":1,"ip":"198.51.100.1","type":"ipv4","server":7,"home_location":"nbg1"}}`)
+			fmt.Fprint(w, `{"floating_ip":{"id":1,"ip":"198.51.100.1","type":"ipv4","server":7,"home_location":{"id":2,"name":"nbg1","city":"Nuremberg","country":"DE"}}}`)
 		case "/floating_ips/3":
 			fmt.Fprint(w, `{"floating_ip":{"id":3,"ip":"198.51.100.5","type":"ipv4","server":7}}`)
 		default:

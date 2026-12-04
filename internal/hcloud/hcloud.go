@@ -33,14 +33,35 @@ type Client struct {
 
 // FloatingIP is the part of a Floating IP the panel uses.
 type FloatingIP struct {
-	ID           int64  `json:"id"`
-	Name         string `json:"name"`
-	Description  string `json:"description"`
-	IP           string `json:"ip"`
-	Type         string `json:"type"`   // ipv4 | ipv6
-	Server       *int64 `json:"server"` // assigned server id, nil = unassigned
-	Blocked      bool   `json:"blocked"`
-	HomeLocation string `json:"home_location"`
+	ID           int64    `json:"id"`
+	Name         string   `json:"name"`
+	Description  string   `json:"description"`
+	IP           string   `json:"ip"`
+	Type         string   `json:"type"`   // ipv4 | ipv6
+	Server       *int64   `json:"server"` // assigned server id, nil = unassigned
+	Blocked      bool     `json:"blocked"`
+	HomeLocation Location `json:"home_location"`
+}
+
+// Location is a Hetzner location name ("nbg1"). The API returns the
+// location as an object ({"name": "nbg1", "city": …}); a plain string is
+// accepted too. It is sent on as the name only.
+type Location string
+
+func (l *Location) UnmarshalJSON(b []byte) error {
+	var name string
+	if json.Unmarshal(b, &name) == nil {
+		*l = Location(clip(name))
+		return nil
+	}
+	var obj struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(b, &obj); err != nil {
+		return err
+	}
+	*l = Location(clip(obj.Name))
+	return nil
 }
 
 // Server is the part of a server the panel uses.

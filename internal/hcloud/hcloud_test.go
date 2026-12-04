@@ -2,6 +2,7 @@ package hcloud
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -32,7 +33,7 @@ func fakeAPI(t *testing.T, token string, paths *[]string) *httptest.Server {
 		case "/servers/11":
 			fmt.Fprint(w, `{"server":{"id":11,"name":"node-a","public_net":{"ipv4":{"ip":"203.0.113.10"},"floating_ips":[1,2,3]}}}`)
 		case "/floating_ips/1":
-			fmt.Fprint(w, `{"floating_ip":{"id":1,"ip":"198.51.100.1","type":"ipv4","server":11,"home_location":"nbg1"}}`)
+			fmt.Fprint(w, `{"floating_ip":{"id":1,"ip":"198.51.100.1","type":"ipv4","server":11,"home_location":{"id":2,"name":"nbg1","city":"Nuremberg","country":"DE"}}}`)
 		case "/floating_ips/2":
 			fmt.Fprint(w, `{"floating_ip":{"id":2,"ip":"2001:db8::/64","type":"ipv6","server":11}}`)
 		case "/floating_ips/3":
@@ -87,5 +88,15 @@ func TestErrorsNeverContainToken(t *testing.T) {
 	c = &Client{Token: "x", Base: "http://127.0.0.1:1/secret-path"}
 	if err := c.Check(context.Background()); err == nil || strings.Contains(err.Error(), "secret-path") {
 		t.Fatalf("unreachable %v", err)
+	}
+}
+
+func TestLocationObjectOrString(t *testing.T) {
+	var a, b FloatingIP
+	if err := json.Unmarshal([]byte(`{"home_location":{"id":2,"name":"nbg1","city":"Nuremberg"}}`), &a); err != nil || a.HomeLocation != "nbg1" {
+		t.Fatalf("object: %v %q", err, a.HomeLocation)
+	}
+	if err := json.Unmarshal([]byte(`{"home_location":"fsn1"}`), &b); err != nil || b.HomeLocation != "fsn1" {
+		t.Fatalf("string: %v %q", err, b.HomeLocation)
 	}
 }

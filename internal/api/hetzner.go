@@ -117,7 +117,7 @@ func (s *Server) hetznerCloud(ctx context.Context, res *contract.DiscoverRespons
 	for _, f := range fips {
 		if !onOS[f.IP] {
 			res.Addrs = append(res.Addrs, contract.LocalAddr{Iface: "(not configured)", LocalIP: f.IP, PublicIP: f.IP, Prefix: 32,
-				Provider: "hetzner", Region: f.HomeLocation})
+				Provider: "hetzner", Region: string(f.HomeLocation)})
 		}
 	}
 	return map[string]any{"provider": "hetzner", "configured": true, "server_id": sv.ID, "server_name": sv.Name, "here": fips}
