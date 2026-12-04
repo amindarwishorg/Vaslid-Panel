@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.vaslid.engine.Engine
+import com.vaslid.vpn.util.BootstrapDns
 import com.vaslid.vpn.VaslidApp
 import com.vaslid.vpn.data.Account
 import com.vaslid.vpn.data.ApiException
@@ -116,7 +117,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             eps.map { ep ->
                 async(Dispatchers.IO) {
                     sem.withPermit {
-                        val ms = try { Engine.probe(ep.raw, "https://www.gstatic.com/generate_204", 8000) } catch (_: Exception) { -1L }
+                        val ms = try { BootstrapDns.apply(getApplication()); Engine.probe(ep.raw, "https://www.gstatic.com/generate_204", 8000) } catch (_: Exception) { -1L }
                         delays.value = delays.value + (ep.id to ms)
                     }
                 }
@@ -127,7 +128,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun testOne(id: Long) {
         val ep = config.value?.endpoints?.firstOrNull { it.id == id && it.engine == "xray" } ?: return
         viewModelScope.launch {
-            val ms = withContext(Dispatchers.IO) { try { Engine.probe(ep.raw, "https://www.gstatic.com/generate_204", 8000) } catch (_: Exception) { -1L } }
+            val ms = withContext(Dispatchers.IO) { try { BootstrapDns.apply(getApplication()); Engine.probe(ep.raw, "https://www.gstatic.com/generate_204", 8000) } catch (_: Exception) { -1L } }
             delays.value = delays.value + (id to ms)
         }
     }

@@ -13,7 +13,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -21,7 +20,6 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/xtls/xray-core/common/platform"
@@ -63,20 +61,7 @@ func Version() string {
 // own traffic never loops into the TUN.
 func registerProtect() {
 	regOnce.Do(func() {
-		ctl := func(network, address string, c syscall.RawConn) error {
-			b := plat.Load()
-			if b == nil || b.p == nil {
-				return nil
-			}
-			p := b.p
-			var perr error
-			c.Control(func(fd uintptr) {
-				if !p.Protect(int(fd)) {
-					perr = errors.New("protect failed")
-				}
-			})
-			return perr
-		}
+		ctl := protectedControl
 		internet.RegisterDialerController(ctl)
 		internet.RegisterListenerController(ctl)
 	})

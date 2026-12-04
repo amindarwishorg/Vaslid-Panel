@@ -1,10 +1,15 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
+	"net"
 	"os"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 func endpoints(t *testing.T) []json.RawMessage {
@@ -95,5 +100,69 @@ func TestProbeConfigHasNoInbound(t *testing.T) {
 	}
 	if msg := Validate(cfg); msg != "" {
 		t.Fatal(msg)
+	}
+}
+
+func TestBootstrapDNSList(t *testing.T) {
+	SetBootstrapDNS(" 10.0.2.3, ,bogus,127.0.0.1,fe80::1%wlan0,2001:4860:4860::8888,1.1.1.1 ")
+	got := strings.Join(bootstrapServers(), ",")
+	want := "10.0.2.3,2001:4860:4860::8888,1.1.1.1,8.8.8.8,9.9.9.9"
+	if got != want {
+		t.Fatalf("servers %q, want %q", got, want)
+	}
+	SetBootstrapDNS("")
+	if strings.Join(bootstrapServers(), ",") != "1.1.1.1,8.8.8.8,9.9.9.9" {
+		t.Fatal("fallback")
+	}
+}
+
+// The Go resolver never uses the system configuration: lookups go to the
+// bootstrap servers (a fake DNS server that alone knows the name).
+func TestBootstrapResolverUsesConfiguredServer(t *testing.T) {
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			n, from, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			var p dnsmessage.Parser
+			h, err := p.Start(buf[:n])
+			if err != nil {
+				continue
+			}
+			q, err := p.Question()
+			if err != nil {
+				continue
+			}
+			b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: h.ID, Response: true, Authoritative: true})
+			b.StartQuestions()
+			b.Question(q)
+			b.StartAnswers()
+			if q.Type == dnsmessage.TypeA && q.Name.String() == "node.vaslid-bootstrap.test." {
+				b.AResource(dnsmessage.ResourceHeader{Name: q.Name, Class: dnsmessage.ClassINET, TTL: 60}, dnsmessage.AResource{A: [4]byte{192, 0, 2, 7}})
+			}
+			out, _ := b.Finish()
+			pc.WriteTo(out, from)
+		}
+	}()
+	_, port, _ := net.SplitHostPort(pc.LocalAddr().String())
+	dnsPort = port
+	list := []string{"127.0.0.1"}
+	bootstrapDNS.Store(&list)
+	defer func() { dnsPort = "53"; SetBootstrapDNS("") }()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, "node.vaslid-bootstrap.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(addrs) != 1 || addrs[0].IP.String() != "192.0.2.7" {
+		t.Fatalf("addrs %v", addrs)
 	}
 }

@@ -128,3 +128,13 @@ dependencies {
     androidTestImplementation(libs.androidx.test.uiautomator)
     androidTestImplementation(libs.compose.ui.test.junit4)
 }
+
+// direct APKs: one universal APK for every phone, 64- and 32-bit ARM. x86_64
+// only matters for emulators/Chromebooks and adds ~11 MB to a download that
+// often runs over slow links. Play AABs keep every ABI (Play splits them).
+androidComponents {
+    onVariants(selector().withFlavor("channel" to "direct")) { v ->
+        v.packaging.jniLibs.excludes.add("lib/x86_64/**")
+        v.packaging.jniLibs.excludes.add("lib/x86/**")
+    }
+}

@@ -29,6 +29,14 @@ class MainActivity : AppCompatActivity() {
         installSplashScreen()
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        // Persian first: until the user picks a language, the UI is Persian
+        // whatever the phone's language. (Here, not in Application.onCreate:
+        // AppCompat ignores the call while no activity exists.)
+        val ui = getSharedPreferences("ui", MODE_PRIVATE)
+        if (!ui.getBoolean("lang_init", false)) {
+            ui.edit().putBoolean("lang_init", true).apply()
+            if (androidx.appcompat.app.AppCompatDelegate.getApplicationLocales().isEmpty) setLanguage("fa")
+        }
         handleLink(intent)
         if (Build.VERSION.SDK_INT >= 33) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         lifecycleScope.launch { vm.connection.consent.collect { consent.launch(it) } }

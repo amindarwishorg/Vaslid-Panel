@@ -13,6 +13,7 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.core.app.ServiceCompat
 import com.vaslid.engine.Engine
+import com.vaslid.vpn.util.BootstrapDns
 import com.vaslid.engine.Platform
 import com.vaslid.vpn.BuildConfig
 import com.vaslid.vpn.VaslidApp
@@ -99,6 +100,7 @@ class VaslidVpnService : VpnService(), Platform {
     fun startEngine(ep: Endpoint, dns: List<String>) {
         val pfd = ensureTun(ep)
         Engine.stop()
+        BootstrapDns.apply(this, underlying)
         val opts = JSONObject()
             .put("tun", true)
             .put("mtu", MTU)

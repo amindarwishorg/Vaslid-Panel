@@ -1,6 +1,5 @@
 package com.vaslid.vpn.ui
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -35,7 +34,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
@@ -72,7 +70,7 @@ fun LoginScreen(vm: MainViewModel) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = { setLanguage(if (fa) "en" else "fa") }) { Text(if (fa) "English" else "فارسی") }
             }
-            Image(painterResource(R.drawable.splash_icon), null, Modifier.size(88.dp).clip(RoundedCornerShape(24.dp)))
+            BrandMark(88.dp)
             Text(stringResource(R.string.login_title), style = MaterialTheme.typography.headlineSmall)
             if (signOut != null) {
                 Text(signOut!!.message(fa).ifEmpty { stringResource(R.string.signed_out_revoked) },
