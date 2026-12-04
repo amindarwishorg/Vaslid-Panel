@@ -304,7 +304,11 @@ be bound to an IP.
   them).
 - **IKEv1 limitation**: L2TP and XAuth on the *same* IP share the PSK
   (main mode chooses the PSK by address before any identity is known);
-  different IPs have independent PSKs. The panel enforces both.
+  different IPs have independent PSKs. The panel enforces both: changing
+  the PSK of one of the two cores of an IP changes it on the other in the
+  same request. On the node each address's key is loaded for (address,
+  `%any`), so charon picks the key of the address the client dialled
+  (a key for the address alone lost to a `%any` key: security review 98).
 - **Upgrade**: migration 0012 splits every shared IPsec core of v1.0.x /
   v1.1.0 that had hosts on pool IPs into one core per IP (same config,
   credentials, port and server identity; hosts keep their ids and groups;
