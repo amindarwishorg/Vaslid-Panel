@@ -34,7 +34,13 @@ class Session(private val ctx: Context) {
     /** The panel to use for login: stored, else the APK stamp. */
     fun resolvePanel(): PanelInfo? = panel ?: Bootstrap.fromApk(ctx)
 
-    private fun api(): PanelApi = PanelApi(panel?.base ?: throw IllegalStateException("no panel"))
+    /**
+     * Set while the tunnel is down during a reconnect: panel calls go out
+     * through the engine's protected sockets instead of the dead tunnel.
+     */
+    @Volatile var direct: Boolean = false
+
+    private fun api(): PanelApi = PanelApi(panel?.base ?: throw IllegalStateException("no panel"), direct)
 
     suspend fun info(base: String): JSONObject = withContext(Dispatchers.IO) { PanelApi(base).get("/info") }
 

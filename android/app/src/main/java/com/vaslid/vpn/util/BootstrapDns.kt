@@ -33,4 +33,15 @@ object BootstrapDns {
     fun apply(ctx: Context, preferred: Network? = null) {
         runCatching { Engine.setBootstrapDNS(servers(ctx, preferred)) }
     }
+
+    /** The real (non-VPN) network with internet access, if any. */
+    fun underlying(ctx: Context): Network? {
+        val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return null
+        @Suppress("DEPRECATION")
+        return cm.allNetworks.firstOrNull { n ->
+            val c = cm.getNetworkCapabilities(n) ?: return@firstOrNull false
+            !c.hasTransport(NetworkCapabilities.TRANSPORT_VPN) && c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }
+    }
 }

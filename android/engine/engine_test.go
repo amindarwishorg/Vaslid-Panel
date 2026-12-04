@@ -2,8 +2,13 @@ package engine
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"strings"
@@ -254,4 +259,58 @@ func TestTunHandlerStackField(t *testing.T) {
 	if _, ok := reflect.TypeOf(&xtun.Handler{}).MethodByName("Close"); ok {
 		t.Log("proxy/tun.Handler now has Close: tunfix.go may be removable")
 	}
+}
+
+// DirectRequest: https only, TLS verified, no redirects, headers passed,
+// errors never contain the URL.
+func TestDirectRequest(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redir" {
+			http.Redirect(w, r, "https://example.invalid/", http.StatusFound)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		fmt.Fprintf(w, `{"m":%q,"auth":%q,"body":%q}`, r.Method, r.Header.Get("Authorization"), b)
+	}))
+	defer srv.Close()
+	// untrusted certificate: refused
+	var r struct {
+		Status int    `json:"status"`
+		Body   string `json:"body"`
+		Error  string `json:"error"`
+	}
+	json.Unmarshal([]byte(DirectRequest("GET", srv.URL+"/secret-token", "", "", 3000)), &r)
+	if r.Error == "" || strings.Contains(r.Error, "secret-token") {
+		t.Fatalf("untrusted TLS: %+v", r)
+	}
+	if got := DirectRequest("GET", strings.Replace(srv.URL, "https", "http", 1), "", "", 3000); !strings.Contains(got, "https URL required") {
+		t.Fatalf("http allowed: %s", got)
+	}
+	if got := DirectRequest("DELETE", srv.URL, "", "", 3000); !strings.Contains(got, "method") {
+		t.Fatalf("method: %s", got)
+	}
+	if got := DirectRequest("GET", srv.URL, `{"X":"a\r\nInjected: 1"}`, "", 3000); !strings.Contains(got, "bad headers") {
+		t.Fatalf("header injection: %s", got)
+	}
+	// trusted (test CA) → request goes through with headers and body
+	trustTestServer(t, srv)
+	r = struct {
+		Status int    `json:"status"`
+		Body   string `json:"body"`
+		Error  string `json:"error"`
+	}{}
+	json.Unmarshal([]byte(DirectRequest("POST", srv.URL+"/x", `{"Authorization":"Bearer va1.t"}`, `{"a":1}`, 3000)), &r)
+	if r.Status != 200 || !strings.Contains(r.Body, `"auth":"Bearer va1.t"`) || !strings.Contains(r.Body, `"m":"POST"`) {
+		t.Fatalf("direct POST: %+v", r)
+	}
+	json.Unmarshal([]byte(DirectRequest("GET", srv.URL+"/redir", "", "", 3000)), &r)
+	if r.Status != http.StatusFound {
+		t.Fatalf("redirect followed: %+v", r)
+	}
+}
+
+func trustTestServer(t *testing.T, srv *httptest.Server) {
+	directRoots = x509.NewCertPool()
+	directRoots.AddCert(srv.Certificate())
+	t.Cleanup(func() { directRoots = nil })
 }

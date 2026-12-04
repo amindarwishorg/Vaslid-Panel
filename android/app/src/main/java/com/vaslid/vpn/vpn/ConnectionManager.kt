@@ -6,6 +6,7 @@ import android.net.VpnService
 import android.os.Build
 import androidx.core.content.ContextCompat
 import com.vaslid.engine.Engine
+import com.vaslid.vpn.util.BootstrapDns
 import com.vaslid.vpn.data.ApiException
 import com.vaslid.vpn.data.Endpoint
 import com.vaslid.vpn.data.Session
@@ -175,7 +176,8 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
      * inside a blocking check must not stop the engine its successor just
      * started (generation check; cancellation is never swallowed).
      */
-    private suspend fun runXray(svc: VaslidVpnService, ep: Endpoint) {
+    private suspend fun runXray(svc: VaslidVpnService, first: Endpoint) {
+        var ep = first
         val gen = generation.incrementAndGet()
         fun mine() = generation.get() == gen
         var attempt = 0
@@ -220,9 +222,44 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
             }
             attempt++
             set(VpnState.Reconnecting(ep, attempt, if (ok) "lost" else "failed"))
+            log("reconnect #$attempt (${if (ok) "lost" else "failed"})")
             // the TUN stays up while the engine restarts: traffic is held, not leaked
             svc.stopEngine()
             delay(BACKOFF[minOf(attempt - 1, BACKOFF.size - 1)] * 1000L)
+            if (!mine()) return
+            ep = reloadEndpoint(ep) ?: return
+        }
+    }
+
+    /**
+     * Before a retry: reload the config over the real network (the tunnel is
+     * down). Reset links, a removed endpoint or a blocked account must not
+     * keep the loop retrying stale credentials. Unreachable panel = keep the
+     * endpoint (the data plane decides). null = connection ended here.
+     */
+    private suspend fun reloadEndpoint(ep: Endpoint): Endpoint? {
+        if (BootstrapDns.underlying(ctx) == null) { log("reload: no real network"); return ep }
+        BootstrapDns.apply(ctx)
+        session.direct = true
+        try {
+            val cfg = withTimeoutOrNull(10_000) { session.config() } ?: run { log("reload: timeout"); return ep }
+            currentCoroutineContext().ensureActive()
+            log("reload: ok")
+            if (cfg.blocked.isNotEmpty()) { fail("account_${cfg.blocked}"); return null }
+            val fresh = cfg.endpoints.firstOrNull { it.id == ep.id && it.usable } ?: run { fail("endpoint_removed"); return null }
+            dns = cfg.dns
+            return fresh
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiException) {
+            log("reload: panel ${e.status} ${e.code}")
+            if (e.status == 401 || e.status == 403) { fail(e.code); return null }
+            return ep
+        } catch (e: Exception) {
+            log("reload: ${e.javaClass.simpleName}")
+            return ep
+        } finally {
+            session.direct = false
         }
     }
 
@@ -338,6 +375,9 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
             if (prev.active) runCatching { session.reportState("disconnected") }
         }
     }
+
+    /** Diagnostics without secrets (states, error classes; never URLs or tokens). */
+    private fun log(msg: String) { android.util.Log.i("VaslidConn", msg) }
 
     companion object {
         private val BACKOFF = longArrayOf(1, 2, 4, 8, 15, 30)
