@@ -145,6 +145,26 @@ charged (104.11 %: inner IP packets incl. TCP/IP headers). A 3 GB download
 cut by `systemctl restart strongswan` after 1,484,645,024 bytes → 1,545,970,773
 charged (104.13 %): the restart neither lost nor double counted bytes.
 
+### §17 Independent PSKs per IP on the real charon (AWS node)
+ip3's XAuth and L2TP cores got a new PSK through the API (generated
+locally, never printed); ip4 and the main IP kept theirs. Client: scA, the
+credentials of each host as its own subscription page shows them;
+`PSKHID` = take the PSK of another host of the page.
+
+| Agent | Own key: ip3 XAuth / L2TP | Own key: ip4 XAuth / L2TP, main XAuth | Other IP's key (ip3↔ip4 XAuth and L2TP, ip3's on main) |
+|---|---|---|---|
+| rc.3 | **refused / refused** (charon: "decryption failed") | up / up, — | **ip3 accepted ip4's key** (XAuth and L2TP); ip4 refused ip3's |
+| fixed (rc.3+dev3) | up (13.63.243.249) / up | up (51.20.221.254) / up, up (13.63.157.39) | **refused in all 5 cases** |
+
+Cause: charon's IKEv1 responder ranks shared keys by the client-side match
+first; the main IP's key was loaded for `%any` and beat the key owned only
+by ip3's address. Fixed keys: `loaded IKE shared key ... for:
+'172.31.19.50', '%any'` (one per address, main included). IKEv2 (cert
+mode) unchanged: scA on ip3, main, ip4 and scB on ip2 up with the right
+egress. IKEv2 in PSK mode: render test only (no PSK-mode IKEv2 core on the
+test nodes). The API first saved the refused XAuth PSK change (finding
+99); now the PSK of an IP is changed for both IKEv1 cores in one request.
+
 ### rc.3 on the test servers
 Panel and both nodes updated with the published rc.3 scripts (checksums
 checked; provenance attestation verified). Before the AWS agent update, the
