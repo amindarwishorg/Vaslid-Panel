@@ -11,9 +11,9 @@ limits, per-user speed limits (per node or shared), a Persian-first (RTL)
 responsive admin UI with Jalali dates, subscription pages and checksum-pinned
 one-command installers.
 
-> **Status: v1.1.0 — stable** (upgrading, rollback, migration: [docs/upgrade-1.1.0.md](docs/upgrade-1.1.0.md)). Supported platform: **Ubuntu 24.04** (amd64,
+> **Status: v1.2.0 — stable** (upgrading, rollback, migration: [docs/upgrade-1.2.0.md](docs/upgrade-1.2.0.md); every IP of a node independent: [docs/ip-pool.md](docs/ip-pool.md) §10). Supported platform: **Ubuntu 24.04** (amd64,
 > arm64) for panel and nodes. Validated on real servers: one-command panel
-> install, node install by command and from the panel over SSH, all 7
+> install, node install by command and from the panel over SSH, all
 > protocol families with real traffic, shared quota/device/speed limits
 > across nodes, fail-closed enforcement (also with a full disk), revocation,
 > 5000-user load, backup/restore, updates and forced rollbacks
@@ -88,7 +88,7 @@ Server 24.04.
 | Step | Command (from the release notes) | What it does |
 |---|---|---|
 | 1. Panel | *Install the panel* | Asks for the panel domain (or `--domain`), checks DNS and ports 80/443, installs the panel, database and service, obtains a Let's Encrypt certificate, and prints the login URL (secret path), username `admin` and a generated password **on the terminal only**. Re-running keeps data. |
-| 2. Node | Panel → Nodes → *Install command* (one-time token, 1 h) — or Panel → Nodes → *SSH* → *Auto install* | Installs the agent, Xray, Hysteria2, strongSwan, xl2tpd, pptpd and WireGuard tools, enrols with the token (mTLS certificate), starts the services; the node turns green in the panel. |
+| 2. Node | Panel → Nodes → *Install command* (one-time token, 1 h) — or Panel → Nodes → *SSH* → *Auto install* | Installs the agent, Xray, Hysteria2, strongSwan, xl2tpd and WireGuard tools, enrols with the token (mTLS certificate), starts the services; the node turns green in the panel. |
 | 3. Update panel | *Update the panel* | Backup → replace binary → migrate → health check; automatic rollback of binary **and** database on failure. |
 | 4. Update node | *Update a node* (or Panel → Nodes → SSH → *Update*) | Replaces agent and data planes; rolls back if the agent is not stable for 8 s or Xray fails. |
 
@@ -199,4 +199,4 @@ adding endpoints/protocols, migrations, replacing the UI) and
 
 - نصب: دستورهای نسخه‌دار و دارای checksum در صفحه [Releases](https://github.com/amindarwishorg/Vaslid-Panel/releases).
 - راهنمای کامل مدیر: [docs/admin-guide-fa.md](docs/admin-guide-fa.md)
-- وضعیت: نسخه پایدار v1.1.0 (راهنمای ارتقا، بازگشت و انتقال: [docs/upgrade-1.1.0.md](docs/upgrade-1.1.0.md))؛ IP اختصاصی هر کاربر: [docs/ip-pool.md](docs/ip-pool.md)؛ سیستم‌عامل پشتیبانی‌شده: Ubuntu 24.04 برای پنل و نودها. محدودیت‌های اندازه‌گیری‌شده در [docs/known-gaps.md](docs/known-gaps.md).
+- وضعیت: نسخه پایدار v1.2.0 (راهنمای ارتقا، بازگشت و انتقال: [docs/upgrade-1.2.0.md](docs/upgrade-1.2.0.md))؛ IP اختصاصی هر کاربر: [docs/ip-pool.md](docs/ip-pool.md)؛ سیستم‌عامل پشتیبانی‌شده: Ubuntu 24.04 برای پنل و نودها. محدودیت‌های اندازه‌گیری‌شده در [docs/known-gaps.md](docs/known-gaps.md).

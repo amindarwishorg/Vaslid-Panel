@@ -5,7 +5,7 @@ All notable changes of Vaslid Panel. Versions follow [semver](https://semver.org
 [docs/release-readiness.md](docs/release-readiness.md)). Every release on GitHub
 carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
 
-## [1.2.0] — unreleased
+## [1.2.0] — 2026-12-04
 
 Upgrade from v1.0.0, v1.0.1, v1.0.2 or v1.1.0: update the panel first, then
 the nodes. Database schema 12; agent feature `ip-cores`. Guide:
