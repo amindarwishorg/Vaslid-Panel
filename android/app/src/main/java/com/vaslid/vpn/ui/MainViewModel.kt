@@ -107,6 +107,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun select(id: Long) {
         selected.value = id
         session.selectedEndpoint = id
+        // picking another server while connected moves the connection
+        if (connection.state.value.active) {
+            config.value?.endpoints?.firstOrNull { it.id == id }?.let { connection.switchTo(it) }
+        }
     }
 
     /** Delay of every usable Xray endpoint, 4 at a time. */

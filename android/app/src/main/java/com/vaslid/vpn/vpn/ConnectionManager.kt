@@ -69,6 +69,29 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
         return c.endpoints.firstOrNull { it.id == session.selectedEndpoint && it.usable } ?: c.endpoints.firstOrNull { it.usable }
     }
 
+    /**
+     * The user picked another endpoint while a connection is active: move
+     * the connection there. Xray → Xray restarts the engine inside the
+     * running VpnService (the TUN stays up: no leak while switching); a
+     * change of engine (IKEv2 ⇄ Xray) ends the current VPN first.
+     */
+    fun switchTo(ep: Endpoint) {
+        val cur = when (val s = _state.value) {
+            is VpnState.Connecting -> s.endpoint
+            is VpnState.Connected -> s.endpoint
+            is VpnState.Reconnecting -> s.endpoint
+            else -> null
+        } ?: return
+        if (cur.id == ep.id || !ep.usable) return
+        if (cur.engine == "xray" && ep.engine == "xray") return connect(ep)
+        job?.cancel()
+        scope.launch {
+            if (cur.engine == "ikev2") runCatching { ikev2?.stop() }
+            else VaslidVpnService.instance?.let { it.teardown(); it.stopSelf() }
+            connect(ep)
+        }
+    }
+
     /** Starts a connection the user asked for. */
     fun connect(ep: Endpoint) {
         if (!ep.usable) return
