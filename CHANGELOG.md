@@ -60,6 +60,8 @@ the nodes. Database schema 12; agent feature `ip-cores`. Guide:
 - Split IPsec cores served by a v1.1.0 agent's merged connection show its
   status instead of staying "pending".
 - The agent logs the scoped Xray cut (inbound, users, connections).
+- A device refused by the device limit is admitted again as soon as the
+  admin removes or raises the limit (it stayed blocked for 10 minutes).
 - Speed limits apply on every interface of a node: an IP on a second
   network interface (AWS second ENI) was not shaped.
 - An old agent's users outside the merged IPsec connection get no IPsec

@@ -124,6 +124,27 @@ nodes at once, 60 s averages including the ramp from the floor share):
 Hetzner 17.6 + AWS 15.7 = **33.3 Mbit/s** in total (per-node scope: 74.4);
 one node alone 33.7 Mbit/s.
 
+### §28 Device limit across IPs; §25 accounting through a strongSwan restart
+`device_test.sh` (client: test panel host; device A = its IPv4 on the
+Floating IP core `fip-reality`, device B = its IPv6 on a main-IP core
+`m-vless-tcp-reality` of the same node; observer paced at 2 MB/s):
+
+| own1 device limit | Device A (60 s) | Device B (starts after 10 s) |
+|---|---|---|
+| 1 | 117 MB, undisturbed | cut after **0.7 s** (1.3 MB), refused |
+| removed right after the kick, rc.3 agent | 116 MB | **0 bytes** — still blocked (10 min block) |
+| removed right after the kick, fixed agent (rc.3+dev2) | 117 MB | **50 s, 97 MB** — at once |
+
+Real finding (fixed): a device-limit block (10 min on the node) outlived the
+admin's change of the limit. The agent now ends the blocks of a user whose
+limit was removed or raised when the panel's device leases arrive
+(`TestDeviceKicksLiftedWhenLimitLoosened`).
+
+IKEv2 accounting (scA, AWS node): 400,000,000 bytes downloaded → 416,445,205
+charged (104.11 %: inner IP packets incl. TCP/IP headers). A 3 GB download
+cut by `systemctl restart strongswan` after 1,484,645,024 bytes → 1,545,970,773
+charged (104.13 %): the restart neither lost nor double counted bytes.
+
 ### rc.3 on the test servers
 Panel and both nodes updated with the published rc.3 scripts (checksums
 checked; provenance attestation verified). Before the AWS agent update, the
