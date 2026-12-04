@@ -399,3 +399,43 @@ func TestAppDownloadTicketsAndLimit(t *testing.T) {
 		t.Fatalf("unknown ticket %d", r.StatusCode)
 	}
 }
+
+func TestSubscriptionPageShowsAppCodeAndDownload(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	h.login("owner", "owner-password-1", "")
+	u, _ := h.s.CreateUser(ctx, store.UserInput{Username: "pageuser"}, 0)
+	page := func() string {
+		req, _ := http.NewRequest("GET", h.ts.URL+"/sub/"+u.SubToken, nil)
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Linux; Android 15)")
+		req.Header.Set("Accept", "text/html")
+		r, err := h.ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		return string(b)
+	}
+	// no release yet: the code (auto-created) and the pairing link
+	p := page()
+	a, _ := h.s.GetAppAccess(ctx, u.ID, true)
+	if !a.HasCode || !strings.Contains(p, ">"+a.Code+"<") || !strings.Contains(p, "vaslid://pair?panel=") || strings.Contains(p, "/app/ticket") {
+		t.Fatal("app card without code/pairing link, or a download button without release")
+	}
+	uploadFixture(t, h)
+	p = page()
+	if !strings.Contains(p, `action="/sub/`+u.SubToken+`/app/ticket"`) || !strings.Contains(p, "1.2.3-test") {
+		t.Fatal("download form missing")
+	}
+	// hidden code: not on the page
+	h.s.PatchAppAccess(ctx, u.ID, store.AppAccessPatch{CodeVisible: ptr(0)})
+	if strings.Contains(page(), ">"+a.Code+"<") {
+		t.Fatal("hidden code shown")
+	}
+	// app disabled for the user: no card
+	h.s.PatchAppAccess(ctx, u.ID, store.AppAccessPatch{AppEnabled: ptr(false)})
+	if strings.Contains(page(), `id="vaslid-app"`) {
+		t.Fatal("card shown with app disabled")
+	}
+}

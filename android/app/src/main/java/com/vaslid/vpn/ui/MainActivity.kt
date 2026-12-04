@@ -1,0 +1,58 @@
+package com.vaslid.vpn.ui
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.runtime.getValue
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import com.vaslid.vpn.data.Bootstrap
+import kotlinx.coroutines.launch
+
+class MainActivity : AppCompatActivity() {
+    private val vm: MainViewModel by viewModels()
+
+    private val consent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        if (r.resultCode == Activity.RESULT_OK) vm.connection.onConsentGranted() else vm.connection.onConsentDenied()
+    }
+    private val notifPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        handleLink(intent)
+        if (Build.VERSION.SDK_INT >= 33) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        lifecycleScope.launch { vm.connection.consent.collect { consent.launch(it) } }
+        setContent {
+            VaslidTheme {
+                val signedIn by vm.session.signedIn.collectAsStateWithLifecycle()
+                if (signedIn) HomeScreen(vm) else LoginScreen(vm)
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleLink(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (vm.session.signedIn.value) vm.refresh()
+    }
+
+    private fun handleLink(i: Intent?) {
+        val u = i?.data ?: return
+        val (p, code) = Bootstrap.fromLink(u)
+        vm.pair(p, code)
+    }
+}

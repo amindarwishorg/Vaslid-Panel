@@ -26,6 +26,8 @@ type Options struct {
 	MTU       int      `json:"mtu"`
 	DNS       []string `json:"dns"`
 	SocksPort int      `json:"socks_port"`
+	// NoInbound: no inbound at all (probes dial through the instance)
+	NoInbound bool `json:"no_inbound"`
 	// BypassLAN: private address ranges go direct (default false: all
 	// traffic through the tunnel).
 	BypassLAN bool   `json:"bypass_lan"`
@@ -103,6 +105,10 @@ func BuildConfig(endpointJSON, optionsJSON string) (string, error) {
 		inbound = map[string]any{"tag": "tun", "protocol": "socks", "listen": "127.0.0.1", "port": port,
 			"settings": map[string]any{"udp": true, "auth": "noauth"}}
 	}
+	inbounds := []any{inbound}
+	if opt.NoInbound {
+		inbounds = []any{}
+	}
 	rules := []any{
 		// DNS to the TUN resolver → Xray DNS (resolved through the proxy)
 		map[string]any{"type": "field", "inboundTag": []string{"tun"}, "ip": []string{tunDNS}, "port": "53", "outboundTag": "dns-out"},
@@ -127,7 +133,7 @@ func BuildConfig(endpointJSON, optionsJSON string) (string, error) {
 	cfg := map[string]any{
 		"log":       map[string]any{"loglevel": lvl, "access": "none", "dnsLog": false},
 		"dns":       map[string]any{"servers": dns, "queryStrategy": "UseIPv4", "tag": "dns-internal"},
-		"inbounds":  []any{inbound},
+		"inbounds":  inbounds,
 		"outbounds": outbounds,
 		"routing":   map[string]any{"domainStrategy": "AsIs", "rules": rules},
 		"policy": map[string]any{

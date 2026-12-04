@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="mark">#FFFFFFFF</color>
+    <color name="brand_green">#0E9F6E</color>
+    <color name="brand_blue">#2563EB</color>
+    <color name="splash_bg">#F7FAF9</color>
+</resources>

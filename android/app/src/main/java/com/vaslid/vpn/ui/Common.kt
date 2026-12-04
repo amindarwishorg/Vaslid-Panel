@@ -1,0 +1,54 @@
+package com.vaslid.vpn.ui
+
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.core.os.LocaleListCompat
+import com.vaslid.vpn.R
+
+/** True when the UI language is Persian (the default). */
+@Composable
+fun isFa(): Boolean = LocalConfiguration.current.locales[0].language != "en"
+
+fun setLanguage(tag: String) = AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(tag))
+
+@Composable
+fun Section(title: String? = null, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Card(modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(1.dp)) {
+        Column(Modifier.padding(16.dp)) {
+            if (title != null) Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 8.dp))
+            content()
+        }
+    }
+}
+
+/** User-facing text of an error code (panel or connection). */
+@Composable
+fun errorText(code: String, detail: String = ""): String = when (code) {
+    "session_limit" -> stringResource(R.string.err_session_limit)
+    "account_limited" -> stringResource(R.string.err_account_limited)
+    "account_expired" -> stringResource(R.string.err_account_expired)
+    "account_disabled", "account_on_hold" -> stringResource(R.string.err_account_disabled)
+    "endpoint_removed" -> stringResource(R.string.err_endpoint_removed)
+    "consent_denied" -> stringResource(R.string.err_consent_denied)
+    "connection_lost" -> stringResource(R.string.err_connection_lost)
+    "revoked" -> stringResource(R.string.err_revoked)
+    "timeout" -> stringResource(R.string.err_timeout)
+    "app_disabled" -> stringResource(R.string.err_app_disabled)
+    "ikev2_android11" -> stringResource(R.string.reason_ikev2_android11)
+    else -> stringResource(R.string.err_generic, (code + " " + detail).trim())
+}

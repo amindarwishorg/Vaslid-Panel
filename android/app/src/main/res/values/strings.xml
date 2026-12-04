@@ -1,0 +1,129 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Vaslid VPN</string>
+    <string name="notif_channel">وضعیت اتصال</string>
+
+    <!-- tabs -->
+    <string name="tab_account">حساب</string>
+    <string name="tab_protocol">پروتکل</string>
+    <string name="tab_connection">اتصال</string>
+
+    <!-- login -->
+    <string name="login_title">ورود به Vaslid VPN</string>
+    <string name="login_hint">کد ورود ۶ کاراکتری را که در صفحه اشتراک شما نمایش داده شده است وارد کنید.</string>
+    <string name="login_code">کد ورود</string>
+    <string name="login_button">ورود</string>
+    <string name="login_panel">سرور</string>
+    <string name="login_panel_address">نشانی سرور (مثلاً sub.example.com)</string>
+    <string name="login_panel_missing">نشانی سرور مشخص نیست. نشانی صفحه اشتراک یا لینک جفت‌سازی را از پشتیبانی بگیرید.</string>
+    <string name="login_panel_invalid">نشانی سرور نامعتبر است (فقط https).</string>
+    <string name="login_change_panel">تغییر سرور</string>
+    <string name="login_privacy">این برنامه برای ورود، کلیدی امن روی همین گوشی می‌سازد که از آن خارج نمی‌شود. شناسه‌های سخت‌افزاری گوشی ارسال نمی‌شود.</string>
+    <string name="signed_out_revoked">دسترسی این دستگاه از طرف پنل لغو شد. دوباره وارد شوید.</string>
+    <string name="network_error">ارتباط با سرور برقرار نشد. اینترنت را بررسی کنید و دوباره تلاش کنید.</string>
+
+    <!-- connection -->
+    <string name="connect">اتصال</string>
+    <string name="disconnect">قطع اتصال</string>
+    <string name="state_connected">متصل</string>
+    <string name="state_connecting">در حال اتصال…</string>
+    <string name="state_reconnecting">در حال اتصال مجدد…</string>
+    <string name="state_disconnected">قطع</string>
+    <string name="state_disconnecting">در حال قطع…</string>
+    <string name="traffic_blocked_while_reconnecting">تا برقراری دوباره، ترافیک بیرون از VPN مسدود است.</string>
+    <string name="selected_endpoint">سرور انتخاب‌شده</string>
+    <string name="choose_endpoint">یک سرور در زبانه پروتکل انتخاب کنید</string>
+    <string name="exit_ip">IP خروجی تأییدشده</string>
+    <string name="upload">ارسال</string>
+    <string name="download">دریافت</string>
+    <string name="duration">مدت اتصال</string>
+    <string name="auto_reconnect">اتصال مجدد خودکار</string>
+    <string name="auto_reconnect_desc">اگر اتصال قطع شود (تغییر شبکه، خطا) دوباره وصل می‌شود؛ قطع اتصال توسط شما همیشه نهایی است.</string>
+    <string name="kill_switch">قطع اینترنت بدون VPN (Kill Switch)</string>
+    <string name="kill_switch_desc">در تنظیمات اندروید برای Vaslid VPN گزینه‌های «VPN همیشه روشن» و «مسدود کردن اتصال‌ها بدون VPN» را روشن کنید. اندروید این کار را تضمین می‌کند.</string>
+    <string name="kill_switch_on">فعال است (VPN همیشه روشن با مسدودسازی)</string>
+    <string name="open_vpn_settings">باز کردن تنظیمات VPN</string>
+    <string name="mock_location">هماهنگ کردن موقعیت با VPN</string>
+    <string name="mock_location_desc">موقعیت تقریبی شهر IP خروجی را به‌عنوان موقعیت گوشی گزارش می‌کند. باید در «گزینه‌های توسعه‌دهنده» Vaslid VPN را به‌عنوان «برنامه موقعیت ساختگی» انتخاب کنید.</string>
+    <string name="mock_location_not_allowed">اجازه داده نشده: در گزینه‌های توسعه‌دهنده، برنامه موقعیت ساختگی را Vaslid VPN بگذارید.</string>
+    <string name="mock_location_no_geo">پنل برای این IP موقعیتی ثبت نکرده است.</string>
+    <string name="mock_location_active">فعال: موقعیت گوشی روی شهر IP خروجی است.</string>
+    <string name="open_developer_settings">گزینه‌های توسعه‌دهنده</string>
+
+    <!-- protocol -->
+    <string name="endpoints_title">سرورها و پروتکل‌ها</string>
+    <string name="test_delay">آزمون تأخیر</string>
+    <string name="test_all">آزمون همه</string>
+    <string name="delay_ms">%1$s میلی‌ثانیه</string>
+    <string name="delay_failed">ناموفق</string>
+    <string name="not_in_app">در این برنامه پشتیبانی نمی‌شود</string>
+    <string name="reason_legacy_vpn">L2TP و IPsec XAuth در نسخه‌های جدید اندروید برای برنامه‌ها در دسترس نیست. از برنامه‌های دیگر (مثلاً با پروفایل iOS/macOS) یا پروتکل‌های دیگر این فهرست استفاده کنید.</string>
+    <string name="reason_ikev2_psk_eap">این سرور IKEv2 با کلید مشترک (PSK + EAP) کار می‌کند که کلاینت داخلی اندروید ندارد. از strongSwan یا پروتکل دیگر استفاده کنید.</string>
+    <string name="reason_ikev2_android11">IKEv2 داخلی اندروید از اندروید ۱۱ به بعد در دسترس است.</string>
+    <string name="access_dedicated">IP اختصاصی</string>
+    <string name="access_selected">IP مشترک انتخابی</string>
+    <string name="access_public">عمومی</string>
+    <string name="no_endpoints">هیچ سروری برای این حساب تعریف نشده است.</string>
+    <string name="refresh">به‌روزرسانی</string>
+
+    <!-- account -->
+    <string name="account_title">حساب کاربری</string>
+    <string name="username">نام کاربری</string>
+    <string name="status">وضعیت</string>
+    <string name="status_active">فعال</string>
+    <string name="status_limited">حجم تمام شده</string>
+    <string name="status_expired">منقضی شده</string>
+    <string name="status_disabled">غیرفعال</string>
+    <string name="status_on_hold">در انتظار اولین اتصال</string>
+    <string name="expires">انقضا</string>
+    <string name="never">بدون انقضا</string>
+    <string name="days_left">%1$s روز مانده</string>
+    <string name="on_hold_days">%1$s روز پس از اولین اتصال</string>
+    <string name="data_usage">مصرف حجم</string>
+    <string name="data_of">%1$s از %2$s</string>
+    <string name="unlimited">نامحدود</string>
+    <string name="devices">دستگاه‌های برنامه</string>
+    <string name="devices_of">%1$s از %2$s</string>
+    <string name="this_device">این دستگاه</string>
+    <string name="confidence_strongbox">کلید سخت‌افزاری (StrongBox)</string>
+    <string name="confidence_tee">کلید سخت‌افزاری (TEE)</string>
+    <string name="confidence_software">کلید نرم‌افزاری (بدون گواهی سخت‌افزار)</string>
+    <string name="subscription_link">لینک اشتراک</string>
+    <string name="copy">کپی</string>
+    <string name="copied">کپی شد</string>
+    <string name="calendar">تقویم</string>
+    <string name="calendar_jalali">شمسی</string>
+    <string name="calendar_gregorian">میلادی</string>
+    <string name="language">زبان</string>
+    <string name="support">پشتیبانی</string>
+    <string name="help">راهنما</string>
+    <string name="logout">خروج از حساب</string>
+    <string name="logout_confirm">با خروج، این دستگاه از حساب حذف می‌شود و برای ورود دوباره به کد ورود نیاز دارید.</string>
+    <string name="cancel">انصراف</string>
+    <string name="ok">تأیید</string>
+    <string name="last_updated">آخرین به‌روزرسانی: %1$s</string>
+    <string name="offline_data">اطلاعات ذخیره‌شده نمایش داده می‌شود (سرور در دسترس نیست).</string>
+
+    <!-- update -->
+    <string name="update_available">نسخه جدید %1$s در دسترس است</string>
+    <string name="update_required">برای ادامه باید برنامه را به‌روز کنید.</string>
+    <string name="update_now">به‌روزرسانی</string>
+    <string name="update_downloading">در حال دریافت… %1$s</string>
+    <string name="update_verifying">در حال بررسی امضا…</string>
+    <string name="update_installing">در حال نصب…</string>
+    <string name="update_failed">به‌روزرسانی انجام نشد (%1$s).</string>
+    <string name="update_play">این نسخه از طریق Google Play به‌روز می‌شود.</string>
+
+    <!-- errors (codes from the panel and the connection) -->
+    <string name="err_generic">خطا: %1$s</string>
+    <string name="err_session_limit">سقف اتصال هم‌زمان این حساب پر است. اتصال دستگاه دیگر را قطع کنید.</string>
+    <string name="err_account_limited">حجم این حساب تمام شده است.</string>
+    <string name="err_account_expired">مدت این حساب تمام شده است.</string>
+    <string name="err_account_disabled">این حساب غیرفعال است.</string>
+    <string name="err_endpoint_removed">این سرور دیگر برای حساب شما در دسترس نیست. سرور دیگری انتخاب کنید.</string>
+    <string name="err_consent_denied">اجازه ساخت VPN داده نشد.</string>
+    <string name="err_connection_lost">اتصال قطع شد.</string>
+    <string name="err_revoked">VPN دیگری فعال شد یا اجازه VPN لغو شد.</string>
+    <string name="err_timeout">اتصال در زمان مقرر برقرار نشد.</string>
+    <string name="err_app_disabled">دسترسی برنامه برای این حساب غیرفعال است.</string>
+</resources>

@@ -1,0 +1,166 @@
+package com.vaslid.vpn.data
+
+import android.content.Context
+import android.os.Build
+import android.util.Base64
+import com.vaslid.vpn.BuildConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * The signed-in state: panel, device id, tokens, cached account and
+ * config. All network calls run on Dispatchers.IO.
+ */
+class Session(private val ctx: Context) {
+    private val store = SecureStore(ctx)
+    private val refreshLock = Mutex()
+
+    private val _signedIn = MutableStateFlow(store.get("device_id") != null && DeviceKey.exists())
+    val signedIn: StateFlow<Boolean> = _signedIn
+
+    /** Why the user was signed out (shown on the login screen). */
+    val signOutReason = MutableStateFlow<ApiException?>(null)
+
+    var panel: PanelInfo?
+        get() = store.get("panel")?.let { j -> JSONObject(j).let { PanelInfo(it.getString("base"), it.optString("name"), it.optString("source")) } }
+        set(v) = store.put("panel", v?.let { JSONObject().put("base", it.base).put("name", it.name).put("source", it.source).toString() })
+
+    /** The panel to use for login: stored, else the APK stamp. */
+    fun resolvePanel(): PanelInfo? = panel ?: Bootstrap.fromApk(ctx)
+
+    private fun api(): PanelApi = PanelApi(panel?.base ?: throw IllegalStateException("no panel"))
+
+    suspend fun info(base: String): JSONObject = withContext(Dispatchers.IO) { PanelApi(base).get("/info") }
+
+    /** Enrols this installation with a login code. */
+    suspend fun login(p: PanelInfo, code: String) = withContext(Dispatchers.IO) {
+        val api = PanelApi(p.base)
+        val nonce = api.post("/challenge").getString("nonce")
+        val challenge = Base64.decode(nonce, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+        val en = DeviceKey.create(ctx, challenge)
+        val kid = DeviceKey.keyId(en.spki)
+        val chain = JSONArray().apply { en.chain.forEach { put(Base64.encodeToString(it, Base64.NO_WRAP)) } }
+        val body = JSONObject()
+            .put("code", code)
+            .put("nonce", nonce)
+            .put("public_key", Base64.encodeToString(en.spki, Base64.NO_WRAP))
+            .put("signature", DeviceKey.sign("vaslid-enroll\n$nonce\n$kid"))
+            .put("attestation", chain)
+            .put("device", JSONObject()
+                .put("name", "${Build.MANUFACTURER} ${Build.MODEL}".trim().take(60))
+                .put("os_version", "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+                .put("app_version", BuildConfig.VERSION_NAME)
+                .put("app_build", BuildConfig.VERSION_CODE)
+                .put("flavor", BuildConfig.FLAVOR))
+        val r = try {
+            api.post("/enroll", body)
+        } catch (e: Exception) {
+            DeviceKey.delete()
+            throw e
+        }
+        panel = p
+        store.put("device_id", r.getLong("device_id").toString())
+        saveTokens(r.getJSONObject("tokens"))
+        signOutReason.value = null
+        _signedIn.value = true
+    }
+
+    private fun saveTokens(t: JSONObject) {
+        store.put("access", t.getString("access_token"))
+        store.put("refresh", t.getString("refresh_token"))
+    }
+
+    private suspend fun refresh() = refreshLock.withLock {
+        val api = api()
+        val id = store.get("device_id") ?: throw ApiException(401, "token_invalid", "", "")
+        val nonce = api.post("/challenge").getString("nonce")
+        val r = api.post("/token", JSONObject()
+            .put("device_id", id.toLong())
+            .put("refresh_token", store.get("refresh") ?: "")
+            .put("nonce", nonce)
+            .put("signature", DeviceKey.sign("vaslid-refresh\n$nonce\n$id")))
+        saveTokens(r.getJSONObject("tokens"))
+    }
+
+    /** An authenticated call; refreshes once on an expired access token. */
+    suspend fun <T> authed(block: (PanelApi, String) -> T): T = withContext(Dispatchers.IO) {
+        val api = api()
+        try {
+            block(api, store.get("access") ?: throw ApiException(401, "token_invalid", "", ""))
+        } catch (e: ApiException) {
+            if (e.status != 401) throw e
+            if (e.code == "device_revoked" || e.code == "account_deleted") { localSignOut(e); throw e }
+            try {
+                refresh()
+            } catch (r: ApiException) {
+                if (r.status == 401) localSignOut(r)
+                throw r
+            }
+            block(api, store.get("access")!!)
+        }
+    }
+
+    suspend fun account(): Account {
+        val o = authed { a, t -> a.get("/account", t) }
+        store.put("account", o.toString())
+        return Parse.account(o)
+    }
+
+    fun cachedAccount(): Account? = store.get("account")?.let { runCatching { Parse.account(JSONObject(it)) }.getOrNull() }
+
+    suspend fun config(): AppConfigData {
+        val o = authed { a, t -> a.get("/config", t) }
+        store.put("config", o.toString())
+        return Parse.config(o)
+    }
+
+    fun cachedConfig(): AppConfigData? = store.get("config")?.let { runCatching { Parse.config(JSONObject(it)) }.getOrNull() }
+
+    /** Reports the VPN state; the answer says whether connecting is allowed. */
+    suspend fun reportState(state: String, protocol: String = "", hostId: Long = 0): JSONObject =
+        authed { a, t -> a.post("/state", JSONObject().put("state", state).put("protocol", protocol).put("host_id", hostId), t) }
+
+    suspend fun whoami(): JSONObject = authed { a, t -> a.get("/whoami", t) }
+
+    suspend fun updateTicket(): JSONObject = authed { a, t -> a.post("/update-ticket", null, t) }
+
+    /** Signs out on the panel (best effort) and locally. */
+    suspend fun logout() {
+        try { authed { a, t -> a.post("/logout", null, t) } } catch (_: Exception) {}
+        localSignOut(null)
+    }
+
+    fun localSignOut(reason: ApiException?) {
+        val p = panel
+        store.clear()
+        panel = p // keep the panel address for the next login
+        DeviceKey.delete()
+        signOutReason.value = reason
+        _signedIn.value = false
+    }
+
+    // small non-secret preferences
+    private val prefs = ctx.getSharedPreferences("vaslid_prefs", Context.MODE_PRIVATE)
+    var selectedEndpoint: Long
+        get() = prefs.getLong("endpoint", 0)
+        set(v) = prefs.edit().putLong("endpoint", v).apply()
+    var autoReconnect: Boolean
+        get() = prefs.getBoolean("auto_reconnect", true)
+        set(v) = prefs.edit().putBoolean("auto_reconnect", v).apply()
+    var mockLocation: Boolean
+        get() = prefs.getBoolean("mock_location", false)
+        set(v) = prefs.edit().putBoolean("mock_location", v).apply()
+    var gregorian: Boolean
+        get() = prefs.getBoolean("gregorian", false)
+        set(v) = prefs.edit().putBoolean("gregorian", v).apply()
+    /** the user wants the VPN on (survives process death; Always-on/boot) */
+    var wantConnected: Boolean
+        get() = prefs.getBoolean("want_connected", false)
+        set(v) = prefs.edit().putBoolean("want_connected", v).apply()
+}

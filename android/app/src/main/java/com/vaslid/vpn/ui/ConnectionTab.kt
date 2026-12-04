@@ -1,0 +1,155 @@
+package com.vaslid.vpn.ui
+
+import android.content.Intent
+import android.provider.Settings
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.vaslid.vpn.R
+import com.vaslid.vpn.vpn.VaslidVpnService
+import com.vaslid.vpn.vpn.VpnState
+import com.vaslid.vpn.util.Format
+import kotlinx.coroutines.delay
+
+@Composable
+fun ConnectionTab(vm: MainViewModel, onChoose: () -> Unit) {
+    val fa = isFa()
+    val ctx = LocalContext.current
+    val state by vm.connection.state.collectAsStateWithLifecycle()
+    val cfg by vm.config.collectAsStateWithLifecycle()
+    val sel by vm.selected.collectAsStateWithLifecycle()
+    val exit by vm.connection.exit.collectAsStateWithLifecycle()
+    val rates by vm.connection.rates.collectAsStateWithLifecycle()
+    val auto by vm.autoReconnect.collectAsStateWithLifecycle()
+    val mock by vm.mockLocation.collectAsStateWithLifecycle()
+    val acc by vm.account.collectAsStateWithLifecycle()
+    val ep = cfg?.endpoints?.firstOrNull { it.id == sel && it.usable }
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(state) { while (state is VpnState.Connected) { now = System.currentTimeMillis(); delay(1000) } }
+
+    val color by animateColorAsState(when (state) {
+        is VpnState.Connected -> Brand.Green
+        is VpnState.Connecting, is VpnState.Reconnecting -> Brand.Amber
+        else -> Brand.Slate
+    }, label = "state")
+    val label = when (state) {
+        is VpnState.Connected -> stringResource(R.string.state_connected)
+        is VpnState.Connecting -> stringResource(R.string.state_connecting)
+        is VpnState.Reconnecting -> stringResource(R.string.state_reconnecting)
+        is VpnState.Disconnecting -> stringResource(R.string.state_disconnecting)
+        else -> stringResource(R.string.state_disconnected)
+    }
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        // the big button
+        Box(Modifier.padding(top = 12.dp).size(184.dp).clip(CircleShape).border(6.dp, color.copy(alpha = 0.35f), CircleShape)
+            .background(color.copy(alpha = 0.12f))
+            .clickable(enabled = ep != null || state.active) { vm.toggleConnection() }
+            .semantics { contentDescription = label }
+            .testTag("connect"),
+            contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(Icons.Power, null, Modifier.size(64.dp), tint = color)
+                Text(if (state.active) stringResource(R.string.disconnect) else stringResource(R.string.connect), color = color,
+                    fontWeight = FontWeight.SemiBold)
+            }
+        }
+        Text(label, style = MaterialTheme.typography.titleLarge, color = color, modifier = Modifier.testTag("state"))
+        val s = state
+        if (s is VpnState.Connected) Text(Format.duration((now - s.since) / 1000, fa), style = MaterialTheme.typography.titleMedium)
+        if (s is VpnState.Reconnecting) Text(stringResource(R.string.traffic_blocked_while_reconnecting), textAlign = TextAlign.Center,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (s is VpnState.Disconnected && s.error != null) Text(errorText(s.error.code, s.error.detail), color = MaterialTheme.colorScheme.error,
+            textAlign = TextAlign.Center, modifier = Modifier.testTag("error"))
+
+        Section(stringResource(R.string.selected_endpoint), Modifier.clickable { onChoose() }) {
+            if (ep == null) Text(stringResource(R.string.choose_endpoint), color = MaterialTheme.colorScheme.primary)
+            else {
+                Text(ep.remark, style = MaterialTheme.typography.titleMedium)
+                Text(listOf(ep.variant, ep.nodeName, ep.country).filter { it.isNotEmpty() }.joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        if (s is VpnState.Connected) {
+            Section {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Stat(stringResource(R.string.upload), Format.rate((rates?.optLong("up_rate") ?: 0) / 5, fa), Format.bytes(rates?.optLong("up") ?: 0, fa))
+                    Stat(stringResource(R.string.download), Format.rate((rates?.optLong("down_rate") ?: 0) / 5, fa), Format.bytes(rates?.optLong("down") ?: 0, fa))
+                }
+                exit?.optString("ip")?.takeIf { it.isNotEmpty() }?.let {
+                    Text(stringResource(R.string.exit_ip) + ": " + it, modifier = Modifier.padding(top = 8.dp).testTag("exit_ip"))
+                }
+            }
+        }
+        Section {
+            Toggle(stringResource(R.string.auto_reconnect), stringResource(R.string.auto_reconnect_desc), auto) { vm.setAutoReconnect(it) }
+        }
+        Section(stringResource(R.string.kill_switch)) {
+            val svc = VaslidVpnService.instance
+            Text(if (svc?.lockdown == true) stringResource(R.string.kill_switch_on) else stringResource(R.string.kill_switch_desc),
+                style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = { ctx.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }) { Text(stringResource(R.string.open_vpn_settings)) }
+        }
+        if (acc?.mockLocationAllowed != false) Section {
+            Toggle(stringResource(R.string.mock_location), stringResource(R.string.mock_location_desc), mock) { vm.setMockLocation(it) }
+            TextButton(onClick = { ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }) {
+                Text(stringResource(R.string.open_developer_settings))
+            }
+        }
+    }
+}
+
+@Composable
+private fun Stat(title: String, rate: String, total: String) {
+    Column {
+        Text(title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(rate, style = MaterialTheme.typography.titleMedium)
+        Text(total, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+fun Toggle(title: String, desc: String, value: Boolean, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(value, onChange)
+    }
+}
+

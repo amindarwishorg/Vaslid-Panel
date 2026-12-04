@@ -10,8 +10,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html/template"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -22,6 +24,7 @@ import (
 
 	"github.com/amindarwishorg/vaslid-panel/internal/apk"
 	"github.com/amindarwishorg/vaslid-panel/internal/store"
+	"github.com/amindarwishorg/vaslid-panel/internal/subscription"
 )
 
 // APK downloads (v1.3.0, docs/app.md §Downloads).
@@ -509,4 +512,38 @@ func (s *Server) apiAppReleaseDelete(w http.ResponseWriter, r *http.Request) {
 	os.Remove(s.releasePath(rel.SHA256))
 	s.audit(r, "app_release_delete", rel.VersionName, rel.SHA256)
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// pageAppSection is the Vaslid app card of a user's subscription page (nil
+// when the app is disabled for the panel or the user).
+func (s *Server) pageAppSection(w http.ResponseWriter, r *http.Request, prefix string, u *store.User) *subscription.AppSection {
+	ctx := r.Context()
+	set := s.S.AppSettings(ctx)
+	if !set.Enabled {
+		return nil
+	}
+	if set.AutoCode {
+		s.S.EnsureLoginCode(ctx, u.ID)
+	}
+	acc, err := s.S.GetAppAccess(ctx, u.ID, true)
+	if err != nil || !acc.AppEnabled {
+		return nil
+	}
+	a := &subscription.AppSection{CSRF: s.subAppCSRF(u.SubToken), Remaining: -1}
+	if acc.HasCode && acc.EffVisible && acc.CodeEnabled && !acc.Expired {
+		a.Code = acc.Code
+		a.PairURL = template.URL("vaslid://pair?panel=" + url.QueryEscape(s.appBase(ctx, r)) + "&code=" + url.QueryEscape(acc.Code))
+	}
+	if rel, err := s.S.ActiveAppRelease(ctx, "direct"); err == nil && set.DownloadEnabled {
+		if _, err := os.Stat(s.releasePath(rel.SHA256)); err == nil {
+			st := s.S.DownloadStatus(ctx, u.ID, clientIP(r), browserID(w, r, prefix))
+			a.Download, a.Version, a.Remaining = true, rel.VersionName, st.Remaining
+			a.Size = fmt.Sprintf("%.1f MiB", float64(rel.Size)/(1<<20))
+			a.ResetAt = time.Unix(st.ResetAt, 0).UTC().Format("2006-01-02 15:04 UTC")
+		}
+	}
+	if a.Code == "" && !a.Download {
+		return nil
+	}
+	return a
 }

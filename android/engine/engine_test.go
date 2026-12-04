@@ -84,3 +84,16 @@ func TestBuildConfigLeakRules(t *testing.T) {
 		t.Fatal("wrong tag accepted")
 	}
 }
+
+func TestProbeConfigHasNoInbound(t *testing.T) {
+	cfg, err := BuildConfig(string(endpoints(t)[0]), `{"tun":false,"no_inbound":true}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(cfg, `"inbounds":[]`) {
+		t.Fatal("probe config has an inbound")
+	}
+	if msg := Validate(cfg); msg != "" {
+		t.Fatal(msg)
+	}
+}

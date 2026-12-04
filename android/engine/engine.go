@@ -141,6 +141,9 @@ func Stop() error {
 	err := inst.Close()
 	inst = nil
 	logf(1, "engine stopped")
+	// sockets of later probes need no protection (no VPN): never call into
+	// a VpnService that is gone
+	plat.Store(nil)
 	debug.FreeOSMemory()
 	return err
 }
@@ -189,7 +192,7 @@ func Stats() string {
 // with only that outbound and fetches url through it (HTTP 204 page).
 // Returns milliseconds, or -1 with the error in the log.
 func Probe(endpointJSON, url string, timeoutMs int) int64 {
-	cfg, err := BuildConfig(endpointJSON, `{"tun":false}`)
+	cfg, err := BuildConfig(endpointJSON, `{"tun":false,"no_inbound":true}`)
 	if err != nil {
 		logf(2, "probe: %v", err)
 		return -1
