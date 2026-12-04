@@ -237,7 +237,7 @@ const certInfo = computed(() => Object.values(st.value?.tls || {}))
         <p class="small muted">{{ t('این خط را یک بار در /root/.ssh/authorized_keys سرور نود قرار دهید (فقط از IP پنل قابل استفاده است):') }}</p>
         <pre class="box ltr" style="white-space:pre-wrap;word-break:break-all">{{ panelKey.authorized_line }}</pre>
         <div class="row"><Copy :text="panelKey.authorized_line" small /><span class="small ltr">{{ panelKey.fingerprint }}</span>
-          <button v-if="session.admin?.owner" :disabled="pk.running" @click="rotatePanelKey">🔁 {{ t('تعویض کلید SSH پنل') }}</button></div>
+          <button v-if="session.admin?.is_owner" :disabled="pk.running" data-testid="panel-key-rotate" @click="rotatePanelKey">🔁 {{ t('تعویض کلید SSH پنل') }}</button></div>
         <div class="small muted">{{ t('کلید جدید روی همه نودهایی که با کلید پنل مدیریت می‌شوند جایگزین می‌شود.') }}</div>
         <pre class="box term" v-if="pk.lines.length">{{ pk.lines.join('\n') }}</pre>
         <div v-if="pk.done" class="alert" :class="pk.done.status === 'success' ? 'ok' : 'bad'">{{ pk.done.status === 'success' ? '✔ ' + t('تمام شد') : '✖ ' + pk.done.error }}</div>
@@ -247,7 +247,7 @@ const certInfo = computed(() => Object.values(st.value?.tls || {}))
         <h2 style="margin-bottom:10px">{{ t('توکن Hetzner Cloud (شناسایی Floating IP)') }}</h2>
         <p class="small muted">{{ t('پنل فقط می‌خواند، و فقط سرور خود هر نود Hetzner و Floating IPهای وصل به آن را (نه فهرست کل پروژه). هیچ IPی را وصل، جدا یا حذف نمی‌کند. در کنسول Hetzner یک API token با دسترسی «Read» بسازید. توکن رمزنگاری‌شده ذخیره می‌شود و دوباره نمایش داده نمی‌شود.') }}</p>
         <div class="row"><span class="badge" :class="hz.configured ? 'b-active' : ''">{{ hz.configured ? t('ثبت شده') : t('ثبت نشده') }}</span><span class="small muted">{{ hz.msg }}</span></div>
-        <div class="row" v-if="session.admin?.owner" style="margin-top:8px">
+        <div class="row" v-if="session.admin?.is_owner" style="margin-top:8px">
           <input type="password" v-model="hz.token" autocomplete="off" class="ltr mono" style="max-width:360px" :placeholder="t('توکن جدید')" data-testid="hetzner-token">
           <button class="primary" :disabled="!hz.token" data-testid="hetzner-save" @click="saveHetzner(false)">{{ t('بررسی و ذخیره') }}</button>
           <button class="danger" v-if="hz.configured" @click="saveHetzner(true)">{{ t('حذف') }}</button>

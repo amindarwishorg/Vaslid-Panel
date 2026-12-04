@@ -1,5 +1,25 @@
 # Next actions (in order)
 
+## v1.3.0 + Vaslid VPN 1.0.0 — in progress (branch dev/v1.3.0)
+
+Status per requirement: docs/v1.3.0-plan.md (Z-01 … Z-48). Open, in order:
+1. Release candidate from CI (tag v1.3.0-rc.N); update the AWS node from
+   the published pre-release (the operator uplink was too slow for bundle
+   uploads in session 12).
+2. App against the nodes after the engine update (Xray 26.11.9): retest
+   WireGuard, Hysteria2 and VMess-gRPC-TLS endpoints that failed while the
+   uplink was saturated.
+3. Lease v2 real measurement (tests/real/client/lease_switch.sh, user
+   lease2), overshoot 20/100/500/unlimited Mbit/s, aggregate speed.
+4. Final app build (APK + AAB, scripts/android/build.sh), replace the test
+   releases on the test panel, final emulator pass.
+5. Cleanup: AWS observer rules TCP 18080 / UDP 18054 (+ any temporary
+   rule), transient vt-echo units, test cores/users created in session 12
+   (or list them in the handover), Cloudflare protected-record check.
+6. Owner actions: register the app signing key with Google developer
+   verification (known-gaps 58); a read-only Hetzner token if the API
+   discovery is wanted; physical-phone tests; external penetration test.
+
 ## v1.2.0 — released (2026-12-04)
 
 Released from PR #7 (dev/v1.2.0 → main); test panel and both nodes run
