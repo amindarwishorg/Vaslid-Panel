@@ -66,7 +66,7 @@ signer_sha256, min_sdk, notes_fa, notes_en, released_at}`.
 `{"version": "<hash>", "dns": [...], "endpoints": [AppEndpoint]}` — see
 `internal/subscription/appconfig.go`. `engine` is `xray` (with `outbound`,
 optional `extra_outbounds`), `ikev2` (with `ikev2{server, remote_id,
-username, password, ca_cert}`) or `none` (with `reason`). Contains the
+username, password, ca_cert}`) or `none` (with `reason`: `ikev2_psk_eap`, `legacy_vpn`, `plain_unencrypted`, `unsupported link`). Contains the
 user's proxy credentials: the app keeps it only in its encrypted store.
 A user who may not connect (limited, expired, disabled, on hold) gets
 `{"version": "blocked-<status>", "blocked": "<status>", "endpoints": []}`.

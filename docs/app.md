@@ -98,8 +98,9 @@ after IP-access filtering) as endpoints:
 
 | Engine | Protocols | In the app |
 |---|---|---|
-| `xray` | VLESS, VMess, Trojan, Shadowsocks (all panel transports/securities), Hysteria2, WireGuard | Xray-core 26.3.27 in the app (gomobile AAR) |
+| `xray` | VLESS, VMess, Trojan, Shadowsocks (all panel transports/securities), Hysteria2, WireGuard | Xray-core 26.11.9 in the app (gomobile AAR) |
 | `ikev2` | IKEv2 cert mode (EAP-MSCHAPv2) | Android's built-in client (`Ikev2VpnProfile`, Android 11+) |
+| `none` (`plain_unencrypted`) | VLESS without TLS/REALITY/encryption and Trojan without TLS to a public address | Xray ≥ 26.11 refuses them (the traffic would cross the internet unencrypted); listed with the reason |
 | `none` | IKEv2 PSK + EAP, L2TP/IPsec, IPsec XAuth PSK | listed with the reason: Android offers apps no API for L2TP/XAuth (the system "legacy VPN" types are not available to apps) and its IKEv2 client has no PSK + EAP mode. These remain usable with OS profiles / strongSwan. |
 
 Every Xray variant the panel can produce is validated against Xray's own
@@ -176,7 +177,7 @@ key.
 
 ```
 cd android/engine && gomobile bind -target=android/arm64,android/arm,android/amd64 \
-   -androidapi 26 -javapkg com.vaslid -trimpath -ldflags="-s -w -buildid=" \
+   -androidapi 26 -javapkg com.vaslid -trimpath -ldflags="-s -w -buildid= -checklinkname=0" \
    -o ../app/libs/vaslid-engine.aar .
 cd android && ./gradlew :app:assembleDirectRelease -Pvaslid.version=1.0.0
 ```

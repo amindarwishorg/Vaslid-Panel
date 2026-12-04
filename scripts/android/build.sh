@@ -24,7 +24,7 @@ SIGN="${VASLID_SIGNING:-$HOME/.config/vaslid/android-signing.properties}"
 
 # engine
 (cd android/engine && go test ./... && GOFLAGS=-mod=mod gomobile bind -target=android/arm64,android/arm,android/amd64 \
-  -androidapi 26 -javapkg com.vaslid -trimpath -ldflags="-s -w -buildid=" -o ../app/libs/vaslid-engine.aar .)
+  -androidapi 26 -javapkg com.vaslid -trimpath -ldflags="-s -w -buildid= -checklinkname=0" -o ../app/libs/vaslid-engine.aar .)
 
 # app
 (cd android && ./gradlew --no-daemon clean :app:assembleDirectRelease :app:bundlePlayRelease -Pvaslid.version="$V")

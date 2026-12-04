@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -136,11 +138,23 @@ func TestEngineCarriesTraffic(t *testing.T) {
 				// Xray ≥ 26.11 blocks private targets on proxy inbounds by
 				// default; the test target is a local address
 				"outbounds": []any{map[string]any{"protocol": "freedom", "settings": map[string]any{"finalRules": []any{map[string]any{"action": "allow"}}}}}})
-			srv, err := core.StartInstance("json", srvCfg)
-			if err != nil {
-				t.Fatalf("server: %v", err)
+			if bin := os.Getenv("XRAY_SERVER_BIN"); bin != "" {
+				// compatibility: the nodes' Xray release as the server
+				f := filepath.Join(t.TempDir(), "server.json")
+				os.WriteFile(f, srvCfg, 0o600)
+				cmd := exec.Command(bin, "run", "-c", f)
+				if err := cmd.Start(); err != nil {
+					t.Fatalf("server: %v", err)
+				}
+				defer func() { cmd.Process.Kill(); cmd.Wait() }()
+				time.Sleep(700 * time.Millisecond)
+			} else {
+				srv, err := core.StartInstance("json", srvCfg)
+				if err != nil {
+					t.Fatalf("server: %v", err)
+				}
+				defer srv.Close()
 			}
-			defer srv.Close()
 			epb, _ := json.Marshal(ep)
 			port := freePort(t)
 			cfg, err := BuildConfig(string(epb), fmt.Sprintf(`{"tun":false,"socks_port":%d,"log_level":"%s"}`, port, os.Getenv("XLOG")))
