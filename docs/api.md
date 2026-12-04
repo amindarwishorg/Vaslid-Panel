@@ -111,6 +111,8 @@ unless the field name says `_gb` / `_mbps`.
 | POST | /api/nodes/{id}/ssh/revoke-panel-key | nodes | job: remove the panel key from the node and forget its SSH credentials |
 | GET | /api/settings/panel-ssh-key | nodes | the panel's SSH public key, fingerprint and the `from="<panel IP>"` restricted `authorized_keys` line (private key never returned) |
 | POST | /api/settings/panel-ssh-key/rotate | owner | job: new panel key on every panel-key node (add → verify → remove old); switches only when all succeed |
+| GET | /api/settings/hetzner | settings | `{"configured": bool}` — whether a Hetzner Cloud token is stored (the token is never returned) |
+| PUT | /api/settings/hetzner | owner | `{"token": "…"}`: checked against the Hetzner API (`/locations`, reads no project resource), stored sealed; empty token removes it. Used read-only for Floating IP discovery of each Hetzner node's own server |
 | POST | /api/nodes/{id}/ssh/install | nodes | starts a job (install over SSH) → `{job}` |
 | POST | /api/nodes/{id}/ssh/update | nodes | starts a job (update over SSH) |
 | POST | /api/nodes/{id}/ssh/exec | nodes | `{command}` → job (terminal) |
