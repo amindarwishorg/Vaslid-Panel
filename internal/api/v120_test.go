@@ -236,6 +236,59 @@ func TestV120MainIPAndIPCoresWithRealAgent(t *testing.T) {
 	}(); mainEntry == nil || mainEntry.Owner != ua.ID {
 		t.Fatal("A lost the main IP when IP2 was released")
 	}
+
+	// §17 PSK per IP: XAuth joins ip3 with the L2TP core's PSK; changing the
+	// PSK of either changes both (IKEv1: one key per address) and nothing on
+	// ip2 (real finding: a refused change was saved anyway, and the pair
+	// could not be changed one core at a time)
+	code, m = h.do("POST", "/api/cores", map[string]any{"name": "xauth-ip3", "protocol": "ipsec", "secrets": map[string]string{"psk": "pskForIP3-654321"},
+		"placement": map[string]any{"node_id": nodeID, "ip_id": ip3}}, true)
+	if code != 200 {
+		t.Fatalf("XAuth with the L2TP core's PSK: %v", m)
+	}
+	xid := int64(m["id"].(float64))
+	if code, m := h.do("PUT", fmt.Sprintf("/api/cores/%d", xid), map[string]any{"name": "xauth-ip3", "secrets": map[string]string{"psk": "rotatedIP3-777777"}}, true); code != 200 {
+		t.Fatalf("PSK change on one core of the pair: %v", m)
+	}
+	psk := map[string]string{}
+	all, _ := h.s.ListCores(ctx, "")
+	for _, c := range all {
+		psk[c.Name] = c.Secrets["psk"]
+	}
+	if psk["xauth-ip3"] != "rotatedIP3-777777" || psk["l2tp-ip3"] != "rotatedIP3-777777" || psk["l2tp-ip2"] != "pskForIP2-123456" {
+		t.Fatalf("PSKs after the change: xauth-ip3 %q l2tp-ip3 %q l2tp-ip2 %q", psk["xauth-ip3"], psk["l2tp-ip3"], psk["l2tp-ip2"])
+	}
+	sync()
+	if sw := readFile(t, filepath.Join(acfg.SysRoot, "etc/swanctl/conf.d/vaslid.conf")); !strings.Contains(sw, `secret = "rotatedIP3-777777"`) || strings.Contains(sw, "pskForIP3-654321") {
+		t.Fatal("the node did not get the new PSK of ip3")
+	}
+}
+
+// A change the node check refuses is not stored (it used to be saved before
+// the check ran).
+func TestRefusedCoreChangeNotSaved(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	h.login("owner", "owner-password-1", "")
+	n, _ := h.s.CreateNode(ctx, store.NodeInput{Name: "n", Address: "n.example.test", AgentPort: 62051, UsageRatio: 1})
+	wg := func(name string, port int) int64 {
+		code, m := h.do("POST", "/api/cores", map[string]any{"name": name, "protocol": "wireguard", "config": map[string]any{"port": port, "mtu": 1420},
+			"placement": map[string]any{"node_id": n.ID}}, true)
+		if code != 200 {
+			t.Fatal(m)
+		}
+		return int64(m["id"].(float64))
+	}
+	wg("wg-a", 51820)
+	b := wg("wg-b", 51821)
+	code, _ := h.do("PUT", fmt.Sprintf("/api/cores/%d", b), map[string]any{"name": "wg-b", "config": map[string]any{"port": 51820, "mtu": 1420}}, true)
+	if code == 200 {
+		t.Fatal("two WireGuard cores on one port of a node accepted")
+	}
+	c, _ := h.s.GetCore(ctx, b)
+	if !strings.Contains(string(c.Config), "51821") {
+		t.Fatalf("refused change was stored: %s", c.Config)
+	}
 }
 
 func readFile(t *testing.T, p string) string {

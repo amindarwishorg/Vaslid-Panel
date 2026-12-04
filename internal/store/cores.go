@@ -234,6 +234,25 @@ func (s *Store) SaveCore(ctx context.Context, c *Core) (*Core, error) {
 	return s.GetCore(ctx, c.ID)
 }
 
+// SetCoresPSK sets the "psk" secret of the given cores in one transaction
+// (XAuth and L2TP on one IP share it: IKEv1 picks the key by address).
+func (s *Store) SetCoresPSK(ctx context.Context, ids []int64, psk string) error {
+	return s.Tx(ctx, func(tx *sql.Tx) error {
+		for _, id := range ids {
+			var sec sql.NullString
+			if err := tx.QueryRowContext(ctx, `SELECT secrets FROM cores WHERE id=?`, id).Scan(&sec); err != nil {
+				return mapErr(err)
+			}
+			m := s.openMap(sec.String)
+			m["psk"] = psk
+			if _, err := tx.ExecContext(ctx, `UPDATE cores SET secrets=?, updated_at=? WHERE id=?`, s.sealMap(m), s.now(), id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // DeleteCore deletes a core (cascades inbounds, hosts, activations).
 func (s *Store) DeleteCore(ctx context.Context, id int64) error {
 	res, err := s.DB.ExecContext(ctx, `DELETE FROM cores WHERE id=?`, id)

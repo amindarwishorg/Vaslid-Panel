@@ -60,6 +60,11 @@ the nodes. Database schema 12; agent feature `ip-cores`. Guide:
 - Split IPsec cores served by a v1.1.0 agent's merged connection show its
   status instead of staying "pending".
 - The agent logs the scoped Xray cut (inbound, users, connections).
+- Independent IPsec PSKs per IP work on strongSwan: the key of the main IP
+  was used for every IP (an IP's own new key was refused, the old one kept
+  working).
+- Changing the PSK of an XAuth or L2TP core also changes it on the other
+  IKEv1 core of the same IP; a refused core change is no longer saved.
 - A device refused by the device limit is admitted again as soon as the
   admin removes or raises the limit (it stayed blocked for 10 minutes).
 - Speed limits apply on every interface of a node: an IP on a second

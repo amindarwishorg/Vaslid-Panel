@@ -133,10 +133,13 @@ func TestSwanctlIndependentCores(t *testing.T) {
 		"  vaslid-xauth-31 {\n    version = 1\n    local_addrs = 172.31.0.11\n",
 		"local {\n      auth = psk\n      id = 172.31.0.12\n    }",
 		"  vaslid-l2tp-43 {\n    version = 1\n    local_addrs = 172.31.0.5\n",
-		"ike-v1addr-0 {\n    id = 172.31.0.11\n    secret = \"xauthPSK-ip1\"",
-		"ike-v1addr-1 {\n    id = 172.31.0.12\n    secret = \"xauthPSK-ip2\"",
-		"ike-v1psk-0 {\n    secret = \"nodewide-psk\"",
-		"ike-ikev2-22 {\n    id = \"ip2.example.test\"\n    secret = \"ikev2pskB\"",
+		// per address, also owned by %any: charon ranks the client side
+		// first, and a key for the local address alone lost to a %any key
+		"ike-v1addr-0 {\n    id-addr = 172.31.0.11\n    id-any = %any\n    secret = \"xauthPSK-ip1\"",
+		"ike-v1addr-1 {\n    id-addr = 172.31.0.12\n    id-any = %any\n    secret = \"xauthPSK-ip2\"",
+		// the node-wide core answers on the main address only: its key too
+		"ike-v1addr-2 {\n    id-addr = 172.31.0.5\n    id-any = %any\n    secret = \"nodewide-psk\"",
+		"ike-ikev2-22 {\n    id = \"ip2.example.test\"\n    id-any = %any\n    secret = \"ikev2pskB\"",
 		"private-ikev2-21 {\n    file = vaslid-ikev2-21.pem",
 	} {
 		if !strings.Contains(out, want) {
@@ -151,8 +154,12 @@ func TestSwanctlIndependentCores(t *testing.T) {
 	}
 	// a node without bound cores keeps the pre-v1.2.0 rendering (every address)
 	legacy := &contract.StrongSwanSpec{XAuthCores: []contract.XAuthSpec{{CoreID: 5, PSK: "x", Pool: "10.72.0.0/16"}}}
-	if strings.Contains(RenderSwanctl(legacy, nil, "172.31.0.5"), "local_addrs") {
+	lout := RenderSwanctl(legacy, nil, "172.31.0.5")
+	if strings.Contains(lout, "local_addrs") {
 		t.Fatal("node-wide core restricted on a node without bound cores")
+	}
+	if !strings.Contains(lout, "ike-v1psk-0 {\n    secret = \"x\"") || strings.Contains(lout, "%any") || strings.Contains(out, "ike-v1psk-") {
+		t.Fatalf("one key without identity only on a node without bound cores:\n%s", lout)
 	}
 	if SwanConnCore("vaslid-ikev2psk-22") != 22 || SwanConnCore("vaslid-xauth") != 0 || SwanConnCore("other-5") != 0 {
 		t.Fatal("SwanConnCore")

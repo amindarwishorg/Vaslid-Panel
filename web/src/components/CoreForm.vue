@@ -81,7 +81,7 @@ async function save() {
     </template>
     <label class="f full" v-if="p === 'l2tp' || p === 'ipsec'">{{ t('کلید مشترک IPsec (PSK)') }}
       <div class="row" style="flex-wrap:nowrap"><input data-testid="cf-psk" v-model="f.psk" class="ltr" required><button type="button" class="sm" @click="f.psk = rnd()">🎲</button></div></label>
-    <div class="full hint small" v-if="p === 'l2tp' || p === 'ipsec'">{{ t('XAuth و L2TP روی یک IP باید PSK یکسان داشته باشند (محدودیت IKEv1)؛ روی IPهای مختلف PSK مستقل مجاز است.') }}</div>
+    <div class="full hint small" v-if="p === 'l2tp' || p === 'ipsec'">{{ t('XAuth و L2TP روی یک IP یک PSK مشترک دارند (محدودیت IKEv1): تغییر PSK اینجا، هسته دیگرِ همان IP را هم تغییر می‌دهد. IPهای مختلف PSK مستقل دارند.') }}</div>
     <template v-if="p === 'hysteria2'">
       <label class="f">{{ t('پورت UDP') }}<input data-testid="cf-port" v-model="f.port" type="number" min="1" max="65535" class="ltr" required></label>
       <label class="f">{{ t('رمز استتار (obfs)') }}<div class="row" style="flex-wrap:nowrap"><input v-model="f.obfs" class="ltr"><button type="button" class="sm" @click="f.obfs = rnd()">🎲</button></div></label>

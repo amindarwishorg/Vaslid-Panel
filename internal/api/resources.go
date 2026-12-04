@@ -703,10 +703,54 @@ func (s *Server) saveCore(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// An existing core is checked before it is saved: the check used to run
+	// after the save, so a rejected change stayed stored (real finding,
+	// v1.2.0: an XAuth PSK refused for differing from the same IP's L2TP was
+	// saved anyway and the node's state could no longer be rendered).
+	// XAuth and L2TP on one IP share the PSK (IKEv1): a changed PSK is set
+	// on the partner core in the same request, else it could never change.
+	var partners []*store.Core
+	if prev != nil {
+		if (c.Protocol == contract.ProtoIPsec || c.Protocol == contract.ProtoL2TP) && c.Secrets["psk"] != prev.Secrets["psk"] {
+			if partners, err = s.ikev1Partners(r.Context(), prev); err != nil {
+				writeErr(w, err)
+				return
+			}
+		}
+		chk := *c
+		chk.Nodes = prev.Nodes
+		over := map[int64]*store.Core{}
+		for _, pc := range partners {
+			cp := *pc
+			cp.Secrets = map[string]string{}
+			for k, v := range pc.Secrets {
+				cp.Secrets[k] = v
+			}
+			cp.Secrets["psk"] = c.Secrets["psk"]
+			over[pc.ID] = &cp
+		}
+		if err := s.checkCoreNodesWith(r.Context(), &chk, over, nil); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
 	out, err := s.S.SaveCore(r.Context(), c)
 	if err != nil {
 		writeErr(w, err)
 		return
+	}
+	if len(partners) > 0 {
+		ids := make([]int64, 0, len(partners))
+		for _, pc := range partners {
+			ids = append(ids, pc.ID)
+		}
+		if err := s.S.SetCoresPSK(r.Context(), ids, c.Secrets["psk"]); err != nil {
+			writeErr(w, err)
+			return
+		}
+		for _, pc := range partners {
+			s.audit(r, "core_saved", pc.Name, "PSK shared with "+out.Name+" (same IP, IKEv1)")
+		}
 	}
 	if pl != nil {
 		if err := s.placeCore(r.Context(), out, pl); err != nil {
@@ -748,6 +792,12 @@ func (s *Server) deleteCore(w http.ResponseWriter, r *http.Request) {
 // checkCoreNodes validates port conflicts on every node the core runs on
 // (nodeIDs overrides the activation set being proposed).
 func (s *Server) checkCoreNodes(ctx context.Context, core *store.Core, nodeIDs []int64, proposed ...map[string]int64) error {
+	return s.checkCoreNodesWith(ctx, core, nil, nodeIDs, proposed...)
+}
+
+// checkCoreNodesWith is checkCoreNodes with other cores replaced by their
+// proposed versions (over, by id).
+func (s *Server) checkCoreNodesWith(ctx context.Context, core *store.Core, over map[int64]*store.Core, nodeIDs []int64, proposed ...map[string]int64) error {
 	all, err := s.S.ListCores(ctx, "")
 	if err != nil {
 		return err
@@ -772,7 +822,11 @@ func (s *Server) checkCoreNodes(ctx context.Context, core *store.Core, nodeIDs [
 			}
 			for _, cn := range c.Nodes {
 				if cn.NodeID == nid {
-					set = append(set, c)
+					if o := over[c.ID]; o != nil {
+						set = append(set, o)
+					} else {
+						set = append(set, c)
+					}
 				}
 			}
 		}
@@ -1421,4 +1475,56 @@ func (s *Server) placeCore(ctx context.Context, c *store.Core, pl *corePlacement
 		}
 	}
 	return nil
+}
+
+// ikev1Partners: the other XAuth/L2TP cores that share an address with core
+// on one of its nodes (per IP on nodes with ip-cores, per node otherwise):
+// IKEv1 main mode picks the PSK by address, so they must use core's PSK.
+func (s *Server) ikev1Partners(ctx context.Context, core *store.Core) ([]*store.Core, error) {
+	all, err := s.S.ListCores(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	ips, err := s.S.ListNodeIPs(ctx, 0)
+	if err != nil {
+		return nil, err
+	}
+	local, mainOf := map[int64]string{}, map[int64]string{}
+	for _, ip := range ips {
+		local[ip.ID] = ip.LocalIP
+		if ip.IsMain() {
+			mainOf[ip.NodeID] = ip.LocalIP
+		}
+	}
+	ipCores := map[int64]bool{}
+	where := func(cn store.CoreNode) string {
+		if !ipCores[cn.NodeID] {
+			return ""
+		}
+		if cn.IPID != nil && local[*cn.IPID] != "" {
+			return local[*cn.IPID]
+		}
+		return mainOf[cn.NodeID]
+	}
+	var out []*store.Core
+	seen := map[int64]bool{}
+	for _, cn := range core.Nodes {
+		if n, err := s.S.GetNode(ctx, cn.NodeID); err == nil {
+			ipCores[cn.NodeID] = protocols.NodeHasFeature(n, protocols.FeatureIPCores)
+		}
+		w := where(cn)
+		for _, c := range all {
+			if c.ID == core.ID || seen[c.ID] || (c.Protocol != contract.ProtoIPsec && c.Protocol != contract.ProtoL2TP) {
+				continue
+			}
+			for _, on := range c.Nodes {
+				if on.NodeID == cn.NodeID && where(on) == w {
+					seen[c.ID] = true
+					out = append(out, c)
+					break
+				}
+			}
+		}
+	}
+	return out, nil
 }

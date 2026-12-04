@@ -520,7 +520,7 @@ export const en = {
   '۷ روز یا کمتر': '7 days or less',
   'Let’s Encrypt روی نود (دامنه همین هسته)': 'Let’s Encrypt on the node (this core\'s domain)',
   'نود برای دامنه «دامنه یا IP سرور» گواهی معتبر می‌گیرد (پورت 80 همان IP باید باز باشد)؛ تا صدور، گواهی خودامضا استفاده می‌شود.': 'The node obtains a valid certificate for the \"server domain or IP\" (port 80 of that IP must be open); a self-signed certificate is used until it is issued.',
-  'XAuth و L2TP روی یک IP باید PSK یکسان داشته باشند (محدودیت IKEv1)؛ روی IPهای مختلف PSK مستقل مجاز است.': 'XAuth and L2TP on one IP must use the same PSK (IKEv1 limitation); different IPs may have independent PSKs.',
+  'XAuth و L2TP روی یک IP یک PSK مشترک دارند (محدودیت IKEv1): تغییر PSK اینجا، هسته دیگرِ همان IP را هم تغییر می‌دهد. IPهای مختلف PSK مستقل دارند.': 'XAuth and L2TP on one IP share one PSK (IKEv1 limitation): changing the PSK here changes it on the other core of the same IP too. Different IPs have independent PSKs.',
   'حالت قدیمی (v1.1.0): مالک IP اختصاصی روی همه هسته‌های این نود از IP خودش خارج می‌شود. ادامه می‌دهید؟': 'Old mode (v1.1.0): the owner of a dedicated IP leaves from it on every core of this node. Continue?',
   'حالت v1.2.0: هر اتصال از همان IPی خارج می‌شود که به آن وصل شده است (برای IP اصلی اختصاصی و چند IP برای یک کاربر لازم است). ادامه می‌دهید؟': 'v1.2.0 mode: every connection leaves from the IP it connected to (required for a dedicated main IP and several IPs per user). Continue?',
   'در انتظار تأیید نود؛ فهرست خودکار به‌روز می‌شود': 'waiting for the node to confirm; the list updates automatically',

@@ -218,29 +218,26 @@ func RenderSwanctl(s *contract.StrongSwanSpec, blocked map[int64]bool, mainOnly 
 	for _, p := range pools {
 		b.WriteString(p)
 	}
-	b.WriteString("}\n\nsecrets {\n")
-	for _, k := range ikev2 {
-		id := strconv.FormatInt(k.CoreID, 10)
-		if k.Mode == "psk" {
-			fmt.Fprintf(&b, "  ike-ikev2-%s {\n    id = %s\n    secret = %s\n  }\n", id, swanStr(k.ServerID), swanStr(k.PSK))
-		} else if k.PSK != "" {
-			fmt.Fprintf(&b, "  ike-ikev2psk-%s {\n    id = %s\n    secret = %s\n  }\n", id, swanStr("psk."+k.ServerID), swanStr(k.PSK))
-		}
-		if k.Mode == "cert" {
-			fmt.Fprintf(&b, "  private-ikev2-%s {\n    file = %s\n  }\n", id, IKEv2CertFile(k.CoreID))
-		}
-	}
-	for _, sec := range sortedSecrets(swanUserSecretsOf(s, blocked)) {
-		// The section name is the secret's unique id in charon: per user,
-		// so a held user's secret can be unloaded from memory (VICI
-		// unload-shared) even when this file cannot be rewritten.
-		fmt.Fprintf(&b, "  %s {\n    id = %s\n    secret = %s\n  }\n", sec.id, swanStr(sec.Owner), swanStr(sec.Secret))
-	}
-	// IKEv1 PSKs: per bound address (first core wins; the panel keeps
-	// them equal), node-wide ones without an identity
+	// IKEv1 PSKs: per address (first core wins; the panel keeps them equal);
+	// node-wide cores answer only on the main address when other cores are
+	// bound (mainOnly), so their key is that address's; otherwise (no bound
+	// core) one key without an identity.
+	//
+	// charon's IKEv1 main-mode responder looks the key up by (local address,
+	// client address) and ranks candidates by the CLIENT side match first:
+	// a key owned by the local address alone does not match the client
+	// (NONE) and lost against a key for %any (ANY). Real finding (v1.2.0):
+	// ip3 with its own PSK was refused and accepted the main IP's key. So
+	// every per-address key also lists %any: same client match (ANY), the
+	// local address decides (PERFECT > ANY). IKEv2 PSKs get %any too when
+	// per-address keys exist, so an IKEv2 lookup (by the server identity)
+	// still prefers its own key.
 	byAddr := map[string]string{}
 	anyPSK := map[string]bool{}
 	add := func(local, psk string) {
+		if local == "" {
+			local = mainOnly
+		}
 		if local == "" {
 			anyPSK[psk] = true
 		} else if _, ok := byAddr[local]; !ok {
@@ -258,8 +255,30 @@ func RenderSwanctl(s *contract.StrongSwanSpec, blocked map[int64]bool, mainOnly 
 		addrs = append(addrs, a)
 	}
 	sort.Strings(addrs)
+	anyID := ""
+	if len(addrs) > 0 {
+		anyID = "    id-any = %any\n"
+	}
+	b.WriteString("}\n\nsecrets {\n")
+	for _, k := range ikev2 {
+		id := strconv.FormatInt(k.CoreID, 10)
+		if k.Mode == "psk" {
+			fmt.Fprintf(&b, "  ike-ikev2-%s {\n    id = %s\n%s    secret = %s\n  }\n", id, swanStr(k.ServerID), anyID, swanStr(k.PSK))
+		} else if k.PSK != "" {
+			fmt.Fprintf(&b, "  ike-ikev2psk-%s {\n    id = %s\n%s    secret = %s\n  }\n", id, swanStr("psk."+k.ServerID), anyID, swanStr(k.PSK))
+		}
+		if k.Mode == "cert" {
+			fmt.Fprintf(&b, "  private-ikev2-%s {\n    file = %s\n  }\n", id, IKEv2CertFile(k.CoreID))
+		}
+	}
+	for _, sec := range sortedSecrets(swanUserSecretsOf(s, blocked)) {
+		// The section name is the secret's unique id in charon: per user,
+		// so a held user's secret can be unloaded from memory (VICI
+		// unload-shared) even when this file cannot be rewritten.
+		fmt.Fprintf(&b, "  %s {\n    id = %s\n    secret = %s\n  }\n", sec.id, swanStr(sec.Owner), swanStr(sec.Secret))
+	}
 	for i, a := range addrs {
-		fmt.Fprintf(&b, "  ike-v1addr-%d {\n    id = %s\n    secret = %s\n  }\n", i, a, swanStr(byAddr[a]))
+		fmt.Fprintf(&b, "  ike-v1addr-%d {\n    id-addr = %s\n    id-any = %%any\n    secret = %s\n  }\n", i, a, swanStr(byAddr[a]))
 	}
 	keys := make([]string, 0, len(anyPSK))
 	for k := range anyPSK {
