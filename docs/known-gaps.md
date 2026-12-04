@@ -1,5 +1,33 @@
 # Known gaps and risks (honest list)
 
+## v1.2.0 (measured on v1.2.0-rc.2 … rc.4 and dev builds, docs/test-evidence.md session 11)
+
+50. **Speed limits on an IP of a second network interface** — Fixed and
+    Verified (security review 97): shaped only on the main interface
+    before (533 Mbit/s with 40); now 37.4 Mbit/s on the second ENI.
+51. **Independent IKEv1 PSKs per IP** — Fixed and Verified (security review
+    98): on a real charon the main IP's key was used for every IP; now each
+    IP accepts only its own key (5/5 wrong-key attempts refused).
+52. **Device-limit block outlived a limit change** — Fixed and Verified: a
+    refused device stayed blocked for 10 minutes after the admin removed
+    the limit; now admitted at once.
+53. **Refused core change was saved** — Fixed (security review 99): the
+    node check runs before the save; the PSK of an IP's XAuth/L2TP pair is
+    changed in one request.
+54. **IKEv2 in PSK mode next to per-IP IKEv1 keys**: the key layout is
+    covered by the render test only; no PSK-mode IKEv2 core on the test
+    nodes (cert mode verified on real servers). Supported with Limitation.
+55. **1000 Mbit/s speed limit** could not be measured: the test path
+    (Hetzner ↔ AWS Stockholm, one stream) reached about 620 Mbit/s without a
+    limit (External Limitation). Overshoot measured: +0.42 MiB at 100,
+    +10.8 MiB at 500 (2.2 %), +25.4 MiB at ~620 Mbit/s (2.5 %); client and
+    panel agree within 0.02 MiB.
+56. **Byte lease split after recent use** (design, item 40): a node used in
+    the last 15 minutes keeps a share of the remaining quota; a user who
+    then downloads through only one node is cut early on it (measured: the
+    whole quota usable again after the 15 minutes, or by connecting to the
+    other node).
+
 ## v1.1.0 (measured on v1.1.0-rc.1/rc.2, docs/test-evidence.md session 10)
 
 Status of every item: **Fixed and Verified**, **Supported with
@@ -66,15 +94,15 @@ Limitation**, **Not Supported**, **Requires Manual Device Test** or
 
 | Limitation | Status | Note |
 |---|---|---|
-| Cross-node aggregate speed limit | Supported with Limitation | demand-based split (item 1); not a single global shaper |
+| Cross-node aggregate speed limit | Supported with Limitation | demand-based split (item 1); not a single global shaper; v1.2.0: 40 Mbit/s total → 17.6 + 15.7 = 33.3 Mbit/s over two nodes (60 s average) |
 | Dedicated IPv6 | Not Supported | owners' outbounds are IPv4-only, tunnels carry no IPv6 (item 24) |
 | DNS resolver egress | Supported with Limitation | proxied DNS follows the user's egress; names resolved by the node itself use the main address (item 25) |
 | Xray client port detection | Supported with Limitation | devices grouped by source address (PPP by session) |
 | Hysteria2 agent dependency | Supported with Limitation | logins need the agent (item 2); agent down = new Hysteria2 logins refused (fail-closed, measured) |
 | Hysteria2 self-signed certificate | Supported with Limitation | `acme` mode recommended; self-signed links carry pinSHA256 (item 6) |
 | IKEv2 server identity per core | Supported with Limitation | one identity per core for every node/IP (items 13, 28) |
-| strongSwan accounting during restart | Supported with Limitation | at most one poll interval of IKEv2 bytes (item 14) |
-| L2TP/XAuth PSK | Supported with Limitation | one PSK per node for both (IKEv1, enforced; item 8) |
+| strongSwan accounting during restart | Supported with Limitation | at most one poll interval of IKEv2 bytes (item 14); v1.2.0 measurement: restart during 1.48 GB charged 104.13 % (clean run 104.11 %), nothing lost |
+| L2TP/XAuth PSK | Supported with Limitation | v1.2.0: one PSK per IP for both (IKEv1, enforced); different IPs independent (verified on charon, item 51) |
 | PPTP | Removed in v1.2.0 | insecure (MS-CHAPv2/MPPE); cores/hosts deleted by migration 0012, usage history kept (item 9) |
 | PPP shaping delay | Supported with Limitation | new PPP sessions shaped at the next collection (item 16) |
 | Delayed session revocation | Supported with Limitation | node kick 2–3 s; removal from one IP 0.3 s, other IPs kept (items 32, 43) |
@@ -253,7 +281,7 @@ Supported: Ubuntu 24.04 (amd64/arm64) for panel and nodes; validated with up to
    everything in the test).
 7. **WARP registration, GeoIP lookups via third parties, Clash/sing-box
    subscription formats, IPv6 client pools** — unchanged from session 1.
-8. **L2TP + IPsec XAuth** on one node must share the PSK (IKEv1 limitation, enforced).
+8. **L2TP + IPsec XAuth** on one IP must share the PSK (IKEv1 limitation, enforced; v1.2.0: per IP, before per node).
 9. **PPTP removed in v1.2.0** (MS-CHAPv2/MPPE, insecure). A rollback to
    v1.1.0 restores PPTP cores only from a backup taken before the upgrade.
 10. **Single admin session store in SQLite**; no SSO.
