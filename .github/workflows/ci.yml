@@ -107,7 +107,7 @@ jobs:
         run: |
           go install golang.org/x/mobile/cmd/gomobile@v0.0.0-20261202152028-1141fba19917 golang.org/x/mobile/cmd/gobind@v0.0.0-20261202152028-1141fba19917
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          cd android/engine && GOFLAGS=-mod=mod "$(go env GOPATH)/bin/gomobile" bind -target=android/arm64,android/arm,android/amd64 \
+          mkdir -p android/app/libs && cd android/engine && GOFLAGS=-mod=mod "$(go env GOPATH)/bin/gomobile" bind -target=android/arm64,android/arm,android/amd64 \
             -androidapi 26 -javapkg com.vaslid -trimpath -ldflags="-s -w -buildid= -checklinkname=0" -o ../app/libs/vaslid-engine.aar .
       - name: App unit tests and debug build
         run: cd android && ./gradlew --no-daemon :app:testDirectDebugUnitTest :app:assembleDirectDebug :app:assemblePlayDebug -Pvaslid.version=1.0.0
