@@ -1,6 +1,28 @@
 # Release readiness
 
-**Status: v1.1.0 — stable release** (gates below; evidence in
+**Status: v1.2.0** (gates below; evidence in docs/test-evidence.md
+session 11, limits in docs/known-gaps.md items 50–57, security review items
+92–99). How to upgrade or roll back: [upgrade-1.2.0.md](upgrade-1.2.0.md).
+
+## v1.2.0 gates
+
+| Gate | Result |
+|---|---|
+| CI (Go race, real Xray e2e, real iptables/tc as root incl. a second interface, web unit, 62 Playwright runs) | ✅ |
+| Every IPv4 independent incl. the main IP; §13 combined scenario on every protocol (VLESS, Trojan, VMess, SS, Hysteria2, WireGuard, IKEv2, XAuth, L2TP) with egress by endpoint | ✅ AWS (4 EIPs + second ENI) and Hetzner (Floating IP) |
+| One core per Node+IP+Protocol+Variant (release blocker) | ✅ (real: per-IP strongSwan connections, xl2tpd per IP) |
+| Independent PSKs per IP | ✅ after findings 98/99 (real charon: own key only, 10/10) |
+| Tampering refused, fail-closed (agent stopped, NAT flushed, address missing, reboot, old agent) | ✅ |
+| Targeted revocation | ✅ 0.30–0.31 s, other IPs kept |
+| PPTP removed | ✅ panel, agent, installers, bundle |
+| Accounting / overshoot / shared speed / device limit measured | ✅ (1000 Mbit/s: path limit, known-gaps 55) |
+| Upgrade from v1.0.0/1.0.1/1.0.2/1.1.0; panel and agent rollback | ✅ real |
+| Load on the v1.2.0 model | ✅ see test-evidence (§37) |
+| Security review round v1.2.0 (92–99) fixed with tests | ✅ internal review and tests — no external penetration test |
+| Release: immutable tags, admin-only tag creation, SHA256SUMS, provenance, no approval gate (owner's decision) | ✅ rc.2–rc.5 |
+| Physical phones (On Demand, Always-on, kill switch) | ⏳ owner's manual test; the owner's phone test after v1.1.0 is recorded (docs/mobile-profiles.md) |
+
+PREVIOUS: **v1.1.0 — stable release** (gates below; evidence in
 docs/test-evidence.md session 10).
 
 ## v1.1.0 gates
