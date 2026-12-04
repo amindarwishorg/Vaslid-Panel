@@ -1,0 +1,115 @@
+# App API (`/api/app/v1`) — reference
+
+The API between the Vaslid VPN app and its panel. Design, threat model and
+limits: [app.md](app.md). Admin routes: [api.md](api.md) (*Vaslid app*).
+
+* JSON over HTTPS only. Requests carry `X-Vaslid-App-Version` and
+  `X-Vaslid-App-Build` (informational).
+* Authenticated routes take `Authorization: Bearer va1.…` (access token).
+* No cookies, no CSRF (bearer tokens are not sent automatically by
+  browsers).
+* Errors: `{"error": "<code>", "message_fa": "…", "message_en": "…"}`. The
+  app shows the message in the UI language and acts on the code.
+
+## Flow
+
+```
+challenge ─► enroll(code, key, signature, attestation) ─► tokens
+                                   │
+              access token (15 min)┘└ refresh token (60 days, rotating)
+challenge ─► token(device_id, refresh, signature) ─► new pair (old refresh spent)
+```
+
+## Routes
+
+### `GET /info`
+Panel name, `app_enabled`, `min_version_code`, messages (fa/en), colors,
+`server_time`. No authentication (the login screen uses it).
+
+### `POST /challenge`
+→ `{"nonce": "<base64url>", "expires_in": 120}`. Single use, 2 minutes.
+30 per minute per source address.
+
+### `POST /enroll`
+```json
+{"code": "AB3C7K", "nonce": "…", "public_key": "<SPKI DER base64>",
+ "signature": "<ECDSA P-256 ASN.1 base64 over \"vaslid-enroll\\n<nonce>\\n<hex sha256(SPKI)>\">",
+ "attestation": ["<cert DER base64>", "…"],
+ "device": {"name": "Pixel 8", "os_version": "15", "app_version": "1.0.0", "app_build": 1000000, "flavor": "direct"}}
+```
+→ `{"device_id": 12, "confidence": "tee", "tokens": {"access_token": "va1.…", "access_expires_at": …, "refresh_token": "vr1.…", "refresh_expires_at": …}}`
+
+The attestation challenge is the nonce's raw bytes. A wrong code and an
+unknown code give the same answer (`code_invalid`); every failure counts
+against the brute-force budgets.
+
+### `POST /token`
+30 per hour per device and 60 per minute per source address.
+
+`{"device_id": 12, "refresh_token": "vr1.…", "nonce": "…", "signature": "<over \"vaslid-refresh\\n<nonce>\\n<device id>\">"}`
+→ a new token pair. Presenting an already rotated refresh token revokes the
+device (`device_revoked`).
+
+### `GET /account` (bearer)
+`{server_time, user{username, status, expire_at, on_hold, data_limit,
+used_bytes, remaining_bytes (-1 = unlimited), lifetime_up/down,
+speed_limit_mbps, device_limit, …}, app{devices, max_devices, login_count,
+login_limit, max_sessions, this_device{id, name, confidence, created_at}},
+subscription_url, settings{version, app_name, maintenance_*, update_msg_*,
+support, help_url, colors, mock_location, auto_reconnect_default,
+welcome_*, min_version_code}, update}`. `settings.version` changes when the
+admin saves the app settings. `update` is `null` or the active release of
+the device's flavor `{version_name, version_code, mandatory, size, sha256,
+signer_sha256, min_sdk, notes_fa, notes_en, released_at}`.
+
+### `GET /config` (bearer)
+`{"version": "<hash>", "dns": [...], "endpoints": [AppEndpoint]}` — see
+`internal/subscription/appconfig.go`. `engine` is `xray` (with `outbound`,
+optional `extra_outbounds`), `ikev2` (with `ikev2{server, remote_id,
+username, password, ca_cert}`) or `none` (with `reason`). Contains the
+user's proxy credentials: the app keeps it only in its encrypted store.
+A user who may not connect (limited, expired, disabled, on hold) gets
+`{"version": "blocked-<status>", "blocked": "<status>", "endpoints": []}`.
+
+### `POST /state` (bearer)
+`{"state": "connecting|connected|disconnected|error", "protocol": "vless", "host_id": 3}`
+→ `{"allowed": true, "status": "active", "settings_version": 4}`.
+`allowed` is false when the account may not connect (`status` says why) or,
+for `connecting`/`connected`, with `"reason": "session_limit"` when other
+devices of the user reported a connection in the last 10 minutes and the
+session limit is reached.
+
+### `GET /whoami` (bearer)
+`{"ip": "…", "geo": {country, country_code, region, city, postal, lat, lon, accuracy_km, source, manual}}`
+(`geo` absent when the panel has no location for the IP).
+Called through the tunnel, so `ip` is the exit IP.
+
+### `POST /logout` (bearer)
+Deletes the device's tokens (the device stays registered; logging in again
+needs the code).
+
+### `POST /update-ticket` (bearer, direct flavor)
+→ `{"url": "https://…/api/app/v1/dl/<ticket>", "sha256", "signer_sha256",
+"version_code", "version_name", "size", "expires_in": 1800}`. 4 per hour per
+device. `GET /dl/<ticket>` serves the stamped APK (Range
+supported, 30 min).
+
+## Error codes
+
+| HTTP | `error` | Meaning / app action |
+|---|---|---|
+| 400 | `bad_request` | malformed request |
+| 400 | `challenge_invalid` | nonce unknown, used or expired: get a new one |
+| 400 | `code_invalid` | wrong, unknown, disabled or expired code |
+| 400 | `signature_invalid` | signature does not match the key |
+| 400 | `play_flavor` | update tickets are for direct builds |
+| 401 | `token_invalid` | access token unknown/expired: refresh |
+| 401 | `device_revoked` | device removed by the admin or refresh reuse: sign out |
+| 401 | `account_deleted` | sign out |
+| 403 | `account_disabled` | show message |
+| 403 | `app_disabled` | app access off for the user or panel |
+| 403 | `device_limit` / `login_limit` | limits of the code/account |
+| 404 | `no_release` / `not_found` | nothing to download / unknown route |
+| 409 | `key_in_use` | this device key is enrolled already: create a new key |
+| 429 | `rate_limited` | back off (brute-force budget or request rate) |
+| 503 | `busy` | download slots full: retry later |

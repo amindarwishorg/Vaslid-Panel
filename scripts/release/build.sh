@@ -55,14 +55,17 @@ done
 # --- geo data: pinned release and sha256 (reproducible; a substituted
 # "latest" file is refused) -------------------------------------------------
 GEO_TAG=202611232203
-declare -A GEO_PIN=(
-  [geoip.dat]=d4ec4c5e5d5a38c1399964ea9fd8c94288426a3b31b483904b67819fc07f4466
-  [geosite.dat]=2750ac87489925b493cdfe16a5478b332ecc7e748fc017f9f1a3c63ae30e25ba
-)
+# (a function, not an associative array: the script also runs on macOS's bash 3.2)
+geo_pin() {
+  case "$1" in
+    geoip.dat) echo d4ec4c5e5d5a38c1399964ea9fd8c94288426a3b31b483904b67819fc07f4466 ;;
+    geosite.dat) echo 2750ac87489925b493cdfe16a5478b332ecc7e748fc017f9f1a3c63ae30e25ba ;;
+  esac
+}
 for f in geoip.dat geosite.dat; do
-  if [ ! -f "$OUT/$f" ] || ! echo "${GEO_PIN[$f]}  $OUT/$f" | sha256sum -c - >/dev/null 2>&1; then
+  if [ ! -f "$OUT/$f" ] || ! echo "$(geo_pin "$f")  $OUT/$f" | sha256sum -c - >/dev/null 2>&1; then
     curl -fsSL --retry 5 --retry-delay 15 --retry-all-errors -o "$OUT/$f" "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/download/$GEO_TAG/$f"
-    echo "${GEO_PIN[$f]}  $OUT/$f" | sha256sum -c - || { echo "geo data $f does not match its pin"; exit 1; }
+    echo "$(geo_pin "$f")  $OUT/$f" | sha256sum -c - || { echo "geo data $f does not match its pin"; exit 1; }
   fi
 done
 
@@ -82,9 +85,9 @@ pin() { # KEY=sha for every built arch; absent arches get an impossible pin
   for a in amd64 arm64; do
     u="$(echo "$a" | tr a-z A-Z)"
     if [ -f "dist/vaslid-$kind-linux-$a.tar.gz" ]; then
-      echo "SHA_${kind^^}_$u=$(sha "dist/vaslid-$kind-linux-$a.tar.gz")"
+      echo "SHA_$(echo "$kind" | tr a-z A-Z)_$u=$(sha "dist/vaslid-$kind-linux-$a.tar.gz")"
     else
-      echo "SHA_${kind^^}_$u=unavailable"
+      echo "SHA_$(echo "$kind" | tr a-z A-Z)_$u=unavailable"
     fi
   done
 }
