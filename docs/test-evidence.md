@@ -145,6 +145,34 @@ charged (104.11 %: inner IP packets incl. TCP/IP headers). A 3 GB download
 cut by `systemctl restart strongswan` after 1,484,645,024 bytes → 1,545,970,773
 charged (104.13 %): the restart neither lost nor double counted bytes.
 
+### v1.2.0 release (2026-12-04) and final smoke test
+PR #7 (dev/v1.2.0 → main, CI green, squash) → tag `v1.2.0` (admin bypass
+of the creation ruleset) → release workflow: build, tests, e2e, publish
+(9 assets, "Latest"). Verified from a clean download: SHA256SUMS 8/8 OK,
+build provenance (`gh attestation verify`) 8/8 OK. Tags v1.0.0, v1.0.1,
+v1.0.2, v1.1.0 unchanged; repository public; secret scanning: 0 alerts;
+the release diff contains no keys, tokens, subscription links or the test
+PSKs.
+
+Test panel and both nodes updated rc.5 → v1.2.0 with the published,
+checksum-verified updaters (panel backup taken by the updater; nodes
+applied). Smoke test on v1.2.0:
+- Xray/Hysteria2: scA 23, scB 12, scC 14 links on AWS; own1 26 and shared1
+  23 on Hetzner (incl. own1's Floating IP): every link TCP and UDP from the
+  expected IP (98/98).
+- Tamper script: 9/9 refused, baselines up.
+- IKEv2 (scA, ip3), XAuth (scB, ip2), L2TP (scC, ip4) up from the right
+  IP; L2TP on ip3 with ip4's PSK refused; WireGuard scC (ip3) and own1
+  (Hetzner main) with egress from their IP, metadata service unreachable.
+
+Cleanup: API key `vt-session11-revoke` deleted and its file removed;
+egress observers stopped on both nodes; dev agent builds and rollback
+copies removed; load users deleted. Cloudflare: records outside the test
+namespaces unchanged (11, hash 72d4020a…), test records: paneltest,
+nodetest, node/ip1–ip4.awstest, fip1.hztest. Open (AWS session expired):
+the observer ports (TCP 18080, UDP 18054) in the AWS test security group
+— nothing listens on them now.
+
 ### §37 Load on the v1.2.0 model (rc.5)
 Client: test panel host (Hetzner); users ld1…ld20, one Xray client each,
 300 MB download per user at once; REALITY on the Hetzner node's main IP
