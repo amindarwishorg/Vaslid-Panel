@@ -1,5 +1,23 @@
 # Known gaps and risks (honest list)
 
+## v1.3.0 / Vaslid VPN 1.0.0
+
+58. **Google developer verification / Play Protect for the direct APK**
+    (External Limitation): on a Google-certified emulator Play Protect
+    rejected the in-app update of the release-signed APK
+    (`INSTALL_FAILED_VERIFICATION_FAILURE`); installs over ADB are exempt.
+    Google enforces developer verification for installs on certified
+    devices from 2026-09-30 in Brazil, Indonesia, Singapore and Thailand and
+    plans it worldwide in 2027. The owner should register the app's signing
+    key (SHA-256 in `dist/android/SIGNER.txt`) under a verified Android
+    developer account; until then users may see a Play Protect warning or a
+    block and need the "install anyway" path where Android offers it.
+59. **Shadowsocks 2022 and TCP half-close** (External Limitation,
+    Xray-core): a client that half-closes its side (e.g. `printf | nc`)
+    loses the answer, because Xray's SS-2022 outbound (sing bridge) closes
+    both directions. Browsers and apps are not affected; other protocols
+    keep half-close. Affects every Xray-based client, not only Vaslid VPN.
+
 ## v1.2.0 (measured on v1.2.0-rc.2 … rc.4 and dev builds, docs/test-evidence.md session 11)
 
 50. **Speed limits on an IP of a second network interface** — Fixed and

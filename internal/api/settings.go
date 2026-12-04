@@ -52,7 +52,11 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	delete(all, store.SetSubCSRFKey) // a secret: never returned
+	for k, v := range all {
+		if store.IsSecretSetting(k, v) { // secrets are never returned (finding 100)
+			delete(all, k)
+		}
+	}
 	out := map[string]any{"settings": all, "version": version.Version, "commit": version.Commit}
 	if s.TLS != nil {
 		out["tls"] = s.TLS.Info(r.Context())

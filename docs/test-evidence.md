@@ -1,5 +1,32 @@
 # Test evidence
 
+## Session 12 — v1.3.0 / Vaslid VPN 1.0.0 (2026-12-04): Android app on the emulator
+
+**Emulator, not a real phone**: Android Emulator AVD `vaslid-test`
+(Google APIs, arm64, API 37), network through the Mac (egress
+13.40.26.201). Test panel paneltest.vaslid.com on v1.3.0-dev.1/dev.2,
+Hetzner node (91.107.244.174) and AWS node (13.63.243.249, 51.20.221.254)
+on v1.3.0-dev.1. Test user `scC` only. Release-signed APK (direct flavor)
+unless noted; the debug build only for engine logs.
+
+| Check | Result |
+|---|---|
+| Delay test of every endpoint ("Test all") | 41 Xray endpoints answered (VLESS/VMess/Trojan × TCP/WS/gRPC × TLS/none/REALITY, SS AEAD + 2022, Hysteria2, WireGuard; Hetzner and both AWS IPs); one transient failure (vless-grpc-reality, 1760 ms on retry). IKEv2 PSK, XAuth, L2TP listed as "not supported in this app" with the reason |
+| Real traffic, exit IP = chosen IP | Reality, WireGuard, Hysteria2, VMess-gRPC-TLS, SS-2022 on Hetzner → 91.107.244.174; AWS ip4 Reality/Hysteria2 → 51.20.221.254; AWS ip3 WireGuard/VMess → 13.63.243.249 |
+| Switching server while connected | **Bug found and fixed** (a667a13): traffic stayed on the old server; now follows the choice (8/8 switches) |
+| Network loss (wifi+data off 3–6 s, on) | **Bugs found and fixed** (51b8354: stale gVisor TUN readers after engine restarts, server-domain DNS loop, unprotected sockets after Stop): 5/5 cycles restored in ~4 s, steady state 10/10 |
+| Leak during in-app reconnect (no lockdown) | 24 probes during 3 cycles: 22 via 91.107.244.174, 2 blocked, **0 leaks** |
+| Kill switch: Always-on + "Block connections without VPN" | VPN started by Android; app force-stopped → 0/3 probes passed; network loss under lockdown → only node IP |
+| User disconnect is final (button, notification action, Quick Settings tile) | VPN stays down after a network change (3/3); tile toggles 4/4 with the right label |
+| Concurrent session limit 1 | second device refused with "concurrent connection limit" message; revoking the other device frees the slot |
+| Device revoked in the panel | app signs out with "access revoked", panel address kept |
+| "Reset links" while connected | **Bug found and fixed** (2b8f40f): retried the old credentials forever; now restored in 48 s with the new ones (config fetched outside the dead tunnel through the engine's protected sockets) |
+| Account disabled while connected | VPN ended after 53 s with "this account is disabled", no leak; enabled again afterwards |
+| Mock location | Android location = Nuremberg (Hetzner IP's panel location), Stockholm after switching to the AWS IP, providers removed on disconnect; "no location" shown when the panel has none |
+| In-app update 1.0.0 → 1.0.1 | **Bug found and fixed** (455a83a: update served the stamped APK, hash_mismatch). With dev.2: download 24.6 MB < 16 s, sha256 + signer checked, "install unknown apps" prompt, **Play Protect rejected the install** (`INSTALL_FAILED_VERIFICATION_FAILURE`, verdict REJECT for an app of an unregistered developer); with package verification switched off on the emulator the update installed, session kept, panel shows 1.0.1. See known gaps |
+| English / Persian UI | all three tabs in English (no Persian left), Persian restored; sizes like "792.55 MiB" were shown reversed in Persian (fixed with LTR isolates) |
+| Unit tests | Format (bytes, rates, durations, code normalisation) and Jalali (leap years) 7/7 |
+
 ## Session 11 — v1.2.0 (2026-12-03): every IP independent, per-IP cores, PPTP removed
 
 Environment: test panel paneltest.vaslid.com (Hetzner, also the test

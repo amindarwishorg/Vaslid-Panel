@@ -478,3 +478,34 @@ func TestAppUpdateTicketServesPromisedHash(t *testing.T) {
 		t.Fatalf("update download stamped or unreadable: %q %v", stamp, err)
 	}
 }
+
+// Security review 100: GET /api/settings returned the sealed panel SSH
+// private key and the sealed login-code HMAC key to settings admins.
+func TestSettingsNeverReturnSecrets(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	h.login("owner", "owner-password-1", "")
+	if _, err := h.s.SetLoginCode(ctx, mustUser(t, h, "secretsuser").ID, ""); err != nil { // creates app_code_key
+		t.Fatal(err)
+	}
+	h.s.SetSetting(ctx, "panel_ssh_key", h.s.Box.MustSeal("-----BEGIN OPENSSH PRIVATE KEY----- test"))
+	h.s.SetSetting(ctx, store.SetHetznerToken, h.s.Box.MustSeal("hz-test-token"))
+	code, m := h.do("GET", "/api/settings", nil, false)
+	if code != 200 {
+		t.Fatal(code)
+	}
+	raw, _ := json.Marshal(m)
+	for _, bad := range []string{"vsb1:", "panel_ssh_key", "app_code_key", "sub_csrf_key", "hetzner_token", "OPENSSH", "hz-test-token"} {
+		if strings.Contains(string(raw), bad) {
+			t.Fatalf("settings response contains %q", bad)
+		}
+	}
+}
+
+func mustUser(t *testing.T, h *harness, name string) *store.User {
+	u, err := h.s.CreateUser(context.Background(), store.UserInput{Username: name}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
