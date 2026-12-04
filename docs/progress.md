@@ -1,5 +1,25 @@
 # Progress log
 
+## Session 11 (2026-12-03/04): v1.2.0 (branch dev/v1.2.0)
+
+Done: every IPv4 an independent entity incl. the main IP (migration 0012,
+schema 12), endpoint egress, one core per Node+IP+Protocol+Variant
+(per-IP strongSwan connections, xl2tpd per IP), independent PSKs, PPTP
+removed, targeted revocation (0.3 s), IP pool without manual refresh,
+wizard and core-placement forms, user-creation group options, Hetzner
+Floating IP persistence, legacy-agent fail-closed rules (finding 96).
+Real tests on Hetzner and AWS (test-evidence session 11): §13 scenario on
+every protocol, tamper, fail-closed, upgrades from v1.0.0/1/2 and v1.1.0,
+panel and agent rollback, accounting/overshoot at 20–620 Mbit/s, shared
+speed across nodes, device limit, full subscriptions in the Hiddify engine,
+load. Real findings fixed with tests: 96 (old agent saw node-wide union),
+97 (second ENI unshaped), 98 (per-IP PSKs ineffective on charon), 99
+(refused core change saved), device block outlived a limit change, idle
+node collecting every 100 ms. Pre-releases rc.2–rc.5 (rc.1 failed in CI).
+
+The AWS session expired (2026-12-03 ~22:50 UTC): security-group cleanup
+and bigger load instances need `aws login --profile vaslid-test`.
+
 ## Session 10 (2026-12-03): v1.1.0 (branch dev/v1.1.0)
 
 Done: IP access modes (dedicated/selected/public, schema 0010, agent
