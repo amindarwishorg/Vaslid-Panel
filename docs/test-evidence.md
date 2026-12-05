@@ -37,6 +37,9 @@ AWS node is back (blocked: AWS session of the test profile expired).
 | Wi-Fi off → mobile → Wi-Fi on | follows each change (IKE from 10.0.2.15 on mobile), connected, ping 0 % loss after each |
 | Xray after the watcher change | REALITY connected, no reconnects in 65 s |
 | panel accounting | sessions `ipsec` and `ikev2` on node 1 for the user, usage counted |
+| cert core, server ID ≠ address dialed (core 59 switched to cert/self with its PSK, then restored) | app uses the core's PSK + EAP connection: server authenticated as `psk.fip1.hztest.vaslid.com`, SA on `vaslid-ikev2psk-59`, exit IP verified, ping 0 % loss |
+| PSK rotated while connected | running connection kept (SA stays, ping 0 % loss); disconnect + connect without a manual refresh: the app had the new config, connected with the new key |
+| CI | Android job builds the helper on Linux (pinned archives) and checks it is in the APK: green |
 
 Path note: the node sends ESP-in-UDP (IPv4) with UDP checksum 0, as Linux
 always does (RFC 3948 allows it). On this test Mac's VPN path those
