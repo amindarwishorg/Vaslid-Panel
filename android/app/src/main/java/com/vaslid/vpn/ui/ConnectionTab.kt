@@ -130,11 +130,13 @@ fun ConnectionTab(vm: MainViewModel, onChoose: () -> Unit) {
                     Text(stringResource(R.string.exit_ip) + ": " + it, modifier = Modifier.padding(top = 8.dp).testTag("exit_ip"))
                 }
                 exit?.optJSONObject("geo")?.let { g ->
-                    val place = listOf(g.optString("city"), g.optString("country")).filter { it.isNotEmpty() }.joinToString(fa.let { if (it) "، " else ", " })
+                    val place = listOf(g.optString("city"), g.optString("country")).filter { it.isNotEmpty() }.joinToString(" · ")
                     if (place.isNotEmpty()) Text(flag(g.optString("country_code")) + " " + place, style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.testTag("exit_place"))
                 }
-                if (verifiedAt > 0) Text(stringResource(R.string.health_checked, Format.duration(((now - verifiedAt) / 1000).coerceAtLeast(0), fa)),
+                val ago = ((now - verifiedAt) / 1000).coerceAtLeast(0)
+                if (verifiedAt > 0) Text(if (ago < 120) stringResource(R.string.health_checked_s, Format.digits(ago.toString(), fa))
+                    else stringResource(R.string.health_checked_m, Format.digits((ago / 60).toString(), fa)),
                     style = MaterialTheme.typography.labelSmall, color = Brand.Green, modifier = Modifier.padding(top = 4.dp).testTag("health"))
             }
         }

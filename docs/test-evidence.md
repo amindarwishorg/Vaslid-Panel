@@ -49,6 +49,16 @@ engine does not accept TLS without a verifiable certificate or pin", plain
 VLESS still refused (Xray 26.11 rule). Setting back to 0, test host
 deleted, app list without it.
 
+**W-36 app UI** (emulator screenshots, fa and en): protocol tab grouped by
+node with flag and "Nuremberg · Germany" from the IP geo, count per
+group, REALITY/TLS/IPsec/protocol-encryption badges, remarks without the
+repeated node name, servers the app cannot use collapsed ("show servers
+this app cannot use (6)") with their reasons; connection tab: amber
+turning ring while connecting, green when connected, exit IP + flag +
+place, IPsec upload/download rates and totals (with the overhead note),
+"connection checked 5 s ago". Matrix harness (`app_matrix.py`) moved to the
+`epN` row tags: relay XAuth and IKEv2 PSK+EAP rows PASS through it.
+
 Path note: the node sends ESP-in-UDP (IPv4) with UDP checksum 0, as Linux
 always does (RFC 3948 allows it). On this test Mac's VPN path those
 datagrams never arrived (tcpdump on the node: `[no cksum]` ESP out, the

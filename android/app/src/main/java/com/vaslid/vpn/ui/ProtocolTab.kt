@@ -85,7 +85,7 @@ private fun GroupHeader(g: Group, count: Int, fa: Boolean) {
         Text(flag(g.cc), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(end = 8.dp))
         Column(Modifier.weight(1f)) {
             Text(g.node.ifEmpty { stringResource(R.string.other_servers) }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            if (g.place.isNotEmpty()) Text(g.place.joinToString(if (fa) "، " else ", "), style = MaterialTheme.typography.bodySmall,
+            if (g.place.isNotEmpty()) Text(g.place.joinToString(" · "), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Text(Format.digits(count.toString(), fa), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -95,11 +95,12 @@ private fun GroupHeader(g: Group, count: Int, fa: Boolean) {
 /** How the traffic is protected, as a short badge (security_class from the panel). */
 @Composable
 private fun SecurityBadge(cls: String) {
+    val primary = MaterialTheme.colorScheme.primary
     val (label, color) = when (cls) {
         "reality" -> "REALITY" to Brand.Green
         "tls" -> "TLS" to Brand.Green
         "ipsec" -> "IPsec" to Brand.Green
-        "protocol" -> stringResource(R.string.sec_protocol) to Brand.Accent
+        "protocol" -> stringResource(R.string.sec_protocol) to primary
         "tls_noverify", "none" -> stringResource(R.string.sec_weak) to Brand.Red
         else -> return
     }
