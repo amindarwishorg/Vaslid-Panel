@@ -2,27 +2,23 @@
 
 ## v1.3.0 + Vaslid VPN 1.0.0 — in progress (branch dev/v1.3.0)
 
-Status per requirement: docs/v1.3.0-plan.md (Z-01 … Z-48). v1.3.0-rc.1 is
-tagged (7a73d1d). Open, in order:
-1. Update the test panel and both nodes from the rc.1 release
-   (~/.vaslid-test/rel_update.sh); real checks on rc.1: lease switch at 100
-   Mbit/s and unlimited, finding 103 (proxy to the node's own address
-   refused, Hysteria2 too), overshoot 20/100/unlimited, aggregate speed,
-   idle CPU.
-2. Upgrade path v1.2.0 → rc.1 on `Vaslid-Mig-Test` (users created on
-   v1.2.0, fingerprints in /root/pre-*.txt there); app release upload,
-   backup with APK, restore; then delete the server and the
-   mig1.hztest record.
-3. Final app build (APK + AAB) from the release commit, replace the test
-   releases on the test panel, final emulator pass.
-4. Cleanup: AWS observer rules TCP 18080 / UDP 18054, vt-echo units, test
-   users/cores of session 12 (or list them in the handover), Cloudflare
+Status per requirement: docs/v1.3.0-plan.md (Z-01 … Z-48). Latest
+pre-release: v1.3.0-rc.4 (3b08107) on the test panel and both nodes.
+Open, in order:
+1. rc.4 measurements: lease matrix (running), Hysteria2 aggregate speed,
+   overshoot, idle CPU, regression smoke, App API / download load
+   (`tests/real/client/appload.py`).
+2. Final app build (APK + AAB) from the release commit; replace the test
+   releases on the test panel; final emulator pass.
+3. Cleanup: AWS observer rules TCP 18080 / UDP 18054, vt-echo units,
+   /root/hytime.sh on the AWS node, test users/cores (or list them in the
+   handover), speed scope of the test panel back to "node", Cloudflare
    protected-record check.
-5. Stable: PR dev/v1.3.0 → main, tag v1.3.0, release verification,
+4. Stable: PR dev/v1.3.0 → main, tag v1.3.0, release verification,
    HANDOVER.md, final report.
-6. Owner actions: register the app signing key with Google developer
-   verification (known-gaps 58); a read-only Hetzner token if the API
-   discovery is wanted; physical-phone tests; external penetration test.
+5. Owner actions: Google developer verification and Play submission
+   (docs/android-play.md, known-gaps 58); physical-phone tests; external
+   penetration test; read-only Hetzner token if API discovery is wanted.
 
 ## v1.2.0 — released (2026-12-04)
 

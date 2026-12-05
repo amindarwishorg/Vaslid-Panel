@@ -39,6 +39,24 @@ Continued (same day, v1.3.0-dev.5 → rc.1, tag v1.3.0-rc.1 = 7a73d1d):
 - Temporary resources: Hetzner `Vaslid-Mig-Test` 91.107.159.63
   (mig1.hztest.vaslid.com) for the v1.2.0 → v1.3.0 upgrade path.
 
+Continued (2026-12-04/05, rc.2 → rc.4, tag v1.3.0-rc.4 = 3b08107):
+- Real findings fixed: tunnel clients reached the node itself (finding 106,
+  cb9c5f8, verified on rc.3); Hysteria2 clients of a limited user ran
+  unshaped up to the agent's next 5 s tick (e58f801); in-app IKEv2 never
+  connected (identity misuse, then ECDSA certificates Android refuses:
+  RSA certificates for IKEv2, 3b08107, verified on rc.4 on the emulator);
+  app showed sizes in MiB where the page showed MB (Z-03); the app showed
+  0 B for IKEv2.
+- Verified on real nodes: finding 103 (24 proxy links + Hysteria2),
+  upgrade v1.2.0 → rc.2 with backup/restore of the APK (Z-41), aggregate
+  speed (REALITY/WireGuard), lease matrix rc.2 (32 MiB seed → 128 MiB).
+- Not done: kernel quota backstop (plan D3, known-gaps 63); panel
+  redesign (Z-16); L2TP not tunnel-tested for finding 106 (known-gaps 65).
+- Own lapses (reported): part of a test user's subscription token printed
+  in a form-action dump on the temporary migration panel (rotated, server
+  deleted); commit e58f801's message names docs it does not contain (docs
+  in 8b75226).
+
 ## Session 11 (2026-12-03/04): v1.2.0 (branch dev/v1.2.0)
 
 Done: every IPv4 an independent entity incl. the main IP (migration 0012,
