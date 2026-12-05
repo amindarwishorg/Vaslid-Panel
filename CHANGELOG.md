@@ -35,8 +35,10 @@ for Android 1.0.0** (docs/app.md).
   active the node used last keeps the bulk; idle nodes keep a seed of at
   most 128 MiB that shrinks with the remainder (remaining / 2 per online
   node), and none in the last 256 MiB of a quota: the node in use then gets
-  all of the rest at once (real test: at 500 Mbit/s the shrinking seeds
-  made the connection drop 113 MiB before the quota).
+  all of the rest at once. A node's lease is also raised when what is
+  left lasts less than 6 s at its rate (real test: at 500 Mbit/s the node
+  in use was raised only ~2 s before running out, later than a top-up
+  takes, and the connection dropped ~115 MiB before the quota).
 - A node asks for more through a panel long-poll (`GET /v1/wait`) as soon as
   half of its lease is spent or less than 3 s are left at the user's rate;
   the panel collects that node and re-plans at once. Σ leases ≤ remaining

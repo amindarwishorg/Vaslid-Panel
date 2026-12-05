@@ -26,6 +26,10 @@ const (
 	// leaseRefresh: a node's ceiling is refreshed when less than this share
 	// of its lease is left (avoids a push every cycle for busy users).
 	leaseRefresh = 0.5
+	// leaseRaiseSecs: a ceiling is raised as well when what is left lasts
+	// less than this at the node's rate (the agent asks at 3 s; a top-up
+	// took 0.6–1.8 s between the real test nodes).
+	leaseRaiseSecs = 6
 	// speedSaturated: a node using this share of its speed allocation wants
 	// more. Real test (rc.5): TCP behind a 2 Mbit/s policer over a real path
 	// reached only ~65 % of the share, so with 85 % the shares never grew and
@@ -254,7 +258,12 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 					plan.node(n).ByteLimits[u.ID] = desired
 				case r.ByteLimit >= 0 && desired > r.ByteLimit && raise:
 					left := float64(r.ByteLimit - r.Cum)
-					if r.Held || left < leaseRefresh*float64(desired-r.Cum) {
+					// also when what is left lasts less than leaseRaiseSecs at
+					// the node's rate: real nodes (rc.6, 500 Mbit/s) — the
+					// node in use held almost all of the rest, so the seed
+					// freed elsewhere passed the half rule only when ~2 s were
+					// left, less than a top-up takes: cut 115 MiB early
+					if r.Held || left < leaseRefresh*float64(desired-r.Cum) || left < float64(r.Rate)*leaseRaiseSecs {
 						plan.node(n).ByteLimits[u.ID] = desired
 					}
 				}
