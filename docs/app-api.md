@@ -77,7 +77,9 @@ encryption, no TLS: VMess, Shadowsocks AEAD, VLESS encryption, WireGuard),
 with `insecure_not_allowed` unless the panel setting `app_allow_insecure`
 is `1`; with it, `none` endpoints the engine accepts are offered and
 `tls_noverify` ones still get `insecure_tls_engine` (Xray 26 removed
-`allowInsecure`). Subscription links for other clients are unchanged.
+`allowInsecure`). Subscription links for other clients are unchanged. L2TP connections are
+not listed at all (v1.4.0): they stay on the subscription page and in the
+device profiles.
 A user who may not connect (limited, expired, disabled, on hold) gets
 `{"version": "blocked-<status>", "blocked": "<status>", "endpoints": []}`.
 

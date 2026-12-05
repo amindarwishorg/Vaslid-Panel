@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/amindarwishorg/vaslid-panel/internal/contract"
 	"github.com/amindarwishorg/vaslid-panel/internal/protocols"
 	"github.com/amindarwishorg/vaslid-panel/internal/store"
 )
@@ -129,8 +130,25 @@ func TestAppConfigEndpoints(t *testing.T) {
 	if plain != 1 {
 		t.Fatalf("plain VLESS endpoints marked: %d", plain)
 	}
-	if engines["xray"] < 10 || engines["ikev2"] != 1 || engines["none"] != 6 {
+	// v1.4.0 (W-27): L2TP is not listed in the app at all (5 unusable
+	// endpoints remain, each with its reason); the user still has it in
+	// the subscription items
+	if engines["xray"] < 10 || engines["ikev2"] != 1 || engines["none"] != 5 {
 		t.Fatalf("engines %v", engines)
+	}
+	l2tpItems := 0
+	for _, it := range sc.Build() {
+		if it.Protocol == contract.ProtoL2TP {
+			l2tpItems++
+		}
+	}
+	if l2tpItems == 0 {
+		t.Fatal("fixture has no L2TP item")
+	}
+	for _, e := range cfg.Endpoints {
+		if e.Protocol == contract.ProtoL2TP {
+			t.Fatalf("L2TP endpoint listed in the app: %+v", e)
+		}
 	}
 	idMismatch := 0
 	for _, e := range cfg.Endpoints {

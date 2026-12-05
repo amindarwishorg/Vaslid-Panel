@@ -209,7 +209,10 @@ func (c *Context) AppConfig(meta map[int64]HostMeta) AppConfig {
 			}
 			e.Engine, e.IKEv2, e.SecurityClass = "ikev2", ik, "ipsec"
 		case contract.ProtoL2TP:
-			e.Engine, e.Reason, e.Variant = "none", "legacy_vpn", "l2tp/ipsec"
+			// v1.4.0 (W-27): L2TP is not offered in the app at all (no
+			// engine for it on Android); it stays in the panel, the
+			// subscription page and profiles, and in accounting
+			continue
 		case contract.ProtoIPsec:
 			e.Engine, e.Reason, e.Variant = "none", "legacy_vpn", "ipsec xauth psk"
 		default:
