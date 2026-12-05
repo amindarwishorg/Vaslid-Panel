@@ -25,6 +25,14 @@ import (
 
 const maxPanelIPs = 8
 
+// panelIPTTL: a learnt panel address not seen for this long is no longer
+// admitted (v1.3.0; before, learnt addresses stayed until 8 newer ones came,
+// so the address of a panel's previous server stayed open after a move).
+// The most recently seen address always stays: a panel whose egress address
+// is not in DNS must not be locked out after a long outage. An active panel
+// refreshes its entry at least hourly (learnPanelIP).
+const panelIPTTL = 7 * 24 * time.Hour
+
 func (a *Agent) panelIPsPath() string { return filepath.Join(a.Cfg.DataDir, "panel-ips.json") }
 
 // learnPanelIP records the source of an authenticated panel request.
@@ -86,8 +94,16 @@ func (a *Agent) panelSources(ctx context.Context) []string {
 	if a.panelSeen == nil {
 		a.panelSeen = a.loadPanelIPs()
 	}
-	for ip := range a.panelSeen {
-		set[ip] = true
+	newest, newestAt := "", time.Time{}
+	for ip, at := range a.panelSeen {
+		if at.After(newestAt) {
+			newest, newestAt = ip, at
+		}
+	}
+	for ip, at := range a.panelSeen {
+		if ip == newest || time.Since(at) < panelIPTTL {
+			set[ip] = true
+		}
 	}
 	a.mu.Unlock()
 	out := make([]string, 0, len(set))

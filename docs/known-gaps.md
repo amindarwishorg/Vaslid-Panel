@@ -1,5 +1,58 @@
 # Known gaps and risks (honest list)
 
+## v1.3.0 / Vaslid VPN 1.0.0
+
+58. **Google developer verification / Play Protect for the direct APK**
+    (External Limitation): on a Google-certified emulator Play Protect
+    rejected the in-app update of the release-signed APK
+    (`INSTALL_FAILED_VERIFICATION_FAILURE`); installs over ADB are exempt.
+    Google enforces developer verification for installs on certified
+    devices from 2026-09-30 in Brazil, Indonesia, Singapore and Thailand and
+    plans it worldwide in 2027. The owner should register the app's signing
+    key (SHA-256 in `dist/android/Vaslid-VPN-SIGNER.txt`, also attached to the release) under a verified Android
+    developer account; until then users may see a Play Protect warning or a
+    block and need the "install anyway" path where Android offers it.
+59. **Shadowsocks 2022 and TCP half-close** (External Limitation,
+    Xray-core): a client that half-closes its side (e.g. `printf | nc`)
+    loses the answer, because Xray's SS-2022 outbound (sing bridge) closes
+    both directions. Browsers and apps are not affected; other protocols
+    keep half-close. Affects every Xray-based client, not only Vaslid VPN.
+
+60. **Node Xray stays on v26.3.27** (with patched dependencies: gRPC,
+    compress, brotli, websocket, golang.org/x/net/crypto/text — govulncheck
+    of the node binaries clean except GO-2026-6651). GO-2026-6651 (TLS
+    client accepts any certificate of a *pinned CA* when no server name is
+    set) is fixed only in newer Xray releases, which also change server
+    defaults (private targets blocked, deprecated settings) and need a full
+    protocol regression first. Impact on nodes: only admin-added outbound
+    links that pin a CA certificate without SNI; the panel's own pins are
+    leaf hashes of self-signed certificates (not affected). The app ships
+    Xray v26.11.9 (fixed).
+61. **Unencrypted VLESS/Trojan** (no TLS/REALITY/VLESS encryption) to a
+    public address is refused by Xray ≥ 26.11 clients (the app, and
+    third-party clients once they update). The app lists such endpoints as
+    unsupported with the reason; subscription links are unchanged. Use
+    REALITY or TLS inbounds for VLESS/Trojan.
+62. A first connection right after an IP is re-enabled can fail while the
+    node applies the change (seen once: 1 of 12 probes on AWS ip3, then
+    3/3 OK).
+63. **Kernel quota backstop (plan D3) not implemented**: quota is enforced
+    by the byte lease alone (engine counters, agent hold at the lease end,
+    panel top-ups). Measured overshoot stays within the bounds in
+    docs/test-evidence.md; a kernel (nftables quota) bound per user is
+    deferred to a later version.
+64. **In-app IKEv2** works only for cert-mode cores whose server identity
+    is the host's own address and whose certificate is RSA (Android's
+    built-in client; real test on the emulator, not a real phone). Other
+    IKEv2 endpoints are listed with the reason. Self-signed IKEv2
+    certificates made before v1.3.0 and the panel's own certificate
+    (source `panel`) are ECDSA: regenerate (then reinstall the OS
+    profiles) or use the `acme` source. The app shows no traffic counters
+    for IKEv2 (Android reports none to apps); the panel counts as usual.
+65. **Finding 106 for L2TP/PPP** is covered by the rendered rules (the L2TP
+    pool is in the rule set, TestReal case) but was not tunnel-tested on
+    a real node; WireGuard and IKEv2 were.
+
 ## v1.2.0 (measured on v1.2.0-rc.2 … rc.4 and dev builds, docs/test-evidence.md session 11)
 
 50. **Speed limits on an IP of a second network interface** — Fixed and
@@ -219,6 +272,13 @@ Supported: Ubuntu 24.04 (amd64/arm64) for panel and nodes; validated with up to
    Xray downloads are shaped on an IFB device (round 2): one TCP connection
    reaches ~95 % of the limit also on a long path (19.0 of 20, 94.8 of 100
    Mbit/s). Client uploads are still policed. Default scope is *per node*.
+   v1.3.0: on one node all of a user's downloads (every protocol, device
+   and interface) share one class, tunnel uploads one bucket; Xray and
+   Hysteria2 uploads keep their own limit each (a user uploading through
+   Xray, Hysteria2 and a tunnel at once can reach up to 3× the rate
+   upstream). In *total* scope a node the user starts using begins at the
+   5 % floor until the re-split (measured on rc.4: first MiB in 6–10 s at
+   20 Mbit/s).
 1b. **Device limit** (device leases, round 2): the node itself refuses a
    device beyond the limit — at login for Hysteria2, at `ip-up` for
    L2TP, on the up event for IKEv2/XAuth (ms after the handshake),

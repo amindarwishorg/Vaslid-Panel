@@ -98,6 +98,15 @@ func Create(ctx context.Context, d *sql.DB, p Paths, w io.Writer) error {
 			}
 		}
 	}
+	// v1.3.0: the app's APK releases (content-addressed <sha256>.apk), so a
+	// restore or a migration to a new server keeps downloads and in-app
+	// updates working (the database lists the releases)
+	entries, _ = os.ReadDir(appReleasesDir(p))
+	for _, e := range entries {
+		if e.Type().IsRegular() && safeAPKName(e.Name()) {
+			members = append(members, member{"app/releases/" + e.Name(), filepath.Join(appReleasesDir(p), e.Name())})
+		}
+	}
 	sums := map[string]string{}
 	for _, mb := range members {
 		h, err := fileSHA256(mb.src)
@@ -169,7 +178,8 @@ func Stage(r io.Reader, maxBytes int64) (*Staged, error) {
 		// Only regular files with known names; reject traversal and links.
 		if h.Typeflag != tar.TypeReg || strings.Contains(name, "..") || filepath.IsAbs(name) ||
 			!(name == "manifest.json" || name == "vaslid.db" || name == "master.key" || (strings.HasPrefix(name, "pki/") && !strings.Contains(name[4:], "/")) ||
-				(strings.HasPrefix(name, "acme/") && safeACMEName(name[5:]))) {
+				(strings.HasPrefix(name, "acme/") && safeACMEName(name[5:])) ||
+				(strings.HasPrefix(name, "app/releases/") && safeAPKName(name[len("app/releases/"):]))) {
 			os.RemoveAll(dir)
 			return nil, fmt.Errorf("فایل غیرمجاز در بکاپ: %s", h.Name)
 		}
@@ -358,6 +368,32 @@ func (s *Staged) Install(p Paths) (err error) {
 			}
 		}
 	}
+	// app releases: content-addressed, so a file of the same name is the
+	// same file; nothing is replaced, missing ones are added (served
+	// read-only by the panel, mode 644 like an upload)
+	entries, _ = os.ReadDir(filepath.Join(s.Dir, "app", "releases"))
+	for _, e := range entries {
+		dst := filepath.Join(appReleasesDir(p), e.Name())
+		if !safeAPKName(e.Name()) {
+			continue
+		}
+		if _, err := os.Stat(dst); err == nil {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(s.Dir, "app", "releases", e.Name()))
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(appReleasesDir(p), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(dst+".tmp", b, 0o644); err != nil {
+			return err
+		}
+		if err := os.Rename(dst+".tmp", dst); err != nil {
+			return err
+		}
+	}
 	if dirs, _ := filepath.Glob(filepath.Join(filepath.Dir(p.DBPath), "pre-restore-*")); len(dirs) > 3 {
 		sort.Strings(dirs) // timestamps sort chronologically
 		for _, d := range dirs[:len(dirs)-3] {
@@ -365,6 +401,25 @@ func (s *Staged) Install(p Paths) (err error) {
 		}
 	}
 	return os.RemoveAll(s.Dir)
+}
+
+// appReleasesDir is where the panel keeps uploaded APKs (api appDir).
+func appReleasesDir(p Paths) string {
+	return filepath.Join(filepath.Dir(p.DBPath), "app", "releases")
+}
+
+// safeAPKName accepts only "<64 lowercase hex>.apk" (the panel's own names).
+func safeAPKName(n string) bool {
+	h, ok := strings.CutSuffix(n, ".apk")
+	if !ok || len(h) != 64 {
+		return false
+	}
+	for _, c := range h {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func fileSHA256(path string) (string, error) {

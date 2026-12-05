@@ -111,6 +111,8 @@ unless the field name says `_gb` / `_mbps`.
 | POST | /api/nodes/{id}/ssh/revoke-panel-key | nodes | job: remove the panel key from the node and forget its SSH credentials |
 | GET | /api/settings/panel-ssh-key | nodes | the panel's SSH public key, fingerprint and the `from="<panel IP>"` restricted `authorized_keys` line (private key never returned) |
 | POST | /api/settings/panel-ssh-key/rotate | owner | job: new panel key on every panel-key node (add → verify → remove old); switches only when all succeed |
+| GET | /api/settings/hetzner | settings | `{"configured": bool}` — whether a Hetzner Cloud token is stored (the token is never returned) |
+| PUT | /api/settings/hetzner | owner | `{"token": "…"}`: checked against the Hetzner API (`/locations`, reads no project resource), stored sealed; empty token removes it. Used read-only for Floating IP discovery of each Hetzner node's own server |
 | POST | /api/nodes/{id}/ssh/install | nodes | starts a job (install over SSH) → `{job}` |
 | POST | /api/nodes/{id}/ssh/update | nodes | starts a job (update over SSH) |
 | POST | /api/nodes/{id}/ssh/exec | nodes | `{command}` → job (terminal) |
@@ -132,6 +134,7 @@ unless the field name says `_gb` / `_mbps`.
 | DELETE | /api/nodes/{id}/ips/{ipid} | nodes | remove from the pool (refused while owned, releasing or bound); the cloud address is not touched |
 | POST | /api/nodes/{id}/ips/{ipid}/{action} | nodes | `assign` `{user_id}` (available/reserved only; 409 on a concurrent assignment; one IP per user per node), `access` `{access: selected\|public, user_ids[]}` (v1.1.0: free IP or an IP that already is selected/public; removed users' sessions are closed; a dedicated IP must be released first), `release` (→ releasing until the node applied it, then available), `disable`, `enable`, `reserve` |
 | GET | /api/users/{id}/ips | users | dedicated IPs the user owns |
+| PUT | /api/nodes/{id}/ips/{ipid}/geo | nodes | v1.3.0: approximate location of the IP `{country, country_code, region, city, postal, lat, lon, accuracy_km}` (stored as manual; a lookup never overwrites it), `null` clears it. Used by the app's optional location sync |
 
 ### Cores (protocols), inbounds, routing
 | Method | Path | Perm | Body / notes |
@@ -162,6 +165,39 @@ unless the field name says `_gb` / `_mbps`.
 | POST | /api/settings/restart | owner | |
 | POST | /api/settings/migrate | owner | `{host, username, port, auth_method, password? \| private_key?, passphrase?, host_key_fingerprint?}` → job |
 
+### Vaslid app (v1.3.0, docs/app.md)
+| Method | Path | Perm | Body / notes |
+|---|---|---|---|
+| GET | /api/app/settings | settings | app settings (`store.AppSettings`: enabled, download limits and reset time zone, default login/device/session limits, code visibility, messages, colors, minimum version, ...) |
+| PUT | /api/app/settings | settings | same object; validated; `version` increments (the app refetches) |
+| GET | /api/app/stats | users | devices, active devices, logins, failures, downloads today |
+| GET | /api/app/events | users | `?kind=prefix&user_id=&limit=` login, security, download and admin events (no codes or tokens) |
+| GET | /api/app/devices | users | every app device (or `?user_id=`) with confidence, version, last IP and VPN state |
+| POST | /api/app/devices/{did}/{action} | users | `revoke` (device must enroll again), `logout` (tokens invalid, session version bumped), `rename` `{name}` |
+| GET | /api/app/releases | settings | uploaded APKs (version, flavor, sha256, signer, active, mandatory) |
+| POST | /api/app/releases | settings | multipart `file` (APK ≤ 300 MiB), `flavor` direct\|play, `notes_fa`, `notes_en`, `mandatory`: the APK is parsed (package `com.vaslid.vpn`, version, v2/v3 signer); a signer different from the active release is refused |
+| POST | /api/app/releases/{id}/activate | settings | `{mandatory}` — the release served on subscription pages and offered as update |
+| DELETE | /api/app/releases/{id} | settings | removes an inactive release and its file |
+| GET | /api/users/{id}/app | users | `{access, devices[], downloads, download_history}`; `?reveal=1` includes the login code (audited) |
+| PUT | /api/users/{id}/app | users | `store.AppAccessPatch`: `code_enabled, code_visible (-1\|0\|1), code_expires_at, login_limit, max_devices, max_sessions, download_limit` (-1 = default, 0 = unlimited), `app_enabled, reset_login_count, remove_code` |
+| POST | /api/users/{id}/app/code | users | `{code?}` — new random code (empty) or the given one (6 of `23456789ABCDEFGHJKMNPQRSTUVWXYZ`; 409 if another user has it) → `{code}` |
+| POST | /api/users/{id}/app/revoke-all | users | revokes every app device of the user |
+| POST | /api/users/{id}/app/reset-downloads | users | clears today's download counters |
+
+### App API (public, Vaslid VPN app; docs/app-api.md)
+| Method | Path | Notes |
+|---|---|---|
+| GET | /api/app/v1/info | panel name, app enabled, minimum version, messages, colors, server time |
+| POST | /api/app/v1/challenge | single-use nonce (2 min) for enroll/token |
+| POST | /api/app/v1/enroll | `{code, nonce, public_key, signature, attestation[], device{}}` → `{device_id, confidence, tokens}`; layered brute-force budget |
+| POST | /api/app/v1/token | `{device_id, refresh_token, nonce, signature}` → rotated tokens; refresh reuse revokes the device |
+| GET | /api/app/v1/account | bearer: account, limits, devices, settings, update |
+| GET | /api/app/v1/config | bearer: endpoints (Xray outbounds, IKEv2 parameters) |
+| POST | /api/app/v1/state | bearer: `{state, protocol, host_id}` → `{allowed, reason?, status, settings_version}` (session limit) |
+| GET | /api/app/v1/whoami | bearer: the request's source IP and the stored location of that IP |
+| POST | /api/app/v1/logout | bearer: ends this device's session |
+| POST | /api/app/v1/update-ticket | bearer: one-time download URL of the active direct release |
+
 ### Node enrolment (agent → panel)
 | Method | Path | Notes |
 |---|---|---|
@@ -174,6 +210,8 @@ unless the field name says `_gb` / `_mbps`.
 | `GET <sub_path>/<token>` | base64 link list for apps (v2rayNG, V2Box, Hiddify, Streisand, ...), HTML page for browsers; 403 beyond the device limit |
 | `GET <sub_path>/<token>/json` | Xray JSON configs (v2rayNG "custom config") |
 | `GET <sub_path>/<token>/file/<host>/<kind>` | `wg` (.conf), `mobileconfig` (iOS/macOS IKEv2), `sswan` (strongSwan app) |
+| `POST <sub_path>/<token>/app/ticket` | v1.3.0: form (CSRF bound to the token) → 303 to a one-time download URL; refused past the daily limit |
+| `GET\|HEAD <sub_path>/<token>/app/get/<ticket>/<name>.apk` | the APK stamped with this panel's address; counted once per ticket on the first GET, Range/resume/HEAD free for 30 min |
 | `<sub_path>/<token>/reset` | user self-service link reset (form on the HTML page, CSRF bound to the token) |
 
 ## Agent API (panel → node, mutual TLS)

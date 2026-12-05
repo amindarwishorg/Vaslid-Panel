@@ -32,7 +32,7 @@ xfer() { # curl options for the path...
   printf '   XFER down=%s up=%s\n' "${got:-0}" "${sent:-0}"
 }
 set -u
-n=$1; sub=$2; hid=$3; ns=vtwg; ECHO=${ECHO:-91.107.244.174}
+n=$1; sub=$2; hid=$3; ns=vtwg; ECHO=${ECHO:?set ECHO to an observer host that is not the node under test (finding 106: tunnel clients cannot reach the node itself)}
 command -v wg >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq wireguard-tools >/dev/null 2>&1
 if [ -f "$sub" ]; then conf=$(cat "$sub"); else conf=$(curl -s "$sub/file/$hid/wg"); fi
 pk=$(echo "$conf" | sed -n 's/^PrivateKey *= *//p'); addr=$(echo "$conf" | sed -n 's/^Address *= *//p' | cut -d, -f1)

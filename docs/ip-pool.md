@@ -161,6 +161,28 @@ role credentials with the minimum permissions (`ec2:DescribeAddresses`,
 `ec2:DescribeNetworkInterfaces`, restricted by tag), never root keys; an
 expired credential must never affect running VPN users.
 
+### 6.1 v1.3.0: Hetzner Cloud token (optional, read only)
+
+*Settings → Security → Hetzner Cloud token* (owner only). Create the token
+in the Hetzner Cloud Console (*Security → API tokens*) with **Read**
+permission; the console is the only place tokens are created. The panel:
+
+- checks the token with `GET /locations` (reads no project resource) and
+  stores it sealed; it is never returned by the API or shown again;
+- during *Discover* / *Sync* of a node whose agent reports a Hetzner server
+  id (metadata service), reads only `GET /servers/<id>` and
+  `GET /floating_ips/<id>` for the Floating IPs assigned to that server —
+  never a project-wide list, never a write call;
+- lists Floating IPs assigned at Hetzner but missing on the OS as
+  *(not configured)*: *Add* registers them as kind *floating* and the agent
+  brings them up on the main interface;
+- after *Sync*, names pool Floating IPs that Hetzner no longer reports on
+  this server (moved to another server or unassigned).
+
+Without a token everything works as before (metadata discovery only). A
+revoked or expired token only disables this extra information; running
+users are never affected.
+
 ## 7. Backup, restore, migration
 
 The pool (addresses, owners, events, core bindings) is in the panel

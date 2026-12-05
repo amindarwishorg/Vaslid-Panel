@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net"
 	"regexp"
@@ -63,6 +64,8 @@ type NodeIP struct {
 	// bindings (read only)
 	CoreIDs []int64 `json:"core_ids"`
 	HostIDs []int64 `json:"host_ids"`
+	// v1.3.0: approximate location (app mock location), nil = unknown
+	Geo *IPGeo `json:"geo"`
 }
 
 // IP access modes (v1.1.0), independent of the operational status.
@@ -186,15 +189,22 @@ func (in *NodeIPInput) validate() error {
 
 const nodeIPCols = `i.id,i.node_id,i.public_ip,i.local_ip,i.provider,i.kind,i.region,i.domain,i.status,i.owner_user_id,COALESCE(u.username,''),i.release_user_id,i.release_rev,i.note,
 	i.aws_allocation_id,i.aws_association_id,i.aws_instance_id,i.aws_eni_id,i.os_state,i.observed_egress,i.checked_at,i.last_error,i.created_at,i.updated_at,
-	i.access,i.source,i.iface,i.last_seen_at,i.missing_since`
+	i.access,i.source,i.iface,i.last_seen_at,i.missing_since,i.geo`
 
 func scanNodeIP(r scanner) (*NodeIP, error) {
 	var ip NodeIP
 	var owner, rel, chk, seen, miss sql.NullInt64
+	var geo string
 	if err := r.Scan(&ip.ID, &ip.NodeID, &ip.PublicIP, &ip.LocalIP, &ip.Provider, &ip.Kind, &ip.Region, &ip.Domain, &ip.Status, &owner, &ip.OwnerName, &rel, &ip.ReleaseRev, &ip.Note,
 		&ip.AWSAllocationID, &ip.AWSAssociationID, &ip.AWSInstanceID, &ip.AWSENIID, &ip.OSState, &ip.ObservedEgress, &chk, &ip.LastError, &ip.CreatedAt, &ip.UpdatedAt,
-		&ip.Access, &ip.Source, &ip.Iface, &seen, &miss); err != nil {
+		&ip.Access, &ip.Source, &ip.Iface, &seen, &miss, &geo); err != nil {
 		return nil, mapErr(err)
+	}
+	if geo != "" {
+		g := &IPGeo{}
+		if json.Unmarshal([]byte(geo), g) == nil && g.Valid() {
+			ip.Geo = g
+		}
 	}
 	ip.OwnerUserID, ip.ReleaseUserID, ip.CheckedAt = ptrInt(owner), ptrInt(rel), ptrInt(chk)
 	ip.LastSeenAt, ip.MissingSince = ptrInt(seen), ptrInt(miss)

@@ -26,7 +26,16 @@ type NetPlan struct {
 	WGShape   map[string]map[string]int // iface -> client IP -> Mbps
 	PPPShape  map[string]int            // ppp iface -> Mbps
 	HyShape   map[int64]HyShaped        // uid -> hysteria client addresses
-	L2TP      bool
+	// Owners of shaped tunnel traffic (client virtual IP / WireGuard client
+	// IP / ppp interface -> user). With them one user's download on the
+	// node — every protocol, device and interface — shares one class on the
+	// IFB device, and the user's tunnel uploads share one bucket (Z-06).
+	// Found on a real node: REALITY + Hysteria2 of one user ran at 27 + 27
+	// Mbit/s with a 40 Mbit/s limit (one class per protocol).
+	VIPUser map[string]int64
+	WGUser  map[string]int64
+	PPPUser map[string]int64
+	L2TP    bool
 	// AgentPort is the agent API port; when AgentAllow lists the panel's
 	// addresses, every other source is dropped (IPv4 and IPv6). Empty
 	// AgentAllow leaves the port open (mTLS still protects it): a guess that
@@ -131,7 +140,34 @@ func (p NetPlan) clone() *NetPlan {
 	for k, v := range p.HyShape {
 		c.HyShape[k] = HyShaped{Mbps: v.Mbps, Addrs: append([]string(nil), v.Addrs...)}
 	}
+	c.VIPUser, c.WGUser, c.PPPUser = copyOwners(p.VIPUser), copyOwners(p.WGUser), copyOwners(p.PPPUser)
 	return &c
+}
+
+// userUpload: the hashlimit match of one user's tunnel upload. Every rule
+// with the same name shares one table, and without a mode the table is a
+// single bucket: all of the user's IKEv2/XAuth, WireGuard and PPP sources
+// on the node draw from it. The rate is part of the name, because a table
+// keeps the parameters it was created with (a new rate needs a new table).
+func userUpload(uid int64, mbps int) string {
+	return fmt.Sprintf("-m hashlimit --hashlimit-name vu%xr%x --hashlimit-above %dkb/s --hashlimit-burst %dkb", uid, mbps, mbps*125, mbps*125*2)
+}
+
+func anyWGShaped(m map[string]map[string]int) bool {
+	for _, ips := range m {
+		if len(ips) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func copyOwners(m map[string]int64) map[string]int64 {
+	c := make(map[string]int64, len(m))
+	for k, v := range m {
+		c[k] = v
+	}
+	return c
 }
 
 // HyShaped is a speed-limited hysteria user and its client addresses.
@@ -171,6 +207,14 @@ const proxyMarkMatch = "0x10000000/0xf0000000"
 // VASLID-* chains only, so admin rules are never touched.
 func RenderIPTables(p NetPlan) string {
 	var b strings.Builder
+	// client pools reach NAT, FORWARD and INPUT rules: IPv4 networks only
+	pools := []string{}
+	for _, pool := range p.Pools {
+		if ip, _, err := net.ParseCIDR(pool); err == nil && ip.To4() != nil {
+			pools = append(pools, pool)
+		}
+	}
+	p.Pools = pools
 	b.WriteString("*nat\n:VASLID-NAT - [0:0]\n-F VASLID-NAT\n:VASLID-EGRESS - [0:0]\n-F VASLID-EGRESS\n")
 	// dedicated egress first (VASLID-EGRESS is inserted at the top of
 	// POSTROUTING): SNAT ends nat processing, so a mapped address never
@@ -246,6 +290,11 @@ func RenderIPTables(p NetPlan) string {
 	for _, n := range proxyBlocked4 {
 		fmt.Fprintf(&b, "-A VASLID-OUT -m mark --mark %s -d %s -j REJECT\n", proxyMarkMatch, n)
 	}
+	// v1.3.0: and the node's own addresses (any address configured on it,
+	// floating IPs included): a service listening there (sshd, an operator's
+	// service) would otherwise be reachable through the proxy from inside the
+	// host, past a cloud firewall that limits it by source address
+	fmt.Fprintf(&b, "-A VASLID-OUT -m mark --mark %s -m addrtype --dst-type LOCAL -j REJECT\n", proxyMarkMatch)
 	b.WriteString("-A VASLID-FWD -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\n")
 	b.WriteString("-A VASLID-FWD -d 169.254.0.0/16 -j DROP\n")
 	// tunnel clients reach the internet only: not the provider's private
@@ -259,6 +308,18 @@ func RenderIPTables(p NetPlan) string {
 	}
 	for _, pool := range p.Pools {
 		fmt.Fprintf(&b, "-A VASLID-FWD -s %s -j ACCEPT\n-A VASLID-FWD -d %s -j ACCEPT\n", pool, pool)
+	}
+	// v1.3.0 (security review finding 106): tunnel clients (WireGuard,
+	// IKEv2, XAuth, L2TP/PPP) reach the node itself through INPUT, not
+	// through the proxy mark of finding 103: sshd and any other service on
+	// the node's addresses was reachable from inside, past a cloud firewall
+	// that limits it by source. They keep ICMP (gateway ping, path MTU) and
+	// DNS (a resolver the operator may run for them); everything else to the
+	// node is refused. Forwarded traffic (VASLID-FWD) is not affected.
+	for _, pool := range p.Pools {
+		fmt.Fprintf(&b, "-A VASLID-IN -s %s -p icmp -j ACCEPT\n", pool)
+		fmt.Fprintf(&b, "-A VASLID-IN -s %s -p udp --dport 53 -j ACCEPT\n-A VASLID-IN -s %s -p tcp --dport 53 -j ACCEPT\n", pool, pool)
+		fmt.Fprintf(&b, "-A VASLID-IN -s %s -j REJECT\n", pool)
 	}
 	if p.AgentPort > 0 && len(p.AgentAllow) > 0 {
 		port := strconv.Itoa(p.AgentPort)
@@ -277,12 +338,35 @@ func RenderIPTables(p NetPlan) string {
 	vips := sortedKeys(p.VIPShape)
 	for _, ip := range vips {
 		mbps := p.VIPShape[ip]
+		if a := net.ParseIP(ip); a == nil || a.To4() == nil {
+			continue
+		}
 		// upload (client -> internet) rate limit by token bucket, in kB/s.
 		// With a byte rate the burst is in bytes too and must cover at least
 		// one second of the rate (nft backend on Ubuntu 24.04 rejected the
 		// old value: "burst cannot be smaller than 640000b"); use two seconds.
+		if uid, ok := p.VIPUser[ip]; ok {
+			fmt.Fprintf(&b, "-A VASLID-FWD -s %s/32 %s -j DROP\n", ip, userUpload(uid, mbps))
+			continue
+		}
 		fmt.Fprintf(&b, "-A VASLID-FWD -s %s/32 -m hashlimit --hashlimit-name vsl%s --hashlimit-above %dkb/s --hashlimit-burst %dkb --hashlimit-mode srcip -j DROP\n",
 			ip, strings.ReplaceAll(ip, ".", ""), mbps*125, mbps*125*2)
+	}
+	// WireGuard and PPP uploads of known users join the same per-user
+	// bucket (tc policed them per address / interface before)
+	for _, iface := range sortedKeys(p.WGShape) {
+		for _, ip := range sortedKeys(p.WGShape[iface]) {
+			if uid, ok := p.WGUser[ip]; ok {
+				if a := net.ParseIP(ip); a != nil && a.To4() != nil {
+					fmt.Fprintf(&b, "-A VASLID-FWD -s %s/32 %s -j DROP\n", ip, userUpload(uid, p.WGShape[iface][ip]))
+				}
+			}
+		}
+	}
+	for _, iface := range sortedKeys(p.PPPShape) {
+		if uid, ok := p.PPPUser[iface]; ok && validIface(iface) {
+			fmt.Fprintf(&b, "-A VASLID-FWD -i %s %s -j DROP\n", iface, userUpload(uid, p.PPPShape[iface]))
+		}
 	}
 	b.WriteString("COMMIT\n*mangle\n:VASLID-MARK - [0:0]\n-F VASLID-MARK\n:VASLID-MSS - [0:0]\n-F VASLID-MSS\n:VASLID-ROUTE - [0:0]\n-F VASLID-ROUTE\n")
 	// tunnelled owners of an address on another interface are routed
@@ -336,7 +420,7 @@ func sortedKeys[V any](m map[string]V) []string {
 	return out
 }
 
-func sortedUIDs(m map[int64]int) []int64 {
+func sortedUIDs[V any](m map[int64]V) []int64 {
 	out := make([]int64, 0, len(m))
 	for k := range m {
 		out = append(out, k)
@@ -363,23 +447,35 @@ func burst(mbps int) string {
 }
 
 // RenderTC renders a `tc -force -batch` script implementing per-user limits.
-// Download direction is shaped with HTB on egress; upload is policed on ingress.
+// Download: with an IFB device every user's download on the node (Xray,
+// Hysteria2, IKEv2/XAuth, WireGuard, PPP; every interface) is sent to one
+// HTB class of that user on the IFB device (queued, one limit per user);
+// without it each kind keeps its own class or policer. Upload: Xray on
+// egress HTB, Hysteria2 policed per client flow, tunnels in iptables (one
+// bucket per user, RenderIPTables).
 func RenderTC(p NetPlan) string {
 	var b strings.Builder
+	ifb := ifbClasses(p)
 	for _, dev := range p.shapeIfaces() {
-		renderIfaceTC(&b, p, dev)
+		renderIfaceTC(&b, p, dev, ifb)
 	}
 	if p.IFB != "" {
 		fmt.Fprintf(&b, "qdisc del dev %s root\n", p.IFB)
-		if len(p.XrayShape) > 0 {
-			fmt.Fprintf(&b, "qdisc add dev %s root handle 1: htb default ffff\nclass add dev %s parent 1: classid 1:ffff htb rate 100gbit\n", p.IFB, p.IFB)
-			minor := 0x10
-			for _, uid := range sortedUIDs(p.XrayShape) {
-				mbps := p.XrayShape[uid]
-				fmt.Fprintf(&b, "class add dev %s parent 1: classid 1:%x htb rate %dmbit ceil %dmbit\n", p.IFB, minor, mbps, mbps)
-				fmt.Fprintf(&b, "qdisc add dev %s parent 1:%x fq_codel\n", p.IFB, minor)
-				fmt.Fprintf(&b, "filter add dev %s parent 1: prio 2 protocol all handle 0x%x fw flowid 1:%x\n", p.IFB, ShapedMark(uid), minor)
-				minor++
+		if len(ifb) > 0 {
+			// handle 2: (not 1:): a packet redirected from an egress device
+			// returns there after the IFB with skb->priority 2:x, which
+			// must not name a class of that device's 1: qdisc
+			fmt.Fprintf(&b, "qdisc add dev %s root handle 2: htb default ffff\nclass add dev %s parent 2: classid 2:ffff htb rate 100gbit\n", p.IFB, p.IFB)
+			for _, uid := range sortedUIDs(ifb) {
+				c := ifb[uid]
+				fmt.Fprintf(&b, "class add dev %s parent 2: classid 2:%x htb rate %dmbit ceil %dmbit\n", p.IFB, c.minor, c.mbps, c.mbps)
+				fmt.Fprintf(&b, "qdisc add dev %s parent 2:%x fq_codel\n", p.IFB, c.minor)
+				if _, ok := p.XrayShape[uid]; ok {
+					// xray download arrives from the ingress hook with the
+					// user's connmark; the other kinds carry the class in
+					// skb->priority (HTB classifies by it before filters)
+					fmt.Fprintf(&b, "filter add dev %s parent 2: prio 2 protocol all handle 0x%x fw flowid 2:%x\n", p.IFB, ShapedMark(uid), c.minor)
+				}
 			}
 		}
 	}
@@ -393,26 +489,95 @@ func RenderTC(p NetPlan) string {
 		minor := 0x10
 		for _, ip := range sortedKeys(ips) {
 			mbps := ips[ip]
-			fmt.Fprintf(&b, "class add dev %s parent 1: classid 1:%x htb rate %dmbit ceil %dmbit\n", iface, minor, mbps, mbps)
-			fmt.Fprintf(&b, "filter add dev %s parent 1: prio 1 protocol ip u32 match ip dst %s/32 flowid 1:%x\n", iface, ip, minor)
-			fmt.Fprintf(&b, "filter add dev %s parent ffff: prio 1 protocol ip u32 match ip src %s/32 police rate %dmbit burst %s drop flowid :1\n", iface, ip, mbps, burst(mbps))
-			minor++
+			if c, ok := ifbFor(ifb, p.WGUser, ip); ok {
+				fmt.Fprintf(&b, "filter add dev %s parent 1: prio 1 protocol ip u32 match ip dst %s/32 %s\n", iface, ip, toIFB(p.IFB, c))
+			} else {
+				fmt.Fprintf(&b, "class add dev %s parent 1: classid 1:%x htb rate %dmbit ceil %dmbit\n", iface, minor, mbps, mbps)
+				fmt.Fprintf(&b, "filter add dev %s parent 1: prio 1 protocol ip u32 match ip dst %s/32 flowid 1:%x\n", iface, ip, minor)
+				minor++
+			}
+			if _, owned := p.WGUser[ip]; !owned {
+				fmt.Fprintf(&b, "filter add dev %s parent ffff: prio 1 protocol ip u32 match ip src %s/32 police rate %dmbit burst %s drop flowid :1\n", iface, ip, mbps, burst(mbps))
+			}
 		}
 	}
 	for _, iface := range sortedKeys(p.PPPShape) {
 		mbps := p.PPPShape[iface]
 		fmt.Fprintf(&b, "qdisc del dev %s root\nqdisc del dev %s ingress\n", iface, iface)
-		fmt.Fprintf(&b, "qdisc add dev %s root tbf rate %dmbit burst %s latency 50ms\n", iface, mbps, burst(mbps))
-		fmt.Fprintf(&b, "qdisc add dev %s handle ffff: ingress\nfilter add dev %s parent ffff: prio 1 protocol all matchall action police rate %dmbit burst %s drop\n", iface, iface, mbps, burst(mbps))
+		if c, ok := ifbFor(ifb, p.PPPUser, iface); ok {
+			fmt.Fprintf(&b, "qdisc add dev %s root handle 1: htb default ffff\nclass add dev %s parent 1: classid 1:ffff htb rate 100gbit\n", iface, iface)
+			fmt.Fprintf(&b, "filter add dev %s parent 1: prio 1 protocol all matchall %s\n", iface, toIFB(p.IFB, c))
+		} else {
+			fmt.Fprintf(&b, "qdisc add dev %s root tbf rate %dmbit burst %s latency 50ms\n", iface, mbps, burst(mbps))
+		}
+		if _, owned := p.PPPUser[iface]; !owned {
+			fmt.Fprintf(&b, "qdisc add dev %s handle ffff: ingress\nfilter add dev %s parent ffff: prio 1 protocol all matchall action police rate %dmbit burst %s drop\n", iface, iface, mbps, burst(mbps))
+		}
 	}
 	return b.String()
+}
+
+// ifbClass is one user's download class on the IFB device.
+type ifbClass struct{ minor, mbps int }
+
+// ifbClasses: one class per speed-limited user on the node (nil without an
+// IFB device). The rate is the user's (every kind carries the same one).
+func ifbClasses(p NetPlan) map[int64]ifbClass {
+	if p.IFB == "" {
+		return nil
+	}
+	rate := map[int64]int{}
+	add := func(uid int64, mbps int) {
+		if uid > 0 && mbps > 0 && (rate[uid] == 0 || mbps < rate[uid]) {
+			rate[uid] = mbps
+		}
+	}
+	for uid, m := range p.XrayShape {
+		add(uid, m)
+	}
+	for uid, h := range p.HyShape {
+		add(uid, h.Mbps)
+	}
+	for ip, m := range p.VIPShape {
+		add(p.VIPUser[ip], m)
+	}
+	for _, ips := range p.WGShape {
+		for ip, m := range ips {
+			add(p.WGUser[ip], m)
+		}
+	}
+	for iface, m := range p.PPPShape {
+		add(p.PPPUser[iface], m)
+	}
+	out := make(map[int64]ifbClass, len(rate))
+	minor := 0x10
+	for _, uid := range sortedUIDs(rate) {
+		out[uid] = ifbClass{minor: minor, mbps: rate[uid]}
+		minor++
+	}
+	return out
+}
+
+func ifbFor(ifb map[int64]ifbClass, owners map[string]int64, key string) (ifbClass, bool) {
+	uid, ok := owners[key]
+	if !ok || ifb == nil {
+		return ifbClass{}, false
+	}
+	c, ok := ifb[uid]
+	return c, ok
+}
+
+// toIFB: the filter action sending a packet to the user's class on the IFB
+// device; the class travels in skb->priority (no mark: marks steer routing).
+func toIFB(ifb string, c ifbClass) string {
+	return fmt.Sprintf("action skbedit priority 2:%x pipe action mirred egress redirect dev %s", c.minor, ifb)
 }
 
 // renderIfaceTC shapes one egress interface: HTB classes for marked
 // traffic (xray users, IKEv2/XAuth virtual IPs), Hysteria2 client flows,
 // and the ingress hook that sends xray users' download to the shared IFB
 // (one download limit per user for every interface of the node).
-func renderIfaceTC(b *strings.Builder, p NetPlan, dev string) {
+func renderIfaceTC(b *strings.Builder, p NetPlan, dev string, ifb map[int64]ifbClass) {
 	fmt.Fprintf(b, "qdisc del dev %s root\nqdisc del dev %s ingress\n", dev, dev)
 	if len(p.XrayShape) > 0 || len(p.VIPShape) > 0 || len(p.HyShape) > 0 {
 		fmt.Fprintf(b, "qdisc add dev %s root handle 1: htb default ffff\nclass add dev %s parent 1: classid 1:ffff htb rate 100gbit\n", dev, dev)
@@ -436,16 +601,23 @@ func renderIfaceTC(b *strings.Builder, p NetPlan, dev string) {
 		}
 		for i, ip := range sortedKeys(p.VIPShape) {
 			mbps := p.VIPShape[ip]
+			if c, ok := ifbFor(ifb, p.VIPUser, ip); ok {
+				fmt.Fprintf(b, "filter add dev %s parent 1: prio 3 protocol all handle 0x%x fw %s\n", dev, vipMark(i), toIFB(p.IFB, c))
+				continue
+			}
 			fmt.Fprintf(b, "class add dev %s parent 1: classid 1:%x htb rate %dmbit ceil %dmbit\n", dev, minor, mbps, mbps)
 			fmt.Fprintf(b, "filter add dev %s parent 1: prio 3 protocol all handle 0x%x fw flowid 1:%x\n", dev, vipMark(i), minor)
 			minor++
 		}
 		// Hysteria2: the QUIC flow to/from each client address of the user.
-		// Download (node -> client) shares one HTB class per user; upload is
-		// policed per client flow on ingress.
+		// Download (node -> client) shares the user's class (IFB, or one
+		// HTB class per user here); upload is policed per client flow.
 		for _, uid := range sortedHy(p.HyShape) {
 			hs := p.HyShape[uid]
-			fmt.Fprintf(b, "class add dev %s parent 1: classid 1:%x htb rate %dmbit ceil %dmbit\n", dev, minor, hs.Mbps, hs.Mbps)
+			c, onIFB := ifb[uid]
+			if !onIFB {
+				fmt.Fprintf(b, "class add dev %s parent 1: classid 1:%x htb rate %dmbit ceil %dmbit\n", dev, minor, hs.Mbps, hs.Mbps)
+			}
 			for _, addr := range hs.Addrs {
 				host, port, err := net.SplitHostPort(addr)
 				if err != nil || net.ParseIP(host) == nil {
@@ -456,10 +628,16 @@ func renderIfaceTC(b *strings.Builder, p NetPlan, dev string) {
 				if strings.Contains(host, ":") {
 					prio, proto, m, plen = 5, "ipv6", "ip6", "128"
 				}
-				fmt.Fprintf(b, "filter add dev %s parent 1: prio %d protocol %s u32 match %s dst %s/%s match %s dport %s 0xffff flowid 1:%x\n", dev, prio, proto, m, host, plen, m, port, minor)
+				target := fmt.Sprintf("flowid 1:%x", minor)
+				if onIFB {
+					target = toIFB(p.IFB, c)
+				}
+				fmt.Fprintf(b, "filter add dev %s parent 1: prio %d protocol %s u32 match %s dst %s/%s match %s dport %s 0xffff %s\n", dev, prio, proto, m, host, plen, m, port, target)
 				fmt.Fprintf(b, "filter add dev %s parent ffff: prio %d protocol %s u32 match %s src %s/%s match %s sport %s 0xffff police rate %dmbit burst %s drop flowid :1\n", dev, prio, proto, m, host, plen, m, port, hs.Mbps, burst(hs.Mbps))
 			}
-			minor++
+			if !onIFB {
+				minor++
+			}
 		}
 	}
 }
@@ -574,6 +752,7 @@ func RenderIP6Tables(p NetPlan) string {
 	for _, n := range proxyBlocked6 {
 		fmt.Fprintf(&b, "-A VASLID-OUT6 -m mark --mark %s -d %s -j REJECT\n", proxyMarkMatch, n)
 	}
+	fmt.Fprintf(&b, "-A VASLID-OUT6 -m mark --mark %s -m addrtype --dst-type LOCAL -j REJECT\n", proxyMarkMatch)
 	if p.AgentPort <= 0 || len(p.AgentAllow) == 0 {
 		b.WriteString("COMMIT\n") // guard off: empty VASLID-IN6
 		return b.String()
@@ -670,7 +849,9 @@ func (n *Netfilter) Apply(ctx context.Context, p NetPlan) error {
 			}
 		}
 	}
-	if len(p.XrayShape) > 0 {
+	// one download class per user for every kind of traffic (Z-06): the
+	// IFB device is needed as soon as anything is shaped, not only xray
+	if len(p.XrayShape) > 0 || len(p.HyShape) > 0 || len(p.VIPShape) > 0 || len(p.PPPShape) > 0 || anyWGShaped(p.WGShape) {
 		p.IFB = n.ensureIFB(ctx)
 	}
 	// an interface that is no longer an egress interface (pool address

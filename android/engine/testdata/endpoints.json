@@ -1,0 +1,398 @@
+[
+  {
+    "id": 1,
+    "protocol": "vless",
+    "variant": "vless · reality · tcp · vision",
+    "remark": "sara-VLESS-germany",
+    "address": "de.example.com",
+    "port": 443,
+    "security": "reality",
+    "engine": "xray",
+    "outbound": {
+      "protocol": "vless",
+      "settings": {
+        "vnext": [
+          {
+            "address": "de.example.com",
+            "port": 443,
+            "users": [
+              {
+                "encryption": "none",
+                "flow": "xtls-rprx-vision",
+                "id": "5a14b99e-50e4-4c07-bceb-eda4efd82961"
+              }
+            ]
+          }
+        ]
+      },
+      "streamSettings": {
+        "network": "tcp",
+        "realitySettings": {
+          "fingerprint": "chrome",
+          "publicKey": "U_dGvo8XUl75B8qHKmc6OL6j4hOKr2ozOzQLoJ_N6WI",
+          "serverName": "www.speedtest.net",
+          "shortId": "801a019cf687fd9d",
+          "spiderX": ""
+        },
+        "security": "reality"
+      },
+      "tag": "proxy"
+    }
+  },
+  {
+    "id": 2,
+    "protocol": "vmess",
+    "variant": "vmess · tls · ws",
+    "remark": "sara-VMESS-germany",
+    "address": "de.example.com",
+    "port": 443,
+    "security": "tls",
+    "engine": "xray",
+    "outbound": {
+      "protocol": "vmess",
+      "settings": {
+        "vnext": [
+          {
+            "address": "de.example.com",
+            "port": 443,
+            "users": [
+              {
+                "id": "5a14b99e-50e4-4c07-bceb-eda4efd82961",
+                "security": "auto"
+              }
+            ]
+          }
+        ]
+      },
+      "streamSettings": {
+        "network": "ws",
+        "security": "tls",
+        "sockopt": {
+          "dialerProxy": "fragment"
+        },
+        "tlsSettings": {
+          "fingerprint": "chrome",
+          "serverName": "front.example.com"
+        },
+        "wsSettings": {
+          "path": "/ws"
+        }
+      },
+      "tag": "proxy"
+    },
+    "extra_outbounds": [
+      {
+        "protocol": "freedom",
+        "settings": {
+          "fragment": {
+            "interval": "10-20",
+            "length": "40-60",
+            "packets": "tlshello"
+          }
+        },
+        "tag": "fragment"
+      }
+    ]
+  },
+  {
+    "id": 3,
+    "protocol": "trojan",
+    "variant": "trojan · tls · grpc",
+    "remark": "sara-TROJAN-germany",
+    "address": "de.example.com",
+    "port": 2053,
+    "security": "tls",
+    "engine": "xray",
+    "outbound": {
+      "protocol": "trojan",
+      "settings": {
+        "servers": [
+          {
+            "address": "de.example.com",
+            "password": "BUiqozNymyM6ev6BpxbY",
+            "port": 2053
+          }
+        ]
+      },
+      "streamSettings": {
+        "grpcSettings": {
+          "serviceName": "tg"
+        },
+        "network": "grpc",
+        "security": "tls",
+        "tlsSettings": {
+          "fingerprint": "chrome",
+          "serverName": "cdn.example.com"
+        }
+      },
+      "tag": "proxy"
+    }
+  },
+  {
+    "id": 4,
+    "protocol": "shadowsocks",
+    "variant": "shadowsocks · tcp",
+    "remark": "sara-SHADOWSOCKS-germany",
+    "address": "de.example.com",
+    "port": 8388,
+    "security": "ss",
+    "engine": "xray",
+    "outbound": {
+      "protocol": "shadowsocks",
+      "settings": {
+        "servers": [
+          {
+            "address": "de.example.com",
+            "method": "2022-blake3-aes-128-gcm",
+            "password": "siN4SDRy4Xjh2pks/whZ7g==:qS8J3CU+QMS6RmC3h8TsGg==",
+            "port": 8388
+          }
+        ]
+      },
+      "tag": "proxy"
+    }
+  },
+  {
+    "id": 5,
+    "protocol": "wireguard",
+    "variant": "wireguard",
+    "remark": "wireguard-host",
+    "address": "de.example.com",
+    "port": 51820,
+    "security": "wireguard",
+    "engine": "xray",
+    "outbound": {
+      "protocol": "wireguard",
+      "settings": {
+        "address": [
+          "10.66.0.2/32"
+        ],
+        "mtu": 1420,
+        "noKernelTun": true,
+        "peers": [
+          {
+            "allowedIPs": [
+              "0.0.0.0/0",
+              "::/0"
+            ],
+            "endpoint": "de.example.com:51820",
+            "keepAlive": 25,
+            "publicKey": "CsTihDCPwIq1n0azgWd6YeqE46mh+fbm0DFT9iw/T1Y="
+          }
+        ],
+        "secretKey": "1PrdFEKoV1z+Yo9RWK6i2VZbQO0ttSXCx9SMGRT2iIQ="
+      },
+      "tag": "proxy"
+    }
+  },
+  {
+    "id": 6,
+    "protocol": "hysteria2",
+    "variant": "hysteria2",
+    "remark": "hysteria2-host",
+    "address": "de.example.com",
+    "port": 8444,
+    "security": "pinned",
+    "engine": "xray",
+    "outbound": {
+      "protocol": "hysteria",
+      "settings": {
+        "address": "de.example.com",
+        "port": 8444,
+        "version": 2
+      },
+      "streamSettings": {
+        "finalmask": {
+          "udp": [
+            {
+              "settings": {
+                "password": "obfspass"
+              },
+              "type": "salamander"
+            }
+          ]
+        },
+        "hysteriaSettings": {
+          "auth": "BUiqozNymyM6ev6BpxbY",
+          "version": 2
+        },
+        "network": "hysteria",
+        "security": "tls",
+        "tlsSettings": {
+          "alpn": [
+            "h3"
+          ],
+          "pinnedPeerCertSha256": "503dcfc2ae6949a0f29e6c17af63d80dd8a7a79e5783a7a4be789a2e8ac85ddd",
+          "serverName": "www.bing.com"
+        }
+      },
+      "tag": "proxy"
+    }
+  },
+  {
+    "id": 10,
+    "protocol": "vless",
+    "variant": "vless · tls · tcp · vision",
+    "remark": "vtls-self",
+    "address": "de.example.com",
+    "port": 9443,
+    "security": "pinned",
+    "engine": "xray",
+    "outbound": {
+      "protocol": "vless",
+      "settings": {
+        "vnext": [
+          {
+            "address": "de.example.com",
+            "port": 9443,
+            "users": [
+              {
+                "encryption": "none",
+                "flow": "xtls-rprx-vision",
+                "id": "5a14b99e-50e4-4c07-bceb-eda4efd82961"
+              }
+            ]
+          }
+        ]
+      },
+      "streamSettings": {
+        "network": "tcp",
+        "security": "tls",
+        "tlsSettings": {
+          "fingerprint": "chrome",
+          "pinnedPeerCertSha256": "57d72b9d126cce3e49347b6d21ea732e96dfc54548f3da1205693bf9991d1ec6",
+          "serverName": "self.example.com"
+        }
+      },
+      "tag": "proxy"
+    }
+  },
+  {
+    "id": 11,
+    "protocol": "vless",
+    "variant": "vless · reality · grpc",
+    "remark": "vgrpc-r",
+    "address": "de.example.com",
+    "port": 9444,
+    "security": "reality",
+    "engine": "xray",
+    "outbound": {
+      "protocol": "vless",
+      "settings": {
+        "vnext": [
+          {
+            "address": "de.example.com",
+            "port": 9444,
+            "users": [
+              {
+                "encryption": "none",
+                "id": "5a14b99e-50e4-4c07-bceb-eda4efd82961"
+              }
+            ]
+          }
+        ]
+      },
+      "streamSettings": {
+        "grpcSettings": {
+          "serviceName": "gr"
+        },
+        "network": "grpc",
+        "realitySettings": {
+          "fingerprint": "chrome",
+          "publicKey": "WyQGIOZGxwHxKaYSrSwIjlxe6Sg8b9M8kaxLoqBle1Y",
+          "serverName": "www.microsoft.com",
+          "shortId": "a17400963decd755",
+          "spiderX": ""
+        },
+        "security": "reality"
+      },
+      "tag": "proxy"
+    }
+  },
+  {
+    "id": 13,
+    "protocol": "trojan",
+    "variant": "trojan · tls · tcp",
+    "remark": "trojan-tcp",
+    "address": "de.example.com",
+    "port": 9445,
+    "security": "tls",
+    "engine": "xray",
+    "outbound": {
+      "protocol": "trojan",
+      "settings": {
+        "servers": [
+          {
+            "address": "de.example.com",
+            "password": "BUiqozNymyM6ev6BpxbY",
+            "port": 9445
+          }
+        ]
+      },
+      "streamSettings": {
+        "network": "tcp",
+        "security": "tls",
+        "tlsSettings": {
+          "fingerprint": "chrome",
+          "serverName": "cdn.example.com"
+        }
+      },
+      "tag": "proxy"
+    }
+  },
+  {
+    "id": 14,
+    "protocol": "vmess",
+    "variant": "vmess · tcp",
+    "remark": "vmess-tcp",
+    "address": "de.example.com",
+    "port": 9081,
+    "security": "none",
+    "engine": "xray",
+    "outbound": {
+      "protocol": "vmess",
+      "settings": {
+        "vnext": [
+          {
+            "address": "de.example.com",
+            "port": 9081,
+            "users": [
+              {
+                "id": "5a14b99e-50e4-4c07-bceb-eda4efd82961",
+                "security": "auto"
+              }
+            ]
+          }
+        ]
+      },
+      "streamSettings": {
+        "network": "tcp"
+      },
+      "tag": "proxy"
+    }
+  },
+  {
+    "id": 15,
+    "protocol": "shadowsocks",
+    "variant": "shadowsocks · tcp",
+    "remark": "ss-chacha",
+    "address": "de.example.com",
+    "port": 9388,
+    "security": "ss",
+    "engine": "xray",
+    "outbound": {
+      "protocol": "shadowsocks",
+      "settings": {
+        "servers": [
+          {
+            "address": "de.example.com",
+            "method": "chacha20-ietf-poly1305",
+            "password": "BUiqozNymyM6ev6BpxbY",
+            "port": 9388
+          }
+        ]
+      },
+      "tag": "proxy"
+    }
+  }
+]

@@ -106,6 +106,9 @@ const (
 	// SetSubCSRFKey: random key of the subscription page's form tokens
 	// (never editable through the API, never returned by it).
 	SetSubCSRFKey = "sub_csrf_key"
+	// SetHetznerToken: sealed read-only Hetzner Cloud API token (Floating IP
+	// discovery, v1.3.0)
+	SetHetznerToken = "hetzner_token"
 )
 
 // DefaultSettings are written on first start.
@@ -128,6 +131,16 @@ func (s *Store) EnsureDefaults(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// IsSecretSetting reports settings that hold secrets: never returned by the
+// API (security review 100), sealed or not.
+func IsSecretSetting(key, value string) bool {
+	switch key {
+	case SetSubCSRFKey, SetAppCodeKey, setPanelSSHKey, setPanelSSHNext, SetHetznerToken:
+		return true
+	}
+	return strings.HasPrefix(value, "vsb1:") // a sealed value, whatever its key
 }
 
 // Setting returns a setting or "".

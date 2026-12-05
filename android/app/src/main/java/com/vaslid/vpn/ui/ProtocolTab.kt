@@ -1,0 +1,100 @@
+package com.vaslid.vpn.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.vaslid.vpn.R
+import com.vaslid.vpn.data.Endpoint
+import com.vaslid.vpn.util.Format
+
+@Composable
+fun ProtocolTab(vm: MainViewModel, onChosen: () -> Unit) {
+    val fa = isFa()
+    val cfg by vm.config.collectAsStateWithLifecycle()
+    val sel by vm.selected.collectAsStateWithLifecycle()
+    val delays by vm.delays.collectAsStateWithLifecycle()
+    val offline by vm.offline.collectAsStateWithLifecycle()
+    val eps = cfg?.endpoints ?: emptyList()
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.testTag("endpoints")) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.endpoints_title), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                TextButton(onClick = { vm.refresh() }) { Text(stringResource(R.string.refresh)) }
+                OutlinedButton(onClick = { vm.testAll() }) { Text(stringResource(R.string.test_all)) }
+            }
+            if (offline) Text(stringResource(R.string.offline_data), color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall)
+        }
+        if (eps.isEmpty()) item { Text(stringResource(R.string.no_endpoints)) }
+        items(eps, key = { it.id }) { ep ->
+            EndpointRow(ep, ep.id == sel, delays[ep.id], fa, onSelect = { vm.select(ep.id); onChosen() }, onTest = { vm.testOne(ep.id) })
+        }
+    }
+}
+
+@Composable
+private fun EndpointRow(ep: Endpoint, selected: Boolean, delay: Long?, fa: Boolean, onSelect: () -> Unit, onTest: () -> Unit) {
+    Section(modifier = Modifier.clickable(enabled = ep.usable) { onSelect() }.testTag("ep${ep.id}")) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            RadioButton(selected = selected, onClick = onSelect, enabled = ep.usable)
+            Column(Modifier.weight(1f)) {
+                Text(ep.remark, style = MaterialTheme.typography.titleSmall,
+                    color = if (ep.usable) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(listOf(ep.variant, ep.nodeName, ep.country).filter { it.isNotEmpty() }.joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (ep.engine == "xray") TextButton(onClick = onTest) {
+                Text(when {
+                    delay == null -> stringResource(R.string.test_delay)
+                    delay < 0 -> stringResource(R.string.delay_failed)
+                    else -> stringResource(R.string.delay_ms, Format.digits(delay.toString(), fa))
+                }, color = when {
+                    delay == null -> MaterialTheme.colorScheme.primary
+                    delay < 0 -> Brand.Red
+                    delay < 300 -> Brand.Green
+                    else -> Brand.Amber
+                })
+            }
+        }
+        if (ep.access.isNotEmpty()) AssistChip(onClick = {}, label = {
+            Text(when (ep.access) {
+                "dedicated" -> stringResource(R.string.access_dedicated)
+                "selected" -> stringResource(R.string.access_selected)
+                else -> stringResource(R.string.access_public)
+            })
+        })
+        if (!ep.usable) {
+            Text(stringResource(R.string.not_in_app), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
+            Text(when (ep.reason) {
+                "legacy_vpn" -> stringResource(R.string.reason_legacy_vpn)
+                "ikev2_psk_eap" -> stringResource(R.string.reason_ikev2_psk_eap)
+                "ikev2_server_id" -> stringResource(R.string.reason_ikev2_server_id)
+                "ikev2_cert_ecdsa" -> stringResource(R.string.reason_ikev2_cert_ecdsa)
+                "plain_unencrypted" -> stringResource(R.string.reason_plain_unencrypted)
+                else -> ep.reason
+            }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (ep.engine == "ikev2" && android.os.Build.VERSION.SDK_INT < 30) {
+            Text(stringResource(R.string.reason_ikev2_android11), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+        }
+    }
+}

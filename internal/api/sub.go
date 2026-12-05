@@ -123,6 +123,10 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request, prefix str
 		http.Error(w, "error", 500)
 		return
 	}
+	if len(parts) >= 2 && parts[1] == "app" {
+		s.subApp(w, r, prefix, u, parts)
+		return
+	}
 	subURL := s.subURL(r, u)
 	if len(parts) >= 2 && parts[1] == "reset" {
 		if r.Method != http.MethodPost || r.FormValue("csrf") != s.subCSRF(tok) {
@@ -221,7 +225,8 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request, prefix str
 		n := nonce()
 		page, err := sc.RenderPage(subURL, n, s.subCSRF(tok), subscription.PageOptions{
 			Lang: pageLang(r.Header.Get("Accept-Language")), Platform: platform,
-			AssetBase: prefix + "/" + subscription.BrandAssetsDir + "/" + subscription.BrandVersion()})
+			AssetBase: prefix + "/" + subscription.BrandAssetsDir + "/" + subscription.BrandVersion(),
+			App:       s.pageAppSection(w, r, prefix, u)})
 		if err != nil {
 			http.Error(w, "error", 500)
 			return

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -563,7 +564,10 @@ func TestReshapeShapesLateSessions(t *testing.T) {
 			found = true
 		}
 	}
-	if !found || !strings.Contains(a.net.lastTC, "qdisc add dev ppp3 root tbf rate 10mbit") {
+	// the session's download joins user 7's class on the IFB device (Z-06),
+	// its upload the user's iptables bucket
+	if !found || !strings.Contains(a.net.lastTC, "filter add dev ppp3 parent 1: prio 1 protocol all matchall action skbedit priority 2:") ||
+		!regexp.MustCompile(`class add dev \S+ parent 2: classid 2:\w+ htb rate 10mbit`).MatchString(a.net.lastTC) {
 		t.Fatalf("late PPP session not shaped:\n%s", a.net.lastTC)
 	}
 	// unchanged sessions: no new tc batch
@@ -676,6 +680,20 @@ func TestAgentPortGuard(t *testing.T) {
 	b.Resolve = func(context.Context, string) ([]string, error) { return nil, errors.New("dns down") }
 	if got := b.panelSources(context.Background()); strings.Join(got, ",") != "198.51.100.4" {
 		t.Fatalf("learnt address not persisted: %v", got)
+	}
+	// v1.3.0: an address not seen for panelIPTTL is dropped (previous panel
+	// server after a move), but the newest one always stays (no lockout)
+	b.mu.Lock()
+	b.panelSeen = map[string]time.Time{"192.0.2.1": time.Now().Add(-panelIPTTL - time.Hour), "192.0.2.2": time.Now().Add(-panelIPTTL - 2*time.Hour), "198.51.100.4": time.Now().Add(-time.Minute)}
+	b.mu.Unlock()
+	if got := b.panelSources(context.Background()); strings.Join(got, ",") != "198.51.100.4" {
+		t.Fatalf("stale panel addresses still admitted: %v", got)
+	}
+	b.mu.Lock()
+	b.panelSeen = map[string]time.Time{"192.0.2.1": time.Now().Add(-30 * 24 * time.Hour), "192.0.2.2": time.Now().Add(-40 * 24 * time.Hour)}
+	b.mu.Unlock()
+	if got := b.panelSources(context.Background()); strings.Join(got, ",") != "192.0.2.1" {
+		t.Fatalf("the newest learnt address must stay after a long outage: %v", got)
 	}
 }
 
@@ -1079,6 +1097,34 @@ func TestProxyCannotReachTheNodeItself(t *testing.T) {
 	if !strings.Contains(v6, "-A VASLID-OUT6 -m mark --mark 0x10000000/0xf0000000 -d ::1/128 -j REJECT") {
 		t.Fatalf("v6:\n%s", v6)
 	}
+	// v1.3.0: the node's own addresses (public, floating) too
+	if !strings.Contains(v4, "-A VASLID-OUT -m mark --mark 0x10000000/0xf0000000 -m addrtype --dst-type LOCAL -j REJECT") ||
+		!strings.Contains(v6, "-A VASLID-OUT6 -m mark --mark 0x10000000/0xf0000000 -m addrtype --dst-type LOCAL -j REJECT") {
+		t.Fatalf("own addresses not refused:\n%s\n%s", v4, v6)
+	}
+	// v1.3.0 finding 106: tunnel clients (kernel WireGuard, IPsec, PPP)
+	// reach the node through INPUT: only ICMP and DNS, nothing else
+	tun := RenderIPTables(NetPlan{Pools: []string{"10.66.0.0/16", "10.73.0.0/16", "bad;pool"}, AgentPort: 62050, AgentAllow: []string{"203.0.113.9"}})
+	for _, want := range []string{
+		"-A VASLID-IN -s 10.66.0.0/16 -p icmp -j ACCEPT\n-A VASLID-IN -s 10.66.0.0/16 -p udp --dport 53 -j ACCEPT\n-A VASLID-IN -s 10.66.0.0/16 -p tcp --dport 53 -j ACCEPT\n-A VASLID-IN -s 10.66.0.0/16 -j REJECT\n",
+		"-A VASLID-IN -s 10.73.0.0/16 -j REJECT\n",
+	} {
+		if !strings.Contains(tun, want) {
+			t.Fatalf("tunnel clients not kept off the node %q:\n%s", want, tun)
+		}
+	}
+	if strings.Contains(tun, "bad;pool") {
+		t.Fatal("invalid pool rendered")
+	}
+	hySelf := RenderHysteria(contract.Hysteria2Spec{CoreID: 3, Port: 8443}, "c", "k", "s", "91.107.244.174", "2a01:4f8:c17::1", "bogus")
+	for _, want := range []string{"reject(91.107.244.174/32)", "reject(2a01:4f8:c17::1/128)"} {
+		if !strings.Contains(hySelf, want) {
+			t.Fatalf("hysteria ACL missing own address %q:\n%s", want, hySelf)
+		}
+	}
+	if strings.Contains(hySelf, "bogus") {
+		t.Fatal("invalid address rendered into the hysteria ACL")
+	}
 	hy := RenderHysteria(contract.Hysteria2Spec{CoreID: 3, Port: 8443}, "c", "k", "s")
 	for _, want := range []string{"acl:", "reject(localhost)", "reject(127.0.0.0/8)", "reject(169.254.0.0/16)", "reject(::1/128)"} {
 		if !strings.Contains(hy, want) {
@@ -1115,5 +1161,106 @@ func TestRenderTCShapesEveryEgressInterface(t *testing.T) {
 	}
 	if got := (NetPlan{MainIface: "eth0"}).shapeIfaces(); len(got) != 1 || got[0] != "eth0" {
 		t.Errorf("single interface: %v", got)
+	}
+}
+
+// A speed-limited Hysteria2 user is shaped by client address: a new address
+// asks the loop for a reshape at once (real AWS node, rc.3: up to 5 s
+// unshaped at 200+ Mbit/s before the next tick); a known address or a user
+// without a limit does not.
+func TestHysteriaNewClientReshapesAtOnce(t *testing.T) {
+	a, _ := testAgent(t)
+	a.Apply(context.Background(), sampleState())
+	drain := func() bool {
+		select {
+		case <-a.reshapeCh:
+			return true
+		default:
+			return false
+		}
+	}
+	drain()
+	a.mu.Lock()
+	a.state.SpeedLimits = nil
+	a.mu.Unlock()
+	if !a.hyAuthenticate(3, hyAuthReq{Addr: "198.51.100.7:40000", Auth: "u7:pw"}).OK || drain() {
+		t.Fatal("unlimited user: no reshape expected")
+	}
+	a.mu.Lock()
+	a.state.SpeedLimits = map[int64]int{7: 40}
+	a.mu.Unlock()
+	if !a.hyAuthenticate(3, hyAuthReq{Addr: "198.51.100.7:40001", Auth: "u7:pw"}).OK || !drain() {
+		t.Fatal("new address of a limited user: reshape not requested")
+	}
+	if !a.hyAuthenticate(3, hyAuthReq{Addr: "198.51.100.7:40001", Auth: "u7:pw"}).OK || drain() {
+		t.Fatal("known address: no second reshape expected")
+	}
+}
+
+// Z-06: one user's download on a node — Xray, Hysteria2, IKEv2, WireGuard,
+// PPP, every interface — shares one class on the IFB device, and the
+// user's tunnel uploads share one hashlimit bucket. Found on a real AWS
+// node: REALITY + Hysteria2 of one user ran at 27 + 27 Mbit/s with 40.
+func TestOneSpeedClassPerUserOnTheNode(t *testing.T) {
+	p := NetPlan{MainIface: "eth0", IFB: "vslifb0", NICs: []NICRoute{{Iface: "ens6", Index: 2, Locals: []string{"172.31.18.246"}}},
+		XrayShape: map[int64]int{7: 40},
+		HyShape:   map[int64]HyShaped{7: {Mbps: 40, Addrs: []string{"198.51.100.7:40000"}}},
+		VIPShape:  map[string]int{"10.73.0.2": 40, "10.73.0.3": 40, "10.73.0.9": 5},
+		VIPUser:   map[string]int64{"10.73.0.2": 7, "10.73.0.3": 7, "10.73.0.9": 9},
+		WGShape:   map[string]map[string]int{"vsl1": {"10.66.0.2": 40}},
+		WGUser:    map[string]int64{"10.66.0.2": 7},
+		PPPShape:  map[string]int{"ppp3": 40},
+		PPPUser:   map[string]int64{"ppp3": 7}}
+	tc := RenderTC(p)
+	ifbClasses := regexp.MustCompile(`(?m)^class add dev vslifb0 parent 2: classid 2:(\w+) htb rate (\d+)mbit`).FindAllStringSubmatch(tc, -1)
+	// user 7 and user 9, nothing else (the default class is 100gbit)
+	if len(ifbClasses) != 2 {
+		t.Fatalf("IFB classes: %v\n%s", ifbClasses, tc)
+	}
+	c7 := ""
+	for _, m := range ifbClasses {
+		if m[2] == "40" {
+			c7 = m[1]
+		}
+	}
+	// every download path of user 7 ends in that class
+	for _, want := range []string{
+		"handle 0x10000007 fw flowid 2:" + c7, // xray (IFB filter)
+		"match ip dst 198.51.100.7/32 match ip dport 40000 0xffff action skbedit priority 2:" + c7,
+		"dev vsl1 parent 1: prio 1 protocol ip u32 match ip dst 10.66.0.2/32 action skbedit priority 2:" + c7,
+		"dev ppp3 parent 1: prio 1 protocol all matchall action skbedit priority 2:" + c7,
+	} {
+		if !strings.Contains(tc, want) {
+			t.Fatalf("missing %q:\n%s", want, tc)
+		}
+	}
+	// both virtual IPs of user 7 (two devices) on both interfaces
+	if n := strings.Count(tc, "fw action skbedit priority 2:"+c7+" pipe action mirred egress redirect dev vslifb0"); n != 4 {
+		t.Fatalf("virtual IPs of user 7 redirected %d times, want 4 (2 IPs x 2 interfaces):\n%s", n, tc)
+	}
+	// no per-protocol class at the user's rate on the egress devices
+	if regexp.MustCompile(`class add dev (eth0|ens6|vsl1|ppp3) parent 1: classid 1:\w+ htb rate 5mbit`).MatchString(tc) ||
+		strings.Contains(tc, "root tbf") {
+		t.Fatalf("a separate class remains:\n%s", tc)
+	}
+	ipt := RenderIPTables(p)
+	bucket := "--hashlimit-name vu7r28 "
+	for _, src := range []string{"-s 10.73.0.2/32 ", "-s 10.73.0.3/32 ", "-s 10.66.0.2/32 ", "-i ppp3 "} {
+		if !strings.Contains(ipt, "-A VASLID-FWD "+src+"-m hashlimit "+bucket) {
+			t.Fatalf("upload of %s not in user 7's bucket:\n%s", src, ipt)
+		}
+	}
+	if strings.Contains(ipt, "--hashlimit-mode srcip") {
+		t.Fatalf("per-address upload bucket left for owned addresses:\n%s", ipt)
+	}
+	// a new rate is a new table (a hashlimit table keeps its parameters)
+	p.VIPShape["10.73.0.2"] = 20
+	if !strings.Contains(RenderIPTables(p), "vu7r14 ") {
+		t.Fatal("rate change kept the old bucket name")
+	}
+	// without an IFB device each kind keeps its own limit (old behaviour)
+	p.IFB = ""
+	if tc := RenderTC(p); strings.Contains(tc, "skbedit") || !strings.Contains(tc, "root tbf rate 40mbit") {
+		t.Fatalf("fallback without IFB:\n%s", tc)
 	}
 }

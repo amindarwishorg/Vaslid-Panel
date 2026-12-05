@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -25,7 +26,9 @@ func yamlQuote(s string) string {
 // RenderHysteria renders a hysteria2 server config (YAML). Users are not in
 // the file: hysteria authenticates every connection against the agent
 // (hyauth.go), so user changes never restart hysteria.
-func RenderHysteria(s contract.Hysteria2Spec, certFile, keyFile, statsSecret string) string {
+// RenderHysteria renders one Hysteria2 core. self is the node's own public
+// addresses (ownAddrs): users may not reach them through the proxy either.
+func RenderHysteria(s contract.Hysteria2Spec, certFile, keyFile, statsSecret string, self ...string) string {
 	var b strings.Builder
 	listen := ""
 	if ip := net.ParseIP(s.Listen); ip != nil && ip.To4() != nil {
@@ -53,6 +56,18 @@ func RenderHysteria(s contract.Hysteria2Spec, certFile, keyFile, statsSecret str
 	b.WriteString("\nacl:\n  inline:\n    - reject(localhost)\n")
 	for _, n := range append(append([]string{}, proxyBlocked4...), proxyBlocked6...) {
 		fmt.Fprintf(&b, "    - reject(%s)\n", n)
+	}
+	// the node's own public addresses: a service listening there (sshd, an
+	// operator's service) would otherwise be reachable from inside the host,
+	// past a cloud firewall (xray: VASLID-OUT --dst-type LOCAL)
+	for _, a := range self {
+		if ip := net.ParseIP(a); ip != nil {
+			bits := 128
+			if ip.To4() != nil {
+				ip, bits = ip.To4(), 32
+			}
+			fmt.Fprintf(&b, "    - reject(%s/%d)\n", ip.String(), bits)
+		}
 	}
 	if listen != "" {
 		// the owner's traffic leaves from its own address, IPv4 only (no
@@ -133,4 +148,41 @@ func (h *HysteriaClient) Kick(ctx context.Context, coreID int64, userIDs []int64
 	}
 	resp.Body.Close()
 	return nil
+}
+
+// ownAddrs returns the node's own global unicast addresses that are not in
+// the ranges blocked anyway (loopback, link-local, private, CGNAT, ULA),
+// sorted, so the rendered Hysteria2 configuration changes only when an
+// address does.
+func ownAddrs() []string {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil
+	}
+	var blocked []*net.IPNet
+	for _, c := range append(append([]string{}, proxyBlocked4...), proxyBlocked6...) {
+		if _, n, err := net.ParseCIDR(c); err == nil {
+			blocked = append(blocked, n)
+		}
+	}
+	seen := map[string]bool{}
+	var out []string
+next:
+	for _, a := range addrs {
+		n, ok := a.(*net.IPNet)
+		if !ok || !n.IP.IsGlobalUnicast() {
+			continue
+		}
+		for _, b := range blocked {
+			if b.Contains(n.IP) {
+				continue next
+			}
+		}
+		if s := n.IP.String(); !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	sort.Strings(out)
+	return out
 }

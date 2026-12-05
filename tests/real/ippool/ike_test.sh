@@ -31,7 +31,7 @@ xfer() { # curl options for the path...
   sent=$(curl -s --max-time 300 "$@" -X POST --data-binary @/tmp/vt-up.bin "http://$ECHO:18080/sink" | tr -d '\n'); rm -f /tmp/vt-up.bin
   printf '   XFER down=%s up=%s\n' "${got:-0}" "${sent:-0}"
 }
-n=$1 sub=$2 hid=$3 addr=$4; ECHO=${ECHO:-91.107.244.174}; umask 077
+n=$1 sub=$2 hid=$3 addr=$4; ECHO=${ECHO:?set ECHO to an observer host that is not the node under test (finding 106: tunnel clients cannot reach the node itself)}; umask 077
 prof=$(curl -fsS "$sub/file/$hid/mobileconfig" 2>/dev/null)
 read -r user pw psk rid < <(printf '%s' "$prof" | python3 -c "
 import plistlib,sys,base64

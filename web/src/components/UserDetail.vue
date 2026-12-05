@@ -6,6 +6,7 @@ import Modal from './Modal.vue'
 import Copy from './Copy.vue'
 import QR from './QR.vue'
 import UserForm from './UserForm.vue'
+import UserApp from './UserApp.vue'
 import { get, post, put, del, toast, confirmBox, act } from '../lib/api.js'
 import { t, statusLabel } from '../lib/i18n.js'
 import { formatBytes, toFa, pct, ago } from '../lib/format.js'
@@ -14,7 +15,7 @@ import { formatJalali } from '../lib/jalali.js'
 const props = defineProps({ id: Number, groups: Array })
 const emit = defineEmits(['close', 'changed'])
 const u = ref(null)
-const view = ref('main') // main|links|devices|edit
+const view = ref('main') // main|links|devices|edit|app
 const links = ref(null)
 const devices = ref(null)
 const load = async () => { u.value = await get(`/users/${props.id}`) }
@@ -67,7 +68,8 @@ const protoTitle = { vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan', shadowsoc
 </script>
 
 <template>
-  <UserForm v-if="view === 'edit'" :user="u" :groups="groups" @close="view = 'main'" @saved="(r) => { u = r; view = 'main'; emit('changed') }" />
+  <UserApp v-if="view === 'app'" :id="id" :username="u?.username" @close="view = 'main'" />
+  <UserForm v-else-if="view === 'edit'" :user="u" :groups="groups" @close="view = 'main'" @saved="(r) => { u = r; view = 'main'; emit('changed') }" />
   <Modal v-else-if="view === 'links'" :title="t('لینک‌ها') + ' — ' + (u?.username || '')" size="wide" @close="view = 'main'">
     <div v-if="!links" class="empty">…</div>
     <div v-else class="stack">
@@ -164,6 +166,7 @@ const protoTitle = { vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan', shadowsoc
     <template #footer v-if="u">
       <button data-testid="ud-links" @click="openLinks">🔗 {{ t('لینک‌ها') }}</button>
       <button data-testid="ud-devices-btn" @click="openDevices">📱 {{ t('دستگاه‌ها') }}</button>
+      <button data-testid="ud-app" @click="view = 'app'">📲 {{ t('اپلیکیشن') }}</button>
       <button data-testid="ud-edit" @click="view = 'edit'">✎ {{ t('ویرایش') }}</button>
       <button data-testid="ud-reset-usage" @click="resetUsage">↺ {{ t('صفر کردن مصرف') }}</button>
       <button data-testid="ud-reset-links" @click="resetLinks">⟳ {{ t('ریست لینک‌ها') }}</button>

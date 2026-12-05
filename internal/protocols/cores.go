@@ -6,9 +6,11 @@
 package protocols
 
 import (
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -169,7 +171,7 @@ func (ikev2Core) Normalize(in CoreInput, prev *store.Core, env Env) (json.RawMes
 			}
 		case "self":
 			if sec["cert_pem"] == "" || in.Secrets["regenerate"] == "1" {
-				cert, key, err := SelfSigned(c.ServerAddress, 10*365*24*time.Hour)
+				cert, key, err := SelfSignedIKE(c.ServerAddress, 10*365*24*time.Hour)
 				if err != nil {
 					return nil, nil, err
 				}
@@ -183,7 +185,7 @@ func (ikev2Core) Normalize(in CoreInput, prev *store.Core, env Env) (json.RawMes
 				return nil, nil, verr("گواهی Let's Encrypt برای IKEv2 به دامنه (نه IP) در آدرس سرور نیاز دارد")
 			}
 			if sec["cert_pem"] == "" || in.Secrets["regenerate"] == "1" || (prev != nil && serverAddrChanged(prev, c.ServerAddress)) {
-				cert, key, err := SelfSigned(c.ServerAddress, 10*365*24*time.Hour)
+				cert, key, err := SelfSignedIKE(c.ServerAddress, 10*365*24*time.Hour)
 				if err != nil {
 					return nil, nil, err
 				}
@@ -445,9 +447,52 @@ func GeneratePSK() string { return auth.RandomAlnum(24) }
 
 // SelfSigned creates a self-signed ECDSA certificate for name (domain or IP).
 func SelfSigned(name string, validity time.Duration) (certPEM, keyPEM string, err error) {
-	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	return selfSigned(name, validity, false)
+}
+
+// SelfSignedIKE creates the self-signed certificate of an IKEv2 core: an
+// RSA-2048 key, because Android's built-in IKEv2 client (the Vaslid VPN
+// app) verifies RSA signatures only (real test: an ECDSA server failed
+// with "Unrecognized ASN.1 objects for Signature algorithm and Hash").
+// iOS, macOS, Windows and strongSwan accept both.
+func SelfSignedIKE(name string, validity time.Duration) (certPEM, keyPEM string, err error) {
+	return selfSigned(name, validity, true)
+}
+
+// RSACert reports whether the first certificate of a PEM bundle has an RSA
+// public key (an IKEv2 server certificate Android accepts).
+func RSACert(certPEM string) bool {
+	b, _ := pem.Decode([]byte(certPEM))
+	if b == nil || b.Type != "CERTIFICATE" {
+		return false
+	}
+	c, err := x509.ParseCertificate(b.Bytes)
 	if err != nil {
-		return "", "", err
+		return false
+	}
+	_, ok := c.PublicKey.(*rsa.PublicKey)
+	return ok
+}
+
+func selfSigned(name string, validity time.Duration, rsaKey bool) (certPEM, keyPEM string, err error) {
+	var signer crypto.Signer
+	var keyBlock *pem.Block
+	if rsaKey {
+		k, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			return "", "", err
+		}
+		signer, keyBlock = k, &pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(k)}
+	} else {
+		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			return "", "", err
+		}
+		kd, err := x509.MarshalECPrivateKey(k)
+		if err != nil {
+			return "", "", err
+		}
+		signer, keyBlock = k, &pem.Block{Type: "EC PRIVATE KEY", Bytes: kd}
 	}
 	serial, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
 	tpl := &x509.Certificate{
@@ -467,15 +512,11 @@ func SelfSigned(name string, validity time.Duration) (certPEM, keyPEM string, er
 	} else {
 		tpl.DNSNames = []string{name}
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &k.PublicKey, k)
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, signer.Public(), signer)
 	if err != nil {
 		return "", "", err
 	}
-	kd, err := x509.MarshalECPrivateKey(k)
-	if err != nil {
-		return "", "", err
-	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kd})), nil
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), string(pem.EncodeToMemory(keyBlock)), nil
 }
 
 func checkCertPair(certPEM, keyPEM string) (int64, error) {

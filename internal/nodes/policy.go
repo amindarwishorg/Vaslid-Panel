@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"sort"
@@ -25,14 +26,24 @@ const (
 	// leaseRefresh: a node's ceiling is refreshed when less than this share
 	// of its lease is left (avoids a push every cycle for busy users).
 	leaseRefresh = 0.5
+	// leaseRaiseSecs: a ceiling is raised as well when what is left lasts
+	// less than this at the node's rate (the agent asks at 3 s; a top-up
+	// took 0.6–1.8 s between the real test nodes).
+	leaseRaiseSecs = 6
 	// speedSaturated: a node using this share of its speed allocation wants
 	// more. Real test (rc.5): TCP behind a 2 Mbit/s policer over a real path
 	// reached only ~65 % of the share, so with 85 % the shares never grew and
 	// the user stayed at the floor (1.3 of 40 Mbit/s).
 	speedSaturated = 0.6
 	// leaseRecent / leaseRecentRate: a node where the user had traffic in
-	// the last leaseRecent seconds weighs at least leaseRecentRate.
-	leaseRecent     = 15 * 60
+	// the last leaseRecent seconds weighs at least leaseRecentRate and counts
+	// as active. v1.3.0 (byte lease v2): 30 s instead of 15 minutes. With 15
+	// minutes a node the user had left kept a large share of the rest, and the
+	// user was cut early on the node in use (known gap 56). Pauses shorter
+	// than the window keep the split; after it the idle node is lowered to
+	// its seed (confirmed with its counter first) and the node in use is
+	// raised, and a node that runs low asks at once (agent GET /v1/wait).
+	leaseRecent     = 30
 	leaseRecentRate = 4 << 20
 	// leaseIdleCap: while the user is active on some node, a node where it is
 	// idle (no traffic now or recently) holds at most this much of the rest;
@@ -41,7 +52,23 @@ const (
 	// of the rest at 20 Mbit/s) was still unused when the active node's lease
 	// ran out, so the user was cut 1.3–1.5 MiB before the end of a 100 MiB
 	// quota. The idle node keeps enough to start a session there.
-	leaseIdleCap = 1 << 20
+	// v1.3.0: 32 MiB instead of 1 MiB. A top-up (agent asks, panel
+	// collects that node and pushes both phases) took 0.6–1.8 s between the
+	// real test nodes; 1 MiB lasts 0.08 s at 100 Mbit/s, so the first
+	// connection on a node the user had moved to was cut. With the agent
+	// asking when less than 3 s are left at its rate (leaseAskWindow), 32 MiB
+	// (2.7 s at 100 Mbit/s) was still cut in 2 of 4 real switches at 100
+	// Mbit/s and 3 of 4 unlimited (rc.2): the AWS test node took its first
+	// 34 MiB in 0.5 s (≈ 550 Mbit/s), the panel raised it 0.8 s later, but
+	// the connection was already cut (client back after 1–5 s). 128 MiB lasts
+	// 10 s at 100 Mbit/s and ~2 s at 550 Mbit/s. A larger seed changes no
+	// bound: Σ leases ≤ remaining holds, and the cap shrinks with the rest
+	// (remaining / 2·online nodes), so near the end of a quota the seeds are
+	// small again and the node in use asks for the rest.
+	leaseIdleCap = 128 << 20
+	// leaseEndGame: below this rest the seeds go to the node in use
+	// (computePolicy): 2 s at 1 Gbit/s, enough for one last top-up.
+	leaseEndGame = 2 * leaseIdleCap
 )
 
 // policyNow is the clock of the lease computation (tests replace it).
@@ -53,6 +80,9 @@ type polNode struct {
 	Ratio  float64
 	Epoch  string
 	Online bool // reachable now (can receive a new policy)
+	// Asked: users that asked this node's agent for a top-up; their ceiling
+	// is raised whenever more is available (no refresh hysteresis)
+	Asked map[int64]bool
 }
 
 // polKey identifies a (node, user) row.
@@ -136,10 +166,47 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 			idleCapped := map[int64]bool{}
 			var activeW, idleTaken float64
 			anyActive := false
+			online := 0
 			for _, n := range nodes {
-				if n.Online && n.Ratio > 0 && isActive(n) {
-					anyActive = true
+				if n.Online && n.Ratio > 0 {
+					online++
+					if isActive(n) {
+						anyActive = true
+					}
 				}
+			}
+			// nobody active now: the node used last (anchor) keeps the bulk,
+			// the others their seed — the next download most likely starts
+			// where the user was; another node asks for more at once
+			if !anyActive {
+				var anchor int64
+				var at int64
+				for _, n := range nodes {
+					if r := row(n.ID, u.ID); n.Online && n.Ratio > 0 && r.ActiveAt > at {
+						anchor, at = n.ID, r.ActiveAt
+					}
+				}
+				if anchor != 0 {
+					anyActive = true
+					prev := isActive
+					isActive = func(n polNode) bool { return n.ID == anchor || prev(n) }
+				}
+			}
+			// the seed of an idle node shrinks with the rest, so seeds never
+			// hold a large part of a small remainder
+			idleCap := float64(leaseIdleCap)
+			if online > 0 {
+				idleCap = math.Min(idleCap, remaining/float64(2*online))
+			}
+			// end of the quota: idle nodes hold no seed, the node in use
+			// gets all of the rest in one grant. Real nodes (rc.5, 500
+			// Mbit/s, 1300 MiB): with seeds of remaining/(2·online) every
+			// top-up left the node in use with ¾ of the rest, each top-up
+			// took longer than that lasted, and the connection was cut 113
+			// MiB before the quota (2 of 2 runs). A node switch inside the
+			// last leaseEndGame starts without a seed (it asks at once).
+			if remaining < leaseEndGame {
+				idleCap = 0
 			}
 			if anyActive && remaining > 0 && sumW > 0 {
 				for _, n := range nodes {
@@ -151,7 +218,7 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 						continue
 					}
 					idleCapped[n.ID] = true
-					idleTaken += math.Min(remaining*w[n.ID]/sumW, leaseIdleCap)
+					idleTaken += math.Min(remaining*w[n.ID]/sumW, idleCap)
 				}
 			}
 			for _, n := range nodes {
@@ -180,7 +247,7 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 				if remaining > 0 && sumW > 0 {
 					target = remaining * w[n.ID] / sumW
 					if idleCapped[n.ID] {
-						target = math.Min(target, leaseIdleCap)
+						target = math.Min(target, idleCap)
 					} else if activeW > 0 {
 						target = (remaining - idleTaken) * w[n.ID] / activeW
 					}
@@ -194,7 +261,16 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 					plan.node(n).ByteLimits[u.ID] = desired
 				case r.ByteLimit >= 0 && desired > r.ByteLimit && raise:
 					left := float64(r.ByteLimit - r.Cum)
-					if r.Held || left < leaseRefresh*float64(desired-r.Cum) {
+					// also when what is left lasts less than leaseRaiseSecs at
+					// the node's rate: real nodes (rc.6, 500 Mbit/s) — the
+					// node in use held almost all of the rest, so the seed
+					// freed elsewhere passed the half rule only when ~2 s were
+					// left, less than a top-up takes: cut 115 MiB early
+					// and always for a user that asked (real nodes, rc.7: the
+					// agent asked once at half of a 1172 MiB lease, the half
+					// rule declined, the agent did not ask again and the
+					// user was held and cut 115 MiB before the quota)
+					if r.Held || n.Asked[u.ID] || left < leaseRefresh*float64(desired-r.Cum) || left < float64(r.Rate)*leaseRaiseSecs {
 						plan.node(n).ByteLimits[u.ID] = desired
 					}
 				}
@@ -348,6 +424,8 @@ func waterfill(total int, demand map[int64]int, ids []int64) map[int64]int {
 
 // pushPolicies runs after every poll cycle: lowers first, then raises.
 func (m *Manager) pushPolicies(ctx context.Context) {
+	m.policyMu.Lock()
+	defer m.policyMu.Unlock()
 	ns, err := m.S.ListNodes(ctx)
 	if err != nil {
 		return
@@ -365,6 +443,12 @@ func (m *Manager) pushPolicies(ctx context.Context) {
 		nodes = append(nodes, polNode{ID: n.ID, Ratio: n.UsageRatio, Epoch: n.UsageEpoch,
 			Online: (n.Status == "online" || n.Status == "error") && !unsupported})
 	}
+	m.mu.Lock()
+	for i := range nodes {
+		nodes[i].Asked = m.asked[nodes[i].ID]
+		delete(m.asked, nodes[i].ID)
+	}
+	m.mu.Unlock()
 	users, err := m.S.PolicyUsers(ctx)
 	if err != nil {
 		return
@@ -534,4 +618,86 @@ func activeNodesByUser(ctx context.Context, s *store.Store) (map[int64]map[int64
 // otherwise they could be spent a second time elsewhere (real test, rc.12).
 func effectiveCeiling(sent, counted int64) int64 {
 	return max(sent, counted)
+}
+
+// startLeaseWaiters runs one lease long-poll per online node whose agent
+// supports it (byte lease v2). A waiter ends on any error; the next cycle
+// starts it again.
+func (m *Manager) startLeaseWaiters(ctx context.Context, ns []*store.Node) {
+	for _, n := range ns {
+		if !n.Enrolled || n.Status != "online" || !nodeFeature(n, contract.FeatureLeaseWait) {
+			continue
+		}
+		m.mu.Lock()
+		if m.waiters == nil {
+			m.waiters = map[int64]bool{}
+		}
+		running := m.waiters[n.ID]
+		m.waiters[n.ID] = true
+		m.mu.Unlock()
+		if !running {
+			go m.leaseWaiter(ctx, n)
+		}
+	}
+}
+
+// leaseWaitTimeout is the long-poll's server-side wait.
+const leaseWaitTimeout = 15
+
+// leaseWaiter long-polls GET /v1/wait on one node. A newer want generation
+// means a user has spent half of its lease there (or is held): the node is
+// collected (fresh counters) and the leases are re-planned at once.
+func (m *Manager) leaseWaiter(ctx context.Context, n *store.Node) {
+	defer func() { m.mu.Lock(); delete(m.waiters, n.ID); m.mu.Unlock() }()
+	var since int64 = -1
+	for ctx.Err() == nil {
+		var out struct {
+			Gen  int64   `json:"gen"`
+			Want []int64 `json:"want"`
+		}
+		path := fmt.Sprintf("/v1/wait?since=%d&timeout=%d", max(since, 0), leaseWaitTimeout)
+		if since < 0 {
+			path = fmt.Sprintf("/v1/wait?since=%d&timeout=1", int64(1)<<62) // learn the generation
+		}
+		if err := m.call(ctx, n, http.MethodGet, path, nil, &out, (leaseWaitTimeout+10)*time.Second); err != nil {
+			return
+		}
+		woke := since >= 0 && out.Gen > since
+		if out.Gen < since {
+			woke = len(out.Want) > 0 // agent restarted: generation from zero
+		}
+		since = out.Gen
+		if !woke {
+			continue
+		}
+		t0 := time.Now()
+		m.topUp(ctx, n.ID, out.Want)
+		m.Log.Debug("lease top-up", "node", n.Name, "users", out.Want, "ms", time.Since(t0).Milliseconds())
+	}
+}
+
+// topUp collects one node and re-plans the leases (lease top-up request).
+func (m *Manager) topUp(ctx context.Context, nodeID int64, want []int64) {
+	m.mu.Lock()
+	if len(want) > 0 {
+		if m.asked == nil {
+			m.asked = map[int64]map[int64]bool{}
+		}
+		if m.asked[nodeID] == nil {
+			m.asked[nodeID] = map[int64]bool{}
+		}
+		for _, uid := range want {
+			m.asked[nodeID][uid] = true
+		}
+	}
+	l := m.syncMu[nodeID]
+	m.mu.Unlock()
+	if l != nil {
+		l.Lock()
+		if n, err := m.S.GetNode(ctx, nodeID); err == nil {
+			m.collectUsage(ctx, n)
+		}
+		l.Unlock()
+	}
+	m.pushPolicies(ctx)
 }

@@ -1,5 +1,20 @@
 # Next actions (in order)
 
+## v1.3.0 + Vaslid VPN 1.0.0 — release in progress (2026-12-05)
+
+Status per requirement: docs/v1.3.0-plan.md (Z-01 … Z-48). Last
+pre-release: v1.3.0-rc.8 (c49fcab), on the test panel and both nodes; all
+measurements done on it. Open, in order:
+1. Stable: PR dev/v1.3.0 → main, tag v1.3.0, release verification.
+2. App: build APK/AAB from the tagged commit (`scripts/android/build.sh
+   1.0.0`), attach to the release; replace the test releases on the test
+   panel; final emulator pass.
+3. Cleanup and HANDOVER.md; AWS observer rules TCP 18080 / UDP 18054 need
+   `aws login --profile vaslid-test` (the session expired).
+4. Owner actions: Google developer verification and Play submission
+   (docs/android-play.md, known-gaps 58); physical-phone tests; external
+   penetration test; a 1000 Mbit/s path (known gap 55).
+
 ## v1.2.0 — released (2026-12-04)
 
 Released from PR #7 (dev/v1.2.0 → main); test panel and both nodes run

@@ -127,6 +127,22 @@ type PageOptions struct {
 	Lang      string // initial language: "fa" (default) or "en"
 	Platform  string // android|ios|windows|macos|linux|"" (orders the app list)
 	AssetBase string // URL path of the brand files, e.g. /sub/_/brand/<version>
+	// App: the Vaslid VPN app section (v1.3.0); nil = not shown
+	App *AppSection
+}
+
+// AppSection is what the subscription page shows about the Vaslid app.
+type AppSection struct {
+	Code      string // login code ("" = hidden or none)
+	Download  bool   // a release is published and downloads are allowed
+	Version   string
+	Size      string
+	Remaining int    // downloads left today, -1 = unlimited
+	ResetAt   string // when the counter resets (display)
+	CSRF      string // binds the download form to this page
+	// PairURL: vaslid://pair?panel=…&code=… (opens an installed app)
+	PairURL   template.URL
+	TicketURL string
 }
 
 // PageData feeds the subscription page template. It holds only what the
@@ -178,6 +194,7 @@ type PageData struct {
 	Logo      template.HTML
 	Favicon   template.URL
 	TouchIcon string
+	App       *AppSection
 }
 
 // Group is a protocol section on the page.
@@ -286,6 +303,11 @@ func (c *Context) RenderPage(subURL, nonce, csrf string, opts ...PageOptions) ([
 	}
 	base := pathOf(subURL)
 	d.ResetURL, d.FileBase = base+"/reset", base+"/file"
+	if o.App != nil {
+		a := *o.App
+		a.TicketURL = base + "/app/ticket"
+		d.App = &a
+	}
 	asset := o.AssetBase
 	if asset == "" {
 		asset = base

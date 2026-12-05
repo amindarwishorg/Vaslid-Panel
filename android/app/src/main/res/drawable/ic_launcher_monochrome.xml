@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Vaslid route mark, one colour (themed icons) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M38.79,42.48 L54,74 L71.5,37.75" android:strokeColor="@color/mark" android:strokeWidth="8"
+        android:strokeLineJoin="round" android:fillColor="#00000000" />
+    <path android:pathData="M36.5,37.75m-5.25,0a5.25,5.25 0,1 1,10.5 0a5.25,5.25 0,1 1,-10.5 0"
+        android:strokeColor="@color/mark" android:strokeWidth="4.5" android:fillColor="#00000000" />
+    <path android:pathData="M71.5,37.75m-7.5,0a7.5,7.5 0,1 1,15 0a7.5,7.5 0,1 1,-15 0" android:fillColor="@color/mark" />
+</vector>

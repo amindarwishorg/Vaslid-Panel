@@ -105,6 +105,7 @@ type Agent struct {
 	devAdmitted map[int64]map[string]time.Time
 	devCheckAt  time.Time
 	watch       leaseWatcher
+	want        leaseWant // lease top-up requests (leasewant.go)
 	services    map[string]*contract.ServiceStatus
 	kickedUsers map[int64]kick  // device-limit kicks: user blocked on protocols that cannot drop one device
 	kickedXray  map[string]kick // "uid|ip" blocked in xray routing
@@ -425,11 +426,15 @@ func (a *Agent) shapeDynamic(st *contract.NodeState, plan *NetPlan) {
 			plan.XrayShape[uid] = mbps
 		}
 	}
+	// owners: one class / upload bucket per user on the node (Z-06)
+	plan.WGUser, plan.PPPUser, plan.VIPUser = map[string]int64{}, map[string]int64{}, map[string]int64{}
 	for _, w := range st.WireGuard {
 		ips := map[string]int{}
 		for _, p := range w.Peers {
 			if m := st.SpeedLimits[p.UserID]; m > 0 {
-				ips[strings.TrimSuffix(p.AllowedIP, "/32")] = m
+				ip := strings.TrimSuffix(p.AllowedIP, "/32")
+				ips[ip] = m
+				plan.WGUser[ip] = p.UserID
 			}
 		}
 		plan.WGShape[WGIface(w.CoreID)] = ips
@@ -437,12 +442,14 @@ func (a *Agent) shapeDynamic(st *contract.NodeState, plan *NetPlan) {
 	for _, s := range a.ppp.Live() {
 		if uid, ok := contract.ParseUserEmail(s.User); ok && st.SpeedLimits[uid] > 0 {
 			plan.PPPShape[s.Iface] = st.SpeedLimits[uid]
+			plan.PPPUser[s.Iface] = uid
 		}
 	}
 	plan.HyShape = a.hyShape(st.SpeedLimits)
 	for _, sa := range sas {
 		if uid, ok := contract.ParseUserEmail(sa.Identity); ok && sa.VirtualIP != "" && st.SpeedLimits[uid] > 0 {
 			plan.VIPShape[sa.VirtualIP] = st.SpeedLimits[uid]
+			plan.VIPUser[sa.VirtualIP] = uid
 		}
 	}
 }
@@ -797,7 +804,7 @@ func (a *Agent) applyHysteria(ctx context.Context, st *contract.NodeState, block
 		// The certificate digest is part of the file, so a renewed (ACME)
 		// certificate restarts hysteria, which loads certificates only at start.
 		h.SendFrom = a.poolSharedSrc()
-		conf := RenderHysteria(h, cert, key, a.hy.Secret) + "# certificate sha256: " + fileDigest(cert) + "\n"
+		conf := RenderHysteria(h, cert, key, a.hy.Secret, ownAddrs()...) + "# certificate sha256: " + fileDigest(cert) + "\n"
 		changed, err := writeFileAtomic(filepath.Join(dir, name+".yaml"), []byte(conf), 0o600)
 		if err != nil {
 			errs = append(errs, err.Error())
@@ -1375,6 +1382,7 @@ func (a *Agent) CollectOnce(ctx context.Context) error {
 	}
 	a.mu.Unlock()
 	a.evalHolds(ctx)
+	a.noteWants(nil, nil)
 	a.sweepHeld(ctx, sessions)
 	a.sweepRevoked(ctx, sessions)
 	a.escalateProxyCut(ctx, st, entries)

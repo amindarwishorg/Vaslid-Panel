@@ -94,3 +94,20 @@ test('the language choice survives a reload and switches RTL/LTR', async ({ page
   await page.reload()
   await expect(page.locator('html')).toHaveAttribute('dir', 'rtl')
 })
+
+test('v1.3.0 §19 Hetzner token card: not configured, owner input, never shown; GET /api/settings has no secrets', async ({ page, api }) => {
+  await open(page, '#/settings')
+  await page.getByTestId('settings-sec-security').click()
+  const card = page.getByTestId('hetzner-card')
+  await expect(card).toBeVisible()
+  const st = await api.get('/settings/hetzner')
+  expect(st.configured).toBe(false)
+  await expect(page.getByTestId('hetzner-token')).toHaveAttribute('type', 'password')
+  await expect(page.getByTestId('hetzner-save')).toBeDisabled()
+  // owner-only controls render for the owner (they checked a field the API
+  // never sends, session.admin.owner, before v1.3.0)
+  await expect(page.getByTestId('panel-key-rotate')).toBeVisible()
+  const all = await api.get('/settings')
+  const raw = JSON.stringify(all)
+  for (const k of ['hetzner_token', 'app_code_key', 'panel_ssh_key', 'vsb1:']) expect(raw).not.toContain(k)
+})

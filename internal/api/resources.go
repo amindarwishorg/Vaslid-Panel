@@ -1233,7 +1233,7 @@ func (s *Server) selfSignedTool(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "دامنه یا IP معتبر وارد کنید")
 		return
 	}
-	cert, key, err := protocols.SelfSigned(in.Name, 10*365*24*time.Hour)
+	cert, key, err := protocols.SelfSignedIKE(in.Name, 10*365*24*time.Hour)
 	if err != nil {
 		writeErr(w, err)
 		return

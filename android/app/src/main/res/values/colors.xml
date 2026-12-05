@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Vaslid brand tokens (internal/brand/files/BRAND.md) -->
+<resources>
+    <color name="mark">#FFFFFFFF</color>
+    <color name="brand_accent">#FFE8553A</color>
+    <color name="brand_gradient_start">#FF0A8FA3</color>
+    <color name="brand_gradient_end">#FF1E56C8</color>
+    <color name="splash_bg">#FFF6F8FB</color>
+</resources>

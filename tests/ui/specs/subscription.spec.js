@@ -62,9 +62,14 @@ test('SUB copy link puts the subscription URL on the clipboard', async ({ browse
   const ctx = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] })
   const page = await ctx.newPage()
   await page.goto(fx.url)
-  const btn = page.locator('[data-copy]').first()
-  await btn.click()
+  await page.locator('[data-copy="sub-url"]').click()
   const clip = await page.evaluate(() => navigator.clipboard.readText())
-  expect(clip.length).toBeGreaterThan(10)
+  expect(clip.endsWith(fx.url) && /^https:\/\//.test(clip)).toBe(true)
+  // v1.3.0: the app card's copy button copies the 6-character login code
+  const code = page.locator('[data-copy="app-code"]')
+  if (await code.count()) {
+    await code.click()
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toMatch(/^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}$/)
+  }
   await ctx.close()
 })

@@ -5,6 +5,97 @@ All notable changes of Vaslid Panel. Versions follow [semver](https://semver.org
 [docs/release-readiness.md](docs/release-readiness.md)). Every release on GitHub
 carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
 
+## [1.3.0] — 2026-12-05
+
+Upgrade from v1.0.0 … v1.2.0: update the panel first, then the nodes.
+Database schema 13; agent feature `lease-wait`. Guide:
+[docs/upgrade-1.3.0.md](docs/upgrade-1.3.0.md). Companion: **Vaslid VPN
+for Android 1.0.0** (docs/app.md).
+
+### Vaslid VPN for Android (new)
+- Kotlin/Compose app with a Go engine (Xray-core 26.11.9 through gomobile):
+  VLESS/VMess/Trojan (TCP/WS/gRPC, TLS/REALITY), Shadowsocks (AEAD,
+  2022), Hysteria2 and WireGuard in one TUN engine; IKEv2 through Android's
+  built-in client (Android 11+). Plain VLESS/Trojan without encryption over
+  the internet is listed as unsupported with the reason.
+- Login with a 6-character code (panel identified by the stamped APK, a
+  `vaslid://pair` link/QR or typed), device key in the Android Keystore with
+  key attestation, rotating tokens; Account / Protocol / Connection tabs;
+  Persian first (RTL, Jalali), English.
+- Reliable reconnect after network changes, live server switch, kill switch
+  through Android's Always-on + Lockdown, notification and Quick Settings
+  tile, optional mock location from the panel's IP location, self update
+  with sha256 + signer checks (direct flavor), Play flavor (AAB).
+- Panel: App page (overview, devices, releases, settings, events), per-user
+  login codes, device and session limits, APK downloads from the
+  subscription page with daily limits and one-time tickets.
+- Release assets: signed direct APK, Play AAB, CycloneDX SBOM, licence
+  notices, signer fingerprint and checksums (docs/app.md, "Release assets").
+
+### Byte lease v2 (known gap 56)
+- A node counts as active for 30 s after traffic (was 15 min); with nobody
+  active the node used last keeps the bulk; idle nodes keep a seed of at
+  most 128 MiB that shrinks with the remainder (remaining / 2 per online
+  node), and none in the last 256 MiB of a quota.
+- A node asks for more through a panel long-poll (`GET /v1/wait`) as soon as
+  half of its lease is spent, less than 3 s are left at the user's rate or
+  the user is held; the panel collects that node and re-plans at once, and
+  a request is always answered with a raise when more is available. An
+  unanswered request is repeated when it gets more urgent. Σ leases ≤
+  remaining quota is unchanged.
+- Real nodes: moving between nodes no longer cuts the connection (100
+  Mbit/s and unlimited: 12/12, was 2/4 and 1/4); a user at 500 Mbit/s or
+  unlimited gets the whole quota (+8.8 … +30 MiB at the cut; the release
+  candidates before rc.8 cut such users ~115 MiB early because the agent
+  asked only once per lease).
+
+### Hetzner Floating IPs through the API (§19)
+- Optional owner-only Hetzner Cloud token (sealed, never returned). Node IP
+  discovery reads only the node's own server and its Floating IPs; assigned
+  FIPs not yet on the OS are offered and configured by the agent; sync notes
+  pool FIPs Hetzner no longer reports on the server.
+
+### Security
+- `GET /api/settings` no longer returns sealed secrets (finding 100).
+- Proxy users can no longer reach the node's own public/floating addresses
+  (finding 103): Xray traffic to any local address is rejected in the
+  kernel, Hysteria2's ACL rejects the node's addresses.
+- Tunnel clients (WireGuard, IKEv2, XAuth, L2TP/PPP) can no longer reach
+  the node itself either (finding 106): only ICMP and DNS to the node are
+  admitted from the client pools; forwarding to the internet is unchanged.
+- The agent port admits a learnt panel address only while it was seen in
+  the last 7 days (the newest always stays) (finding 105).
+- Node binaries: Xray-core v26.3.27 and Hysteria app/v2.14.0 rebuilt with
+  patched dependencies (x/net, x/crypto, gRPC …); app engine on Xray 26.11.9
+  (govulncheck clean, toolchain go1.27.4).
+
+### Fixes
+- Owner-only Settings controls (rotate the panel SSH key, Hetzner token)
+  were hidden even from the owner (the UI checked a field the API never
+  sends).
+- Vaslid VPN in-app IKEv2: Android's built-in client accepts RSA server
+  certificates only and expects the server to identify as the address
+  dialed. Self-signed IKEv2 certificates are now RSA-2048, the agent obtains
+  RSA Let's Encrypt certificates for IKEv2 `acme` cores (TLS inbounds keep
+  ECDSA), and the app lists other IKEv2 endpoints as unavailable with the
+  reason instead of failing at connect.
+- Backups and panel migrations carry the uploaded APK files, so downloads
+  and in-app updates keep working on the new server.
+- Speed limit per user, not per protocol (Z-06): a user's download on a
+  node — Xray, Hysteria2, IKEv2/XAuth, WireGuard, L2TP/PPP, every device
+  and interface — now shares one queue of the user's rate on the node's
+  IFB device, and tunnel uploads (IKEv2/XAuth, WireGuard, PPP) share one
+  token bucket per user. Before, every kind had its own class: REALITY +
+  Hysteria2 of one user ran at 27 + 27 Mbit/s with a 40 Mbit/s limit
+  (real AWS node). A changed rate also takes effect for IKEv2 uploads (the
+  old bucket kept its first rate).
+- Hysteria2: a new client of a speed-limited user is shaped at once, not
+  at the agent's next 5 s tick (real AWS node: up to 150–200 MB at 200+
+  Mbit/s before the limit applied; 4 of 9 runs averaged 55–72 Mbit/s with
+  a 40 Mbit/s limit).
+- Disabled IPs (§20) verified on real nodes for every protocol with live and
+  stale client configurations: no traffic leaves (test evidence session 12).
+
 ## [1.2.0] — 2026-12-04
 
 Upgrade from v1.0.0, v1.0.1, v1.0.2 or v1.1.0: update the panel first, then

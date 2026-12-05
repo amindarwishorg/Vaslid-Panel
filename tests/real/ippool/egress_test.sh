@@ -32,7 +32,7 @@ xfer() { # curl options for the path...
   sent=$(curl -s --max-time 300 "$@" -X POST --data-binary @/tmp/vt-up.bin "http://$ECHO:18080/sink" | tr -d '\n'); rm -f /tmp/vt-up.bin
   printf '   XFER down=%s up=%s\n' "${got:-0}" "${sent:-0}"
 }
-H=${HIDDIFY:-/opt/vaslid-test/hiddify/hiddify-core-linux-amd64/hiddify-core}; ECHO=${ECHO:-91.107.244.174}
+H=${HIDDIFY:-/opt/vaslid-test/hiddify/hiddify-core-linux-amd64/hiddify-core}; ECHO=${ECHO:?set ECHO to an observer host that is not the node under test (finding 106: tunnel clients cannot reach the node itself)}
 name=$1; sub=$2; dir=$(mktemp -d); cd $dir
 curl -s -A 'HiddifyNext/2.5.7 (linux)' "$sub" | base64 -d > links.txt 2>/dev/null
 i=0

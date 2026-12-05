@@ -1,5 +1,78 @@
 # Progress log
 
+## Session 12 (2026-12-04): v1.3.0 + Vaslid VPN 1.0.0 (branch dev/v1.3.0)
+
+Done: byte lease v2 (a4db5d4), App backend (login codes, enrolment with
+key attestation, rotating PoP tokens, App API, APK releases, stamped
+downloads), Vaslid VPN Android app (Kotlin/Compose, Go engine with Xray),
+app section on the subscription page, App management UI, IP location
+editor, Hetzner Floating IP discovery through the API (§19), settings never
+return secrets (finding 100). Security updates: app engine on Xray
+v26.11.9; node Xray v26.3.27 and Hysteria v2.14.0 built with patched
+dependencies (govulncheck). CI: Android job.
+
+Real tests (test-evidence session 12): the app on the Android emulator
+(not a real phone: reconnect, kill switch, server switch, revocation,
+disabled account, mock location, in-app update; 5 app bugs found and
+fixed), IKEv2 PSK + EAP on the Hetzner Floating IP (§17), Hetzner FIP API
+discovery with attach/detach/move and a temporary FIP (§19, one bug found
+and fixed), disabled IP on Hetzner FIP, AWS ip3 and AWS main IP with stale
+clients on every protocol (§20, no leak; finding 101).
+
+Own lapses: test credentials printed to the terminal three times (a
+subscription URL, a login code, a VMess UUID of a fresh test user); each
+was rotated at once. The commit d4b3873 went in with a failing docs test
+(fixed in 835cd8f).
+
+Continued (same day, v1.3.0-dev.5 → rc.1, tag v1.3.0-rc.1 = 7a73d1d):
+- Real findings fixed: WireGuard endpoints never connected in the app on
+  Xray 26.11.9 (finding 104, 7022267); lease v2 cut the first connection on
+  a node the user moved to at ≥ 100 Mbit/s (agent asks when < 3 s are left,
+  seed 32 → 128 MiB after rc.2); proxy users reached the node's own public/floating
+  addresses (finding 103); learnt panel addresses never expired on the
+  agent port (finding 105); owner-only Settings controls never shown (UI
+  checked `admin.owner`); APK files missing from backups/migrations; no
+  open-source licence notices in the app.
+- Tooling: lease_switch.sh (sequential hiddify, node-enforced rate, public
+  target), engine test binary on the emulator for engine logs, temporary
+  enrolled debug device (revoked afterwards).
+- Temporary resources: Hetzner `Vaslid-Mig-Test` 91.107.159.63
+  (mig1.hztest.vaslid.com) for the v1.2.0 → v1.3.0 upgrade path.
+
+Continued (2026-12-04/05, rc.2 → rc.4, tag v1.3.0-rc.4 = 3b08107):
+- Real findings fixed: tunnel clients reached the node itself (finding 106,
+  cb9c5f8, verified on rc.3); Hysteria2 clients of a limited user ran
+  unshaped up to the agent's next 5 s tick (e58f801); in-app IKEv2 never
+  connected (identity misuse, then ECDSA certificates Android refuses:
+  RSA certificates for IKEv2, 3b08107, verified on rc.4 on the emulator);
+  app showed sizes in MiB where the page showed MB (Z-03); the app showed
+  0 B for IKEv2.
+- Verified on real nodes: finding 103 (24 proxy links + Hysteria2),
+  upgrade v1.2.0 → rc.2 with backup/restore of the APK (Z-41), aggregate
+  speed (REALITY/WireGuard), lease matrix rc.2 (32 MiB seed → 128 MiB).
+- Not done: kernel quota backstop (plan D3, known-gaps 63); panel
+  redesign (Z-16); L2TP not tunnel-tested for finding 106 (known-gaps 65).
+- Own lapses (reported): part of a test user's subscription token printed
+  in a form-action dump on the temporary migration panel (rotated, server
+  deleted); commit e58f801's message names docs it does not contain (docs
+  in 8b75226).
+
+Continued (2026-12-05, rc.5 → rc.8, tag v1.3.0-rc.8 = c49fcab):
+- Z-06 fixed: one speed class per user on a node for every protocol
+  (IFB class + shared upload bucket, f350ffd; rc.5 37 Mbit/s of 40 for
+  Hy2 + REALITY, WG + REALITY, IKEv2 + REALITY on one node).
+- Real finding fixed (rc.8): users at 500 Mbit/s or unlimited were cut
+  ~115 MiB before the quota; the agent asked once per lease and the panel's
+  hysteresis declined. rc.6 (no seeds at the end) and rc.7 (raise by time
+  left) did not fix it — the panel rows sampled at 0.25 s showed the real
+  cause; rc.8 answers every request and re-asks when more urgent.
+- Verified on rc.8: overshoot 20/100/500/unlimited within the bound, lease
+  switches 12/12, regression smoke 167/167 links + tamper + tunnels, idle
+  CPU 4.0 % (v1.2.0 10–11.5 %), App API/download load. App release assets
+  with SBOM and licence notices.
+- Own lapse: f350ffd failed CI (TestReal assertion outdated), fixed in
+  f6faa17 before any tag; not bypassed.
+
 ## Session 11 (2026-12-03/04): v1.2.0 (branch dev/v1.2.0)
 
 Done: every IPv4 an independent entity incl. the main IP (migration 0012,

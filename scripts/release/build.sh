@@ -13,6 +13,16 @@ V="${1:?usage: build.sh VERSION [REPO]}"
 REPO="${2:-amindarwishorg/Vaslid-Panel}"
 [[ "$V" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "invalid version '$V'" >&2; exit 1; }
 XRAY_MODULE_VERSION="${XRAY_MODULE_VERSION:-v1.260327.0}" # Xray-core v26.3.27
+# Security updates of Xray's dependencies on top of the pinned release
+# (govulncheck, v1.3.0): gRPC server panic / HTTP/2 memory exhaustion
+# (GO-2026-6443, -6348, -6061), compress and brotli decoders (GO-2026-6865,
+# -6888), websocket mask PRNG (GO-2026-6278), golang.org/x/net, crypto and
+# text fixes. The Xray version itself stays
+# (newer releases change server defaults; see docs/engineering-decisions.md).
+XDEPS="golang.org/x/net@v0.63.0 golang.org/x/crypto@v0.60.0 golang.org/x/text@v0.44.0"
+XRAY_DEP_PINS="${XRAY_DEP_PINS:-google.golang.org/grpc@v1.85.0 github.com/klauspost/compress@v1.20.5 github.com/andybalholm/brotli@v1.3.0 github.com/gorilla/websocket@v1.5.4-0.20240701034025-d67f41855da4 $XDEPS}"
+# the same for Hysteria v2.14.0 (newest release; its go.mod lags behind)
+HYSTERIA_DEP_PINS="${HYSTERIA_DEP_PINS:-github.com/klauspost/compress@v1.20.5 github.com/andybalholm/brotli@v1.3.0 $XDEPS}"
 HYSTERIA_TAG="${HYSTERIA_TAG:-app/v2.14.0}"
 # the commit the tag pointed to when it was reviewed: a moved tag (taken-over
 # repository or account) must fail the build, not ship as a pinned bundle
@@ -29,13 +39,20 @@ mkdir -p dist "$OUT"
 if [ "${SKIP_WEB:-0}" != 1 ]; then make web; fi
 
 # --- data planes from pinned source ------------------------------------
-if [ ! -d "$OUT/src" ]; then
-  mkdir -p "$OUT/src"
-  (cd "$OUT/src" && go mod init vaslid-xray-build >/dev/null 2>&1 && go get "github.com/xtls/xray-core/main@${XRAY_MODULE_VERSION}")
+XRAY_STAMP="$XRAY_MODULE_VERSION $XRAY_DEP_PINS"
+if [ ! -d "$OUT/src" ] || [ "$(cat "$OUT/src/.pins" 2>/dev/null)" != "$XRAY_STAMP" ]; then
+  rm -rf "$OUT/src"; mkdir -p "$OUT/src"
+  # shellcheck disable=SC2086
+  (cd "$OUT/src" && go mod init vaslid-xray-build >/dev/null 2>&1 && go get "github.com/xtls/xray-core/main@${XRAY_MODULE_VERSION}" $XRAY_DEP_PINS)
+  echo "$XRAY_STAMP" > "$OUT/src/.pins"
 fi
 if [ ! -d "$OUT/hysteria" ]; then
   git clone -q --depth 1 --branch "${HYSTERIA_TAG}" https://github.com/apernet/hysteria "$OUT/hysteria"
 fi
+# dependency security updates on the reviewed commit (go.mod only)
+git -C "$OUT/hysteria" checkout -q -- app/go.mod app/go.sum
+# shellcheck disable=SC2086
+(cd "$OUT/hysteria/app" && go get $HYSTERIA_DEP_PINS >/dev/null 2>&1 && go mod tidy >/dev/null 2>&1) || { echo "hysteria dependency update failed" >&2; exit 1; }
 HY_VER="${HYSTERIA_TAG#app/}"
 HY_COMMIT="$(git -C "$OUT/hysteria" rev-parse HEAD)"
 if [ "$HY_COMMIT" != "$HYSTERIA_COMMIT" ]; then
@@ -55,14 +72,17 @@ done
 # --- geo data: pinned release and sha256 (reproducible; a substituted
 # "latest" file is refused) -------------------------------------------------
 GEO_TAG=202611232203
-declare -A GEO_PIN=(
-  [geoip.dat]=d4ec4c5e5d5a38c1399964ea9fd8c94288426a3b31b483904b67819fc07f4466
-  [geosite.dat]=2750ac87489925b493cdfe16a5478b332ecc7e748fc017f9f1a3c63ae30e25ba
-)
+# (a function, not an associative array: the script also runs on macOS's bash 3.2)
+geo_pin() {
+  case "$1" in
+    geoip.dat) echo d4ec4c5e5d5a38c1399964ea9fd8c94288426a3b31b483904b67819fc07f4466 ;;
+    geosite.dat) echo 2750ac87489925b493cdfe16a5478b332ecc7e748fc017f9f1a3c63ae30e25ba ;;
+  esac
+}
 for f in geoip.dat geosite.dat; do
-  if [ ! -f "$OUT/$f" ] || ! echo "${GEO_PIN[$f]}  $OUT/$f" | sha256sum -c - >/dev/null 2>&1; then
+  if [ ! -f "$OUT/$f" ] || ! echo "$(geo_pin "$f")  $OUT/$f" | sha256sum -c - >/dev/null 2>&1; then
     curl -fsSL --retry 5 --retry-delay 15 --retry-all-errors -o "$OUT/$f" "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/download/$GEO_TAG/$f"
-    echo "${GEO_PIN[$f]}  $OUT/$f" | sha256sum -c - || { echo "geo data $f does not match its pin"; exit 1; }
+    echo "$(geo_pin "$f")  $OUT/$f" | sha256sum -c - || { echo "geo data $f does not match its pin"; exit 1; }
   fi
 done
 
@@ -82,9 +102,9 @@ pin() { # KEY=sha for every built arch; absent arches get an impossible pin
   for a in amd64 arm64; do
     u="$(echo "$a" | tr a-z A-Z)"
     if [ -f "dist/vaslid-$kind-linux-$a.tar.gz" ]; then
-      echo "SHA_${kind^^}_$u=$(sha "dist/vaslid-$kind-linux-$a.tar.gz")"
+      echo "SHA_$(echo "$kind" | tr a-z A-Z)_$u=$(sha "dist/vaslid-$kind-linux-$a.tar.gz")"
     else
-      echo "SHA_${kind^^}_$u=unavailable"
+      echo "SHA_$(echo "$kind" | tr a-z A-Z)_$u=unavailable"
     fi
   done
 }

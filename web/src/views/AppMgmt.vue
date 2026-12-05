@@ -1,0 +1,233 @@
+<script setup>
+// Vaslid app management: overview, settings, releases (APK upload and
+// activation), devices of all users and the app event log.
+import { ref, computed, onMounted } from 'vue'
+import Switch from '../components/Switch.vue'
+import UserApp from '../components/UserApp.vue'
+import { get, put, post, del, act, confirmBox, can, toast, session } from '../lib/api.js'
+import { t } from '../lib/i18n.js'
+import { toFa, ago, formatBytes } from '../lib/format.js'
+import { formatJalali } from '../lib/jalali.js'
+
+const tab = ref('overview')
+const stats = ref(null)
+const settings = ref(null)
+const releases = ref([])
+const devices = ref([])
+const events = ref([])
+const evKind = ref('')
+const devSearch = ref('')
+const userApp = ref(null)
+const upload = ref({ file: null, flavor: 'direct', notes_fa: '', notes_en: '', mandatory: false, busy: false, progress: 0 })
+
+const tabs = computed(() => [
+  { k: 'overview', l: 'نمای کلی', show: can('users') },
+  { k: 'devices', l: 'دستگاه‌ها', show: can('users') },
+  { k: 'releases', l: 'نسخه‌ها', show: can('settings') },
+  { k: 'settings', l: 'تنظیمات', show: can('settings') },
+  { k: 'events', l: 'رویدادها', show: can('users') },
+].filter((x) => x.show))
+
+async function load() {
+  if (can('users')) {
+    stats.value = await get('/app/stats')
+    devices.value = await get('/app/devices')
+  }
+  if (can('settings')) {
+    settings.value = await get('/app/settings')
+    releases.value = await get('/app/releases')
+  }
+}
+async function loadEvents() { events.value = await get('/app/events?limit=300' + (evKind.value ? '&kind=' + encodeURIComponent(evKind.value) : '')) }
+onMounted(async () => { if (!can('users')) tab.value = 'releases'; await load(); if (can('users')) loadEvents() })
+
+const filteredDevices = computed(() => {
+  const q = devSearch.value.trim().toLowerCase()
+  return devices.value.filter((d) => !q || (d.username || '').toLowerCase().includes(q) || (d.name || '').toLowerCase().includes(q) || (d.last_ip || '').includes(q))
+})
+const confLabel = (c) => ({ strongbox: 'StrongBox', tee: 'TEE', software: t('نرم‌افزاری') }[c] || c)
+
+async function saveSettings() {
+  const s = { ...settings.value }
+  for (const k of ['download_per_day', 'download_per_ip_day', 'download_per_browser_day', 'download_concurrent', 'download_rate_kbps', 'login_limit', 'max_devices', 'max_sessions', 'code_ttl_days', 'min_version_code']) s[k] = Number(s[k]) || 0
+  settings.value = await act(() => put('/app/settings', s), t('ذخیره شد'))
+}
+
+function pick(e) { upload.value.file = e.target.files[0] || null }
+// XMLHttpRequest for upload progress (APKs are tens of MB on slow links)
+function sendUpload() {
+  const u = upload.value
+  if (!u.file) return
+  const fd = new FormData()
+  fd.append('file', u.file); fd.append('flavor', u.flavor); fd.append('notes_fa', u.notes_fa); fd.append('notes_en', u.notes_en); fd.append('mandatory', u.mandatory ? '1' : '0')
+  u.busy = true; u.progress = 0
+  const x = new XMLHttpRequest()
+  x.open('POST', '/api/app/releases')
+  x.setRequestHeader('X-CSRF-Token', session.csrf)
+  x.upload.onprogress = (e) => { if (e.lengthComputable) u.progress = Math.round((e.loaded * 100) / e.total) }
+  x.onload = () => {
+    u.busy = false
+    let d = null
+    try { d = JSON.parse(x.responseText) } catch { /* empty */ }
+    if (x.status >= 200 && x.status < 300) { toast(t('نسخه بارگذاری شد') + ': ' + d.version_name); Object.assign(u, { file: null, notes_fa: '', notes_en: '', mandatory: false }); load() }
+    else toast((d && d.error) || 'HTTP ' + x.status, 'error')
+  }
+  x.onerror = () => { u.busy = false; toast(t('بارگذاری ناموفق بود'), 'error') }
+  x.send(fd)
+}
+async function activate(r, mandatory) {
+  if (!(await confirmBox(t('این نسخه در صفحه اشتراک ارائه و به اپ‌های قدیمی‌تر پیشنهاد می‌شود. فعال شود؟'), false))) return
+  await act(() => post(`/app/releases/${r.id}/activate`, { mandatory }), t('انجام شد')); load()
+}
+async function removeRelease(r) {
+  if (!(await confirmBox(t('نسخه و فایل آن حذف شود؟')))) return
+  await act(() => del(`/app/releases/${r.id}`), t('حذف شد')); load()
+}
+async function device(d, action) {
+  const q = action === 'revoke' ? t('دستگاه حذف شود؟ برای ورود دوباره کد لازم است.') : t('دستگاه از حساب خارج شود؟ (با ورود دوباره برمی‌گردد)')
+  if (!(await confirmBox(q, action === 'revoke'))) return
+  await act(() => post(`/app/devices/${d.id}/${action}`), t('انجام شد')); load()
+}
+const evLabel = (k) => ({
+  'login.ok': t('ورود موفق'), 'login.limit': t('سقف ورود'), logout: t('خروج'),
+  'security.login_failed': t('کد نادرست'), 'security.login_blocked': t('ورود مسدود (تلاش زیاد)'), 'security.refresh_reuse': t('استفاده مجدد توکن'), 'security.refresh_bad_signature': t('امضای نامعتبر'),
+  'download.start': t('دانلود از صفحه اشتراک'), 'download.update': t('دانلود به‌روزرسانی'), 'download.limit': t('رد دانلود (سقف)'), 'download.error': t('خطای دانلود'),
+  'admin.code_set': t('تغییر کد'), 'admin.revoke': t('حذف دستگاه'), 'admin.logout': t('خروج اجباری'), 'admin.rename': t('تغییر نام دستگاه'),
+}[k] || k)
+</script>
+
+<template>
+  <div class="stack" style="gap:14px" data-testid="app-mgmt">
+    <div class="tabs"><button v-for="x in tabs" :key="x.k" :class="{ on: tab === x.k }" :data-testid="'app-tab-' + x.k" @click="tab = x.k; x.k === 'events' && loadEvents()">{{ t(x.l) }}</button></div>
+
+    <template v-if="tab === 'overview' && stats">
+      <div class="grid g4">
+        <div class="card stat"><div class="label">{{ t('کاربران دارای اپ') }}</div><div class="value">{{ toFa(stats.users) }}</div></div>
+        <div class="card stat"><div class="label">{{ t('دستگاه‌های فعال') }}</div><div class="value">{{ toFa(stats.devices) }}</div><div class="sub">{{ t('حذف شده') }}: {{ toFa(stats.revoked) }}</div></div>
+        <div class="card stat"><div class="label">{{ t('متصل اکنون') }}</div><div class="value">{{ toFa(stats.connected) }}</div><div class="sub">{{ t('فعال امروز') }}: {{ toFa(stats.seen_today) }}</div></div>
+        <div class="card stat"><div class="label">{{ t('دانلود امروز') }}</div><div class="value">{{ toFa(stats.downloads_today) }}</div><div class="sub">{{ t('کدهای صادرشده') }}: {{ toFa(stats.codes_issued) }}</div></div>
+      </div>
+      <div class="alert info">{{ t('کد ورود هر کاربر و محدودیت‌های او از پنجره کاربر ← «اپلیکیشن» مدیریت می‌شود. اپ فقط با همین پنل کار می‌کند و سرور جداگانه‌ای ندارد.') }}</div>
+      <div v-if="settings && !releases.some((r) => r.active && r.flavor === 'direct')" class="alert">{{ t('هنوز نسخه فعالی بارگذاری نشده است؛ دکمه دانلود در صفحه اشتراک نمایش داده نمی‌شود.') }}</div>
+    </template>
+
+    <div v-if="tab === 'devices'" class="card">
+      <div class="card-h"><h3>{{ t('دستگاه‌های اپ') }} ({{ toFa(filteredDevices.length) }})</h3><input v-model="devSearch" style="max-width:260px" :placeholder="t('جستجو: کاربر، دستگاه، IP')"></div>
+      <div v-if="!filteredDevices.length" class="empty">{{ t('هنوز دستگاهی وارد نشده است') }}</div>
+      <div class="table-wrap" v-else>
+        <table class="t small resp">
+          <thead><tr><th>{{ t('کاربر') }}</th><th>{{ t('دستگاه') }}</th><th>{{ t('اعتبار کلید') }}</th><th>{{ t('نسخه') }}</th><th>{{ t('وضعیت VPN') }}</th><th>{{ t('آخرین فعالیت') }}</th><th></th></tr></thead>
+          <tbody>
+            <tr v-for="d in filteredDevices" :key="d.id" :style="d.revoked_at ? 'opacity:.55' : ''">
+              <td><a href="#" @click.prevent="userApp = { id: d.user_id, username: d.username }">{{ d.username }}</a></td>
+              <td>{{ d.name || '—' }}<div class="muted">Android {{ d.os_version }}</div></td>
+              <td><span class="badge" :class="d.confidence === 'software' ? 'b-pending' : 'b-active'">{{ confLabel(d.confidence) }}</span></td>
+              <td class="ltr">{{ d.app_version }} <span class="muted">{{ d.flavor }}</span></td>
+              <td><span class="badge" :class="d.vpn_state === 'connected' ? 'b-online' : ''">{{ d.vpn_state || '—' }}</span> <span class="muted">{{ d.vpn_protocol }}</span></td>
+              <td>{{ d.last_seen_at ? ago(d.last_seen_at) : '—' }}<div class="muted ltr">{{ d.last_ip }}</div></td>
+              <td class="wide"><span v-if="d.revoked_at" class="badge b-error">{{ t('حذف شده') }}</span>
+                <div v-else class="row" style="gap:4px"><button class="sm" @click="device(d, 'logout')">{{ t('خروج') }}</button><button class="sm danger" @click="device(d, 'revoke')">{{ t('حذف') }}</button></div></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <template v-if="tab === 'releases'">
+      <div class="card">
+        <div class="card-h"><h3>{{ t('بارگذاری نسخه جدید') }}</h3></div>
+        <div class="form">
+          <label class="f full">APK<input type="file" accept=".apk,application/vnd.android.package-archive" data-testid="apk-file" @change="pick">
+            <span class="hint">{{ t('پنل بسته، نسخه و امضای APK را می‌خواند؛ APK با کلید امضای متفاوت از نسخه فعال پذیرفته نمی‌شود.') }}</span></label>
+          <label class="f">{{ t('نوع') }}<select v-model="upload.flavor"><option value="direct">{{ t('مستقیم (دانلود از پنل)') }}</option><option value="play">Google Play</option></select></label>
+          <Switch v-model="upload.mandatory" :label="t('به‌روزرسانی اجباری')" />
+          <label class="f">{{ t('یادداشت انتشار (فارسی)') }}<textarea v-model="upload.notes_fa"></textarea></label>
+          <label class="f">{{ t('یادداشت انتشار (انگلیسی)') }}<textarea v-model="upload.notes_en" dir="ltr"></textarea></label>
+        </div>
+        <div class="row" style="margin-top:10px">
+          <button class="primary" :disabled="!upload.file || upload.busy" data-testid="apk-upload" @click="sendUpload">{{ upload.busy ? toFa(upload.progress) + '٪' : t('بارگذاری') }}</button>
+          <div class="bar" v-if="upload.busy" style="flex:1"><i :style="{ width: upload.progress + '%' }"></i></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-h"><h3>{{ t('نسخه‌ها') }}</h3></div>
+        <div v-if="!releases.length" class="empty">{{ t('هنوز نسخه‌ای بارگذاری نشده است') }}</div>
+        <div class="table-wrap" v-else>
+          <table class="t small resp">
+            <thead><tr><th>{{ t('نسخه') }}</th><th>{{ t('نوع') }}</th><th>{{ t('حجم') }}</th><th>SHA-256</th><th>{{ t('تاریخ') }}</th><th></th></tr></thead>
+            <tbody>
+              <tr v-for="r in releases" :key="r.id" data-testid="release-row">
+                <td><b class="ltr">{{ r.version_name }}</b> <span class="muted">({{ r.version_code }})</span>
+                  <span v-if="r.active" class="badge b-active">{{ t('فعال') }}</span> <span v-if="r.mandatory" class="badge b-pending">{{ t('اجباری') }}</span>
+                  <span v-if="!r.file_present" class="badge b-error" :title="t('فایل‌های APK در پشتیبان نیستند؛ دوباره بارگذاری کنید')">{{ t('فایل موجود نیست') }}</span></td>
+                <td>{{ r.flavor === 'play' ? 'Play' : t('مستقیم') }}</td>
+                <td class="ltr">{{ formatBytes(r.size) }}</td>
+                <td class="mono ltr" :title="t('امضا') + ': ' + r.signer_sha256">{{ r.sha256.slice(0, 16) }}…</td>
+                <td>{{ toFa(formatJalali(r.created_at, true)) }}</td>
+                <td class="wide"><div class="row" style="gap:4px">
+                  <button class="sm primary" v-if="!r.active" :disabled="!r.file_present" @click="activate(r, false)">{{ t('فعال‌سازی') }}</button>
+                  <button class="sm" v-else @click="activate(r, !r.mandatory)">{{ r.mandatory ? t('غیراجباری') : t('اجباری کن') }}</button>
+                  <button class="sm danger" v-if="!r.active" @click="removeRelease(r)">{{ t('حذف') }}</button></div></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </template>
+
+    <div v-if="tab === 'settings' && settings" class="card">
+      <div class="form">
+        <Switch v-model="settings.enabled" :label="t('اپلیکیشن فعال است')" />
+        <Switch v-model="settings.download_enabled" :label="t('دانلود از صفحه اشتراک')" />
+        <label class="f">{{ t('نام اپ') }}<input v-model="settings.app_name"></label>
+        <label class="f">{{ t('منطقه زمانی شروع روز (دانلود)') }}<input v-model="settings.reset_tz" class="ltr" placeholder="Asia/Tehran"></label>
+        <div class="full sep"></div>
+        <label class="f">{{ t('دانلود روزانه هر کاربر') }}<input type="number" min="0" v-model.number="settings.download_per_day"><span class="hint">{{ t('۰ = نامحدود') }}</span></label>
+        <label class="f">{{ t('دانلود روزانه هر IP') }}<input type="number" min="0" v-model.number="settings.download_per_ip_day"><span class="hint">{{ t('۰ = نامحدود') }}</span></label>
+        <label class="f">{{ t('دانلود روزانه هر مرورگر') }}<input type="number" min="0" v-model.number="settings.download_per_browser_day"><span class="hint">{{ t('۰ = نامحدود') }}</span></label>
+        <label class="f">{{ t('دانلود هم‌زمان (کل پنل)') }}<input type="number" min="1" v-model.number="settings.download_concurrent"></label>
+        <label class="f">{{ t('سرعت هر دانلود (KB/s)') }}<input type="number" min="0" v-model.number="settings.download_rate_kbps"><span class="hint">{{ t('۰ = بدون محدودیت') }}</span></label>
+        <div class="full sep"></div>
+        <label class="f">{{ t('سقف ورود با هر کد') }}<input type="number" min="0" v-model.number="settings.login_limit"><span class="hint">{{ t('پیش‌فرض کاربران؛ ۰ = نامحدود') }}</span></label>
+        <label class="f">{{ t('سقف دستگاه اپ') }}<input type="number" min="0" v-model.number="settings.max_devices"><span class="hint">{{ t('پیش‌فرض کاربران؛ ۰ = نامحدود') }}</span></label>
+        <label class="f">{{ t('سقف اتصال هم‌زمان اپ') }}<input type="number" min="0" v-model.number="settings.max_sessions"><span class="hint">{{ t('پیش‌فرض کاربران؛ ۰ = نامحدود') }}</span></label>
+        <label class="f">{{ t('اعتبار کد (روز)') }}<input type="number" min="0" v-model.number="settings.code_ttl_days"><span class="hint">{{ t('۰ = بدون انقضا') }}</span></label>
+        <Switch v-model="settings.auto_code" :label="t('ساخت خودکار کد برای کاربران')" />
+        <Switch v-model="settings.code_visible" :label="t('نمایش کد در صفحه اشتراک (پیش‌فرض)')" />
+        <Switch v-model="settings.mock_location" :label="t('اجازه همگام‌سازی موقعیت با IP خروجی')" />
+        <Switch v-model="settings.auto_reconnect_default" :label="t('اتصال مجدد خودکار (پیش‌فرض اپ)')" />
+        <label class="f">{{ t('حداقل نسخه مجاز (version code)') }}<input type="number" min="0" v-model.number="settings.min_version_code"><span class="hint">{{ t('اپ‌های قدیمی‌تر باید به‌روز شوند؛ ۰ = بدون حداقل') }}</span></label>
+        <label class="f">{{ t('پشتیبانی') }}<input v-model="settings.support" :placeholder="t('مثلاً آیدی تلگرام')"></label>
+        <label class="f">{{ t('لینک راهنما') }}<input v-model="settings.help_url" class="ltr" placeholder="https://"></label>
+        <label class="f">{{ t('رنگ اصلی') }}<input type="color" v-model="settings.primary_color"></label>
+        <label class="f">{{ t('رنگ دوم') }}<input type="color" v-model="settings.accent_color"></label>
+        <div class="full sep"></div>
+        <label class="f">{{ t('پیام خوش‌آمد (فارسی)') }}<textarea v-model="settings.welcome_fa"></textarea></label>
+        <label class="f">{{ t('پیام خوش‌آمد (انگلیسی)') }}<textarea v-model="settings.welcome_en" dir="ltr"></textarea></label>
+        <label class="f">{{ t('پیام تعمیرات (فارسی)') }}<textarea v-model="settings.maintenance_fa"></textarea><span class="hint">{{ t('در صورت پر بودن در بالای اپ نمایش داده می‌شود') }}</span></label>
+        <label class="f">{{ t('پیام تعمیرات (انگلیسی)') }}<textarea v-model="settings.maintenance_en" dir="ltr"></textarea></label>
+        <label class="f">{{ t('پیام به‌روزرسانی (فارسی)') }}<textarea v-model="settings.update_msg_fa"></textarea></label>
+        <label class="f">{{ t('پیام به‌روزرسانی (انگلیسی)') }}<textarea v-model="settings.update_msg_en" dir="ltr"></textarea></label>
+      </div>
+      <div class="row" style="margin-top:12px"><button class="primary" data-testid="app-settings-save" @click="saveSettings">{{ t('ذخیره') }}</button><span class="muted small">{{ t('نسخه تنظیمات') }}: {{ toFa(settings.version) }}</span></div>
+    </div>
+
+    <div v-if="tab === 'events'" class="card">
+      <div class="card-h"><h3>{{ t('رویدادها') }}</h3>
+        <select v-model="evKind" style="max-width:220px" @change="loadEvents">
+          <option value="">{{ t('همه') }}</option><option value="login">{{ t('ورود') }}</option><option value="security">{{ t('امنیتی') }}</option><option value="download">{{ t('دانلود') }}</option><option value="admin">{{ t('مدیریتی') }}</option>
+        </select></div>
+      <div v-if="!events.length" class="empty">—</div>
+      <div class="table-wrap" v-else>
+        <table class="t small resp">
+          <thead><tr><th>{{ t('زمان') }}</th><th>{{ t('رویداد') }}</th><th>{{ t('کاربر') }}</th><th>IP</th><th>{{ t('جزئیات') }}</th></tr></thead>
+          <tbody><tr v-for="e in events" :key="e.id">
+            <td>{{ toFa(formatJalali(e.at, true)) }}</td>
+            <td><span class="badge" :class="e.kind.startsWith('security') ? 'b-error' : ''">{{ evLabel(e.kind) }}</span></td>
+            <td>{{ e.user_id ? '#' + e.user_id : '—' }}</td><td class="ltr">{{ e.ip }}</td><td class="muted">{{ e.detail }}</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+    <UserApp v-if="userApp" :id="userApp.id" :username="userApp.username" @close="userApp = null; load()" />
+  </div>
+</template>

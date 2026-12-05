@@ -165,6 +165,8 @@ pre{margin:0;font:12.5px/1.6 var(--font-mono);background:var(--brand-surface-2);
 .hero{grid-area:hero}.connect{grid-area:connect}.applist{grid-area:apps}.howto{grid-area:howto}.configs{grid-area:configs}.dzc{grid-area:reset}.foot{grid-area:foot}
 .configs .gl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 12px;align-items:start}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+.appcard .code{font:700 1.9rem/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.35em;text-align:center;padding:.6rem}
+.small{font-size:.82rem}
 </style>
 </head>
 <body>
@@ -222,6 +224,24 @@ pre{margin:0;font:12.5px/1.6 var(--font-mono);background:var(--brand-surface-2);
       {{if .Dedicated}}<div class="stat"><div class="ic">{{template "i" "speed"}}</div><div class="lbl">{{template "t" (lt "IP اختصاصی شما" "Your dedicated IP")}}</div><b id="dedicated" dir="ltr">{{range $i, $v := .Dedicated}}{{if $i}}<br>{{end}}<bdi>{{$v}}</bdi>{{end}}</b></div>{{end}}
     </div>
   </section>
+
+  {{with .App}}<section class="card appcard" aria-labelledby="h-vapp" id="vaslid-app">
+    <h2 id="h-vapp">{{template "i" "phone"}}{{template "t" (lt "اپلیکیشن Vaslid VPN (اندروید)" "Vaslid VPN app (Android)")}}</h2>
+    <p class="muted lead">{{template "t" (lt "ساده‌ترین راه: اپ را نصب کنید و فقط کد ورود را وارد کنید؛ سرورها خودکار اضافه می‌شوند." "The simplest way: install the app and enter only your login code; the servers are added automatically.")}}</p>
+    {{if .Code}}<div class="lbl">{{template "t" (lt "کد ورود شما" "Your login code")}}</div>
+    <div class="field code" id="app-code" dir="ltr">{{.Code}}</div>
+    <div class="stack">
+      <button class="btn wide" type="button" data-copy="app-code"><svg class="i cp" aria-hidden="true"><use href="#i-copy"/></svg><svg class="i ok" aria-hidden="true"><use href="#i-check"/></svg>{{template "t" (lt "کپی کد ورود" "Copy login code")}}</button>
+      {{if .PairURL}}<a class="btn wide" href="{{.PairURL}}" data-open>{{template "i" "open"}}{{template "t" (lt "ورود در اپ نصب‌شده" "Sign in with the installed app")}}</a>
+      <details id="qr-app"><summary class="btn wide">{{template "i" "qr"}}{{template "t" (lt "کد QR ورود (برای گوشی دیگر)" "Sign-in QR (for another phone)")}}<svg class="i chev" aria-hidden="true"><use href="#i-chev"/></svg></summary>
+        <div class="qr">{{qr (print .PairURL)}}<p>{{template "t" (lt "با دوربین گوشی اسکن کنید؛ اپ باز می‌شود و کد پر می‌شود." "Scan with the phone camera; the app opens with the code filled in.")}}</p></div></details>{{end}}
+    </div>
+    <p class="muted small">{{template "t" (lt "کد ورود را به کسی ندهید؛ هر ورود یک دستگاه به حساب شما اضافه می‌کند." "Keep the code private: every sign-in adds a device to your account.")}}</p>{{end}}
+    {{if .Download}}<form method="post" action="{{.TicketURL}}" id="app-dl"><input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button class="btn pri wide" type="submit"{{if eq .Remaining 0}} disabled{{end}}>{{template "i" "down"}}{{template "t" (lt "دانلود اپ" "Download the app")}} <span class="muted" dir="ltr">{{.Version}} · {{.Size}}</span></button></form>
+    <p class="muted small" id="app-dl-left">{{if eq .Remaining -1}}{{template "t" (lt "دانلود بدون محدودیت روزانه" "No daily download limit")}}{{else if eq .Remaining 0}}{{template "t" (lt "سقف دانلود امروز پر شده است؛ شمارنده بعداً صفر می‌شود." "Today's download limit is reached; it resets later.")}} <bdi dir="ltr">{{.ResetAt}}</bdi>{{else}}<span data-l="fa">{{fa .Remaining}} دانلود دیگر امروز</span><span data-l="en">{{.Remaining}} more downloads today</span>{{end}}</p>
+    <p class="muted small">{{template "t" (lt "پس از دانلود، نصب از «منابع ناشناس» را برای مرورگر مجاز کنید. اپ امضای خود را هنگام به‌روزرسانی بررسی می‌کند." "After downloading, allow installs from this browser (unknown sources). The app checks its signature on every update.")}}</p>{{end}}
+  </section>{{end}}
 
   <section class="card connect" aria-labelledby="h-sub">
     <h2 id="h-sub">{{template "i" "link"}}{{template "t" (lt "لینک اشتراک" "Subscription link")}}</h2>

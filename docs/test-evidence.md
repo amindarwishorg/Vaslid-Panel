@@ -1,5 +1,338 @@
 # Test evidence
 
+## Session 12 — v1.3.0 / Vaslid VPN 1.0.0 (2026-12-04): Android app on the emulator
+
+**Emulator, not a real phone**: Android Emulator AVD `vaslid-test`
+(Google APIs, arm64, API 37), network through the Mac (egress
+13.40.26.201). Test panel paneltest.vaslid.com on v1.3.0-dev.1/dev.2,
+Hetzner node (91.107.244.174) and AWS node (13.63.243.249, 51.20.221.254)
+on v1.3.0-dev.1. Test user `scC` only. Release-signed APK (direct flavor)
+unless noted; the debug build only for engine logs.
+
+| Check | Result |
+|---|---|
+| Delay test of every endpoint ("Test all") | 41 Xray endpoints answered (VLESS/VMess/Trojan × TCP/WS/gRPC × TLS/none/REALITY, SS AEAD + 2022, Hysteria2, WireGuard; Hetzner and both AWS IPs); one transient failure (vless-grpc-reality, 1760 ms on retry). IKEv2 PSK, XAuth, L2TP listed as "not supported in this app" with the reason |
+| Real traffic, exit IP = chosen IP | Reality, WireGuard, Hysteria2, VMess-gRPC-TLS, SS-2022 on Hetzner → 91.107.244.174; AWS ip4 Reality/Hysteria2 → 51.20.221.254; AWS ip3 WireGuard/VMess → 13.63.243.249 |
+| Switching server while connected | **Bug found and fixed** (a667a13): traffic stayed on the old server; now follows the choice (8/8 switches) |
+| Network loss (wifi+data off 3–6 s, on) | **Bugs found and fixed** (51b8354: stale gVisor TUN readers after engine restarts, server-domain DNS loop, unprotected sockets after Stop): 5/5 cycles restored in ~4 s, steady state 10/10 |
+| Leak during in-app reconnect (no lockdown) | 24 probes during 3 cycles: 22 via 91.107.244.174, 2 blocked, **0 leaks** |
+| Kill switch: Always-on + "Block connections without VPN" | VPN started by Android; app force-stopped → 0/3 probes passed; network loss under lockdown → only node IP |
+| User disconnect is final (button, notification action, Quick Settings tile) | VPN stays down after a network change (3/3); tile toggles 4/4 with the right label |
+| Concurrent session limit 1 | second device refused with "concurrent connection limit" message; revoking the other device frees the slot |
+| Device revoked in the panel | app signs out with "access revoked", panel address kept |
+| "Reset links" while connected | **Bug found and fixed** (2b8f40f): retried the old credentials forever; now restored in 48 s with the new ones (config fetched outside the dead tunnel through the engine's protected sockets) |
+| Account disabled while connected | VPN ended after 53 s with "this account is disabled", no leak; enabled again afterwards |
+| Mock location | Android location = Nuremberg (Hetzner IP's panel location), Stockholm after switching to the AWS IP, providers removed on disconnect; "no location" shown when the panel has none |
+| In-app update 1.0.0 → 1.0.1 | **Bug found and fixed** (455a83a: update served the stamped APK, hash_mismatch). With dev.2: download 24.6 MB < 16 s, sha256 + signer checked, "install unknown apps" prompt, **Play Protect rejected the install** (`INSTALL_FAILED_VERIFICATION_FAILURE`, verdict REJECT for an app of an unregistered developer); with package verification switched off on the emulator the update installed, session kept, panel shows 1.0.1. See known gaps |
+| English / Persian UI | all three tabs in English (no Persian left), Persian restored; sizes like "792.55 MiB" were shown reversed in Persian (fixed with LTR isolates) |
+| Unit tests | Format (bytes, rates, durations, code normalisation) and Jalali (leap years) 7/7 |
+
+### Real servers (v1.3.0-dev.3/dev.4 on the test panel)
+
+| Check | Result |
+|---|---|
+| **IKEv2 PSK + EAP** (§17, gap 54): new core `vt-ikev2-psk-fip1` in PSK mode on the Hetzner Floating IP 167.233.177.86, next to that IP's XAuth and L2TP connections on the same charon; strongSwan client on the test panel, observer (`tests/real/echo`) on the AWS node, reachable only from the Hetzner node and its FIP (security group) | by name and by IP: IKE SA + child SA up, virtual IP 10.73.0.1, TCP and UDP to the observer leave as **167.233.177.86** (2/2) |
+| IKEv2 PSK, wrong PSK | refused: `AUTH_FAILED`, no child SA, no traffic |
+| IKEv2 PSK after the FIP was moved away and back (below) | up again, egress 167.233.177.86 |
+| **Hetzner FIP discovery through the API** (§19): token stored through `PUT /api/settings/hetzner` (sealed; `GET /api/settings` does not contain it) | discovery reads only `/servers/178582253` (the node's own server, id from the metadata service) and its Floating IPs: 167.233.177.86, location nbg1. **Bug found and fixed** (86e0c30): the real API returns `home_location` as an object; the fake test API had a string |
+| FIP unassigned (hcloud, test FIP only) | sync: "Hetzner does not report this Floating IP as assigned to this server"; discovery lists nothing |
+| FIP assigned to the test panel server | same note on the node; nothing else changed |
+| FIP back on the node | note gone, discovery lists it again, traffic restored |
+| New temporary FIP `vt-fip2` (167.233.191.168) assigned to the node | discovery shows it as "(not configured)" with location nbg1; added to the pool as kind floating → the agent configured it on eth0 (`os_state ok`) → TCP and UDP from that address reach the AWS observer as 167.233.191.168. Removed from the pool → the agent removed it from the OS; FIP and its temporary security-group rule deleted |
+
+The token used was the test project's CLI token (read and write): Hetzner
+creates tokens only in the Cloud Console, so a read-only token is an owner
+action (documented in the admin guide). The panel only sends GET requests
+(tests check every path and method). The token was removed from the test
+panel after the test.
+
+
+### §20 Disabled IP, live and stale configurations (v1.3.0-dev.4/dev.5)
+
+`tests/real/ippool/disabled_ip_test.sh`: every link of a test user through
+the IP, then the IP disabled in the pool; "live" = the subscription after
+the disable, "stale" = the configuration fetched before (replayed from a
+local copy, `subsnap.py`); then enabled again. Observer on the AWS
+instance 13.63.157.39 (Hetzner node, AWS ip3) or on the Hetzner node (AWS
+main IP); a probe passes only if the observer sees it.
+
+| IP | Before | Live (subscription) | Stale configuration | Enabled again |
+|---|---|---|---|---|
+| Hetzner FIP 167.233.177.86 (dedicated `own1`): Hysteria2, REALITY, Trojan-TLS, XAuth, L2TP, IKEv2 | 6/6 TCP+UDP from the FIP | hosts and profiles gone | **0 leaks**: Xray/Hy2 TCP fail, XAuth and L2TP refused, IKEv2 SA up without traffic | 6/6, same owner and mode |
+| AWS ip3 13.63.243.249 (selected users): 8 Xray/Hy2, XAuth, WireGuard, IKEv2, L2TP | 12/12 (REALITY UDP n/a on that host) | gone; WireGuard with the live config: no traffic | **0 leaks** (12/12 fail; XAuth/IKEv2 authenticate, no traffic) | 11/12 at once; ip3-trojan-tls failed once, 3/3 afterwards (known gap 62) |
+| AWS main 13.63.157.39 (dedicated `scA`): 9 Xray/Hy2, 2 WireGuard, XAuth, IKEv2, L2TP | 14/14 | gone | **0 leaks** (14/14 fail) | 14/14, same owner |
+
+IKEv2 EAP and XAuth authenticated on a disabled IP with a stale profile
+(charon's shared EAP/XAuth secret type) but carried nothing and were
+terminated by the agent in the same second (security review finding 101).
+The cloud metadata address stayed unreachable through WireGuard (IMDS=000).
+
+### App engine on Xray 26.11.9 (v1.3.0-dev.5/dev.6, emulator `vaslid-test`)
+
+| Check | Result |
+|---|---|
+| "Test all" after the engine update | **Bug found and fixed** (7022267): every WireGuard endpoint with a domain timed out on Android (passed on macOS): Xray 26.x resolves the peer through its DNS module, whose `localhost` server reads the missing `/etc/resolv.conf`, and the fallback DNS is routed into the tunnel being built. Engine test binary run on the emulator showed the error; the engine now resolves peers with the bootstrap resolver. Afterwards **41/41** Xray endpoints answered in the app (IKEv2 not probeable) |
+| WireGuard connection in the app | AWS ip4 WireGuard → exit 51.20.221.254 (2/2); live switch to Hetzner `wg-fresh` → 91.107.244.174 (2/2) |
+| Hetzner node after the node binaries update (Xray 26.3.27 + patched deps, Hysteria app/v2.14.0) | 23/23 Xray/Hysteria2 links TCP+UDP, Linux client |
+| Plain VLESS/Trojan over the internet | listed as unsupported with reason `plain_unencrypted` (Xray ≥ 26.11 refuses them; known gap 61) |
+
+### Byte lease v2: moving to another node (Z-05, real nodes)
+
+`tests/real/client/lease_switch.sh`, test user `lease2` (5 GiB quota),
+Hetzner REALITY ⇄ AWS ip4 REALITY: A downloads first (A becomes the active
+node), then B within ~0.7 s; result: does B's first connection run through,
+and how long a new connection needs after a cut. The speed limit is set on
+the user (enforced by the node) and the target is a public speed-test URL:
+an echo on a node itself is not realistic (finding 103) and `curl
+--limit-rate` does not slow the node (buffers fill at line rate).
+
+| Version | Idle seed / agent request | 5 Mbit/s | 20 Mbit/s | 100 Mbit/s | unlimited |
+|---|---|---|---|---|---|
+| dev.5 | 1 MiB / at half of the lease | (cut after 1.4–2.5 MiB with curl's rate limit, recovered in 0.4–3.1 s) | — | — | cut after 1.6–2.4 MiB, recovered in 3.1 s |
+| dev.6 | 16 MiB / at half | 2/2 no cut | 2/2 no cut | 0/2: cut after ~16 MiB, recovered in 2.4–3.5 s | 1/2 |
+| rc.2 (rc.1 code) | 32 MiB / at half or < 3 s left at the rate | 4/4 no cut | 4/4 no cut | 2/4 no cut; 2 cut after ~33 MiB, recovered in 1.0–2.3 s | 1/4 no cut; 3 cut after 18–38 MiB, recovered in 1.9–5.1 s |
+| rc.4 (total scope) | 128 MiB / same | 4/4 no cut | 4/4 no cut | 4/4 no cut | 4/4 no cut |
+| rc.5 (node scope) | same | — | — | 4/4 no cut | 4/4 no cut |
+| rc.8 (node scope) | same, re-ask when more urgent | — | 4/4 no cut | 4/4 no cut | 4/4 no cut |
+
+Panel rows sampled every 0.2 s during a switch show the cause: a top-up
+(agent request, collection of that node, both policy phases) took 0.6–1.8 s,
+longer than the second half of the seed lasts at 100 Mbit/s. The sum of the
+leases never exceeded the remaining quota in any sample.
+
+rc.3 sample (unlimited, A = Hetzner, B = AWS ip4): B took its 32 MiB seed in
+about 0.5 s (≈ 550 Mbit/s to the public target); the panel saw it exhausted,
+lowered A 0.2 s later and raised B (to 4.3 GiB) 0.8 s after that, but the
+connection had been cut at the seed's end; the client was back after 4 s.
+The reaction is in time for 100 Mbit/s at the asked moment; the seed was too
+small for the first burst. rc.4: seed 128 MiB (Σ leases ≤ remaining
+unchanged). With it every switch ran through: rc.4 in total scope 16/16
+(8 MiB on A, then 40 MiB on B, Cloudflare target, two rounds of 0/100/20/5
+Mbit/s), rc.5 in node scope 8/8 at 100 Mbit/s and unlimited; no new
+connection was needed in any run (recover_s 0). The rate-limited rows take
+longer only because of the limit (5 Mbit/s: 94–96 s for 40 MiB).
+
+### Quota overshoot and early cut, rc.5 → rc.8 (Z-04, Z-05)
+
+`overshoot3.sh`/`overshoot4.sh`: user `lease2`, one stream through REALITY on
+the Hetzner node to the observer on the AWS node (13.63.157.39), quota and
+speed set and usage reset before each run; the client asks for 3 × the
+quota. Bound set before the test (engineering-decisions, byte leases):
+overshoot ≈ rate × (0.25–0.5 s + ~0.05 s) per node at the final cut, i.e.
+≤ ~1 MiB at 20 Mbit/s, ≤ ~7 MiB at 100, ≤ ~33 MiB at 500 and at this
+path's unlimited rate. The Hetzner → AWS path carried 53–55 MiB/s (≈ 450
+Mbit/s, panel rows), so the "500" and unlimited rows run at the path's
+rate; a 1000 Mbit/s path is not available (known gap 55). Quotas of 1500
+and 2000 MiB were not measurable: the observer serves at most 4 GiB per
+request (test tool limit), so 1300 MiB was used for 500/unlimited.
+
+| Version | 20 Mbit/s, 100 MiB | 100 Mbit/s, 400 MiB | 500 Mbit/s, 1300 MiB | unlimited, 1300 MiB |
+|---|---|---|---|---|
+| rc.5 | +0.05 (first run); −0.42 (user still active) | +0.88 | **−113.3 (cut early, user still active)** | +17.8 |
+| rc.6 (no idle seeds in the last 256 MiB) | +0.06 | +2.89 | **−114.6, −118.7** | **−102.3** |
+| rc.7 (raise when < 6 s left) | — | +0.30 | **−121.0, −115.6** | **−112.3, −111.8** |
+| rc.8 (every top-up request answered, re-ask when more urgent) | +0.41, +0.06 | +0.51, +1.47 | **+8.80, +13.50** | **+12.25, +30.04** |
+
+Client − panel ≤ 0.07 MiB in every run (rc.7 one run −2.7 MiB, the client
+was killed mid-transfer at the cut).
+
+**Real finding (fixed, rc.8): fast users cut ~115 MiB before the quota.**
+Panel rows sampled every 0.25 s (rc.6, rc.7): the node in use held a 1172
+MiB lease at ~53 MiB/s, the idle node's 128 MiB seed was given back within
+seconds, but the node in use was never raised before it was held. The
+agent asked for a top-up once per ceiling (at half of the lease); the
+panel's raise hysteresis declined that request (700 MiB left), the ceiling
+did not change, and the agent never asked again, neither at 3 s left nor
+when held; the regular cycle raised it ~2 s after the connection had been
+closed. rc.6 and rc.7 changed other parts of the lease rule and did not
+fix it (shown above; kept: they do no harm and are covered by tests).
+rc.8 (c49fcab): a request is always answered with a raise when more is
+available (`TestAskedUserIsRaised`), and the agent repeats an unanswered
+request when it gets more urgent (`TestLeaseWantAsksAgainWhenMoreUrgent`).
+
+Lease switches on rc.8 (node scope, Hetzner ⇄ AWS ip4, two rounds): 12/12
+without a cut at 100 Mbit/s, unlimited and 20 Mbit/s (recover_s 0).
+
+### Idle nodes on rc.8 (Z-42)
+
+60 s of /proc/stat and the agent's own CPU time, nodes idle (no client
+traffic; test users hold leases), then `strace -e execve` on the agent for
+10 s:
+
+| Node | Host busy (all CPUs) | Agent (one CPU) | v1.2.0 (rc.4+dev1 fix) |
+|---|---|---|---|
+| Hetzner nodetest (2 vCPU, amd64) | 4.0 % | 2.2 % | 10–11.5 % host, agent 2.2 % |
+| AWS t4g.small (2 vCPU, arm64) | 2.7 % | 1.6 % | — |
+
+Processes the idle agent started in 10 s (Hetzner): 2 regular collections
+(each `xray api statsquery -reset`, `statsgetallonlineusers`, `ufw status`,
+`iptables -L ufw-user-input`, `iptables -V`, `sysctl ip_forward`) and 20
+`wg` reads (the 500 ms WireGuard lease watch). No collection storm.
+
+### Regression smoke on rc.8 (Z-40, v1.2.0 IP architecture)
+
+- Xray/Hysteria2, every link of the test users with egress seen by an
+  observer on the **other** node: AWS links scA 23, scB 12, scC 14 (A: main,
+  ip3, ip4; B: ip2, ip4; C: ip3, ip4); Hetzner links scA/scB/scC 23 each,
+  own1 26 (3 through the Floating IP 167.233.177.86), shared1 23: **167/167**
+  TCP and UDP from the expected IP. (First pass: the 69 Hetzner links of
+  scA/scB/scC were pointed at the observer on the Hetzner node itself and
+  refused — finding 103's guard, expected.)
+- Tamper (`v120_tamper.sh`): 9/9 cross-IP and foreign-UUID attempts
+  REFUSED; baselines A main 13.63.157.39 and B ip4 51.20.221.254 up (one
+  baseline failed while a second test job shared the client host; alone it
+  was up).
+- Tunnels: IKEv2 scA → ip3 (13.63.243.249), XAuth scB → ip2 (13.61.70.13),
+  L2TP scC → ip4 (51.20.221.254), WireGuard scC → ip3 and own1 → Hetzner main
+  (91.107.244.174): all up, TCP and UDP egress from that IP; metadata
+  service unreachable from WireGuard (IMDS=000).
+
+### App API and APK download load on rc.8 (Z-39)
+
+`tests/real/client/appload.py 50 2000 20`, run on the Hetzner node against
+the test panel (2 vCPU), user lease2's subscription URL on stdin:
+
+| Phase | Requests | Result |
+|---|---|---|
+| subscription page (HTML), concurrency 50 | 500 | 120 × 200, 380 × 429 = the page's per-IP limit (120/min, `internal/api/sub.go`); p50 290 ms, p95 1017 ms |
+| `GET /api/app/v1/info`, concurrency 50 | 2000 | 2000 × 200, 170 req/s, p50 264 ms, p95 495 ms, p99 596 ms |
+| APK full GET, one ticket, 20 at once | 20 | 8 × 200 (= `download_concurrent` 8, panel-wide default), 12 × 503 with `Retry-After: 30`; the 8 files identical (one sha256), 188 MiB at ≈ 1.1 Gbit/s |
+| APK ranged GET (resume), 20 at once | 20 | 18 × 206, 2 × 503 (slots still held) |
+| APK HEAD | 20 | 20 × 200 |
+
+No 5xx other than the designed 503; the panel stayed healthy. The script
+waits for the page's rate window before it reads the download form (first
+run: the form request itself got 429).
+
+### Finding 103: proxy traffic to the node's own address
+
+During the lease test a proxy link reached a test echo on the Hetzner node's
+own public address (91.107.244.174:18080) at loopback speed, past the
+shaper. The agent API stayed closed (its guard admits only the panel). Fixed
+in da7a194 (marked traffic to any local address rejected; Hysteria2 ACL).
+
+### Pre-releases rc.1 – rc.3
+
+- **rc.1** (7a73d1d): CI green, but the release job's `gh release create
+  --target` was refused (HTTP 403 "Resource not accessible by integration",
+  twice; no ruleset involved). No release; fixed in a7ef70b (`--verify-tag`,
+  then upload).
+- **rc.2** (a7ef70b): published by the workflow, 9 assets, every SHA256SUMS
+  line OK, provenance verified (`gh attestation verify`) for the panel and
+  node bundles and install.sh. Test panel and both nodes (Hetzner amd64, AWS
+  arm64) updated with the release's own updaters (checksum checked): panel
+  healthy with a pre-update backup, both nodes online on agent rc.2 with the
+  desired revision applied.
+- **rc.3** (cb9c5f8): finding 106 fix, published the same way.
+
+### Finding 103 on real nodes (rc.2): proxy to the node's own addresses
+
+`selfaddr.sh` (each link of a test user's subscription: control request to
+1.1.1.1, then a raw TCP read through the proxy to each target): Hetzner node,
+user shared1, **24 links** (VLESS ws/grpc/REALITY, VMess ×6, Trojan
+tcp/ws/grpc/REALITY, Shadowsocks ×4): main IP :22 and :18080, Floating IP
+:22 and :18080, 127.0.0.1:22 all **refused**; control OK on every link; the
+test panel's sshd (another host) reachable. Hysteria2 (main IP and the FIP
+link, users scA/own1): own addresses refused, other host reachable.
+Two first-pass "refused" for the other host were 6 s timeouts and passed on
+the recheck.
+
+### Finding 106 (new, rc.2): tunnel clients reached the node itself
+
+Same test through **WireGuard** (wg-fresh, users scA and own1): the node's
+main IP :22 answered with the SSH banner and the echo on :18080 answered
+with the client's tunnel address (`10.66.0.x`). **IKEv2** (own1, PSK on the
+Floating IP; `ike_test.sh` with the observer on the node itself): TCP and UDP
+reached the node's echo (`10.73.0.1`); with the AWS observer the egress was
+the FIP as configured. Cause: kernel tunnels enter through INPUT; finding
+103's rule covers proxy sockets (OUTPUT) only. Fix cb9c5f8 (rc.3): from the
+client pools only ICMP and DNS reach the node. The harness itself had used
+the node as its default observer (earlier tunnel tests passed through this
+gap); `ECHO` is now required. After-fix results: below.
+
+### Aggregate speed limit (Z-06, rc.3, user lease2, 40 Mbit/s)
+
+`speedshare.sh` (two downloads at once through two paths, 45 s; observers on
+the other node, never on the node under test):
+
+| Scope | Paths | Result |
+|---|---|---|
+| node (default) | REALITY Hetzner alone | 36.9 Mbit/s |
+| node | REALITY Hetzner + REALITY AWS ip4 | 36.8 + 37.3 = 74.1 (each node its own 40) |
+| node | WireGuard Hetzner + REALITY AWS ip4 | 37.4 + 37.2 = 74.6 |
+| **total** | REALITY Hetzner alone | 30.5 Mbit/s |
+| total | REALITY Hetzner + REALITY AWS ip4 | 16.2 + 14.1 = **30.4** |
+| total | WireGuard Hetzner + REALITY AWS ip4 | 16.3 + 15.4 = **31.8** |
+| total | Hysteria2 AWS ip4 + REALITY AWS ip4 (one node, two protocols) | 32.8 + 33.0 = **65.9 — FAIL** |
+| total | Hysteria2 AWS ip4 alone | **67.6 — FAIL** |
+
+Hysteria2 cause (timeline of the node's tc and a 20 s packet capture per
+run): in steady state the user's class carried ≈ 32–38 Mbit/s in every run;
+the bad runs differ in the first seconds: Hysteria2 is shaped by the
+client's address, learnt at login, and the shaper was re-applied only at
+the agent's 5 s tick; Hysteria2 sent 150–200 MB at 200+ Mbit/s before.
+4 of 9 single runs averaged 55–72 Mbit/s. Fixed in e58f801 (a new client
+address of a limited user triggers the reshape at once,
+`TestHysteriaNewClientReshapesAtOnce`); re-test on rc.4 below.
+
+### Aggregate speed limit on rc.4 and rc.5 (Z-06, lease2, 40 Mbit/s)
+
+rc.4 (e58f801, Hysteria2 reshaped at once) fixed the burst: Hysteria2 on
+AWS ip4 alone, total scope, 5 × 30 s: 30.1 / 27.7 / 26.7 / 24.6 / 24.7
+Mbit/s (≤ 40, PASS). Two protocols on **one** node still had one limit
+each: Hysteria2 + REALITY on ip4, total scope: 50.8 / 55.4 / 54.8 Mbit/s
+(**FAIL**: the shaper had one class per protocol).
+
+rc.5 (f350ffd, f6faa17): one HTB class per user on the node's IFB for all
+download paths (Xray by mark; Hysteria2, VIP, WireGuard, PPP redirected
+with `skbedit priority 2:<minor>`), one shared hashlimit per user for tunnel
+upload. Node scope, 30 s each:
+
+| Paths (one node, AWS) | Runs (Mbit/s, sum) |
+|---|---|
+| Hysteria2 + REALITY on ip4 | 37.1 / 37.2 / 36.9 (≈ 18 + 19 each) |
+| Hysteria2 alone | 36.9 / 36.5 / 36.7 |
+| WireGuard + REALITY on ip4 | 37.1 / 37.2 |
+| IKEv2 (app on the emulator, path-limited ~3.5 Mbit/s) + REALITY | 2.2 + 35.3 = 37.5 |
+
+Node state during the runs: one IFB class for lease2, VIP redirects on ens5
+and ens6, a single hashlimit table `vu34r28` with two rules. The rendered tc
+and iptables were accepted by the kernel tools in a throwaway namespace on
+the test panel host (tc rc=0, iptables-restore OK) and by CI `TestReal*`
+as root. Upload of Xray and Hysteria2 keep separate limits (known gap 1).
+
+### Upgrade v1.2.0 → v1.3.0-rc.2 and backup/restore with the app (Z-41)
+
+Temporary Hetzner server `Vaslid-Mig-Test` (mig1.hztest.vaslid.com),
+installed with **v1.2.0** from its release; test users mig_a/b/c (3 GiB, 20
+Mbit/s, 2 devices, expiry 2027-12-28); fingerprint per user: id, name,
+limits, expiry, status, sha256 of the subscription token.
+- `update-panel.sh` of rc.2 (checksum checked): pre-update backup, healthy,
+  `v1.3.0-rc.2 schema v13`. Users **identical** to the v1.2.0 fingerprint.
+- App: APK 1.0.0 uploaded (signer f9d8b662…, stored as
+  `app/releases/<sha256>.apk`); panel backup (owner download) contains
+  `vaslid.db`, `master.key`, `manifest.json` and the APK.
+- Restore: panel stopped, the APK file **deleted**, `vaslid-panel setup
+  --restore`: APK back (same size and sha256), release listed with its file,
+  users identical again. Download through mig_a's subscription page
+  (ticket → 303 → stamped APK): valid APK (25 900 325 bytes, classes.dex).
+
+### In-app IKEv2 (Vaslid VPN, emulator `vaslid-test`, rc.3 → rc.4)
+
+Emulator, not a real phone. Test users `scC` and `lease2`.
+
+| Step | Result |
+|---|---|
+| rc.3 app, AWS ip3 IKEv2 (core identifies as paneltest.vaslid.com) | **Bug**: AUTH_FAILED; charon "no matching peer config": the app sent the server's identity as its own |
+| Android 13 full IKE parameters (`IkeTunnelConnectionParams`), 9 variants (proposals, identities, CA, EAP identity, MOBIKE) | refused by Android itself: `provisionVpnProfile` → "PersistableBundle was null"; dropped |
+| EAP user as the local identity, core identifying as its own host address (ip4 acme core), ECDSA Let's Encrypt certificate | **Bug**: IKE_AUTH response rejected by the phone: "Unrecognized ASN.1 objects for Signature algorithm and Hash" (Android's IKE verifies RSA signatures only) |
+| rc.4: agent obtains a second, RSA Let's Encrypt certificate for IKEv2 acme cores | issued for ip2 and ip4 within 9 s of the update (issuer YR1, `rsaEncryption`); TLS inbounds keep ECDSA |
+| rc.4 app → ip4 IKEv2 (`lease2`, host made public for the test) | connected in 2 s; charon: ESTABLISHED, ESP AES_GCM_16-256; exit 51.20.221.254 seen by the Hetzner observer 3/3; disconnect → direct again |
+| Bulk download 20 MiB (public mirror) | 20,971,804 bytes received; panel counted 22,418,617 bytes (1.07×: headers + background traffic) |
+| Quota | with 12 MB left the download stopped at 8.7 MB; usage 5,368,557,621 of 5,368,709,120 bytes (no overshoot) |
+| Endpoint whose core identifies by another name (ip3) / ECDSA certificate | listed as unavailable with the reason (`ikev2_server_id`, `ikev2_cert_ecdsa`), no failing connect |
+| Traffic counters | the app showed "0 B" for IKEv2 (Android gives apps no counts) — now a note instead |
+
 ## Session 11 — v1.2.0 (2026-12-03): every IP independent, per-IP cores, PPTP removed
 
 Environment: test panel paneltest.vaslid.com (Hetzner, also the test

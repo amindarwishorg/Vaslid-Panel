@@ -27,6 +27,9 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("DELETE /api/apikeys/{id}", ownerOnly(s.deleteAPIKey))
 	m.HandleFunc("GET /api/notifications", s.notifications)
 
+	// Vaslid app (v1.3.0)
+	s.appAdminRoutes(m)
+
 	// dashboard
 	m.HandleFunc("GET /api/dashboard", s.dashboard)
 	m.HandleFunc("GET /api/dashboard/traffic", s.trafficSeries)
@@ -89,6 +92,8 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/nodes/{id}/ssh/revoke-panel-key", need(auth.PermNodes, s.revokePanelKey))
 	m.HandleFunc("GET /api/settings/panel-ssh-key", need(auth.PermNodes, s.getPanelSSHKey))
 	m.HandleFunc("POST /api/settings/panel-ssh-key/rotate", ownerOnly(s.rotatePanelSSHKey))
+	m.HandleFunc("GET /api/settings/hetzner", need(auth.PermSettings, s.getHetznerSettings))
+	m.HandleFunc("PUT /api/settings/hetzner", ownerOnly(s.putHetznerSettings))
 	m.HandleFunc("GET /api/jobs/{id}", s.jobStream)
 	// IP pool (dedicated user IPs)
 	m.HandleFunc("GET /api/nodes/{id}/ips", need(auth.PermNodes, s.listNodeIPs))

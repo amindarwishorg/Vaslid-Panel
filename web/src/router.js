@@ -10,6 +10,7 @@ const routes = [
   { path: '/groups', component: () => import('./views/Groups.vue'), meta: { perm: 'groups' } },
   { path: '/nodes', component: () => import('./views/Nodes.vue'), meta: { perm: 'nodes' } },
   { path: '/cores', component: () => import('./views/Cores.vue'), meta: { perm: 'cores' } },
+  { path: '/app', component: () => import('./views/AppMgmt.vue'), meta: { perm: 'users|settings' } },
   { path: '/settings', component: () => import('./views/Settings.vue') },
   { path: '/:pathMatch(.*)*', redirect: '/' },
 ]
@@ -20,5 +21,5 @@ router.beforeEach(async (to) => {
   await ensureSession()
   if (to.path === '/login' && session.admin) return { path: safeReturnPath(to.query.r) }
   if (!to.meta.public && !session.admin) return { path: '/login', query: to.fullPath === '/' ? {} : { r: to.fullPath } }
-  if (to.meta.perm && !can(to.meta.perm)) return { path: '/' }
+  if (to.meta.perm && !to.meta.perm.split('|').some(can)) return { path: '/' }
 })

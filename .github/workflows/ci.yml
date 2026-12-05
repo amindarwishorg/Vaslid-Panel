@@ -78,3 +78,39 @@ jobs:
           name: playwright-report
           path: tests/ui/playwright-report
           retention-days: 7
+  android:
+    # Vaslid VPN: Go engine (unit tests, real tunnels against the nodes'
+    # Xray release, vulnerability scan), gomobile AAR, app unit tests and a
+    # debug build. Release signing is never available here.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: android/engine/go.mod
+          cache-dependency-path: android/engine/go.sum
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Engine tests (app engine against the nodes' Xray release)
+        run: |
+          make xray
+          cd android/engine && XRAY_SERVER_BIN="$GITHUB_WORKSPACE/.tools/xray" go test -count=1 ./...
+      - name: Engine vulnerability scan
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          cd android/engine && GOFLAGS=-mod=mod "$(go env GOPATH)/bin/govulncheck" ./...
+      - name: Engine AAR (gomobile)
+        run: |
+          go install golang.org/x/mobile/cmd/gomobile@v0.0.0-20261202152028-1141fba19917 golang.org/x/mobile/cmd/gobind@v0.0.0-20261202152028-1141fba19917
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          mkdir -p android/app/libs && cd android/engine && GOFLAGS=-mod=mod "$(go env GOPATH)/bin/gomobile" bind -target=android/arm64,android/arm,android/amd64 \
+            -androidapi 26 -javapkg com.vaslid -trimpath -ldflags="-s -w -buildid= -checklinkname=0" -o ../app/libs/vaslid-engine.aar .
+      - name: App unit tests and debug build
+        run: |
+          mkdir -p android/app/src/main/assets
+          bash scripts/android/notices.sh android/app/src/main/assets/third_party_notices.txt
+          cd android && ./gradlew --no-daemon :app:testDirectDebugUnitTest :app:assembleDirectDebug :app:assemblePlayDebug -Pvaslid.version=1.0.0
