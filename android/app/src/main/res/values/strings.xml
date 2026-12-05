@@ -46,6 +46,7 @@
     <string name="mock_location">هماهنگ کردن موقعیت با VPN</string>
     <string name="mock_location_desc">موقعیت تقریبی شهر IP خروجی را به‌عنوان موقعیت گوشی گزارش می‌کند. باید در «گزینه‌های توسعه‌دهنده» Vaslid VPN را به‌عنوان «برنامه موقعیت ساختگی» انتخاب کنید.</string>
     <string name="mock_location_not_allowed">اجازه داده نشده: در گزینه‌های توسعه‌دهنده، برنامه موقعیت ساختگی را Vaslid VPN بگذارید.</string>
+    <string name="mock_location_open_dev">باز کردن گزینه‌های توسعه‌دهنده</string>
     <string name="mock_location_no_geo">پنل برای این IP موقعیتی ثبت نکرده است.</string>
     <string name="mock_location_active">فعال: موقعیت گوشی روی شهر IP خروجی است.</string>
     <string name="open_developer_settings">گزینه‌های توسعه‌دهنده</string>

@@ -209,7 +209,7 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
                         misses = if (verify()) 0 else misses + 1
                         if (misses >= 2) break
                     }
-                    if (beat % 60 == 0) heartbeat(ep)
+                    if (beat % 60 == 0) { heartbeat(ep); recheckExit() }
                 }
                 currentCoroutineContext().ensureActive()
                 if (!mine()) return
@@ -280,12 +280,38 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
         // exit IP as the panel sees it (the request goes through the tunnel)
         val who = runCatching { session.whoami() }.getOrNull()
         exit.value = who
+        applyMock(who)
+    }
+
+    /**
+     * W-30/W-31: the mock location follows the exit IP the panel sees through
+     * the tunnel (city level, with its accuracy), only while the user has it
+     * on and the administrator allows it; otherwise the test providers are
+     * removed at once. Location.isMock stays true (never hidden).
+     */
+    private fun applyMock(who: JSONObject?) {
         val acc = session.cachedAccount()
-        val geo = who?.optJSONObject("geo")
-        if (session.mockLocation && (acc?.mockLocationAllowed != false)) {
-            if (geo != null) mock.start(geo.optDouble("lat"), geo.optDouble("lon"), geo.optDouble("accuracy_km", 5.0))
-            else { mock.stop(); mock.status.value = MockLocation.Status.NO_LOCATION }
+        if (!session.mockLocation || acc?.mockLocationAllowed == false || _state.value !is VpnState.Connected) {
+            mock.stop()
+            if (mock.status.value != MockLocation.Status.OFF) mock.status.value = MockLocation.Status.OFF
+            return
         }
+        val geo = who?.optJSONObject("geo")
+        if (geo != null) mock.start(geo.optDouble("lat"), geo.optDouble("lon"), geo.optDouble("accuracy_km", 5.0))
+        else { mock.stop(); mock.status.value = MockLocation.Status.NO_LOCATION }
+    }
+
+    /** The user switched "sync location with the VPN": apply it now. */
+    fun mockSettingChanged() = applyMock(exit.value)
+
+    /** Exit IP again (with the heartbeat): a changed exit IP or location moves the mock location. */
+    private suspend fun recheckExit() {
+        val who = runCatching { session.whoami() }.getOrNull() ?: return
+        val old = exit.value
+        if (old?.optString("ip") == who.optString("ip") && old?.optJSONObject("geo")?.toString() == who.optJSONObject("geo")?.toString()) return
+        log("exit IP or its location changed")
+        exit.value = who
+        applyMock(who)
     }
 
     private suspend fun heartbeat(ep: Endpoint) {

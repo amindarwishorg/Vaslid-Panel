@@ -134,7 +134,16 @@ fun ConnectionTab(vm: MainViewModel, onChoose: () -> Unit) {
             val ms by vm.connection.mockStatus.collectAsStateWithLifecycle()
             if (mock) when (ms) {
                 MockLocation.Status.ACTIVE -> Text(stringResource(R.string.mock_location_active), color = Brand.Green, modifier = Modifier.testTag("mock_status"))
-                MockLocation.Status.NOT_ALLOWED -> Text(stringResource(R.string.mock_location_not_allowed), color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("mock_status"))
+                MockLocation.Status.NOT_ALLOWED -> {
+                    Text(stringResource(R.string.mock_location_not_allowed), color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("mock_status"))
+                    val ctx = androidx.compose.ui.platform.LocalContext.current
+                    // public Settings intent; when Developer options are off
+                    // the system shows "About phone" guidance instead
+                    TextButton(onClick = {
+                        runCatching { ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                            .onFailure { runCatching { ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_DEVICE_INFO_SETTINGS).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } }
+                    }, modifier = Modifier.testTag("mock_open_dev")) { Text(stringResource(R.string.mock_location_open_dev)) }
+                }
                 MockLocation.Status.NO_LOCATION -> Text(stringResource(R.string.mock_location_no_geo), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("mock_status"))
                 else -> {}
             }

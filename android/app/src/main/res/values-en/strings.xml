@@ -39,6 +39,7 @@
     <string name="mock_location">Sync location with VPN</string>
     <string name="mock_location_desc">Reports the approximate city of the exit IP as the phone\'s location. Select Vaslid VPN as "mock location app" in Developer options.</string>
     <string name="mock_location_not_allowed">Not allowed: select Vaslid VPN as mock location app in Developer options.</string>
+    <string name="mock_location_open_dev">Open Developer options</string>
     <string name="mock_location_no_geo">The panel has no location for this IP.</string>
     <string name="mock_location_active">Active: the phone reports the exit IP\'s city.</string>
     <string name="open_developer_settings">Developer options</string>
