@@ -7,7 +7,7 @@
 # ran after the API call returned, and whether the other one kept running.
 # API key in /root/.vt-apikey (test panel); ECHO = observer.
 node=$1 ipid=$2 uid=$3 keep=$4; read -r SUB
-H=/opt/vaslid-test/hiddify/hiddify-core-linux-amd64/hiddify-core; ECHO=${ECHO:-91.107.244.174}
+H=/opt/vaslid-test/hiddify/hiddify-core-linux-amd64/hiddify-core; ECHO=${ECHO:?set ECHO to an observer host that is not the node under test (finding 106: tunnel clients cannot reach the node itself)}
 d=$(mktemp -d); cd $d
 curl -s -A HiddifyNext "$SUB" | base64 -d > links.txt
 grep -m1 -E "$FROM" links.txt > from.txt; grep -m1 -E "$KEEP" links.txt > keep.txt

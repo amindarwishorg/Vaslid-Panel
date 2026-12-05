@@ -50,6 +50,9 @@ for Android 1.0.0** (docs/app.md).
 - Proxy users can no longer reach the node's own public/floating addresses
   (finding 103): Xray traffic to any local address is rejected in the
   kernel, Hysteria2's ACL rejects the node's addresses.
+- Tunnel clients (WireGuard, IKEv2, XAuth, L2TP/PPP) can no longer reach
+  the node itself either (finding 106): only ICMP and DNS to the node are
+  admitted from the client pools; forwarding to the internet is unchanged.
 - The agent port admits a learnt panel address only while it was seen in
   the last 7 days (the newest always stays) (finding 105).
 - Node binaries: Xray-core v26.3.27 and Hysteria app/v2.14.0 rebuilt with

@@ -24,6 +24,7 @@ func TestRealNetfilterAcceptsRenderedRules(t *testing.T) {
 	if err != nil {
 		t.Skip("iptables-restore not installed")
 	}
+	// Pools also render the v1.3.0 tunnel-client INPUT rules (finding 106)
 	p := NetPlan{MainIface: "lo", Pools: []string{"10.66.0.0/16", "10.73.0.0/16", "10.71.0.0/22"}, L2TP: true,
 		XrayShape: map[int64]int{7: 5, 8: 100}, VIPShape: map[string]int{"10.73.0.2": 5, "10.73.0.3": 1},
 		AgentPort: 62050, AgentAllow: []string{"65.109.212.75", "2a01:4f9:c010::1"},

@@ -4,7 +4,7 @@
 # IP4 public, IP5 available. Every line must be REFUSED except baselines.
 # Addresses of the test node (adapt): MAIN IP2 IP3 IP4 IP5.
 MAIN=13.63.157.39 IP2=13.61.70.13 IP3=13.63.243.249 IP4=51.20.221.254 IP5=86.112.0.33
-H=/opt/vaslid-test/hiddify/hiddify-core-linux-amd64/hiddify-core; ECHO=${ECHO:-91.107.244.174}
+H=/opt/vaslid-test/hiddify/hiddify-core-linux-amd64/hiddify-core; ECHO=${ECHO:?set ECHO to an observer host that is not the node under test (finding 106: tunnel clients cannot reach the node itself)}
 read -r SA; read -r SB; read -r SC
 get() { curl -s -A HiddifyNext "$1" | base64 -d; }
 run() { # NAME LINK

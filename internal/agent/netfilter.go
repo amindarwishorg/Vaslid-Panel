@@ -171,6 +171,14 @@ const proxyMarkMatch = "0x10000000/0xf0000000"
 // VASLID-* chains only, so admin rules are never touched.
 func RenderIPTables(p NetPlan) string {
 	var b strings.Builder
+	// client pools reach NAT, FORWARD and INPUT rules: IPv4 networks only
+	pools := []string{}
+	for _, pool := range p.Pools {
+		if ip, _, err := net.ParseCIDR(pool); err == nil && ip.To4() != nil {
+			pools = append(pools, pool)
+		}
+	}
+	p.Pools = pools
 	b.WriteString("*nat\n:VASLID-NAT - [0:0]\n-F VASLID-NAT\n:VASLID-EGRESS - [0:0]\n-F VASLID-EGRESS\n")
 	// dedicated egress first (VASLID-EGRESS is inserted at the top of
 	// POSTROUTING): SNAT ends nat processing, so a mapped address never
@@ -264,6 +272,18 @@ func RenderIPTables(p NetPlan) string {
 	}
 	for _, pool := range p.Pools {
 		fmt.Fprintf(&b, "-A VASLID-FWD -s %s -j ACCEPT\n-A VASLID-FWD -d %s -j ACCEPT\n", pool, pool)
+	}
+	// v1.3.0 (security review finding 106): tunnel clients (WireGuard,
+	// IKEv2, XAuth, L2TP/PPP) reach the node itself through INPUT, not
+	// through the proxy mark of finding 103: sshd and any other service on
+	// the node's addresses was reachable from inside, past a cloud firewall
+	// that limits it by source. They keep ICMP (gateway ping, path MTU) and
+	// DNS (a resolver the operator may run for them); everything else to the
+	// node is refused. Forwarded traffic (VASLID-FWD) is not affected.
+	for _, pool := range p.Pools {
+		fmt.Fprintf(&b, "-A VASLID-IN -s %s -p icmp -j ACCEPT\n", pool)
+		fmt.Fprintf(&b, "-A VASLID-IN -s %s -p udp --dport 53 -j ACCEPT\n-A VASLID-IN -s %s -p tcp --dport 53 -j ACCEPT\n", pool, pool)
+		fmt.Fprintf(&b, "-A VASLID-IN -s %s -j REJECT\n", pool)
 	}
 	if p.AgentPort > 0 && len(p.AgentAllow) > 0 {
 		port := strconv.Itoa(p.AgentPort)

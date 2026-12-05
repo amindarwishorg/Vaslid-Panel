@@ -1098,6 +1098,20 @@ func TestProxyCannotReachTheNodeItself(t *testing.T) {
 		!strings.Contains(v6, "-A VASLID-OUT6 -m mark --mark 0x10000000/0xf0000000 -m addrtype --dst-type LOCAL -j REJECT") {
 		t.Fatalf("own addresses not refused:\n%s\n%s", v4, v6)
 	}
+	// v1.3.0 finding 106: tunnel clients (kernel WireGuard, IPsec, PPP)
+	// reach the node through INPUT: only ICMP and DNS, nothing else
+	tun := RenderIPTables(NetPlan{Pools: []string{"10.66.0.0/16", "10.73.0.0/16", "bad;pool"}, AgentPort: 62050, AgentAllow: []string{"203.0.113.9"}})
+	for _, want := range []string{
+		"-A VASLID-IN -s 10.66.0.0/16 -p icmp -j ACCEPT\n-A VASLID-IN -s 10.66.0.0/16 -p udp --dport 53 -j ACCEPT\n-A VASLID-IN -s 10.66.0.0/16 -p tcp --dport 53 -j ACCEPT\n-A VASLID-IN -s 10.66.0.0/16 -j REJECT\n",
+		"-A VASLID-IN -s 10.73.0.0/16 -j REJECT\n",
+	} {
+		if !strings.Contains(tun, want) {
+			t.Fatalf("tunnel clients not kept off the node %q:\n%s", want, tun)
+		}
+	}
+	if strings.Contains(tun, "bad;pool") {
+		t.Fatal("invalid pool rendered")
+	}
 	hySelf := RenderHysteria(contract.Hysteria2Spec{CoreID: 3, Port: 8443}, "c", "k", "s", "91.107.244.174", "2a01:4f8:c17::1", "bogus")
 	for _, want := range []string{"reject(91.107.244.174/32)", "reject(2a01:4f8:c17::1/128)"} {
 		if !strings.Contains(hySelf, want) {

@@ -31,7 +31,7 @@ xfer() { # curl options for the path...
   sent=$(curl -s --max-time 300 "$@" -X POST --data-binary @/tmp/vt-up.bin "http://$ECHO:18080/sink" | tr -d '\n'); rm -f /tmp/vt-up.bin
   printf '   XFER down=%s up=%s\n' "${got:-0}" "${sent:-0}"
 }
-n=$1 P=$2 addr=$3; read -r USER PW PSK; ECHO=${ECHO:-91.107.244.174}; umask 077
+n=$1 P=$2 addr=$3; read -r USER PW PSK; ECHO=${ECHO:?set ECHO to an observer host that is not the node under test (finding 106: tunnel clients cannot reach the node itself)}; umask 077
 srvip=$(getent ahostsv4 "$addr" | awk 'NR==1{print $1}')
 probe() { # SRC -> "TCP=.. UDP=.."
   local tcp udp; tcp=$(curl -s --max-time 8 --interface "$1" http://$ECHO:18080/ | tr -d '\n')

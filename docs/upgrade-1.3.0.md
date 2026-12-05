@@ -28,6 +28,11 @@ Nodes:
   review finding 103): Xray in the kernel (`VASLID-OUT`, `--dst-type LOCAL`),
   Hysteria2 in its ACL. A user who relied on reaching a service on the node
   itself through the proxy loses that (intended).
+- Agent v1.3.0 also keeps tunnel clients (WireGuard, IKEv2, XAuth,
+  L2TP/PPP) off the node itself (finding 106): from the client pools only
+  ICMP and DNS (port 53) reach the node; a service on the node that tunnel
+  users relied on (for example a web page on the node's address) is no
+  longer reachable through the tunnel (intended).
 - Node binaries: Xray-core v26.3.27 and Hysteria app/v2.14.0 rebuilt with
   patched dependencies; links and client profiles are unchanged.
 
@@ -51,7 +56,7 @@ post-restore review disabled (as in docs/upgrade-1.2.0.md §2).
 
 **Nodes**: run the older release's update-node command. A v1.2.0 agent with
 a v1.3.0 panel works with leases at the regular cycle; the own-address rule
-of finding 103 is then absent again.
+of findings 103 and 106 are then absent again.
 
 ## 3. Backup and restore
 
