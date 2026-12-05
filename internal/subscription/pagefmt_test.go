@@ -21,3 +21,20 @@ func TestPageBytes(t *testing.T) {
 		}
 	}
 }
+
+func TestPageFlagAndPlace(t *testing.T) {
+	// flag from a two-letter ISO code only; "city · country" with either missing
+	for _, c := range []struct{ cc, want string }{{"de", "🇩🇪"}, {" IR ", "🇮🇷"}, {"", ""}, {"D", ""}, {"D1", ""}, {"DEU", ""}} {
+		if got := flagEmoji(c.cc); got != c.want {
+			t.Fatalf("flag %q = %q", c.cc, got)
+		}
+	}
+	for _, c := range []struct {
+		m    HostMeta
+		want string
+	}{{HostMeta{City: "Nuremberg", Country: "Germany"}, "Nuremberg · Germany"}, {HostMeta{Country: "Finland"}, "Finland"}, {HostMeta{City: " Oslo "}, "Oslo"}, {HostMeta{}, ""}} {
+		if got := placeOf(c.m); got != c.want {
+			t.Fatalf("place %+v = %q", c.m, got)
+		}
+	}
+}

@@ -226,7 +226,8 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request, prefix str
 		page, err := sc.RenderPage(subURL, n, s.subCSRF(tok), subscription.PageOptions{
 			Lang: pageLang(r.Header.Get("Accept-Language")), Platform: platform,
 			AssetBase: prefix + "/" + subscription.BrandAssetsDir + "/" + subscription.BrandVersion(),
-			App:       s.pageAppSection(w, r, prefix, u)})
+			App:       s.pageAppSection(w, r, prefix, u),
+			Meta:      s.hostMeta(ctx, sc)})
 		if err != nil {
 			http.Error(w, "error", 500)
 			return

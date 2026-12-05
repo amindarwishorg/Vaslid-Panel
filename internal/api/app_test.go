@@ -603,4 +603,23 @@ func TestAppConfigEndpointGeo(t *testing.T) {
 	if e["country_code"] != "DE" || e["city"] != "Nuremberg" || e["country"] != "Germany" || e["node_name"] != "n1" {
 		t.Fatalf("endpoint geo: %v", e)
 	}
+	// v1.4.0 (W-34): the subscription page shows the same location, in the
+	// summary (with the number of configs there) and on the config
+	req, _ := http.NewRequest("GET", h.ts.URL+"/sub/"+u.SubToken, nil)
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Linux; Android 15)")
+	req.Header.Set("Accept", "text/html")
+	r, err := h.ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(r.Body)
+	r.Body.Close()
+	p := string(b)
+	loc := `<li><span class="flag" aria-hidden="true">🇩🇪</span><bdi>Nuremberg · Germany</bdi><span class="n"><span data-l="fa">۱</span>`
+	if !strings.Contains(p, `id="locations"`) || !strings.Contains(p, loc) {
+		t.Fatal("page without the server location summary")
+	}
+	if !strings.Contains(p, `<div class="place"><span class="flag" aria-hidden="true">🇩🇪</span><bdi>Nuremberg · Germany</bdi></div>`) {
+		t.Fatal("config without its location")
+	}
 }
