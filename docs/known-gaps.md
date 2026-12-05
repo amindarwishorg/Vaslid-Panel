@@ -272,6 +272,13 @@ Supported: Ubuntu 24.04 (amd64/arm64) for panel and nodes; validated with up to
    Xray downloads are shaped on an IFB device (round 2): one TCP connection
    reaches ~95 % of the limit also on a long path (19.0 of 20, 94.8 of 100
    Mbit/s). Client uploads are still policed. Default scope is *per node*.
+   v1.3.0: on one node all of a user's downloads (every protocol, device
+   and interface) share one class, tunnel uploads one bucket; Xray and
+   Hysteria2 uploads keep their own limit each (a user uploading through
+   Xray, Hysteria2 and a tunnel at once can reach up to 3× the rate
+   upstream). In *total* scope a node the user starts using begins at the
+   5 % floor until the re-split (measured on rc.4: first MiB in 6–10 s at
+   20 Mbit/s).
 1b. **Device limit** (device leases, round 2): the node itself refuses a
    device beyond the limit — at login for Hysteria2, at `ip-up` for
    L2TP, on the up event for IKEv2/XAuth (ms after the handshake),

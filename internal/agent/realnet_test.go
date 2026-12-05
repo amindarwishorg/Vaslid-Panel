@@ -27,6 +27,9 @@ func TestRealNetfilterAcceptsRenderedRules(t *testing.T) {
 	// Pools also render the v1.3.0 tunnel-client INPUT rules (finding 106)
 	p := NetPlan{MainIface: "lo", Pools: []string{"10.66.0.0/16", "10.73.0.0/16", "10.71.0.0/22"}, L2TP: true,
 		XrayShape: map[int64]int{7: 5, 8: 100}, VIPShape: map[string]int{"10.73.0.2": 5, "10.73.0.3": 1},
+		// v1.3.0 (Z-06): tunnel uploads of one user share one hashlimit bucket
+		VIPUser: map[string]int64{"10.73.0.2": 7}, WGShape: map[string]map[string]int{"vsl1": {"10.66.0.2": 5, "10.66.0.9": 5}},
+		WGUser: map[string]int64{"10.66.0.2": 7}, PPPShape: map[string]int{"ppp0": 5}, PPPUser: map[string]int64{"ppp0": 7},
 		AgentPort: 62050, AgentAllow: []string{"65.109.212.75", "2a01:4f9:c010::1"},
 		// IP pool (v1.0.1): dedicated SNAT, blocked and strict addresses,
 		// ingress restriction, bound WireGuard port
@@ -82,6 +85,9 @@ func TestRealTCAcceptsRenderedShaper(t *testing.T) {
 		HyShape:  map[int64]HyShaped{8: {Mbps: 5, Addrs: []string{"198.51.100.7:40000", "[2001:db8::5]:41000"}}},
 		WGShape:  map[string]map[string]int{wg: {"10.66.0.2": 5, "10.66.0.3": 20}},
 		PPPShape: map[string]int{ppp: 5},
+		// v1.3.0 (Z-06): owned tunnel downloads go to the user's IFB class
+		// (user 8 also has Hysteria2); 10.66.0.3 keeps its own class
+		VIPUser: map[string]int64{"10.73.0.2": 8}, WGUser: map[string]int64{"10.66.0.2": 8}, PPPUser: map[string]int64{ppp: 8},
 		// a pool address on a second interface (AWS second ENI) is shaped too
 		NICs: []NICRoute{{Iface: nic, Index: 9, Locals: []string{"172.31.18.246"}}}}
 	// Without the leading "del" lines (they fail on a fresh device) every
@@ -110,6 +116,15 @@ func TestRealTCAcceptsRenderedShaper(t *testing.T) {
 		cls, _ := exec.Command("tc", "class", "show", "dev", ifb).CombinedOutput()
 		if !strings.Contains(string(in), "mirred") || !strings.Contains(string(cls), "rate 5Mbit") {
 			t.Fatalf("xray download not shaped on the ifb device:\n%s\n%s", in, cls)
+		}
+		// one class per user on the IFB device: users 7 and 8 only
+		if n := strings.Count(string(cls), "class htb 2:") - 1; n != 2 {
+			t.Fatalf("want one IFB class per user (2), got %d:\n%s", n, cls)
+		}
+		for _, d := range []string{wg, ppp} {
+			if f, _ := exec.Command("tc", "filter", "show", "dev", d).CombinedOutput(); !strings.Contains(string(f), "mirred") || !strings.Contains(string(f), "skbedit") {
+				t.Fatalf("%s download not sent to the user's IFB class:\n%s", d, f)
+			}
 		}
 	}
 }

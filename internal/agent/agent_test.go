@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -563,7 +564,10 @@ func TestReshapeShapesLateSessions(t *testing.T) {
 			found = true
 		}
 	}
-	if !found || !strings.Contains(a.net.lastTC, "qdisc add dev ppp3 root tbf rate 10mbit") {
+	// the session's download joins user 7's class on the IFB device (Z-06),
+	// its upload the user's iptables bucket
+	if !found || !strings.Contains(a.net.lastTC, "filter add dev ppp3 parent 1: prio 1 protocol all matchall action skbedit priority 2:") ||
+		!regexp.MustCompile(`class add dev \S+ parent 2: classid 2:\w+ htb rate 10mbit`).MatchString(a.net.lastTC) {
 		t.Fatalf("late PPP session not shaped:\n%s", a.net.lastTC)
 	}
 	// unchanged sessions: no new tc batch
@@ -1190,5 +1194,73 @@ func TestHysteriaNewClientReshapesAtOnce(t *testing.T) {
 	}
 	if !a.hyAuthenticate(3, hyAuthReq{Addr: "198.51.100.7:40001", Auth: "u7:pw"}).OK || drain() {
 		t.Fatal("known address: no second reshape expected")
+	}
+}
+
+// Z-06: one user's download on a node — Xray, Hysteria2, IKEv2, WireGuard,
+// PPP, every interface — shares one class on the IFB device, and the
+// user's tunnel uploads share one hashlimit bucket. Found on a real AWS
+// node: REALITY + Hysteria2 of one user ran at 27 + 27 Mbit/s with 40.
+func TestOneSpeedClassPerUserOnTheNode(t *testing.T) {
+	p := NetPlan{MainIface: "eth0", IFB: "vslifb0", NICs: []NICRoute{{Iface: "ens6", Index: 2, Locals: []string{"172.31.18.246"}}},
+		XrayShape: map[int64]int{7: 40},
+		HyShape:   map[int64]HyShaped{7: {Mbps: 40, Addrs: []string{"198.51.100.7:40000"}}},
+		VIPShape:  map[string]int{"10.73.0.2": 40, "10.73.0.3": 40, "10.73.0.9": 5},
+		VIPUser:   map[string]int64{"10.73.0.2": 7, "10.73.0.3": 7, "10.73.0.9": 9},
+		WGShape:   map[string]map[string]int{"vsl1": {"10.66.0.2": 40}},
+		WGUser:    map[string]int64{"10.66.0.2": 7},
+		PPPShape:  map[string]int{"ppp3": 40},
+		PPPUser:   map[string]int64{"ppp3": 7}}
+	tc := RenderTC(p)
+	ifbClasses := regexp.MustCompile(`(?m)^class add dev vslifb0 parent 2: classid 2:(\w+) htb rate (\d+)mbit`).FindAllStringSubmatch(tc, -1)
+	// user 7 and user 9, nothing else (the default class is 100gbit)
+	if len(ifbClasses) != 2 {
+		t.Fatalf("IFB classes: %v\n%s", ifbClasses, tc)
+	}
+	c7 := ""
+	for _, m := range ifbClasses {
+		if m[2] == "40" {
+			c7 = m[1]
+		}
+	}
+	// every download path of user 7 ends in that class
+	for _, want := range []string{
+		"handle 0x10000007 fw flowid 2:" + c7, // xray (IFB filter)
+		"match ip dst 198.51.100.7/32 match ip dport 40000 0xffff action skbedit priority 2:" + c7,
+		"dev vsl1 parent 1: prio 1 protocol ip u32 match ip dst 10.66.0.2/32 action skbedit priority 2:" + c7,
+		"dev ppp3 parent 1: prio 1 protocol all matchall action skbedit priority 2:" + c7,
+	} {
+		if !strings.Contains(tc, want) {
+			t.Fatalf("missing %q:\n%s", want, tc)
+		}
+	}
+	// both virtual IPs of user 7 (two devices) on both interfaces
+	if n := strings.Count(tc, "fw action skbedit priority 2:"+c7+" pipe action mirred egress redirect dev vslifb0"); n != 4 {
+		t.Fatalf("virtual IPs of user 7 redirected %d times, want 4 (2 IPs x 2 interfaces):\n%s", n, tc)
+	}
+	// no per-protocol class at the user's rate on the egress devices
+	if regexp.MustCompile(`class add dev (eth0|ens6|vsl1|ppp3) parent 1: classid 1:\w+ htb rate 5mbit`).MatchString(tc) ||
+		strings.Contains(tc, "root tbf") {
+		t.Fatalf("a separate class remains:\n%s", tc)
+	}
+	ipt := RenderIPTables(p)
+	bucket := "--hashlimit-name vu7r28 "
+	for _, src := range []string{"-s 10.73.0.2/32 ", "-s 10.73.0.3/32 ", "-s 10.66.0.2/32 ", "-i ppp3 "} {
+		if !strings.Contains(ipt, "-A VASLID-FWD "+src+"-m hashlimit "+bucket) {
+			t.Fatalf("upload of %s not in user 7's bucket:\n%s", src, ipt)
+		}
+	}
+	if strings.Contains(ipt, "--hashlimit-mode srcip") {
+		t.Fatalf("per-address upload bucket left for owned addresses:\n%s", ipt)
+	}
+	// a new rate is a new table (a hashlimit table keeps its parameters)
+	p.VIPShape["10.73.0.2"] = 20
+	if !strings.Contains(RenderIPTables(p), "vu7r14 ") {
+		t.Fatal("rate change kept the old bucket name")
+	}
+	// without an IFB device each kind keeps its own limit (old behaviour)
+	p.IFB = ""
+	if tc := RenderTC(p); strings.Contains(tc, "skbedit") || !strings.Contains(tc, "root tbf rate 40mbit") {
+		t.Fatalf("fallback without IFB:\n%s", tc)
 	}
 }

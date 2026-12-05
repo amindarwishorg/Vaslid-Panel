@@ -426,11 +426,15 @@ func (a *Agent) shapeDynamic(st *contract.NodeState, plan *NetPlan) {
 			plan.XrayShape[uid] = mbps
 		}
 	}
+	// owners: one class / upload bucket per user on the node (Z-06)
+	plan.WGUser, plan.PPPUser, plan.VIPUser = map[string]int64{}, map[string]int64{}, map[string]int64{}
 	for _, w := range st.WireGuard {
 		ips := map[string]int{}
 		for _, p := range w.Peers {
 			if m := st.SpeedLimits[p.UserID]; m > 0 {
-				ips[strings.TrimSuffix(p.AllowedIP, "/32")] = m
+				ip := strings.TrimSuffix(p.AllowedIP, "/32")
+				ips[ip] = m
+				plan.WGUser[ip] = p.UserID
 			}
 		}
 		plan.WGShape[WGIface(w.CoreID)] = ips
@@ -438,12 +442,14 @@ func (a *Agent) shapeDynamic(st *contract.NodeState, plan *NetPlan) {
 	for _, s := range a.ppp.Live() {
 		if uid, ok := contract.ParseUserEmail(s.User); ok && st.SpeedLimits[uid] > 0 {
 			plan.PPPShape[s.Iface] = st.SpeedLimits[uid]
+			plan.PPPUser[s.Iface] = uid
 		}
 	}
 	plan.HyShape = a.hyShape(st.SpeedLimits)
 	for _, sa := range sas {
 		if uid, ok := contract.ParseUserEmail(sa.Identity); ok && sa.VirtualIP != "" && st.SpeedLimits[uid] > 0 {
 			plan.VIPShape[sa.VirtualIP] = st.SpeedLimits[uid]
+			plan.VIPUser[sa.VirtualIP] = uid
 		}
 	}
 }
