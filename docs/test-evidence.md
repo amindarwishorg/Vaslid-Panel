@@ -1,5 +1,76 @@
 # Test evidence
 
+## Session 13 — v1.4.0 development (2026-12-05): kernel quota, WireGuard billing, soft hold
+
+Real servers: test panel paneltest.vaslid.com (91.107.244.251) and test node
+nodetest.vaslid.com (91.107.244.174, Ubuntu 24.04, kernel 6.8, nft 1.0.9),
+dev builds `v1.4.0-dev.186`…`dev.195` built on the hosts from branch
+`dev/v1.4.0`. Observer: AWS EC2 in eu-north-1 (echo on 18080). Client:
+hiddify-core on the test panel host as a local SOCKS proxy (no system
+route; the management SSH path is untouched). Test user `lease2` only. One
+TCP stream per operation. These are Hetzner (Germany) → AWS (Stockholm)
+numbers, not Iranian network conditions. Raw lines:
+`~/.vaslid-test/overshoot-v140-dev19*.txt` (outside the repo).
+
+Overshoot = panel count − quota (the client's count agrees with the panel's
+within 0.02 MiB on Xray; see WireGuard below).
+
+| Build | Transport | Quota | Speed limit | Runs: overshoot (MiB) | Early cut |
+|---|---|---|---|---|---|
+| rc.8 (before) | REALITY | 1300 | 500 / none | +8.80 +13.50 / +12.25 +30.04 | — |
+| dev.186 (kernel quota, 10 % margin) | REALITY | 1300 | 500 / none | +9.44 +10.37 +6.33 / +15.43 +15.78 | none |
+| dev.192 (measured ratio, 2 % margin) | REALITY | 1300 | 500 / none | +6.31 +4.21 / +11.84 +8.90 | none |
+| dev.192 | REALITY | 100 | 500 / none | +0.70 / +0.60 | none |
+| dev.192 | REALITY | 20 | 500 / none | +1.86 / +0.25 | none |
+| dev.192 | REALITY | 40 | 20 | +0.06 | none |
+| dev.192 | REALITY, upload | 1300 | 500 / none | +4.97 / +13.28 | none |
+| dev.192 | REALITY, upload | 100 | none | +2.68 | none |
+| dev.192 | REALITY, 100 MiB down then upload | 200 | none | +3.19 | none |
+| dev.192 | REALITY, 95 MiB, pause 8 s, continue | 100 | none | +0.61 (full quota reached) | none |
+| dev.192 | Hysteria2 | 300 | none | +0.30 | none |
+| dev.192 | Shadowsocks 2022 | 300 | none | +0.62 | none |
+| dev.192 | trojan-ws-tls | 300 | none | −2.92 | **cut at 297 MiB** (lease) |
+| dev.192 | WireGuard | 300 | none | **client 1024 MiB, charged 44 MiB** | — |
+| dev.193 (WG capture) | WireGuard | 300 / 1300 | none | +0.38 / +1.86 | none |
+| dev.194 (soft hold) | trojan-ws-tls ×2, vless-grpc-reality | 300 | none | −4.36 (cut), +4.44, +6.21 | 1 of 3 |
+| dev.194 | REALITY | 1300 | none | +5.22 | none |
+| dev.195 (soft hold reported held) | trojan-ws-tls ×3, vless-grpc-reality | 300 | none | +0.34 +5.63 +1.06 +1.03 | none |
+
+Findings and fixes:
+
+- **WireGuard bytes of removed peers were never charged (billing; released
+  versions affected).** A lease hold, kick or apply removed the peer with up
+  to 5 s of traffic uncollected; its counters left with it and the re-added
+  peer's new counters overtook the old baseline. 1 GiB downloaded with a
+  300 MiB quota was charged 44 MiB. Fixed in `53f795c` (capture before any
+  peer leaves the interface); verified on the real node (table above) and
+  by `TestWGCaptureBeforePeerRemoval`.
+- **Kernel quota thresholds** (dev.186): a fixed 10 % margin and rare moves
+  meant the kernel never tripped before the engine. Now the per-user ratio of
+  kernel to engine bytes is measured (real: 1.004–1.015 on REALITY), 2 %
+  margin, moves at every collection and watch read once the allowance fell
+  below 3/4 of the last move (`502b49a`, `5a9bf83`, `c764e95`). A consistency
+  bug (journal snapshot outside the collection lock counted bytes twice) was
+  fixed in `6a1ef8a`.
+- **Residual overshoot** after the kernel drop is data already accepted into
+  the destination socket's receive buffer (download) or read from the client
+  into Xray's send buffer (upload): ~4–6 MiB at 500 Mbit/s and ~9–13 MiB at
+  ~1 Gbit/s for 1300 MiB. A netfilter drop cannot recall it; subtracting an
+  estimate would cut early when a connection closes with unread data, so it
+  is the documented bound (engineering-decisions, "Kernel quota").
+- **Lease exhaustion before the quota** (trojan, 300 MiB in 3 s): idle seeds
+  on the other nodes were not reclaimed in time; the hold cut the
+  connection 3 MiB before the quota and the rest was granted 1.9 s later.
+  Soft hold (`b422c96`, `c62f958`): with the kernel quota in front of the
+  user, an exhausted lease first stalls the user (packets dropped,
+  connections kept, the panel sees the user as held and raises at once);
+  held as before only after 3 s without a raise. After the fix 4 of 4 runs
+  reached the quota.
+- **WireGuard counts tunnel bytes**: the panel charges ~9 % more than the
+  payload the client received (275 MiB payload for a 300 MiB charge): the
+  WireGuard counters include the encrypted packet (outer and inner headers,
+  ACKs). Unchanged by design (engineering-decisions, "What is counted").
+
 ## Session 12 — v1.3.0 / Vaslid VPN 1.0.0 (2026-12-04): Android app on the emulator
 
 **Emulator, not a real phone**: Android Emulator AVD `vaslid-test`
