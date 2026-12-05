@@ -8,19 +8,23 @@ class FormatTest {
     private val lri = "⁦"
     private val pdi = "⁩"
 
-    @Test fun bytesEnglishBinaryUnits() {
+    // same text as the subscription page (internal/subscription pagefmt.go,
+    // TestPageBytes): binary values, panel labels
+    @Test fun bytesEnglishLikeSubscriptionPage() {
         assertEquals("0 B", Format.bytes(0, false))
-        assertEquals("1.00 KiB", Format.bytes(1024, false))
-        assertEquals("792.55 MiB", Format.bytes(831_049_318, false))
-        assertEquals("50.00 GiB", Format.bytes(50L shl 30, false))
+        assertEquals("1 KB", Format.bytes(1024, false))
+        assertEquals("793 MB", Format.bytes(831_049_318, false))
+        assertEquals("3.25 GB", Format.bytes(3_489_660_928, false))
+        assertEquals("50 GB", Format.bytes(50L shl 30, false))
+        assertEquals("12.5 MB", Format.bytes(13_107_200, false))
         assertEquals("Unlimited", Format.bytes(-1, false))
     }
 
-    // RTL: "number unit" stays together and in order (LTR isolate)
-    @Test fun bytesPersianIsolated() {
-        assertEquals("${lri}۷۹۲.۵۵ MiB$pdi", Format.bytes(831_049_318, true))
-        assertEquals("${lri}۲.۸۱ KiB/s$pdi", Format.rate(2877, true))
-        assertEquals("2.81 KiB/s", Format.rate(2877, false))
+    @Test fun bytesPersianLikeSubscriptionPage() {
+        assertEquals("۷۹۳ مگابایت", Format.bytes(831_049_318, true))
+        assertEquals("۳٫۲۵ گیگابایت", Format.bytes(3_489_660_928, true))
+        assertEquals("۲٫۸۱ کیلوبایت بر ثانیه", Format.rate(2877, true))
+        assertEquals("2.81 KB/s", Format.rate(2877, false))
         assertEquals("۰ بایت", Format.bytes(0, true))
         assertEquals("نامحدود", Format.bytes(-1, true))
     }

@@ -9,30 +9,37 @@ object Format {
     private const val FA_DIGITS = "۰۱۲۳۴۵۶۷۸۹"
 
     /**
-     * Left-to-right isolate (U+2066 … U+2069): "792.55 MiB", "/s", dates
-     * and times keep their order inside right-to-left text (without it the
-     * bidi algorithm shows "MiB ۷۹۲.۵۵").
+     * Left-to-right isolate (U+2066 … U+2069): dates and times keep their
+     * order inside right-to-left text.
      */
     fun ltr(s: String): String = "\u2066" + s + "\u2069"
 
     fun digits(s: String, fa: Boolean): String =
         if (!fa) s else buildString { s.forEach { c -> append(if (c in '0'..'9') FA_DIGITS[c - '0'] else c) } }
 
-    /** Binary units (KiB/MiB/GiB), as the panel counts quota. */
+    /**
+     * Sizes exactly as the subscription page writes them (pagefmt.go):
+     * binary values (1 GB = 1024 MB = 2^30 bytes, as the panel counts
+     * quota) with the labels the panel uses (B/KB/MB/GB; Persian words and
+     * the Persian decimal separator), up to 2 decimals below 10, 1 below
+     * 100, trailing zeros dropped.
+     */
     fun bytes(n: Long, fa: Boolean): String {
         if (n < 0) return if (fa) "نامحدود" else "Unlimited"
-        val units = if (fa) listOf("بایت", "KiB", "MiB", "GiB", "TiB") else listOf("B", "KiB", "MiB", "GiB", "TiB")
+        val units = if (fa) listOf("بایت", "کیلوبایت", "مگابایت", "گیگابایت", "ترابایت", "پتابایت")
+            else listOf("B", "KB", "MB", "GB", "TB", "PB")
         var v = n.toDouble()
         var i = 0
         while (v >= 1024 && i < units.size - 1) { v /= 1024; i++ }
-        val num = if (i == 0) "%d".format(Locale.US, n) else "%.2f".format(Locale.US, v)
-        if (fa && i == 0) return digits(num, true) + " " + units[0]
-        return if (fa) ltr(digits(num, true) + " " + units[i]) else num + " " + units[i]
+        val dec = when { i == 0 -> 0; v < 10 -> 2; v < 100 -> 1; else -> 0 }
+        var num = "%.${dec}f".format(Locale.US, v)
+        if (num.contains('.')) num = num.trimEnd('0').trimEnd('.')
+        return if (fa) digits(num, true).replace('.', '٫') + " " + units[i] else "$num ${units[i]}"
     }
 
     fun rate(bps: Long, fa: Boolean): String {
         val b = bytes(maxOf(bps, 0), fa)
-        return if (fa) ltr(b.removePrefix("\u2066").removeSuffix("\u2069") + "/s") else "$b/s"
+        return if (fa) "$b بر ثانیه" else "$b/s"
     }
 
     /** Date in the device time zone: Jalali (fa, default) or Gregorian. */
