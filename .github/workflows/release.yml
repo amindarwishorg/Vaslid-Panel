@@ -92,4 +92,11 @@ jobs:
           V="${GITHUB_REF_NAME}"
           flags=""
           case "$V" in *-*) flags="--prerelease";; esac
-          gh release create "$V" dist/* --repo "$REPO" --target "$GITHUB_SHA" --title "Vaslid Panel $V" --notes-file dist-notes.md $flags
+          # the tag exists (pushed by an admin): --verify-tag never creates
+          # one and no target commit is sent. With --target, GitHub refused
+          # the workflow token (HTTP 403 "Resource not accessible by
+          # integration", v1.3.0-rc.1): a target commit that changes
+          # .github/workflows needs the "workflows" permission, which the
+          # workflow token cannot have.
+          gh release create "$V" --repo "$REPO" --verify-tag --title "Vaslid Panel $V" --notes-file dist-notes.md $flags
+          gh release upload "$V" dist/* --repo "$REPO"
