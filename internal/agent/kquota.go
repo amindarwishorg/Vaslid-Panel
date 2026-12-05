@@ -237,12 +237,12 @@ type KQuota struct {
 	K      kqKernel // nil: the table is not used (no netlink / not Linux)
 
 	mu      sync.Mutex
-	loaded  bool                // existing objects read (agent start)
-	have    map[string]uint64   // objects in the kernel -> threshold
-	start   map[string]bool     // objects found at agent start (kept counters)
-	mapping string              // rendered elements last applied
-	armed   map[int64]kqArm     // last threshold per user
-	hy      map[int64]bool      // users mapped through Hysteria2
+	loaded  bool              // existing objects read (agent start)
+	have    map[string]uint64 // objects in the kernel -> threshold
+	start   map[string]bool   // objects found at agent start (kept counters)
+	mapping string            // rendered elements last applied
+	armed   map[int64]kqArm   // last threshold per user
+	hy      map[int64]bool    // users mapped through Hysteria2
 	err     string
 	now     func() time.Time
 }

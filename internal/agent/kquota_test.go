@@ -62,7 +62,7 @@ func TestKQuotaRenderMapsEveryPlane(t *testing.T) {
 		"add rule inet vaslid_quota qout meta mark @xs ct mark set meta mark",
 		"add rule inet vaslid_quota qin quota name ct mark map @xm drop",
 		"add rule inet vaslid_quota qfwd quota name ip daddr map @t4 drop",
-		"delete quota inet vaslid_quota u42",     // no lease any more
+		"delete quota inet vaslid_quota u42", // no lease any more
 		"add quota inet vaslid_quota u8 { over 123456 bytes }",
 		"add quota inet vaslid_quota u9 { over 1 bytes }",
 		`add element inet vaslid_quota xm { 0x10000007 : "u7" }`,
