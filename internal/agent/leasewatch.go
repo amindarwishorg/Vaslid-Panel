@@ -359,6 +359,11 @@ func (w *WGCollector) Pending(ctx context.Context, s contract.WireGuardSpec) map
 		byKey[p.PublicKey] = p.UserID
 	}
 	iface := WGIface(s.CoreID)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for uid, c := range w.carry[iface] { // captured before peers left
+		out[uid] += c[0] + c[1]
+	}
 	_, known := w.Base[iface+"/@"]
 	for _, p := range ParseWGDump(raw) {
 		uid, ok := byKey[p.PublicKey]

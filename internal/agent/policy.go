@@ -379,6 +379,20 @@ func (a *Agent) fastRemove(ctx context.Context, uids []int64) {
 	}
 	if st != nil {
 		for _, w := range st.WireGuard {
+			// the leaving peers' bytes since the last collection: their
+			// counters are gone once removed
+			keep := map[string]bool{}
+			leaving := false
+			for _, p := range w.Peers {
+				if want[p.UserID] {
+					leaving = true
+				} else {
+					keep[p.PublicKey] = true
+				}
+			}
+			if leaving {
+				a.wg.Capture(ctx, WGIface(w.CoreID), w.Peers, keep)
+			}
 			for _, p := range w.Peers {
 				if want[p.UserID] {
 					wg.Add(1)

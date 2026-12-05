@@ -1264,3 +1264,46 @@ func TestOneSpeedClassPerUserOnTheNode(t *testing.T) {
 		t.Fatalf("fallback without IFB:\n%s", tc)
 	}
 }
+
+// Regression (real node, dev.192): a lease hold removed the user's
+// WireGuard peer with seconds of traffic uncollected; the counters went with
+// the peer, and the re-added peer (new counters) overtook the old baseline,
+// so whole lease cycles were never charged (1 GiB downloaded, 44 MiB
+// charged). Capture before the removal charges them, Pending sees them, and
+// the re-added peer is counted from zero.
+func TestWGCaptureBeforePeerRemoval(t *testing.T) {
+	now := time.Now()
+	const key = "PEERKEY7xxxxxxxxxx"
+	mk := func(rx, tx int64) []byte {
+		return []byte("p\tq\t51820\toff\n" + key + "\t(none)\t1.2.3.4:5\t10.66.0.8/32\t" + itoa(now.Unix()-5) + "\t" + itoa(rx) + "\t" + itoa(tx) + "\t0\n")
+	}
+	r := &FakeRunner{Outputs: map[string][]byte{"wg show": mk(100, 1000)}}
+	w := &WGCollector{Runner: r, Base: map[string][2]int64{}}
+	spec := contract.WireGuardSpec{CoreID: 2, Peers: []contract.WGPeer{{UserID: 7, PublicKey: key}}}
+	w.Collect(context.Background(), spec, now) // baseline (fresh journal)
+	// 300 MB down since the collection, then the hold removes the peer
+	r.Outputs["wg show"] = mk(200, 300_001_000)
+	w.Capture(context.Background(), WGIface(2), spec.Peers, map[string]bool{})
+	r.Outputs["wg show"] = []byte("p\tq\t51820\toff\n") // peer gone
+	if p := w.Pending(context.Background(), spec); p[7] != 300_000_100 {
+		t.Fatalf("pending after the removal %d, want 300000100", p[7])
+	}
+	// re-added after a lease raise: 400 MB more on fresh counters, which
+	// exceed the old baseline (the case that hid the loss)
+	r.Outputs["wg show"] = mk(50, 400_000_000)
+	d, _, _ := w.Collect(context.Background(), spec, now)
+	if want := [2]int64{100 + 50, 300_000_000 + 400_000_000}; d[7] != want {
+		t.Fatalf("charged %v, want %v", d[7], want)
+	}
+	// nothing charged twice
+	if d, _, _ := w.Collect(context.Background(), spec, now); d[7] != [2]int64{0, 0} {
+		t.Fatalf("second collection %v", d[7])
+	}
+	// a peer that stays (keep) keeps counting from its baseline
+	r.Outputs["wg show"] = mk(60, 400_000_500)
+	w.Capture(context.Background(), WGIface(2), spec.Peers, map[string]bool{key: true})
+	r.Outputs["wg show"] = mk(70, 400_000_900)
+	if d, _, _ := w.Collect(context.Background(), spec, now); d[7] != [2]int64{20, 900} {
+		t.Fatalf("kept peer charged %v, want [20 900]", d[7])
+	}
+}

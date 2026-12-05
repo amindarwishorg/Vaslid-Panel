@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/amindarwishorg/vaslid-panel/internal/contract"
@@ -74,10 +75,86 @@ const WGTrafficWindow = 40 * time.Second
 // WGCollector turns cumulative peer counters into deltas.
 type WGCollector struct {
 	Runner Runner
+	// mu guards Base, lastRx and carry: Capture runs from applies and holds,
+	// outside the collection lock
+	mu sync.Mutex
 	// base holds last seen counters per iface/pubkey, persisted in the journal.
 	Base map[string][2]int64
 	// lastRx: when each peer's received bytes last grew (in memory).
 	lastRx map[string]time.Time
+	// carry: bytes read by Capture per interface and user, not yet handed
+	// to the journal by Collect
+	carry map[string]map[int64][2]int64
+	// owner: user of each iface/pubkey seen by Collect (a peer of a user
+	// removed from the state is still on the interface until the apply)
+	owner map[string]int64
+}
+
+// Capture charges the bytes of an interface's peers since the last
+// collection into the carry, right before peers leave it (lease hold, kick,
+// apply): a removed peer's counters are gone, and a re-added peer starts at
+// zero. keep: the public keys that stay on the interface; every other peer
+// is leaving (its baseline is dropped, so it is counted from zero when it
+// comes back). peers: the spec's peers (user of each key; keys seen by an
+// earlier read are known as well). Real node (dev.192): every hold removed
+// the peer with up to 5 s of traffic uncollected — 1 GiB downloaded,
+// 44 MiB charged.
+func (w *WGCollector) Capture(ctx context.Context, iface string, peers []contract.WGPeer, keep map[string]bool) {
+	out, err := w.Runner.Run(ctx, "wg", "show", iface, "dump")
+	if err != nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.Base == nil {
+		w.Base = map[string][2]int64{}
+	}
+	if _, known := w.Base[iface+"/@"]; !known {
+		return // no history: nothing can be charged yet
+	}
+	byKey := map[string]int64{}
+	for _, p := range peers {
+		byKey[p.PublicKey] = p.UserID
+	}
+	for _, p := range ParseWGDump(out) {
+		k := iface + "/" + p.PublicKey
+		uid, ok := byKey[p.PublicKey]
+		if !ok {
+			if uid, ok = w.owner[k]; !ok {
+				continue
+			}
+		}
+		prev, seen := w.Base[k]
+		if !seen || p.RX < prev[0] || p.TX < prev[1] {
+			prev = [2]int64{0, 0}
+		}
+		if d := [2]int64{p.RX - prev[0], p.TX - prev[1]}; d[0] > 0 || d[1] > 0 {
+			if w.carry == nil {
+				w.carry = map[string]map[int64][2]int64{}
+			}
+			if w.carry[iface] == nil {
+				w.carry[iface] = map[int64][2]int64{}
+			}
+			c := w.carry[iface][uid]
+			w.carry[iface][uid] = [2]int64{c[0] + d[0], c[1] + d[1]}
+		}
+		if keep[p.PublicKey] {
+			w.Base[k] = [2]int64{p.RX, p.TX}
+		} else {
+			delete(w.Base, k) // back on the interface: counted from zero
+		}
+	}
+}
+
+// BaseCopy returns the baselines (persisted in the journal).
+func (w *WGCollector) BaseCopy() map[string][2]int64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out := make(map[string][2]int64, len(w.Base))
+	for k, v := range w.Base {
+		out[k] = v
+	}
+	return out
 }
 
 // Collect returns deltas per user and current sessions for one interface.
@@ -90,7 +167,16 @@ func (w *WGCollector) Collect(ctx context.Context, s contract.WireGuardSpec, now
 	for _, p := range s.Peers {
 		byKey[p.PublicKey] = p.UserID
 	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.Base == nil {
+		w.Base = map[string][2]int64{}
+	}
 	deltas := map[int64][2]int64{}
+	for uid, c := range w.carry[WGIface(s.CoreID)] {
+		deltas[uid] = c
+	}
+	delete(w.carry, WGIface(s.CoreID))
 	var sessions []contract.Session
 	iface := WGIface(s.CoreID)
 	// The interface marker says "this journal has observed the interface
@@ -109,6 +195,10 @@ func (w *WGCollector) Collect(ctx context.Context, s contract.WireGuardSpec, now
 		}
 		k := iface + "/" + p.PublicKey
 		present[k] = true
+		if w.owner == nil {
+			w.owner = map[string]int64{}
+		}
+		w.owner[k] = uid
 		prev, seen := w.Base[k]
 		w.Base[k] = [2]int64{p.RX, p.TX}
 		switch {
@@ -149,6 +239,11 @@ func (w *WGCollector) Collect(ctx context.Context, s contract.WireGuardSpec, now
 		if strings.HasPrefix(k, iface+"/") && !present[k] {
 			delete(w.Base, k)
 			delete(w.lastRx, k)
+		}
+	}
+	for k := range w.owner {
+		if strings.HasPrefix(k, iface+"/") && !present[k] {
+			delete(w.owner, k)
 		}
 	}
 	w.Base[marker] = [2]int64{0, 0}

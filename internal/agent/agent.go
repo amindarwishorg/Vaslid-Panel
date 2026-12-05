@@ -656,6 +656,17 @@ func (a *Agent) applyWireGuard(ctx context.Context, st *contract.NodeState, bloc
 		}
 		path := filepath.Join(dir, iface+".conf")
 		changed, err := writeFileAtomic(path, []byte(RenderWireGuard(w, bk)), 0o600)
+		if (err != nil || changed) && !a.Cfg.DryRun && a.active(ctx, "wg-quick@"+iface) {
+			// peers about to leave the running interface: their bytes since
+			// the last collection (counters are gone once removed)
+			keep := map[string]bool{}
+			for _, p := range w.Peers {
+				if !bk[p.PublicKey] {
+					keep[p.PublicKey] = true
+				}
+			}
+			a.wg.Capture(ctx, iface, w.Peers, keep)
+		}
 		if err != nil {
 			// cannot write (disk full): remove unwanted peers live so held and
 			// cut-off users still leave the interface
@@ -1347,7 +1358,7 @@ func (a *Agent) CollectOnce(ctx context.Context) error {
 		return entries[i].Protocol < entries[j].Protocol
 	})
 	base := map[string][2]int64{}
-	for k, v := range a.wg.Base {
+	for k, v := range a.wg.BaseCopy() {
 		base["wg:"+k] = v
 	}
 	for k, v := range a.swan.Base {
