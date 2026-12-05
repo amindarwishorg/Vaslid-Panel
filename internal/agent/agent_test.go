@@ -1159,3 +1159,36 @@ func TestRenderTCShapesEveryEgressInterface(t *testing.T) {
 		t.Errorf("single interface: %v", got)
 	}
 }
+
+// A speed-limited Hysteria2 user is shaped by client address: a new address
+// asks the loop for a reshape at once (real AWS node, rc.3: up to 5 s
+// unshaped at 200+ Mbit/s before the next tick); a known address or a user
+// without a limit does not.
+func TestHysteriaNewClientReshapesAtOnce(t *testing.T) {
+	a, _ := testAgent(t)
+	a.Apply(context.Background(), sampleState())
+	drain := func() bool {
+		select {
+		case <-a.reshapeCh:
+			return true
+		default:
+			return false
+		}
+	}
+	drain()
+	a.mu.Lock()
+	a.state.SpeedLimits = nil
+	a.mu.Unlock()
+	if !a.hyAuthenticate(3, hyAuthReq{Addr: "198.51.100.7:40000", Auth: "u7:pw"}).OK || drain() {
+		t.Fatal("unlimited user: no reshape expected")
+	}
+	a.mu.Lock()
+	a.state.SpeedLimits = map[int64]int{7: 40}
+	a.mu.Unlock()
+	if !a.hyAuthenticate(3, hyAuthReq{Addr: "198.51.100.7:40001", Auth: "u7:pw"}).OK || !drain() {
+		t.Fatal("new address of a limited user: reshape not requested")
+	}
+	if !a.hyAuthenticate(3, hyAuthReq{Addr: "198.51.100.7:40001", Auth: "u7:pw"}).OK || drain() {
+		t.Fatal("known address: no second reshape expected")
+	}
+}

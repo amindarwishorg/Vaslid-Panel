@@ -112,7 +112,16 @@ func (a *Agent) hyAuthenticate(coreID int64, req hyAuthReq) hyAuthResp {
 			if a.hyClients[uid] == nil {
 				a.hyClients[uid] = map[string]hyClient{}
 			}
+			_, seen := a.hyClients[uid][req.Addr]
 			a.hyClients[uid][req.Addr] = hyClient{Addr: req.Addr, At: time.Now()}
+			// a new client address of a speed-limited user is shaped by
+			// address (tc u32): reshape now, not at the next 5 s tick. Real
+			// AWS node (v1.3.0-rc.3, 40 Mbit/s): Hysteria2 sent 150–200 MB
+			// at 200+ Mbit/s before the tick, 55–72 Mbit/s over 30 s in 4
+			// of 9 runs.
+			if !seen && a.state.SpeedLimits[uid] > 0 {
+				a.triggerReshape()
+			}
 			return hyAuthResp{OK: true, ID: contract.UserEmail(uid)}
 		}
 	}
