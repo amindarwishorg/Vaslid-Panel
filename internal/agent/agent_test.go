@@ -677,6 +677,20 @@ func TestAgentPortGuard(t *testing.T) {
 	if got := b.panelSources(context.Background()); strings.Join(got, ",") != "198.51.100.4" {
 		t.Fatalf("learnt address not persisted: %v", got)
 	}
+	// v1.3.0: an address not seen for panelIPTTL is dropped (previous panel
+	// server after a move), but the newest one always stays (no lockout)
+	b.mu.Lock()
+	b.panelSeen = map[string]time.Time{"192.0.2.1": time.Now().Add(-panelIPTTL - time.Hour), "192.0.2.2": time.Now().Add(-panelIPTTL - 2*time.Hour), "198.51.100.4": time.Now().Add(-time.Minute)}
+	b.mu.Unlock()
+	if got := b.panelSources(context.Background()); strings.Join(got, ",") != "198.51.100.4" {
+		t.Fatalf("stale panel addresses still admitted: %v", got)
+	}
+	b.mu.Lock()
+	b.panelSeen = map[string]time.Time{"192.0.2.1": time.Now().Add(-30 * 24 * time.Hour), "192.0.2.2": time.Now().Add(-40 * 24 * time.Hour)}
+	b.mu.Unlock()
+	if got := b.panelSources(context.Background()); strings.Join(got, ",") != "192.0.2.1" {
+		t.Fatalf("the newest learnt address must stay after a long outage: %v", got)
+	}
 }
 
 func TestQuietProbes(t *testing.T) {
