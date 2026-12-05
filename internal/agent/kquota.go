@@ -237,8 +237,8 @@ type kqArm struct {
 	over    uint64
 	allowed int64
 	at      time.Time
-	used    uint64  // kernel counter at the move
-	engine  int64   // engine total (journal + pending) at the move
+	used    uint64  // kernel counter at the ratio baseline
+	engine  int64   // engine total (journal + pending) at the baseline (-1: none)
 	ratio   float64 // measured kernel/engine ratio (0: none yet)
 }
 
@@ -448,13 +448,27 @@ func (k *KQuota) Arm(allow map[int64]KQAllow, force map[int64]bool) error {
 		al := allow[uid]
 		prev, armed := k.armed[uid]
 		ratio := prev.ratio
+		// the ratio is measured from the first exact move on (cumulative):
+		// over short windows the bytes in socket buffers (counted by the
+		// kernel, not yet by the engine) make it swing ±25 % (real node)
 		baseUsed, baseEngine := cur[1], al.Engine
-		if al.Inexact && armed {
+		switch {
+		case !armed || cur[1] < prev.used || al.Engine < prev.engine:
+			// first move, or the object / journal started over: new baseline
+			ratio = 0
+			if al.Inexact {
+				baseEngine = -1 // no baseline yet
+			}
+		case prev.engine < 0:
+			// no exact baseline yet: take this one if exact
+			if al.Inexact {
+				baseUsed, baseEngine = prev.used, prev.engine
+			}
+		default:
 			baseUsed, baseEngine = prev.used, prev.engine
-		} else if armed && al.Engine-prev.engine >= kqRatioMinBytes && cur[1] >= prev.used {
-			ratio = float64(cur[1]-prev.used) / float64(al.Engine-prev.engine)
-		} else if armed {
-			baseUsed, baseEngine = prev.used, prev.engine // too few bytes yet: measure over a longer window
+			if !al.Inexact && al.Engine-prev.engine >= kqRatioMinBytes {
+				ratio = float64(cur[1]-prev.used) / float64(al.Engine-prev.engine)
+			}
 		}
 		over := kqThreshold(cur[1], al.Allowed, kqRatioOf(ratio, k.hy[uid]))
 		if k.start[name] {
