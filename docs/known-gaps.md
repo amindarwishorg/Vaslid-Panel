@@ -36,6 +36,22 @@
 62. A first connection right after an IP is re-enabled can fail while the
     node applies the change (seen once: 1 of 12 probes on AWS ip3, then
     3/3 OK).
+63. **Kernel quota backstop (plan D3) not implemented**: quota is enforced
+    by the byte lease alone (engine counters, agent hold at the lease end,
+    panel top-ups). Measured overshoot stays within the bounds in
+    docs/test-evidence.md; a kernel (nftables quota) bound per user is
+    deferred to a later version.
+64. **In-app IKEv2** works only for cert-mode cores whose server identity
+    is the host's own address and whose certificate is RSA (Android's
+    built-in client; real test on the emulator, not a real phone). Other
+    IKEv2 endpoints are listed with the reason. Self-signed IKEv2
+    certificates made before v1.3.0 and the panel's own certificate
+    (source `panel`) are ECDSA: regenerate (then reinstall the OS
+    profiles) or use the `acme` source. The app shows no traffic counters
+    for IKEv2 (Android reports none to apps); the panel counts as usual.
+65. **Finding 106 for L2TP/PPP** is covered by the rendered rules (the L2TP
+    pool is in the rule set, TestReal case) but was not tunnel-tested on
+    a real node; WireGuard and IKEv2 were.
 
 ## v1.2.0 (measured on v1.2.0-rc.2 … rc.4 and dev builds, docs/test-evidence.md session 11)
 

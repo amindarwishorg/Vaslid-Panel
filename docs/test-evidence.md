@@ -193,6 +193,22 @@ limits, expiry, status, sha256 of the subscription token.
   users identical again. Download through mig_a's subscription page
   (ticket → 303 → stamped APK): valid APK (25 900 325 bytes, classes.dex).
 
+### In-app IKEv2 (Vaslid VPN, emulator `vaslid-test`, rc.3 → rc.4)
+
+Emulator, not a real phone. Test users `scC` and `lease2`.
+
+| Step | Result |
+|---|---|
+| rc.3 app, AWS ip3 IKEv2 (core identifies as paneltest.vaslid.com) | **Bug**: AUTH_FAILED; charon "no matching peer config": the app sent the server's identity as its own |
+| Android 13 full IKE parameters (`IkeTunnelConnectionParams`), 9 variants (proposals, identities, CA, EAP identity, MOBIKE) | refused by Android itself: `provisionVpnProfile` → "PersistableBundle was null"; dropped |
+| EAP user as the local identity, core identifying as its own host address (ip4 acme core), ECDSA Let's Encrypt certificate | **Bug**: IKE_AUTH response rejected by the phone: "Unrecognized ASN.1 objects for Signature algorithm and Hash" (Android's IKE verifies RSA signatures only) |
+| rc.4: agent obtains a second, RSA Let's Encrypt certificate for IKEv2 acme cores | issued for ip2 and ip4 within 9 s of the update (issuer YR1, `rsaEncryption`); TLS inbounds keep ECDSA |
+| rc.4 app → ip4 IKEv2 (`lease2`, host made public for the test) | connected in 2 s; charon: ESTABLISHED, ESP AES_GCM_16-256; exit 51.20.221.254 seen by the Hetzner observer 3/3; disconnect → direct again |
+| Bulk download 20 MiB (public mirror) | 20,971,804 bytes received; panel counted 22,418,617 bytes (1.07×: headers + background traffic) |
+| Quota | with 12 MB left the download stopped at 8.7 MB; usage 5,368,557,621 of 5,368,709,120 bytes (no overshoot) |
+| Endpoint whose core identifies by another name (ip3) / ECDSA certificate | listed as unavailable with the reason (`ikev2_server_id`, `ikev2_cert_ecdsa`), no failing connect |
+| Traffic counters | the app showed "0 B" for IKEv2 (Android gives apps no counts) — now a note instead |
+
 ## Session 11 — v1.2.0 (2026-12-03): every IP independent, per-IP cores, PPTP removed
 
 Environment: test panel paneltest.vaslid.com (Hetzner, also the test
