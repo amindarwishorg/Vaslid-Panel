@@ -48,7 +48,14 @@ const (
 	// of the rest at 20 Mbit/s) was still unused when the active node's lease
 	// ran out, so the user was cut 1.3–1.5 MiB before the end of a 100 MiB
 	// quota. The idle node keeps enough to start a session there.
-	leaseIdleCap = 1 << 20
+	// v1.3.0: 16 MiB instead of 1 MiB. A top-up (agent wakes at half its
+	// lease, panel collects that node and pushes both phases) took 0.6–1.8 s
+	// between the real test nodes; 1 MiB lasts 0.1 s at 100 Mbit/s and
+	// 1.6 s at 5 Mbit/s, so the first connection on a node the user moved to
+	// was cut (held) at every speed tested. 16 MiB covers ~1.3 s at
+	// 100 Mbit/s and ~27 s at 5 Mbit/s. The cap still shrinks with the rest
+	// (remaining / 2·online nodes), and Σ leases ≤ remaining is unchanged.
+	leaseIdleCap = 16 << 20
 )
 
 // policyNow is the clock of the lease computation (tests replace it).

@@ -250,15 +250,15 @@ func TestRecentNodeKeepsMostOfTheRest(t *testing.T) {
 	// both idle now; node 1 had traffic 2 minutes ago, node 2 never
 	rows := rowsOf(store.PolicyRow{NodeID: 1, UserID: 7, Cum: 100 * mb, ByteLimit: 120 * mb, ActiveAt: 10000 - 120}, store.PolicyRow{NodeID: 2, UserID: 7, Cum: 0, ByteLimit: 50 * mb})
 	lower := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, false, false)
-	if v, ok := lower[2].ByteLimits[7]; !ok || v > 10*mb {
-		t.Fatalf("the node not used must give its share back: %+v", lower[2])
+	if v, ok := lower[2].ByteLimits[7]; !ok || v > leaseIdleCap {
+		t.Fatalf("the node not used must give its share back (keep at most its seed): %+v", lower[2])
 	}
 	if lower[1] != nil && lower[1].ByteLimits[7] != 0 {
 		t.Fatalf("the node used recently must not be lowered: %+v", lower[1])
 	}
 	rows[polKey{2, 7}].ByteLimit = lower[2].ByteLimits[7]
 	raise := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, false, true)
-	if v := raise[1].ByteLimits[7] - 100*mb; v < 90*mb {
+	if v := raise[1].ByteLimits[7] - 100*mb; v < 100*mb-leaseIdleCap {
 		t.Fatalf("the recent node must get most of the 100 MiB left: %d MiB", v/mb)
 	}
 	// v1.3.0 (byte lease v2): 20 minutes later nothing is recent, but the
