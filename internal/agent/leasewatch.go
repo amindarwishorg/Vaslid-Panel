@@ -115,14 +115,18 @@ func (a *Agent) leaseWatch(ctx context.Context) bool {
 		full = true
 		pending = a.pendingUsage(ctx, st, true)
 	}
+	// the journal as of these pending bytes: a collection (which holds
+	// collectMu) moves bytes from pending into the journal, so a snapshot
+	// taken outside this lock could count them twice
+	_, kqCum, kqLim := a.journal.CumSnapshot()
 	a.collectMu.Unlock()
 	// kernel quota: thresholds from the counters just read (engine first,
 	// then the kernel's counter in Arm)
 	force := a.takeKQForce()
 	if full {
-		a.kqArm(pending, nil, force)
+		a.kqArm(kqCum, kqLim, pending, nil, force)
 	} else {
-		a.kqArm(pending, w.closeSet, force)
+		a.kqArm(kqCum, kqLim, pending, w.closeSet, force)
 	}
 	hit := false
 	for uid, ceiling := range lim {
@@ -225,11 +229,12 @@ func (a *Agent) leaseLand(ctx context.Context) bool {
 	}
 	a.collectMu.Lock()
 	pending := a.pendingFor(ctx, st, w.landSet)
+	_, kqCum, kqLim := a.journal.CumSnapshot() // consistent with pending (see leaseWatch)
 	a.collectMu.Unlock()
 	if pending == nil {
 		return false
 	}
-	a.kqArm(pending, w.landSet, nil)
+	a.kqArm(kqCum, kqLim, pending, w.landSet, nil)
 	hit := false
 	for uid := range w.landSet {
 		if ceiling, ok := lim[uid]; ok && !held[uid] && pending[uid] > 0 && cum[uid]+pending[uid] >= ceiling {

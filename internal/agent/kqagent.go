@@ -130,17 +130,22 @@ func (a *Agent) kqSync(ctx context.Context, st *contract.NodeState) error {
 
 // kqArm moves kernel thresholds from the counters just read: allowed =
 // ceiling − collected − pending. force: users whose lease just changed.
-func (a *Agent) kqArm(pending map[int64]int64, only map[int64]bool, force map[int64]bool) {
+// cum and lim must be the journal as of pending (read under collectMu), or
+// pending nil (then the threshold is generous by the uncollected bytes until
+// the next watch read).
+func (a *Agent) kqArm(cum, lim, pending map[int64]int64, only map[int64]bool, force map[int64]bool) {
 	if !a.kq.Active() {
 		return
 	}
-	_, cum, lim := a.journal.CumSnapshot()
 	allowed := make(map[int64]int64, len(lim))
 	for uid, c := range lim {
 		if only != nil && !only[uid] && !force[uid] {
 			continue
 		}
 		allowed[uid] = c - cum[uid] - pending[uid]
+		if a.kq.Debug != nil {
+			a.kq.Debug("kquota read", "user", uid, "ceiling", c, "cum", cum[uid], "pending", pending[uid], "allowed", allowed[uid], "partial", only != nil)
+		}
 	}
 	if err := a.kq.Arm(allowed, force); err != nil {
 		a.Log.Warn("kernel quota thresholds", "err", err)
@@ -178,7 +183,8 @@ func (a *Agent) kqLeasesChanged(ctx context.Context, p contract.Policy) {
 		}()
 		return
 	}
-	a.kqArm(nil, changed, changed)
+	_, cum, lim2 := a.journal.CumSnapshot()
+	a.kqArm(cum, lim2, nil, changed, changed)
 }
 
 // kqLeaseSetChanged reports whether the leased users differ from the last
