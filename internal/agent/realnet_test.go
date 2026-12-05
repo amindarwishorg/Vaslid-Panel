@@ -104,11 +104,21 @@ func TestRealTCAcceptsRenderedShaper(t *testing.T) {
 	if out, err := exec.Command("tc", "-batch", f).CombinedOutput(); err != nil {
 		t.Fatalf("tc rejected the rendered shaper: %v\n%s\n%s", err, out, strings.Join(keep, "\n"))
 	}
+	// a filter either names a class here (fw filters show "classid", u32
+	// "flowid") or, with an IFB device, sends the packet to the user's
+	// class there (skbedit + mirred)
+	shaped := func(out []byte) bool {
+		o := string(out)
+		if ifb != "" {
+			return strings.Contains(o, "classid 1:") && strings.Contains(o, "skbedit") && strings.Contains(o, "Redirect to device "+ifb)
+		}
+		return strings.Contains(o, "flowid 1:") || strings.Contains(o, "classid 1:")
+	}
 	show, _ := exec.Command("tc", "filter", "show", "dev", dev).CombinedOutput()
-	if !strings.Contains(string(show), "flowid 1:") {
+	if !shaped(show) {
 		t.Fatalf("filters missing after apply:\n%s", show)
 	}
-	if show, _ := exec.Command("tc", "filter", "show", "dev", nic).CombinedOutput(); !strings.Contains(string(show), "flowid 1:") {
+	if show, _ := exec.Command("tc", "filter", "show", "dev", nic).CombinedOutput(); !shaped(show) {
 		t.Fatalf("second interface not shaped:\n%s", show)
 	}
 	if ifb != "" {
