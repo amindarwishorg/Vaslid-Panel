@@ -25,16 +25,33 @@ func TestRealKernelQuota(t *testing.T) {
 			t.Skip(b + " not installed")
 		}
 	}
-	ns := "vqtest" + strconv.Itoa(os.Getpid())
-	if out, err := exec.Command("ip", "netns", "add", ns).CombinedOutput(); err != nil {
-		t.Fatalf("netns: %v %s", err, out)
+	// two namespaces joined by a veth pair: the quota table in ns, the
+	// destination (the "internet") in peer — over loopback a packet would
+	// cross the output and the input hook of the same table
+	ns, peer := "vqtest"+strconv.Itoa(os.Getpid()), "vqpeer"+strconv.Itoa(os.Getpid())
+	for _, n := range []string{ns, peer} {
+		if out, err := exec.Command("ip", "netns", "add", n).CombinedOutput(); err != nil {
+			t.Fatalf("netns: %v %s", err, out)
+		}
+		defer exec.Command("ip", "netns", "del", n).Run()
 	}
-	defer exec.Command("ip", "netns", "del", ns).Run()
-	in := func(args ...string) ([]byte, error) {
-		return exec.Command("ip", append([]string{"netns", "exec", ns}, args...)...).CombinedOutput()
+	run := func(n string, args ...string) ([]byte, error) {
+		return exec.Command("ip", append([]string{"netns", "exec", n}, args...)...).CombinedOutput()
 	}
-	if out, err := in("ip", "link", "set", "lo", "up"); err != nil {
-		t.Fatalf("lo: %v %s", err, out)
+	in := func(args ...string) ([]byte, error) { return run(ns, args...) }
+	for _, c := range [][]string{
+		{"ip", "link", "add", "vq0", "type", "veth", "peer", "name", "vq1", "netns", peer},
+		{"ip", "addr", "add", "192.0.2.1/24", "dev", "vq0"},
+		{"ip", "link", "set", "vq0", "up"},
+	} {
+		if out, err := in(c...); err != nil {
+			t.Fatalf("%v: %v %s", c, err, out)
+		}
+	}
+	for _, c := range [][]string{{"ip", "addr", "add", "192.0.2.2/24", "dev", "vq1"}, {"ip", "link", "set", "vq1", "up"}} {
+		if out, err := run(peer, c...); err != nil {
+			t.Fatalf("%v: %v %s", c, err, out)
+		}
 	}
 	m := KQMap{
 		Users:   map[int64]bool{7: true, 8: true},
@@ -56,7 +73,7 @@ func TestRealKernelQuota(t *testing.T) {
 		t.Fatalf("re-sync rejected: %v\n%s", err, out)
 	}
 	ping := func() bool {
-		_, err := in("ping", "-c1", "-W1", "-s", "1000", "-m", strconv.Itoa(int(ShapedMark(7))), "127.0.0.1")
+		_, err := in("ping", "-c1", "-W1", "-s", "1000", "-m", strconv.Itoa(int(ShapedMark(7))), "192.0.2.2")
 		return err == nil
 	}
 	if !ping() {
@@ -65,7 +82,7 @@ func TestRealKernelQuota(t *testing.T) {
 	if ping() {
 		t.Fatal("marked packet passed after the quota was used up")
 	}
-	if _, err := in("ping", "-c1", "-W1", "127.0.0.1"); err != nil {
+	if _, err := in("ping", "-c1", "-W1", "192.0.2.2"); err != nil {
 		t.Fatal("unmarked traffic dropped by the user's quota")
 	}
 	fd, err := os.Open("/run/netns/" + ns)
