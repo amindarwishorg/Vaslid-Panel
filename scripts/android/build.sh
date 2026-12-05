@@ -28,6 +28,9 @@ mkdir -p android/app/libs
   -androidapi 26 -javapkg com.vaslid -trimpath -ldflags="-s -w -buildid= -checklinkname=0" -o ../app/libs/vaslid-engine.aar .)
 
 # app
+# third-party notices shown in the app (Account -> Open-source licences)
+mkdir -p android/app/src/main/assets
+bash scripts/android/notices.sh android/app/src/main/assets/third_party_notices.txt
 (cd android && ./gradlew --no-daemon clean :app:assembleDirectRelease :app:bundlePlayRelease -Pvaslid.version="$V")
 
 OUT="$ROOT/dist/android"

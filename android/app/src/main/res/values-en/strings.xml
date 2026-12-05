@@ -112,4 +112,6 @@
     <string name="err_revoked">Another VPN started or the VPN permission was revoked.</string>
     <string name="err_timeout">The connection timed out.</string>
     <string name="err_app_disabled">App access is disabled for this account.</string>
+    <string name="licenses">Open-source licences</string>
+    <string name="close">Close</string>
 </resources>

@@ -50,6 +50,8 @@ for Android 1.0.0** (docs/app.md).
 - Proxy users can no longer reach the node's own public/floating addresses
   (finding 103): Xray traffic to any local address is rejected in the
   kernel, Hysteria2's ACL rejects the node's addresses.
+- The agent port admits a learnt panel address only while it was seen in
+  the last 7 days (the newest always stays) (finding 105).
 - Node binaries: Xray-core v26.3.27 and Hysteria app/v2.14.0 rebuilt with
   patched dependencies (x/net, x/crypto, gRPC …); app engine on Xray 26.11.9
   (govulncheck clean, toolchain go1.27.4).
@@ -58,6 +60,8 @@ for Android 1.0.0** (docs/app.md).
 - Owner-only Settings controls (rotate the panel SSH key, Hetzner token)
   were hidden even from the owner (the UI checked a field the API never
   sends).
+- Backups and panel migrations carry the uploaded APK files, so downloads
+  and in-app updates keep working on the new server.
 - Disabled IPs (§20) verified on real nodes for every protocol with live and
   stale client configurations: no traffic leaves (test evidence session 12).
 

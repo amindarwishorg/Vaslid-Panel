@@ -12,7 +12,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
@@ -21,6 +25,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,15 +34,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vaslid.vpn.BuildConfig
 import com.vaslid.vpn.R
 import com.vaslid.vpn.update.Updater
 import com.vaslid.vpn.util.Format
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun AccountTab(vm: MainViewModel) {
@@ -49,6 +63,7 @@ fun AccountTab(vm: MainViewModel) {
     val upd by Updater.status.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var confirm by remember { mutableStateOf(false) }
+    var notices by remember { mutableStateOf<List<String>?>(null) }
     val a = acc ?: return Text(stringResource(R.string.refresh), Modifier.padding(24.dp))
 
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -144,6 +159,33 @@ fun AccountTab(vm: MainViewModel) {
         OutlinedButton(onClick = { confirm = true }, modifier = Modifier.fillMaxWidth().testTag("logout")) { Text(stringResource(R.string.logout)) }
         Text("Vaslid VPN ${BuildConfig.VERSION_NAME} (${BuildConfig.FLAVOR})", style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
+        TextButton(onClick = {
+            scope.launch {
+                notices = withContext(Dispatchers.IO) { loadNotices(ctx) }
+            }
+        }, modifier = Modifier.testTag("licenses")) { Text(stringResource(R.string.licenses)) }
+    }
+    notices?.let { paras ->
+        Dialog(onDismissRequest = { notices = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Surface(Modifier.fillMaxSize().padding(12.dp), shape = MaterialTheme.shapes.medium) {
+                Column(Modifier.padding(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.licenses), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        TextButton(onClick = { notices = null }) { Text(stringResource(R.string.close)) }
+                    }
+                    // license texts are English: shown left to right whatever the UI language
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        LazyColumn(Modifier.weight(1f).testTag("licenses_text")) {
+                            items(paras) { p ->
+                                Text(p, fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 14.sp,
+                                    style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Ltr),
+                                    modifier = Modifier.padding(bottom = 8.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false },
@@ -152,6 +194,14 @@ fun AccountTab(vm: MainViewModel) {
         confirmButton = { TextButton(onClick = { confirm = false; vm.logout() }) { Text(stringResource(R.string.logout)) } },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text(stringResource(R.string.cancel)) } },
     )
+}
+
+/** Third-party notices (generated at build time, scripts/android/notices.sh), by paragraph. */
+private fun loadNotices(ctx: android.content.Context): List<String> = try {
+    ctx.assets.open("third_party_notices.txt").bufferedReader().use { it.readText() }
+        .split(Regex("\n\\s*\n")).map { it.trimEnd() }.filter { it.isNotBlank() }
+} catch (_: Exception) {
+    listOf("Notices not available in this build. Source and licences: https://github.com/amindarwishorg/Vaslid-Panel")
 }
 
 @Composable

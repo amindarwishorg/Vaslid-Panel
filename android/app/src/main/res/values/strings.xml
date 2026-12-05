@@ -127,4 +127,6 @@
     <string name="err_revoked">VPN دیگری فعال شد یا اجازه VPN لغو شد.</string>
     <string name="err_timeout">اتصال در زمان مقرر برقرار نشد.</string>
     <string name="err_app_disabled">دسترسی برنامه برای این حساب غیرفعال است.</string>
+    <string name="licenses">مجوزهای متن‌باز</string>
+    <string name="close">بستن</string>
 </resources>
