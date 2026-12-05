@@ -511,7 +511,10 @@ func (s *Server) appState(w http.ResponseWriter, r *http.Request) {
 		appErr(w, 401, "account_deleted", "این حساب حذف شده است", "this account was deleted")
 		return
 	}
-	resp := map[string]any{"allowed": store.Allowed(u.Status), "status": u.Status, "settings_version": s.S.AppSettings(ctx).Version}
+	resp := map[string]any{"allowed": store.Allowed(u.Status), "status": u.Status, "settings_version": s.S.AppSettings(ctx).Version,
+		// v1.4.0: the app checks the phone's clock against it (Shadowsocks
+		// 2022 refuses more than 30 s difference, VMess more than 120 s)
+		"server_time_ms": time.Now().UnixMilli()}
 	if req.State == "connecting" || req.State == "connected" {
 		a, _ := s.S.GetAppAccess(ctx, u.ID, false)
 		if lim := a.EffMaxSessions; lim > 0 && s.S.ActiveAppSessions(ctx, u.ID, d.ID, 600) >= lim {

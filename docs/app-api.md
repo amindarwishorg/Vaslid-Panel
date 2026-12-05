@@ -95,6 +95,9 @@ by other devices online on the nodes — the app and every other client
 (V2Box, WireGuard, IKEv2, …) count against the same limit, one device per
 client address as the nodes count them (devices behind one NAT address
 count once).
+v1.4.0: the answer has `server_time_ms` (the panel's clock); before a
+Shadowsocks 2022 (limit 30 s) or VMess (120 s) connection the app compares
+the phone's clock with it and reports `clock_skew` instead of retrying.
 
 ### `GET /whoami` (bearer)
 `{"ip": "…", "geo": {country, country_code, region, city, postal, lat, lon, accuracy_km, source, manual}}`

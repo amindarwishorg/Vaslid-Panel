@@ -112,13 +112,26 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
             dns = cfg.dns
             // the panel decides about concurrent sessions; unreachable
             // panel = allowed (the data plane enforces the account anyway)
+            val t0 = System.currentTimeMillis()
             val st = withTimeoutOrNull(8_000) {
                 try { session.reportState("connecting", cur.protocol, cur.id) } catch (e: ApiException) {
                     if (e.status == 401 || e.status == 403) JSONObject().put("allowed", false).put("reason", e.code) else null
                 } catch (_: Exception) { null }
             }
+            val t1 = System.currentTimeMillis()
             if (st != null && !st.optBoolean("allowed", true)) {
                 return@launch fail(st.optString("reason").ifEmpty { "account_" + st.optString("status") })
+            }
+            // a wrong phone clock silently breaks time-checked protocols
+            // (the server just closes): say so instead of retrying forever
+            val serverMs = st?.optLong("server_time_ms", 0L) ?: 0L
+            val limit = clockLimitSeconds(cur)
+            if (serverMs > 0 && limit > 0) {
+                val skew = Math.abs(serverMs - (t0 + t1) / 2) / 1000
+                if (skew > limit) {
+                    log("phone clock off by ${skew}s (limit ${limit}s for ${cur.protocol})")
+                    return@launch fail("clock_skew", "$skew/$limit")
+                }
             }
             when (cur.engine) {
                 "xray" -> startXray(cur)
@@ -273,6 +286,23 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
      */
     private suspend fun verify(): Boolean = runInterruptible(Dispatchers.IO) {
         CHECK_URLS.any { u -> runCatching { Engine.check(u, 6_000) }.getOrDefault(-1L) >= 0 }
+    }
+
+    /**
+     * Largest clock difference the protocol accepts, in seconds (0 = not
+     * time-checked): Shadowsocks 2022 30 s, VMess (AEAD) 120 s.
+     */
+    private fun clockLimitSeconds(ep: Endpoint): Long {
+        if (ep.engine != "xray") return 0
+        val ob = runCatching { JSONObject(ep.raw).optJSONObject("outbound") }.getOrNull() ?: return 0
+        return when (ob.optString("protocol")) {
+            "vmess" -> 120
+            "shadowsocks" -> {
+                val m = ob.optJSONObject("settings")?.optJSONArray("servers")?.optJSONObject(0)?.optString("method").orEmpty()
+                if (m.startsWith("2022-")) 30 else 0
+            }
+            else -> 0
+        }
     }
 
     private suspend fun afterConnected(ep: Endpoint) {

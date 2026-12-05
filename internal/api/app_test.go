@@ -250,7 +250,13 @@ func TestAppSessionLimit(t *testing.T) {
 	a, b := newAppDev(h), newAppDev(h)
 	a.enroll(code)
 	b.enroll(code)
-	if _, m := a.call("POST", "/api/app/v1/state", map[string]any{"state": "connecting", "protocol": "vless"}, a.access); m["allowed"] != true {
+	before := time.Now().UnixMilli()
+	_, m := a.call("POST", "/api/app/v1/state", map[string]any{"state": "connecting", "protocol": "vless"}, a.access)
+	// v1.4.0: the panel's clock, for the app's clock-skew check
+	if ms, _ := m["server_time_ms"].(float64); int64(ms) < before || int64(ms) > time.Now().UnixMilli() {
+		t.Fatalf("server_time_ms %v", m["server_time_ms"])
+	}
+	if m["allowed"] != true {
 		t.Fatalf("first session refused %v", m)
 	}
 	if _, m := b.call("POST", "/api/app/v1/state", map[string]any{"state": "connecting"}, b.access); m["allowed"] != false || m["reason"] != "session_limit" {
