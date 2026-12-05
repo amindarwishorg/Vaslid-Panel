@@ -1,4 +1,5 @@
 <script setup>
+import Icon from '../components/Icon.vue'
 import { ref, onMounted, computed } from 'vue'
 import { get, post, put, del, act, confirmBox, session, can, streamJob, api, toast } from '../lib/api.js'
 import { t } from '../lib/i18n.js'
@@ -107,7 +108,7 @@ const certInfo = computed(() => Object.values(st.value?.tls || {}))
 </script>
 
 <template>
-  <div class="grid" style="grid-template-columns:minmax(200px,240px) 1fr;align-items:start">
+  <div class="grid split" style="--split-min:200px;--split-max:240px">
     <div class="card stack" style="gap:4px">
       <button v-for="s in sections" :key="s.id" class="ghost" :data-testid="'settings-sec-' + s.id" :class="{ primary: sec === s.id }" style="justify-content:flex-start" @click="sec = s.id">{{ t(s.label) }}</button>
       <div class="muted small" style="margin-top:8px" data-testid="settings-version" v-if="st">{{ st.version.startsWith("v") ? st.version : "v" + st.version }}</div>
@@ -232,15 +233,15 @@ const certInfo = computed(() => Object.values(st.value?.tls || {}))
       <div class="card" v-if="sec === 'backup'">
         <h2 style="margin-bottom:10px">{{ t('بکاپ و بازیابی') }}</h2>
         <p class="small">{{ t('فایل بکاپ شامل کل دیتابیس (کاربران، هاست‌ها، نودها، هسته‌ها، گروه‌ها و تنظیمات)، کلید رمزنگاری اسرار و گواهی‌های اتصال نودهاست. آن را مانند رمز عبور محرمانه نگه دارید.') }}</p>
-        <button class="primary" @click="downloadBackup">⬇ {{ t('دانلود بکاپ') }}</button>
+        <button class="primary" @click="downloadBackup"><Icon name="download" />{{ t('دانلود بکاپ') }}</button>
       </div>
 
       <div class="card" v-if="sec === 'security' && panelKey">
         <h2 style="margin-bottom:10px">{{ t('کلید SSH پنل') }}</h2>
         <p class="small muted">{{ t('این خط را یک بار در /root/.ssh/authorized_keys سرور نود قرار دهید (فقط از IP پنل قابل استفاده است):') }}</p>
         <pre class="box ltr" style="white-space:pre-wrap;word-break:break-all">{{ panelKey.authorized_line }}</pre>
-        <div class="row"><Copy :text="panelKey.authorized_line" small /><span class="small ltr">{{ panelKey.fingerprint }}</span>
-          <button v-if="session.admin?.is_owner" :disabled="pk.running" data-testid="panel-key-rotate" @click="rotatePanelKey">🔁 {{ t('تعویض کلید SSH پنل') }}</button></div>
+        <div class="row"><Copy :text="panelKey.authorized_line" small /><span class="small ltr mono break">{{ panelKey.fingerprint }}</span>
+          <button v-if="session.admin?.is_owner" :disabled="pk.running" data-testid="panel-key-rotate" @click="rotatePanelKey"><Icon name="rotate" />{{ t('تعویض کلید SSH پنل') }}</button></div>
         <div class="small muted">{{ t('کلید جدید روی همه نودهایی که با کلید پنل مدیریت می‌شوند جایگزین می‌شود.') }}</div>
         <pre class="box term" v-if="pk.lines.length">{{ pk.lines.join('\n') }}</pre>
         <div v-if="pk.done" class="alert" :class="pk.done.status === 'success' ? 'ok' : 'bad'">{{ pk.done.status === 'success' ? '✔ ' + t('تمام شد') : '✖ ' + pk.done.error }}</div>
@@ -270,7 +271,7 @@ const certInfo = computed(() => Object.values(st.value?.tls || {}))
           <label class="f full" v-else>{{ t('کلید خصوصی') }}<textarea v-model="mig.private_key" class="ltr mono"></textarea></label>
           <label class="f full">{{ t('اثرانگشت کلید میزبان (الزامی)') }}<input v-model.trim="mig.host_key_fingerprint" class="ltr mono" placeholder="SHA256:..." autocomplete="off"></label>
           <label class="full row" style="gap:6px"><input type="checkbox" v-model="mig.accept_unverified"> {{ t('بدون اثرانگشت، اولین کلید میزبان را بپذیر (توصیه نمی‌شود)') }}</label>
-          <div class="full row" style="justify-content:flex-end"><button class="primary" :disabled="mig.running || !mig.host" @click="migrate">▶ {{ t('شروع انتقال') }}</button></div>
+          <div class="full row" style="justify-content:flex-end"><button class="primary" :disabled="mig.running || !mig.host" @click="migrate"><Icon name="play" />{{ t('شروع انتقال') }}</button></div>
         </div>
         <pre class="box term" v-if="mig.lines.length || mig.running">{{ mig.lines.join('\n') }}</pre>
         <div v-if="mig.done" class="alert" :class="mig.done.status === 'success' ? 'ok' : 'bad'">{{ mig.done.status === 'success' ? '✔ ' + t('تمام شد') : '✖ ' + mig.done.error }}</div>
@@ -289,6 +290,3 @@ const certInfo = computed(() => Object.values(st.value?.tls || {}))
   </div>
 </template>
 
-<style scoped>
-@media (max-width: 900px) { .grid[style] { grid-template-columns: 1fr !important; } }
-</style>

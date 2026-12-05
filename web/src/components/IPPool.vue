@@ -1,4 +1,5 @@
 <script setup>
+import Icon from './Icon.vue'
 // IP Pool of one node (docs/ip-pool.md): every IP of the node with its
 // access (dedicated / selected users / public), IP sync, the automatic
 // core & host wizard and bulk actions.
@@ -193,10 +194,10 @@ async function doAssign(u) {
     <div class="card-h">
       <h2>{{ t('IPهای نود (IP Pool)') }}</h2>
       <div class="row">
-        <button class="sm primary" data-testid="ippool-sync" @click="sync" :disabled="!data.supported">⟳ {{ t('همگام‌سازی IPهای نود') }}</button>
-        <button class="sm" data-testid="ippool-discover" @click="discover" :disabled="!data.supported">⌕ {{ t('شناسایی IPهای نود') }}</button>
-        <button class="sm" data-testid="ippool-add" @click="openForm()">＋ {{ t('ثبت IP') }}</button>
-        <button class="sm" data-testid="ippool-geo-refresh" :disabled="geoBusy" @click="refreshGeo">📍 {{ geoBusy ? '…' : t('به‌روزرسانی موقعیت IPها') }}</button>
+        <button class="sm primary" data-testid="ippool-sync" @click="sync" :disabled="!data.supported"><Icon name="refresh" />{{ t('همگام‌سازی IPهای نود') }}</button>
+        <button class="sm" data-testid="ippool-discover" @click="discover" :disabled="!data.supported"><Icon name="search" />{{ t('شناسایی IPهای نود') }}</button>
+        <button class="sm" data-testid="ippool-add" @click="openForm()"><Icon name="plus" />{{ t('ثبت IP') }}</button>
+        <button class="sm" data-testid="ippool-geo-refresh" :disabled="geoBusy" @click="refreshGeo"><Icon name="pin" />{{ geoBusy ? '…' : t('به‌روزرسانی موقعیت IPها') }}</button>
       </div>
     </div>
     <div class="small muted" data-testid="ippool-synced" style="margin-bottom:6px">{{ t('آخرین همگام‌سازی') }}: <span class="ltr">{{ data.synced_at ? toFa(dt(data.synced_at)) : t('هرگز') }}</span>
@@ -233,7 +234,7 @@ async function doAssign(u) {
     </div>
     <div v-if="bulkRes" class="alert small" data-testid="ippool-bulk-result">
       <div v-for="r in bulkRes" :key="r.id"><span class="ltr">{{ r.ip || r.id }}</span>: <span :class="r.ok ? 'good-text' : 'bad-text'">{{ r.ok ? t('انجام شد') : r.error }}</span></div>
-      <button class="sm" @click="bulkRes = null">✕</button>
+      <button class="sm" @click="bulkRes = null" :aria-label="t('بستن')"><Icon name="close" /></button>
     </div>
     <div v-if="!shown.length" class="empty" data-testid="ippool-empty">{{ t('IPی ثبت نشده است. IPهای اضافه نود را شناسایی یا دستی ثبت کنید.') }}</div>
     <div class="table-wrap" v-else>
@@ -244,7 +245,7 @@ async function doAssign(u) {
             <td><input type="checkbox" v-if="independent(ip)" :checked="picked.includes(ip.id)" @change="togglePick(ip.id)" data-testid="ippool-pick"></td>
             <td class="ltr"><b>{{ ip.public_ip }}</b> <span v-if="ip.kind === 'primary'" class="badge" data-testid="ippool-main">{{ t('اصلی') }}</span><div class="small muted">{{ ip.provider }}{{ ip.region ? ' · ' + ip.region : '' }} · {{ ip.kind }}{{ ip.iface ? ' · ' + ip.iface : '' }}{{ ip.source === 'sync' ? ' · sync' : '' }}</div>
               <div class="small muted" v-if="ip.geo" data-testid="ippool-geo"><span class="flag" aria-hidden="true">{{ flag(ip.geo.country_code) || '📍' }}</span> {{ [ip.geo.city, ip.geo.country].filter(Boolean).join('، ') || (ip.geo.lat.toFixed(2) + ', ' + ip.geo.lon.toFixed(2)) }} · <span data-testid="ippool-geo-source">{{ geoSource(ip.geo) }}</span></div>
-              <div class="small muted" v-else data-testid="ippool-geo-none">📍 {{ t('موقعیت هنوز پیدا نشده') }}</div>
+              <div class="small muted" v-else data-testid="ippool-geo-none"><Icon name="pin" />{{ t('موقعیت هنوز پیدا نشده') }}</div>
               <div class="small muted" v-if="ip.aws_allocation_id">{{ ip.aws_allocation_id }}</div></td>
             <td class="ltr">{{ ip.local_ip }}<div class="small muted" v-if="ip.aws_eni_id">{{ ip.aws_eni_id }}</div></td>
             <td class="ltr">{{ ip.domain || '—' }}</td>
@@ -259,7 +260,7 @@ async function doAssign(u) {
               <div v-if="ip.checked_at" class="muted ltr">{{ toFa(dt(ip.checked_at)) }}</div></td>
  <td class="row" style="gap:4px;flex-wrap:wrap">
               <span v-if="busy[ip.id]" class="muted small" data-testid="ippool-busy">…</span>
-              <button class="sm primary" v-if="ip.status !== 'releasing' && ip.status !== 'disabled' && ip.status !== 'error'" :disabled="!!busy[ip.id]" data-testid="ippool-wizard" @click="wizard = ip">⚡ {{ t('ایجاد خودکار Coreها') }}</button>
+              <button class="sm primary" v-if="ip.status !== 'releasing' && ip.status !== 'disabled' && ip.status !== 'error'" :disabled="!!busy[ip.id]" data-testid="ippool-wizard" @click="wizard = ip"><Icon name="bolt" />{{ t('ایجاد خودکار Coreها') }}</button>
               <template v-if="independent(ip)">
               <button class="sm" v-if="ip.status === 'available' || ip.status === 'reserved'" :disabled="!!busy[ip.id]" data-testid="ippool-assign" @click="openAssign(ip)">{{ t('اختصاص به کاربر') }}</button>
               <button class="sm" v-if="data.access && (ip.status === 'available' || ip.status === 'reserved' || (ip.access !== 'dedicated' && ip.status !== 'releasing'))" :disabled="!!busy[ip.id]" data-testid="ippool-access" @click="openAccess(ip)">{{ t('اشتراکی/عمومی') }}</button>
@@ -268,9 +269,9 @@ async function doAssign(u) {
               <button class="sm" v-if="ip.status !== 'disabled' && ip.status !== 'releasing'" :disabled="!!busy[ip.id]" data-testid="ippool-disable" @click="action(ip, 'disable', t('غیرفعال شد'), t('IP غیرفعال شود؟ مالک آن تا فعال‌سازی دوباره روی این نود وصل نمی‌شود.'))">{{ t('غیرفعال') }}</button>
               <button class="sm" v-if="ip.status === 'disabled' || ip.status === 'error'" @click="action(ip, 'enable', t('فعال شد'))">{{ t('فعال‌سازی') }}</button>
               </template>
-              <button class="sm" :title="t('موقعیت تقریبی (برای اپ)')" data-testid="ippool-geo-edit" @click="openGeo(ip)">📍</button>
-              <button class="sm" @click="openForm(ip)">✎</button>
-              <button class="sm danger" v-if="ip.status !== 'assigned' && ip.status !== 'releasing'" :disabled="!!busy[ip.id]" data-testid="ippool-delete" @click="remove(ip)">🗑</button>
+              <button class="sm" :title="t('موقعیت تقریبی (برای اپ)')" data-testid="ippool-geo-edit" @click="openGeo(ip)"><Icon name="pin" /></button>
+              <button class="sm" @click="openForm(ip)" :aria-label="t('ویرایش')"><Icon name="edit" /></button>
+              <button class="sm danger" v-if="ip.status !== 'assigned' && ip.status !== 'releasing'" :disabled="!!busy[ip.id]" data-testid="ippool-delete" @click="remove(ip)" :aria-label="t('حذف')"><Icon name="trash" /></button>
             </td>
           </tr>
         </tbody>
@@ -327,7 +328,7 @@ async function doAssign(u) {
           <tbody><tr v-for="a in disc.addrs" :key="a.local_ip">
             <td class="ltr">{{ a.local_ip }}/{{ a.prefix }} <span class="badge" v-if="a.primary">{{ t('اصلی') }}</span></td>
             <td class="ltr">{{ a.public_ip || '—' }}</td><td class="ltr">{{ a.iface }}</td>
-            <td><span v-if="a.in_pool" class="muted small">{{ t('در Pool') }}</span><button v-else-if="!a.primary" class="sm" @click="addDiscovered(a)">＋ {{ t('افزودن') }}</button></td>
+            <td><span v-if="a.in_pool" class="muted small">{{ t('در Pool') }}</span><button v-else-if="!a.primary" class="sm" @click="addDiscovered(a)"><Icon name="plus" />{{ t('افزودن') }}</button></td>
           </tr></tbody>
         </table>
       </template>

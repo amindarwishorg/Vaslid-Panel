@@ -28,7 +28,9 @@ test('NODE-01 node list: name, address, country, status light', async ({ page, a
   await selectNode(page, a.name)
   await expect(page.getByTestId('node-address')).toHaveText('127.0.0.1:9')
   await expect(page.getByTestId('node-status')).toHaveText('در انتظار نصب')
-  await expect(item(page, a.name)).toHaveClass(/\bprimary\b/) // selected
+  await expect(item(page, a.name)).toHaveAttribute('aria-current', 'true') // selected
+  await expect(item(page, a.name)).toHaveClass(/\bsel\b/)
+  await expect(item(page, b.name)).not.toHaveAttribute('aria-current', 'true')
 
   // country, provider and online/offline need a reporting node: inject them
   const patchNode = (n) => n.id === a.id ? { ...n, status: 'online', country_code: 'DE', country: 'Germany', provider: 'Hetzner' }

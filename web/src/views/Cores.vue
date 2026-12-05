@@ -1,4 +1,5 @@
 <script setup>
+import Icon from '../components/Icon.vue'
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { get, post, put, del, act, confirmBox } from '../lib/api.js'
 import { t } from '../lib/i18n.js'
@@ -89,7 +90,7 @@ const statusBadge = (s) => ({ running: 'b-online', error: 'b-error', pending: 'b
     <div class="card">
       <div class="card-h">
         <h2 data-testid="core-list-title">{{ protos.find((p) => p.id === sel).title }}</h2>
-        <button class="primary" data-testid="core-add" @click="adding = true">＋ {{ sel === 'xray' ? t('افزودن هسته Xray جدید') : t('افزودن هسته') }}</button>
+        <button class="primary" data-testid="core-add" @click="adding = true"><Icon name="plus" />{{ sel === 'xray' ? t('افزودن هسته Xray جدید') : t('افزودن هسته') }}</button>
       </div>
       <div v-if="!list.length" class="empty" data-testid="cores-empty">{{ t('هسته‌ای برای این پروتکل ساخته نشده است') }}</div>
       <div class="stack">
@@ -101,8 +102,8 @@ const statusBadge = (s) => ({ running: 'b-online', error: 'b-error', pending: 'b
               <div class="small ltr muted" style="text-align:start" data-testid="core-ports">{{ c.ports.join('  ') }}</div>
             </div>
             <div class="row">
-              <button class="icon" data-testid="core-edit" @click="edit(c)" :title="t('ویرایش')">✎</button>
-              <button class="icon danger" data-testid="core-delete" @click="remove(c)" :title="t('حذف')">🗑</button>
+              <button class="icon" data-testid="core-edit" @click="edit(c)" :title="t('ویرایش')"><Icon name="edit" /></button>
+              <button class="icon danger" data-testid="core-delete" @click="remove(c)" :title="t('حذف')"><Icon name="trash" /></button>
             </div>
           </div>
           <div class="sep"></div>
@@ -132,7 +133,7 @@ const statusBadge = (s) => ({ running: 'b-online', error: 'b-error', pending: 'b
           <div style="margin-top:12px" v-if="editing === c.id" data-testid="core-inline-edit">
             <XrayEditor v-if="c.protocol === 'xray'" :core-id="c.id" :meta="meta" @changed="load" @close="editing = 0" />
             <div v-else class="card" style="border-color:var(--brand)">
-              <div class="card-h"><h3>✎ {{ c.name }}</h3></div>
+              <div class="card-h"><h3><Icon name="edit" />{{ c.name }}</h3></div>
               <CoreForm :protocol="c.protocol" :core="c" :secrets="editSecrets" @cancel="editing = 0" @saved="editing = 0; load()" />
             </div>
           </div>

@@ -1,4 +1,5 @@
 <script setup>
+import Icon from '../components/Icon.vue'
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { get, post, put, del, act, confirmBox, session, streamJob, toast } from '../lib/api.js'
 import { t, lang } from '../lib/i18n.js'
@@ -128,17 +129,17 @@ async function runJob(kind) {
 </script>
 
 <template>
-  <div class="grid" style="grid-template-columns:minmax(240px,320px) 1fr;align-items:start">
+  <div class="grid split" style="--split-min:240px;--split-max:320px">
     <div class="card" style="position:sticky;top:70px">
       <div class="card-h"><h2>{{ t('نودها') }}</h2></div>
       <div v-if="!nodes.length" class="empty">{{ t('هنوز نودی اضافه نشده است') }}</div>
       <div class="stack" style="gap:4px">
-        <button v-for="x in nodes" :key="x.id" class="ghost" data-testid="node-item" :class="{ primary: x.id === selId }" style="justify-content:space-between;width:100%" @click="select(x.id)">
-          <span class="row" style="gap:8px"><span class="dot" data-testid="node-dot" :class="dotClass(x.status)"></span><b data-testid="node-name">{{ x.name }}</b></span>
-          <span class="small ltr" style="opacity:.8" data-testid="node-addr">{{ x.country_code || '' }} {{ x.address }}</span>
+        <button v-for="x in nodes" :key="x.id" class="ghost list-item" data-testid="node-item" :class="{ sel: x.id === selId }" :aria-current="x.id === selId ? 'true' : null" @click="select(x.id)">
+          <span class="row" style="gap:8px;flex-wrap:nowrap;min-width:0"><span class="dot" data-testid="node-dot" :class="dotClass(x.status)"></span><b class="ellipsis" data-testid="node-name">{{ x.name }}</b></span>
+          <span class="small ltr ellipsis muted" data-testid="node-addr" :title="x.address">{{ x.country_code || '' }} {{ x.address }}</span>
         </button>
       </div>
-      <button class="primary" data-testid="node-add" style="width:100%;margin-top:12px;justify-content:center" @click="openForm()">＋ {{ t('افزودن نود جدید') }}</button>
+      <button class="primary" data-testid="node-add" style="width:100%;margin-top:12px;justify-content:center" @click="openForm()"><Icon name="plus" />{{ t('افزودن نود جدید') }}</button>
     </div>
 
     <div class="stack" style="gap:14px" v-if="n">
@@ -158,14 +159,14 @@ async function runJob(kind) {
         </div>
         <div class="alert bad" v-if="n.install_error && n.status !== 'online'">{{ t('آخرین خطای نصب') }} ({{ toFa(formatJalali(n.install_error_at, true)) }}): <span class="ltr">{{ n.install_error }}</span></div>
         <div class="row" style="margin-top:10px">
-          <button data-testid="node-sync" @click="sync" :disabled="syncMsg?.busy">⟳ {{ t('همگام‌سازی') }}</button>
-          <button data-testid="node-install" @click="showInstall">⌨ {{ t('دستور نصب') }}</button>
-          <button v-if="n.enrolled" @click="agentUpdate" :title="t('آپدیت با فایل منتشرشده و checksum از طریق ایجنت، بدون نیاز به SSH')">⬆ {{ t('آپدیت از طریق ایجنت') }}</button>
-          <button v-if="n.enrolled" @click="rotateCert" :title="t('کلید و گواهی mTLS نود را بدون قطعی عوض می‌کند (خودکار ۶۰ روز پیش از انقضا)')">🔁 {{ t('تعویض گواهی') }}</button>
-          <button v-if="n.enrolled" class="danger" @click="revokeCert">⛔ {{ t('ابطال گواهی') }}</button>
-          <button data-testid="node-ssh" @click="openSSH">🖥 SSH</button>
-          <button data-testid="node-edit" @click="openForm(n)">✎ {{ t('ویرایش') }}</button>
-          <button class="danger" data-testid="node-delete" @click="remove">🗑 {{ t('حذف') }}</button>
+          <button data-testid="node-sync" @click="sync" :disabled="syncMsg?.busy"><Icon name="refresh" />{{ t('همگام‌سازی') }}</button>
+          <button data-testid="node-install" @click="showInstall"><Icon name="terminal" />{{ t('دستور نصب') }}</button>
+          <button v-if="n.enrolled" @click="agentUpdate" :title="t('آپدیت با فایل منتشرشده و checksum از طریق ایجنت، بدون نیاز به SSH')"><Icon name="upload" />{{ t('آپدیت از طریق ایجنت') }}</button>
+          <button v-if="n.enrolled" @click="rotateCert" :title="t('کلید و گواهی mTLS نود را بدون قطعی عوض می‌کند (خودکار ۶۰ روز پیش از انقضا)')"><Icon name="rotate" />{{ t('تعویض گواهی') }}</button>
+          <button v-if="n.enrolled" class="danger" @click="revokeCert"><Icon name="ban" />{{ t('ابطال گواهی') }}</button>
+          <button data-testid="node-ssh" @click="openSSH"><Icon name="terminal" />SSH</button>
+          <button data-testid="node-edit" @click="openForm(n)"><Icon name="edit" />{{ t('ویرایش') }}</button>
+          <button class="danger" data-testid="node-delete" @click="remove"><Icon name="trash" />{{ t('حذف') }}</button>
         </div>
         <div v-if="syncMsg && !syncMsg.busy" data-testid="node-sync-result" class="alert" :class="syncMsg.online && !syncMsg.error ? 'ok' : 'bad'" style="margin-top:10px">
           {{ syncMsg.online ? t('اتصال موفق') + ' (' + toFa(syncMsg.latency_ms) + ' ms)' : t('اتصال ناموفق') }} {{ syncMsg.error ? '— ' + syncMsg.error : '' }}
@@ -281,16 +282,16 @@ async function runJob(kind) {
       <template #footer>
         <button @click="saveSSH" :disabled="ssh.running">{{ t('ذخیره اطلاعات SSH') }}</button>
         <button class="danger" v-if="ssh.saved" :disabled="ssh.running" @click="deleteSSH">{{ t('حذف اطلاعات SSH') }}</button>
-        <button v-if="ssh.saved && ssh.auth_method !== 'panel_key'" :disabled="ssh.running" @click="sshAction('adopt-panel-key')" :title="t('کلید پنل روی نود اضافه و رمز/کلید فعلی از پنل حذف می‌شود')">🔑 {{ t('جایگزینی با کلید پنل') }}</button>
+        <button v-if="ssh.saved && ssh.auth_method !== 'panel_key'" :disabled="ssh.running" @click="sshAction('adopt-panel-key')" :title="t('کلید پنل روی نود اضافه و رمز/کلید فعلی از پنل حذف می‌شود')"><Icon name="key" />{{ t('جایگزینی با کلید پنل') }}</button>
         <button class="danger" v-if="ssh.saved && ssh.auth_method === 'panel_key'" :disabled="ssh.running" @click="sshAction('revoke-panel-key')">{{ t('حذف کلید پنل از نود') }}</button>
-        <button class="primary" v-if="ssh.tab === 'install'" :disabled="ssh.running" @click="runJob('install')">▶ {{ t('شروع نصب') }}</button>
-        <button class="primary" v-if="ssh.tab === 'update'" :disabled="ssh.running" @click="runJob('update')">▶ {{ t('آپدیت نود') }}</button>
-        <button class="primary" v-if="ssh.tab === 'terminal'" :disabled="ssh.running || !ssh.command" @click="runJob('exec')">▶ {{ t('اجرا') }}</button>
+        <button class="primary" v-if="ssh.tab === 'install'" :disabled="ssh.running" @click="runJob('install')"><Icon name="play" />{{ t('شروع نصب') }}</button>
+        <button class="primary" v-if="ssh.tab === 'update'" :disabled="ssh.running" @click="runJob('update')"><Icon name="play" />{{ t('آپدیت نود') }}</button>
+        <button class="primary" v-if="ssh.tab === 'terminal'" :disabled="ssh.running || !ssh.command" @click="runJob('exec')"><Icon name="play" />{{ t('اجرا') }}</button>
       </template>
     </Modal>
   </div>
 </template>
 
 <style scoped>
-@media (max-width: 900px) { .grid[style] { grid-template-columns: 1fr !important; } .card[style*="sticky"] { position: static !important; } }
+@media (max-width: 900px) { .grid[style] { grid-template-columns: minmax(0, 1fr) !important; } .card[style*="sticky"] { position: static !important; } }
 </style>

@@ -1,4 +1,5 @@
 <script setup>
+import Icon from '../components/Icon.vue'
 import { ref, computed, onMounted, watch } from 'vue'
 import { get, post, act, confirmBox } from '../lib/api.js'
 import { t, statusLabel } from '../lib/i18n.js'
@@ -86,8 +87,8 @@ const groupName = (id) => groups.value.find((g) => g.id === id)?.name || id
           </select>
         </div>
         <div class="row">
-          <button data-testid="users-bulk-create" @click="showBulk = true">👥 {{ t('ساخت گروهی کاربر') }}</button>
-          <button class="primary" data-testid="users-new" @click="showNew = true">＋ {{ t('ساخت کاربر جدید') }}</button>
+          <button data-testid="users-bulk-create" @click="showBulk = true"><Icon name="users" />{{ t('ساخت گروهی کاربر') }}</button>
+          <button class="primary" data-testid="users-new" @click="showNew = true"><Icon name="plus" />{{ t('ساخت کاربر جدید') }}</button>
         </div>
       </div>
       <div class="row alert info" v-if="selCount" style="margin-bottom:10px" data-testid="bulk-bar">
@@ -99,10 +100,10 @@ const groupName = (id) => groups.value.find((g) => g.id === id)?.name || id
         </select>
         <button class="sm" data-testid="bulk-apply" :disabled="!bulkStatus" @click="bulk('status:' + bulkStatus)">{{ t('اعمال') }}</button>
         <button class="sm danger" data-testid="bulk-delete" @click="bulk('delete')">{{ t('حذف انتخاب‌شده‌ها') }}</button>
-        <button class="sm ghost" data-testid="bulk-clear" @click="selected = new Set(); allMatching = false">✕</button>
+        <button class="sm ghost" data-testid="bulk-clear" @click="selected = new Set(); allMatching = false" :aria-label="t('بستن')"><Icon name="close" /></button>
       </div>
       <div class="table-wrap">
-        <table class="t resp" data-testid="users-table">
+        <table class="t resp users-t" data-testid="users-table">
           <thead><tr>
             <th style="width:32px"><input type="checkbox" data-testid="select-all" :checked="allOnPage" @change="toggleAll" :aria-label="t('انتخاب همه')"></th>
             <th>{{ t('کاربر') }}</th><th>{{ t('وضعیت') }}</th><th>{{ t('مصرف') }}</th><th>{{ t('روز باقی‌مانده') }}</th>

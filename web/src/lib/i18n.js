@@ -277,7 +277,7 @@ export const en = {
   'آدرس پنل و لینک اشتراک': 'Panel & subscription address', 'گواهی SSL': 'SSL certificate', 'کلید API': 'API keys', 'بکاپ و بازیابی': 'Backup & restore',
   'انتقال به سرور دیگر': 'Migrate to another server', 'کارهای خطرناک': 'Danger zone', 'ریستارت پنل': 'Restart panel', 'بازیابی از فایل بکاپ': 'Restore from backup',
   'دانلود بکاپ': 'Download backup', 'شروع انتقال': 'Start migration', 'گرفتن گواهی': 'Obtain certificate', 'ساخت کلید': 'Generate key',
-  'مسیریابی': 'Routing', 'خروجی‌ها': 'Outbounds', 'اینباندها': 'Inbounds', 'وارد کردن کانفیگ JSON': 'Import JSON config', 'بستن': 'Close',
+  'مسیریابی': 'Routing', 'خروجی‌ها': 'Outbounds', 'اینباندها': 'Inbounds', 'وارد کردن کانفیگ JSON': 'Import JSON config', 'بستن': 'Close', 'پوسته: خودکار': 'Theme: auto', 'پوسته: روشن': 'Theme: light', 'پوسته: تیره': 'Theme: dark', 'مقدار تصادفی': 'Random value', 'تقویم': 'Calendar',
   'نصب خودکار': 'Auto install', 'آپدیت': 'Update', 'ترمینال': 'Terminal', 'شروع نصب': 'Start install', 'سلامت و خطاها': 'Health & errors',
   'ترافیک امروز': 'Today', 'ترافیک ۱۴ روز': '14 days', 'ترافیک ۳۰ روز': '30 days', 'آخرین همگام‌سازی': 'Last sync', 'نسخه Xray': 'Xray version',
   'سرویس‌های نود': 'Node services', 'ترافیک روزانه': 'Daily traffic', 'تاریخچه فعالیت': 'Activity', 'زبان': 'Language',
