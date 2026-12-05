@@ -73,6 +73,12 @@ Continued (2026-12-05, rc.5 → rc.8, tag v1.3.0-rc.8 = c49fcab):
 - Own lapse: f350ffd failed CI (TestReal assertion outdated), fixed in
   f6faa17 before any tag; not bypassed.
 
+Released (2026-12-05): PR #9 → tag v1.3.0 (a799adc), checksums and
+provenance verified; Vaslid VPN 1.0.0 built from the tag and attached (APK,
+AAB, SBOM, notices, signer, checksums); test environment on v1.3.0 with
+the final app; final emulator pass; cleanup and HANDOVER.md. Open: AWS
+observer security-group rules (expired AWS session).
+
 ## Session 11 (2026-12-03/04): v1.2.0 (branch dev/v1.2.0)
 
 Done: every IPv4 an independent entity incl. the main IP (migration 0012,

@@ -275,6 +275,60 @@ the agent's 5 s tick; Hysteria2 sent 150–200 MB at 200+ Mbit/s before.
 address of a limited user triggers the reshape at once,
 `TestHysteriaNewClientReshapesAtOnce`); re-test on rc.4 below.
 
+### v1.3.0 release (2026-12-05) and final checks
+
+PR #9 (dev/v1.3.0 → main, CI green: test, ui, android; squash a799adc,
+tree identical to the tested branch head) → annotated tag `v1.3.0` (admin
+bypass of the creation ruleset) → release workflow: build, tests, e2e,
+publish ("Latest", not a pre-release). From a clean download: SHA256SUMS
+8/8 OK, build provenance (`gh attestation verify`) 8/8 OK. Tags v1.0.0 …
+v1.2.0 unchanged; repository public; secret scanning: 0 alerts.
+
+App (Vaslid VPN 1.0.0): built from the tagged commit in a clean worktree
+(`scripts/android/build.sh 1.0.0`: engine tests, gomobile, Gradle release
+build) and attached to the same release: APK, Play AAB, CycloneDX SBOM (162
+components), third-party notices, `Vaslid-VPN-SIGNER.txt`,
+`Vaslid-VPN-SHA256SUMS` (5/5 OK). No private key block, signing property or
+test address in the APK or AAB (only Go's own PEM error strings and the
+public module path); AAB signature verified with jarsigner. The app files
+carry no GitHub attestation (built outside CI, docs/app.md).
+
+Test environment on v1.3.0 (published updaters, checksum checked): panel
+healthy with a pre-update backup, both nodes online on agent v1.3.0
+(a799adc). Test panel app releases: the two test builds deleted (the
+active one only after the final build was activated — the panel refuses to
+delete an active release), final 1.0.0 uploaded (accepted: same signer),
+active.
+
+Final emulator pass (AVD `vaslid-test`, **not a physical phone**): the
+release APK installed over the test build (same signer, session kept),
+Persian UI, connect through hetzner-node · REALITY, exit IP verified by the
+app 91.107.244.174, traffic counters in the page format, panel shows the
+device connected (vless, host 1), disconnect → no VPN on the device, panel
+"disconnected".
+
+Stable smoke: scB AWS links 12/12 from ip2/ip4, shared1 Hetzner links
+23/23 from 91.107.244.174 (observer on the other node), WireGuard scC → ip3
+13.63.243.249, metadata service unreachable.
+
+Cleanup: egress observers stopped and their units removed on the panel
+host and both nodes (nothing listens on 18080/18054); the panel host's
+IKEv2/XAuth/L2TP test client (strongSwan, xl2tpd) disabled; temporary
+scripts, client run directories and old dev bundles removed; the deleted
+migration server's address (91.107.243.97) removed from the Hetzner
+node's learnt panel addresses (it would have expired on ~2026-12-10);
+lease2 back to 20 GiB, no speed limit; speed scope "node". Cloudflare:
+records outside the test namespaces unchanged (12, hash c6afdbc1…); test
+records: paneltest, nodetest, node/ip1–ip4.awstest, fip1.hztest. Hetzner
+test project: the two test servers and fip1 only. **Open:** the AWS
+security-group rules TCP 18080 / UDP 18054 are still present — the AWS
+session expired and needs the owner's `aws login --profile vaslid-test`.
+
+The panel also lists a device "samsung SM-A505F" (Android 11, software key
+attestation) of test user scB with the test build 1.0.1, enrolled
+2026-12-04 22:52 UTC and last seen 23:03 UTC, not by these tests; nothing
+about what was run on it is known here, and no result is derived from it.
+
 ### Aggregate speed limit on rc.4 and rc.5 (Z-06, lease2, 40 Mbit/s)
 
 rc.4 (e58f801, Hysteria2 reshaped at once) fixed the burst: Hysteria2 on
