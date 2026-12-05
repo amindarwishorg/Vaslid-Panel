@@ -40,6 +40,7 @@ fun Section(title: String? = null, modifier: Modifier = Modifier, content: @Comp
 @Composable
 fun errorText(code: String, detail: String = ""): String = when (code) {
     "session_limit" -> stringResource(R.string.err_session_limit)
+    "device_limit" -> stringResource(R.string.err_device_limit)
     "account_limited" -> stringResource(R.string.err_account_limited)
     "account_expired" -> stringResource(R.string.err_account_expired)
     "account_disabled", "account_on_hold" -> stringResource(R.string.err_account_disabled)

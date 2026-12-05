@@ -77,7 +77,12 @@ A user who may not connect (limited, expired, disabled, on hold) gets
 `allowed` is false when the account may not connect (`status` says why) or,
 for `connecting`/`connected`, with `"reason": "session_limit"` when other
 devices of the user reported a connection in the last 10 minutes and the
-session limit is reached.
+session limit is reached, or (v1.4.0, `connecting` only) with
+`"reason": "device_limit"` when the account's device limit is already used
+by other devices online on the nodes — the app and every other client
+(V2Box, WireGuard, IKEv2, …) count against the same limit, one device per
+client address as the nodes count them (devices behind one NAT address
+count once).
 
 ### `GET /whoami` (bearer)
 `{"ip": "…", "geo": {country, country_code, region, city, postal, lat, lon, accuracy_km, source, manual}}`

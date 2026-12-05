@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"github.com/amindarwishorg/vaslid-panel/internal/contract"
 	"net"
 	"net/http"
 	"strconv"
@@ -519,12 +520,44 @@ func (s *Server) appState(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// v1.4.0 (W-14): the account's device limit is one limit for the app
+	// and every other client: on "connecting" (the tunnel is not up yet, so
+	// this request comes from the address the nodes will see) the devices
+	// online on any node — other than this one — must leave room. The nodes
+	// enforce the same union (device leases); this gives the app the reason
+	// instead of a connection that silently fails.
+	if req.State == "connecting" && u.DeviceLimit > 0 {
+		if n := s.otherOnlineDevices(ctx, u.ID, clientIP(r)); n >= u.DeviceLimit {
+			resp["allowed"] = false
+			resp["reason"] = "device_limit"
+			writeJSON(w, 200, resp)
+			return
+		}
+	}
 	st := req.State
 	if st == "connecting" {
 		st = "connected" // counts toward the limit from the start
 	}
 	s.S.TouchAppDevice(ctx, d.ID, clientIP(r), "", 0, st, clipStr(req.Protocol, 20), req.HostID)
 	writeJSON(w, 200, resp)
+}
+
+// otherOnlineDevices counts the user's devices online on the nodes (one
+// per client address, as the nodes' device leases count them) other than
+// the address ip.
+func (s *Server) otherOnlineDevices(ctx context.Context, uid int64, ip string) int {
+	sessions, err := s.S.ActiveSessions(ctx, uid)
+	if err != nil {
+		return 0
+	}
+	self := contract.DeviceIdentity("", "", ip)
+	seen := map[string]bool{}
+	for _, se := range sessions {
+		if id := contract.DeviceIdentity(se.Protocol, se.DeviceKey, se.RemoteIP); id != self {
+			seen[id] = true
+		}
+	}
+	return len(seen)
 }
 
 func clipStr(s string, n int) string {

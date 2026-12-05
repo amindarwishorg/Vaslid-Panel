@@ -1,6 +1,8 @@
 package api
 
 import (
+	"time"
+
 	"bytes"
 	"context"
 	"crypto/ecdsa"
@@ -12,6 +14,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/amindarwishorg/vaslid-panel/internal/contract"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -256,6 +259,45 @@ func TestAppSessionLimit(t *testing.T) {
 	a.call("POST", "/api/app/v1/state", map[string]any{"state": "disconnected"}, a.access)
 	if _, m := b.call("POST", "/api/app/v1/state", map[string]any{"state": "connecting"}, b.access); m["allowed"] != true {
 		t.Fatalf("slot not freed %v", m)
+	}
+}
+
+// v1.4.0 (W-14, App + V2Box + a third device): the device limit is one
+// limit for the app and the other clients. Limit 2: V2Box on phone B and a
+// laptop online on the nodes -> the app on a third address is refused with
+// device_limit; the app on the address of an online device (same NAT) is not
+// a new device; once a device goes, the app connects.
+func TestAppDeviceLimitSharedWithOtherClients(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	u, _ := h.s.CreateUser(ctx, store.UserInput{Username: "devshare", DeviceLimit: 2}, 0)
+	code, _ := h.s.SetLoginCode(ctx, u.ID, "")
+	n, _ := h.s.CreateNode(ctx, store.NodeInput{Name: "n", Address: "n.example.com", AgentPort: 62050, UsageRatio: 1})
+	a := newAppDev(h)
+	a.enroll(code)
+	if _, m := a.call("POST", "/api/app/v1/state", map[string]any{"state": "connecting", "protocol": "vless"}, a.access); m["allowed"] != true {
+		t.Fatalf("app refused with no other device online: %v", m)
+	}
+	now := time.Now().Unix()
+	h.s.SyncSessions(ctx, n.ID, []contract.Session{
+		{UserID: u.ID, Protocol: "vless", DeviceKey: "ip:198.51.100.20", RemoteIP: "198.51.100.20", StartedAt: now},  // V2Box, phone B
+		{UserID: u.ID, Protocol: "trojan", DeviceKey: "ip:198.51.100.30", RemoteIP: "198.51.100.30", StartedAt: now}, // laptop
+	})
+	if _, m := a.call("POST", "/api/app/v1/state", map[string]any{"state": "connecting", "protocol": "vless"}, a.access); m["allowed"] != false || m["reason"] != "device_limit" {
+		t.Fatalf("third device admitted: %v", m)
+	}
+	// the app behind the same address as an online device: not a new device
+	h.s.SyncSessions(ctx, n.ID, []contract.Session{
+		{UserID: u.ID, Protocol: "vless", DeviceKey: "ip:198.51.100.20", RemoteIP: "198.51.100.20", StartedAt: now},
+		{UserID: u.ID, Protocol: "trojan", DeviceKey: "ip:127.0.0.1", RemoteIP: "127.0.0.1", StartedAt: now},
+	})
+	if _, m := a.call("POST", "/api/app/v1/state", map[string]any{"state": "connecting", "protocol": "vless"}, a.access); m["allowed"] != true {
+		t.Fatalf("app on an online device's address refused: %v", m)
+	}
+	// the laptop goes: room for the app
+	h.s.SyncSessions(ctx, n.ID, []contract.Session{{UserID: u.ID, Protocol: "vless", DeviceKey: "ip:198.51.100.20", RemoteIP: "198.51.100.20", StartedAt: now}})
+	if _, m := a.call("POST", "/api/app/v1/state", map[string]any{"state": "connecting", "protocol": "vless"}, a.access); m["allowed"] != true {
+		t.Fatalf("app refused with one other device online: %v", m)
 	}
 }
 

@@ -121,6 +121,7 @@
     <!-- errors (codes from the panel and the connection) -->
     <string name="err_generic">خطا: %1$s</string>
     <string name="err_session_limit">سقف اتصال هم‌زمان این حساب پر است. اتصال دستگاه دیگر را قطع کنید.</string>
+    <string name="err_device_limit">سقف دستگاه‌های این حساب با دستگاه‌های دیگری که الان وصل هستند (اپ یا برنامه‌های دیگر) پر است. یکی از آن‌ها را قطع کنید.</string>
     <string name="err_account_limited">حجم این حساب تمام شده است.</string>
     <string name="err_account_expired">مدت این حساب تمام شده است.</string>
     <string name="err_account_disabled">این حساب غیرفعال است.</string>

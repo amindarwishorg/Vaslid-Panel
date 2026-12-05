@@ -106,6 +106,7 @@
     <string name="update_play">This build updates through Google Play.</string>
     <string name="err_generic">Error: %1$s</string>
     <string name="err_session_limit">This account reached its concurrent connection limit. Disconnect another device.</string>
+    <string name="err_device_limit">This account reached its device limit with other devices online now (this app or other VPN apps). Disconnect one of them.</string>
     <string name="err_account_limited">This account has used all its data.</string>
     <string name="err_account_expired">This account has expired.</string>
     <string name="err_account_disabled">This account is disabled.</string>
