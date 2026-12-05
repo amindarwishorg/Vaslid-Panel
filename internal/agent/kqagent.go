@@ -131,23 +131,23 @@ func (a *Agent) kqSync(ctx context.Context, st *contract.NodeState) error {
 // kqArm moves kernel thresholds from the counters just read: allowed =
 // ceiling − collected − pending. force: users whose lease just changed.
 // cum and lim must be the journal as of pending (read under collectMu), or
-// pending nil (then the threshold is generous by the uncollected bytes until
-// the next watch read).
-func (a *Agent) kqArm(cum, lim, pending map[int64]int64, only map[int64]bool, force map[int64]bool) {
+// pending nil right after a collection; with pending nil otherwise the
+// threshold is generous by the uncollected bytes until the next read.
+//
+// exact: pending holds every uncollected byte (or none are uncollected).
+func (a *Agent) kqArm(cum, lim, pending map[int64]int64, exact bool, only map[int64]bool, force map[int64]bool) {
 	if !a.kq.Active() {
 		return
 	}
-	allowed := make(map[int64]int64, len(lim))
+	allow := make(map[int64]KQAllow, len(lim))
 	for uid, c := range lim {
 		if only != nil && !only[uid] && !force[uid] {
 			continue
 		}
-		allowed[uid] = c - cum[uid] - pending[uid]
-		if a.kq.Debug != nil {
-			a.kq.Debug("kquota read", "user", uid, "ceiling", c, "cum", cum[uid], "pending", pending[uid], "allowed", allowed[uid], "partial", only != nil)
-		}
+		e := cum[uid] + pending[uid]
+		allow[uid] = KQAllow{Allowed: c - e, Engine: e, Inexact: !exact}
 	}
-	if err := a.kq.Arm(allowed, force); err != nil {
+	if err := a.kq.Arm(allow, force); err != nil {
 		a.Log.Warn("kernel quota thresholds", "err", err)
 	}
 }
@@ -184,7 +184,7 @@ func (a *Agent) kqLeasesChanged(ctx context.Context, p contract.Policy) {
 		return
 	}
 	_, cum, lim2 := a.journal.CumSnapshot()
-	a.kqArm(cum, lim2, nil, changed, changed)
+	a.kqArm(cum, lim2, nil, false, changed, changed)
 }
 
 // kqLeaseSetChanged reports whether the leased users differ from the last

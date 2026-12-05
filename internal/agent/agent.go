@@ -1379,6 +1379,13 @@ func (a *Agent) CollectOnce(ctx context.Context) error {
 	}
 	err := a.journal.Record(entries, base, now)
 	a.collectGen.Add(1)
+	// kernel quota: right after a collection the journal holds every byte
+	// (pending ~0), the most consistent moment to move thresholds; near the
+	// ceiling the loop collects instead of running the lease watch
+	if a.kq.Active() {
+		_, kc, kl := a.journal.CumSnapshot()
+		a.kqArm(kc, kl, nil, true, nil, a.takeKQForce())
+	}
 	a.mu.Lock()
 	if err != nil {
 		a.collectErr = "usage journal not saved (usage is kept and sent later; free disk space): " + err.Error()

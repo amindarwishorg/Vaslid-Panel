@@ -124,9 +124,9 @@ func (a *Agent) leaseWatch(ctx context.Context) bool {
 	// then the kernel's counter in Arm)
 	force := a.takeKQForce()
 	if full {
-		a.kqArm(kqCum, kqLim, pending, nil, force)
+		a.kqArm(kqCum, kqLim, pending, true, nil, force)
 	} else {
-		a.kqArm(kqCum, kqLim, pending, w.closeSet, force)
+		a.kqArm(kqCum, kqLim, pending, true, w.closeSet, force)
 	}
 	hit := false
 	for uid, ceiling := range lim {
@@ -234,7 +234,7 @@ func (a *Agent) leaseLand(ctx context.Context) bool {
 	if pending == nil {
 		return false
 	}
-	a.kqArm(kqCum, kqLim, pending, w.landSet, nil)
+	a.kqArm(kqCum, kqLim, pending, true, w.landSet, nil)
 	hit := false
 	for uid := range w.landSet {
 		if ceiling, ok := lim[uid]; ok && !held[uid] && pending[uid] > 0 && cum[uid]+pending[uid] >= ceiling {

@@ -42,20 +42,29 @@ import (
 // Thresholds: a quota object counts monotonically from its creation; the
 // agent moves its threshold, never resets it, so bytes the kernel has seen
 // but the engine has not counted yet (socket buffers) are never allowed
-// twice. threshold = used(kernel) + allowed × (1 + h) + kqSlack, where
-// allowed = lease ceiling − engine counter (collected + pending) read just
-// before the kernel's used. h covers bytes the kernel counts and the engine
-// does not (IP/TCP/QUIC headers, ACKs, retransmissions); together with the
-// slack it keeps the kernel from cutting before the engine's ceiling, so the
-// lease alone decides when a user is cut early; the kernel only bounds the
-// overshoot. The threshold is moved again when the lease changes and, as the
-// lease runs out, every time the allowance has halved, so the final bound is
-// h × (small allowance) + slack instead of rate × latency.
+// twice. threshold = used(kernel) + allowed × r × (1 + kqMargin) + kqSlack,
+// where allowed = lease ceiling − engine counter (collected + pending) read
+// just before the kernel's used, and r is the user's measured ratio of
+// kernel to engine bytes (headers, ACKs, retransmissions the engine does not
+// count; real node, REALITY download: 1.0065), at least 1. With the margin
+// and the slack the kernel never cuts before the engine's ceiling — the
+// lease alone decides when a user is cut — and only bounds the overshoot.
+// The threshold is moved again when the lease changes, at every collection
+// and watch read once the allowance fell below 3/4 of the last move, so the
+// final bound is (r·margin) × (small allowance) + slack instead of rate ×
+// latency.
 const (
-	KQTable  = "vaslid_quota"
-	kqSlack  = 256 << 10
-	kqHead   = 0.10 // Xray (destination leg) and tunnels
-	kqHeadHy = 0.30 // Hysteria2: QUIC framing, ACKs and Brutal's retransmissions
+	KQTable = "vaslid_quota"
+	kqSlack = 256 << 10
+	// kqMargin: on top of the measured kernel/engine ratio of the user
+	kqMargin = 0.02
+	// ratio before one was measured: Xray (destination leg) and tunnels;
+	// Hysteria2 (QUIC framing, ACKs, Brutal's retransmissions)
+	kqRatioInit   = 1.05
+	kqRatioInitHy = 1.15
+	kqRatioMax    = 1.5
+	// kqRatioMinBytes: engine bytes between two moves needed to measure
+	kqRatioMinBytes = 4 << 20
 	// kqRefresh: thresholds older than this are recomputed (drift between
 	// kernel and engine counts never accumulates over a long lease)
 	kqRefresh = 30 * time.Second
@@ -228,6 +237,9 @@ type kqArm struct {
 	over    uint64
 	allowed int64
 	at      time.Time
+	used    uint64  // kernel counter at the move
+	engine  int64   // engine total (journal + pending) at the move
+	ratio   float64 // measured kernel/engine ratio (0: none yet)
 }
 
 // KQuota keeps the kernel quota table in step with the leases.
@@ -340,38 +352,55 @@ func kqAllowedOf(over uint64) int64 {
 	if over <= kqSlack {
 		return 0
 	}
-	return int64(float64(over-kqSlack) / (1 + kqHead))
+	return int64(float64(over-kqSlack) / (kqRatioInit * (1 + kqMargin)))
 }
 
 // KQInitial is the threshold of a new object for an allowance.
 func KQInitial(allowed int64, hy bool) uint64 {
-	return kqThreshold(0, allowed, hy)
+	return kqThreshold(0, allowed, kqRatioOf(0, hy))
 }
 
-func kqThreshold(used uint64, allowed int64, hy bool) uint64 {
-	h := kqHead
-	if hy {
-		h = kqHeadHy
+func kqRatioOf(measured float64, hy bool) float64 {
+	if measured > 0 {
+		return min(max(measured, 1), kqRatioMax)
 	}
+	if hy {
+		return kqRatioInitHy
+	}
+	return kqRatioInit
+}
+
+func kqThreshold(used uint64, allowed int64, ratio float64) uint64 {
 	if allowed < 0 {
 		allowed = 0
 	}
-	add := float64(allowed)*(1+h) + kqSlack
+	add := float64(allowed)*ratio*(1+kqMargin) + kqSlack
 	if add > math.MaxInt64/2 {
 		add = math.MaxInt64 / 2
 	}
 	return used + uint64(add)
 }
 
+// KQAllow is one user's allowance with its engine total (journal + pending).
+type KQAllow struct {
+	Allowed int64
+	Engine  int64
+	// Inexact: Engine misses uncollected bytes (a move right after a lease
+	// change): the threshold moves (generously) but the ratio baseline is
+	// kept, or the next ratio would come out too low (an early cut)
+	Inexact bool
+}
+
 // Arm moves thresholds for the given allowances (lease ceiling − engine
 // counter, read just before). force: users whose lease changed (moved even
 // when the allowance did not change much). A user's threshold is moved when
-// it was never armed, the lease changed, its allowance halved since the last
-// move (the end of the lease is near: a smaller bound), or kqRefresh passed.
-// Objects found at agent start keep the lower of their old and the new
-// threshold the first time (bytes passed while the agent was down count).
-func (k *KQuota) Arm(allowed map[int64]int64, force map[int64]bool) error {
-	if !k.Active() || len(allowed) == 0 {
+// it was never armed, the lease changed, its allowance fell below 3/4 of the
+// last move (the end of the lease is near: a smaller bound) or grew by a
+// quarter, or kqRefresh passed. Objects found at agent start keep the lower
+// of their old and the new threshold the first time (bytes passed while the
+// agent was down count).
+func (k *KQuota) Arm(allow map[int64]KQAllow, force map[int64]bool) error {
+	if !k.Active() || len(allow) == 0 {
 		return nil
 	}
 	k.mu.Lock()
@@ -381,7 +410,8 @@ func (k *KQuota) Arm(allowed map[int64]int64, force map[int64]bool) error {
 	}
 	now := k.clock()
 	due := map[int64]bool{}
-	for uid, a := range allowed {
+	for uid, al := range allow {
+		a := al.Allowed
 		if _, ok := k.have[KQName(uid)]; !ok {
 			if k.Debug != nil {
 				k.Debug("kquota no object", "user", uid)
@@ -392,7 +422,9 @@ func (k *KQuota) Arm(allowed map[int64]int64, force map[int64]bool) error {
 		switch {
 		case !armed, force[uid], k.start[KQName(uid)]:
 			due[uid] = true
-		case a < prev.allowed/2, a > prev.allowed+prev.allowed/4+kqSlack:
+		case a <= 0 && prev.allowed <= 0:
+			// spent and already at the slack: nothing to move (held)
+		case a < prev.allowed-prev.allowed/4, a > prev.allowed+prev.allowed/4+kqSlack:
 			due[uid] = true
 		case now.Sub(prev.at) >= kqRefresh:
 			due[uid] = true
@@ -413,20 +445,31 @@ func (k *KQuota) Arm(allowed map[int64]int64, force map[int64]bool) error {
 		if !ok {
 			continue
 		}
-		over := kqThreshold(cur[1], allowed[uid], k.hy[uid])
-		if k.Debug != nil {
-			k.Debug("kquota move", "user", uid, "used", cur[1], "allowed", allowed[uid], "old", cur[0], "new", over, "start", k.start[name])
+		al := allow[uid]
+		prev, armed := k.armed[uid]
+		ratio := prev.ratio
+		baseUsed, baseEngine := cur[1], al.Engine
+		if al.Inexact && armed {
+			baseUsed, baseEngine = prev.used, prev.engine
+		} else if armed && al.Engine-prev.engine >= kqRatioMinBytes && cur[1] >= prev.used {
+			ratio = float64(cur[1]-prev.used) / float64(al.Engine-prev.engine)
+		} else if armed {
+			baseUsed, baseEngine = prev.used, prev.engine // too few bytes yet: measure over a longer window
 		}
+		over := kqThreshold(cur[1], al.Allowed, kqRatioOf(ratio, k.hy[uid]))
 		if k.start[name] {
 			// first threshold after an agent start: what passed while the
 			// agent was down is in the kernel's counter, not in the engine's
 			over = min(over, cur[0])
 			delete(k.start, name)
 		}
+		if k.Debug != nil {
+			k.Debug("kquota move", "user", uid, "used", cur[1], "allowed", al.Allowed, "engine", al.Engine, "ratio", ratio, "old", cur[0], "new", over)
+		}
 		if over != cur[0] {
 			set[name] = over
 		}
-		k.armed[uid] = kqArm{over: over, allowed: allowed[uid], at: now}
+		k.armed[uid] = kqArm{over: over, allowed: al.Allowed, at: now, used: baseUsed, engine: baseEngine, ratio: ratio}
 		k.have[name] = over
 	}
 	if len(set) == 0 {

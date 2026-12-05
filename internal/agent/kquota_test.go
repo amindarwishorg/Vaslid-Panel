@@ -88,6 +88,10 @@ func TestKQuotaRenderMapsEveryPlane(t *testing.T) {
 	}
 }
 
+func al(allowed, engine int64) map[int64]KQAllow {
+	return map[int64]KQAllow{7: {Allowed: allowed, Engine: engine}}
+}
+
 func TestKQuotaThresholdsMoveNeverReset(t *testing.T) {
 	k := &fakeKQ{q: map[string][2]uint64{}}
 	r := &kqRunner{k: k}
@@ -106,35 +110,77 @@ func TestKQuotaThresholdsMoveNeverReset(t *testing.T) {
 	if len(r.calls) != 1 {
 		t.Fatalf("unchanged mapping ran nft again: %v", r.calls)
 	}
-	// the kernel object (created by nft -f in reality)
-	k.q["u7"] = [2]uint64{init, 0}
-	if want := kqThreshold(0, 100<<20, false); init != want {
+	if want := kqThreshold(0, 100<<20, kqRatioInit); init != want {
 		t.Fatalf("initial threshold %d, want %d", init, want)
 	}
-	// 42 MiB used: allowance 58 MiB > half of 100: no move
-	k.q["u7"] = [2]uint64{init, 44 << 20} // kernel counts a little more (headers)
-	kq.Arm(map[int64]int64{7: 58 << 20}, nil)
-	if k.sets != 0 {
+	// first arm (never armed): from the kernel's counter
+	k.q["u7"] = [2]uint64{init, 0}
+	kq.Arm(al(100<<20, 0), nil)
+	sets := k.sets
+	// 20 MiB used: allowance 80 MiB > 3/4 of 100: no move
+	k.q["u7"] = [2]uint64{k.q["u7"][0], 20 << 20}
+	kq.Arm(al(80<<20, 20<<20), nil)
+	if k.sets != sets {
 		t.Fatal("moved a threshold without need")
 	}
-	// allowance halved: moved from the kernel's counter, counter kept
-	k.q["u7"] = [2]uint64{init, 62 << 20}
-	kq.Arm(map[int64]int64{7: 20 << 20}, nil)
+	// allowance below 3/4: moved from the kernel's counter with the
+	// measured ratio (kernel 62 MiB for 60 MiB engine), counter kept
+	k.q["u7"] = [2]uint64{k.q["u7"][0], 62 << 20}
+	kq.Arm(al(40<<20, 60<<20), nil)
 	got := k.q["u7"]
-	if want := kqThreshold(62<<20, 20<<20, false); got[0] != want || got[1] != 62<<20 {
+	ratio := float64(62<<20) / float64(60<<20)
+	if want := kqThreshold(62<<20, 40<<20, ratio); got[0] != want || got[1] != 62<<20 {
 		t.Fatalf("threshold %v, want over %d with the counter kept", got, want)
 	}
+	// the bound near the end: allowance 1 MiB -> threshold within margin
+	k.q["u7"] = [2]uint64{got[0], 101 << 20}
+	kq.Arm(al(1<<20, 99<<20), nil)
+	if over := k.q["u7"][0] - (101 << 20); over > kqThreshold(0, 1<<20, 1.04) || over < 1<<20 {
+		t.Fatalf("final room %d bytes for a 1 MiB allowance", over)
+	}
 	// a raise of the lease (force) moves it up at once
-	kq.Arm(map[int64]int64{7: 300 << 20}, map[int64]bool{7: true})
-	if k.q["u7"][0] <= got[0] {
+	low := k.q["u7"][0]
+	kq.Arm(al(300<<20, 99<<20), map[int64]bool{7: true})
+	if k.q["u7"][0] <= low {
 		t.Fatal("a raised lease did not raise the threshold")
 	}
 	// refresh after kqRefresh even without change
-	sets := k.sets
 	now = now.Add(kqRefresh)
-	kq.Arm(map[int64]int64{7: 300 << 20}, nil)
-	if k.sets != sets && k.q["u7"][0] == 0 {
-		t.Fatal("refresh broke the threshold")
+	sets = k.sets
+	k.q["u7"] = [2]uint64{k.q["u7"][0], 102 << 20}
+	kq.Arm(al(299<<20, 100<<20), nil)
+	if k.sets == sets {
+		t.Fatal("no refresh after kqRefresh")
+	}
+}
+
+// The kernel never cuts before the engine's ceiling: with the kernel
+// counting 3% more than the engine, a transfer that spends the allowance in
+// many small reads stays under every threshold until the engine's ceiling.
+func TestKQuotaNoEarlyCut(t *testing.T) {
+	k := &fakeKQ{q: map[string][2]uint64{}}
+	kq := &KQuota{Runner: &kqRunner{k: k}, TmpDir: t.TempDir(), K: k}
+	m := KQMap{Users: map[int64]bool{7: true}, Xray: map[int64]bool{7: true}}
+	const ceiling = 500 << 20
+	kq.Sync(context.Background(), m, map[int64]uint64{7: KQInitial(ceiling, false)})
+	k.q["u7"] = [2]uint64{KQInitial(ceiling, false), 0}
+	var engine int64
+	for engine < ceiling {
+		step := int64(3 << 20)
+		if engine+step > ceiling {
+			step = ceiling - engine
+		}
+		engine += step
+		used := uint64(float64(engine) * 1.03)
+		if used > k.q["u7"][0] {
+			t.Fatalf("kernel would cut at engine %d of %d (used %d > %d)", engine, ceiling, used, k.q["u7"][0])
+		}
+		k.q["u7"] = [2]uint64{k.q["u7"][0], used}
+		kq.Arm(al(ceiling-engine, engine), nil)
+	}
+	// at the ceiling: the remaining room is the margin + slack, not MBs
+	if room := k.q["u7"][0] - k.q["u7"][1]; room > kqSlack+(1<<20) {
+		t.Fatalf("room %d bytes after the ceiling", room)
 	}
 }
 
@@ -146,30 +192,30 @@ func TestKQuotaKeepsKernelCountAcrossAgentRestart(t *testing.T) {
 	kq := &KQuota{Runner: &kqRunner{k: k}, TmpDir: t.TempDir(), K: k}
 	m := KQMap{Users: map[int64]bool{7: true}, Xray: map[int64]bool{7: true}}
 	kq.Sync(context.Background(), m, map[int64]uint64{7: KQInitial(50<<20, false)})
-	kq.Arm(map[int64]int64{7: 50 << 20}, nil)
+	kq.Arm(al(50<<20, 50<<20), nil)
 	if got := k.q["u7"][0]; got != 100<<20 {
 		t.Fatalf("threshold after restart %d, want the old 100 MiB (lower than 90 + 50 MiB)", got)
 	}
 	// afterwards thresholds follow the engine again
-	kq.Arm(map[int64]int64{7: 4 << 20}, nil)
-	if got := k.q["u7"][0]; got != kqThreshold(90<<20, 4<<20, false) {
+	kq.Arm(al(4<<20, 96<<20), nil)
+	if got := k.q["u7"][0]; got != kqThreshold(90<<20, 4<<20, kqRatioInit) {
 		t.Fatalf("threshold %d", got)
 	}
 }
 
 func TestKQuotaHysteriaMargin(t *testing.T) {
-	// threshold = used + allowed × (1 + h) + slack
-	if got := kqThreshold(5000, 1000, false); got != 5000+1100+kqSlack {
-		t.Fatalf("threshold %d", got)
-	}
-	if got := kqThreshold(0, 1000, true); got != 1300+kqSlack {
-		t.Fatalf("Hysteria2 threshold %d", got)
+	// threshold = used + allowed × ratio × (1 + margin) + slack
+	if got, want := kqThreshold(5000, 1000, 1.0), uint64(5000+1020+kqSlack); got != want {
+		t.Fatalf("threshold %d, want %d", got, want)
 	}
 	if KQInitial(10<<20, true) <= KQInitial(10<<20, false) {
-		t.Fatal("Hysteria2 flows need the larger header margin")
+		t.Fatal("Hysteria2 flows need the larger initial ratio")
 	}
 	if KQInitial(-5, false) != kqSlack {
 		t.Fatal("a spent lease must leave only the slack")
+	}
+	if kqRatioOf(0.5, false) != 1 || kqRatioOf(9, false) != kqRatioMax {
+		t.Fatal("measured ratio not bounded to [1, max]")
 	}
 }
 
@@ -182,7 +228,7 @@ func TestKQuotaOffWithoutKernel(t *testing.T) {
 	if err := kq.Sync(context.Background(), KQMap{Users: map[int64]bool{1: true}}, nil); err != nil || len(r.calls) != 0 {
 		t.Fatalf("inactive quota ran %v (%v)", r.calls, err)
 	}
-	kq.Arm(map[int64]int64{1: 5}, nil)
+	kq.Arm(map[int64]KQAllow{1: {Allowed: 5}}, nil)
 }
 
 func TestXrayMarksFollowLeasesWithKernelQuota(t *testing.T) {
@@ -204,5 +250,26 @@ func TestXrayMarksFollowLeasesWithKernelQuota(t *testing.T) {
 		if m[uid] != v {
 			t.Fatalf("speed limit of %d changed: %v", uid, m)
 		}
+	}
+}
+
+// A move right after a lease change misses uncollected bytes (Inexact): it
+// must not become the ratio baseline, or the next measured ratio comes out
+// too low and the threshold cuts before the engine's ceiling.
+func TestKQuotaInexactMoveKeepsRatioBaseline(t *testing.T) {
+	k := &fakeKQ{q: map[string][2]uint64{}}
+	kq := &KQuota{Runner: &kqRunner{k: k}, TmpDir: t.TempDir(), K: k}
+	m := KQMap{Users: map[int64]bool{7: true}, Xray: map[int64]bool{7: true}}
+	kq.Sync(context.Background(), m, map[int64]uint64{7: KQInitial(200<<20, false)})
+	k.q["u7"] = [2]uint64{KQInitial(200<<20, false), 0}
+	kq.Arm(al(200<<20, 0), nil)
+	// lease raised while 50 MiB were uncollected: engine seen 10, real 60
+	k.q["u7"] = [2]uint64{k.q["u7"][0], 62 << 20}
+	kq.Arm(map[int64]KQAllow{7: {Allowed: 290 << 20, Engine: 10 << 20, Inexact: true}}, map[int64]bool{7: true})
+	// next exact read: engine 100 MiB, kernel 103 (ratio 1.03)
+	k.q["u7"] = [2]uint64{k.q["u7"][0], 103 << 20}
+	kq.Arm(al(200<<20, 100<<20), map[int64]bool{7: true})
+	if r := kq.armed[7].ratio; r < 1.029 || r > 1.031 {
+		t.Fatalf("ratio %.4f measured from the inexact baseline, want 1.03", r)
 	}
 }
