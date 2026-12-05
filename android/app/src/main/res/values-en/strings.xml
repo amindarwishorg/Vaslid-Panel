@@ -52,7 +52,7 @@
     <string name="reason_legacy_vpn">Android no longer lets apps use L2TP or IPsec XAuth. Use another protocol from this list or another device profile.</string>
     <string name="reason_plain_unencrypted">This server works without encryption (no TLS or REALITY): your traffic would cross the internet unencrypted, and current Xray versions refuse it. Pick another server from this list.</string>
     <string name="reason_insecure_not_allowed">This server works without full encryption or without TLS certificate verification and is not protected against eavesdropping or a fake server; your administrator has not allowed insecure configurations in the app. Pick another server from this list.</string>
-    <string name="reason_insecure_tls_engine">This server has no verifiable TLS certificate (no valid certificate or certificate pin). The app's Xray engine refuses such a connection. Pick another server from this list.</string>
+    <string name="reason_insecure_tls_engine">This server has no verifiable TLS certificate (no valid certificate or certificate pin). The app\'s Xray engine refuses such a connection. Pick another server from this list.</string>
     <string name="reason_ikev2_psk_eap">This IKEv2 server uses a pre-shared key with EAP, which Android\'s built-in client lacks. Use strongSwan or another protocol.</string>
     <string name="reason_ikev2_android11">Android\'s built-in IKEv2 needs Android 11 or later.</string>
     <string name="ikev2_no_stats">Traffic counters are not available for IKEv2 in the app (Android\'s built-in IKEv2 does not report them to apps); your usage is shown on the subscription page and in the Account tab.</string>
@@ -123,6 +123,6 @@
     <string name="about_legal">About and legal</string>
     <string name="version">Version</string>
     <string name="source_code">Source code</string>
-    <string name="about_legal_note">Vaslid VPN is open source. The connection engine uses Xray-core (MPL 2.0) and other open-source libraries; the full list and licence texts are under "Open-source licences". Font: Vazirmatn (SIL OFL 1.1).</string>
+    <string name="about_legal_note">Vaslid VPN is open source. The connection engine uses Xray-core (MPL 2.0) and other open-source libraries; the full list and licence texts are under \"Open-source licences\". Font: Vazirmatn (SIL OFL 1.1).</string>
     <string name="close">Close</string>
 </resources>
