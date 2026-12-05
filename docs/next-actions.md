@@ -2,20 +2,24 @@
 
 ## v1.3.0 + Vaslid VPN 1.0.0 — in progress (branch dev/v1.3.0)
 
-Status per requirement: docs/v1.3.0-plan.md (Z-01 … Z-48). Open, in order:
-1. Release candidate from CI (tag v1.3.0-rc.N); update the AWS node from
-   the published pre-release (the operator uplink was too slow for bundle
-   uploads in session 12).
-2. App against the nodes after the engine update (Xray 26.11.9): retest
-   WireGuard, Hysteria2 and VMess-gRPC-TLS endpoints that failed while the
-   uplink was saturated.
-3. Lease v2 real measurement (tests/real/client/lease_switch.sh, user
-   lease2), overshoot 20/100/500/unlimited Mbit/s, aggregate speed.
-4. Final app build (APK + AAB, scripts/android/build.sh), replace the test
+Status per requirement: docs/v1.3.0-plan.md (Z-01 … Z-48). v1.3.0-rc.1 is
+tagged (7a73d1d). Open, in order:
+1. Update the test panel and both nodes from the rc.1 release
+   (~/.vaslid-test/rel_update.sh); real checks on rc.1: lease switch at 100
+   Mbit/s and unlimited, finding 103 (proxy to the node's own address
+   refused, Hysteria2 too), overshoot 20/100/unlimited, aggregate speed,
+   idle CPU.
+2. Upgrade path v1.2.0 → rc.1 on `Vaslid-Mig-Test` (users created on
+   v1.2.0, fingerprints in /root/pre-*.txt there); app release upload,
+   backup with APK, restore; then delete the server and the
+   mig1.hztest record.
+3. Final app build (APK + AAB) from the release commit, replace the test
    releases on the test panel, final emulator pass.
-5. Cleanup: AWS observer rules TCP 18080 / UDP 18054 (+ any temporary
-   rule), transient vt-echo units, test cores/users created in session 12
-   (or list them in the handover), Cloudflare protected-record check.
+4. Cleanup: AWS observer rules TCP 18080 / UDP 18054, vt-echo units, test
+   users/cores of session 12 (or list them in the handover), Cloudflare
+   protected-record check.
+5. Stable: PR dev/v1.3.0 → main, tag v1.3.0, release verification,
+   HANDOVER.md, final report.
 6. Owner actions: register the app signing key with Google developer
    verification (known-gaps 58); a read-only Hetzner token if the API
    discovery is wanted; physical-phone tests; external penetration test.

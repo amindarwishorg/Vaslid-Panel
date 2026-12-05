@@ -24,6 +24,21 @@ subscription URL, a login code, a VMess UUID of a fresh test user); each
 was rotated at once. The commit d4b3873 went in with a failing docs test
 (fixed in 835cd8f).
 
+Continued (same day, v1.3.0-dev.5 → rc.1, tag v1.3.0-rc.1 = 7a73d1d):
+- Real findings fixed: WireGuard endpoints never connected in the app on
+  Xray 26.11.9 (finding 104, 7022267); lease v2 cut the first connection on
+  a node the user moved to at ≥ 100 Mbit/s (agent asks when < 3 s are left,
+  seed 32 MiB); proxy users reached the node's own public/floating
+  addresses (finding 103); learnt panel addresses never expired on the
+  agent port (finding 105); owner-only Settings controls never shown (UI
+  checked `admin.owner`); APK files missing from backups/migrations; no
+  open-source licence notices in the app.
+- Tooling: lease_switch.sh (sequential hiddify, node-enforced rate, public
+  target), engine test binary on the emulator for engine logs, temporary
+  enrolled debug device (revoked afterwards).
+- Temporary resources: Hetzner `Vaslid-Mig-Test` 91.107.159.63
+  (mig1.hztest.vaslid.com) for the v1.2.0 → v1.3.0 upgrade path.
+
 ## Session 11 (2026-12-03/04): v1.2.0 (branch dev/v1.2.0)
 
 Done: every IPv4 an independent entity incl. the main IP (migration 0012,
