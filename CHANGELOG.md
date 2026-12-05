@@ -65,6 +65,10 @@ for Android 1.0.0** (docs/app.md).
   sends).
 - Backups and panel migrations carry the uploaded APK files, so downloads
   and in-app updates keep working on the new server.
+- Hysteria2: a new client of a speed-limited user is shaped at once, not
+  at the agent's next 5 s tick (real AWS node: up to 150–200 MB at 200+
+  Mbit/s before the limit applied; 4 of 9 runs averaged 55–72 Mbit/s with
+  a 40 Mbit/s limit).
 - Disabled IPs (§20) verified on real nodes for every protocol with live and
   stale client configurations: no traffic leaves (test evidence session 12).
 

@@ -152,6 +152,31 @@ client pools only ICMP and DNS reach the node. The harness itself had used
 the node as its default observer (earlier tunnel tests passed through this
 gap); `ECHO` is now required. After-fix results: below.
 
+### Aggregate speed limit (Z-06, rc.3, user lease2, 40 Mbit/s)
+
+`speedshare.sh` (two downloads at once through two paths, 45 s; observers on
+the other node, never on the node under test):
+
+| Scope | Paths | Result |
+|---|---|---|
+| node (default) | REALITY Hetzner alone | 36.9 Mbit/s |
+| node | REALITY Hetzner + REALITY AWS ip4 | 36.8 + 37.3 = 74.1 (each node its own 40) |
+| node | WireGuard Hetzner + REALITY AWS ip4 | 37.4 + 37.2 = 74.6 |
+| **total** | REALITY Hetzner alone | 30.5 Mbit/s |
+| total | REALITY Hetzner + REALITY AWS ip4 | 16.2 + 14.1 = **30.4** |
+| total | WireGuard Hetzner + REALITY AWS ip4 | 16.3 + 15.4 = **31.8** |
+| total | Hysteria2 AWS ip4 + REALITY AWS ip4 (one node, two protocols) | 32.8 + 33.0 = **65.9 — FAIL** |
+| total | Hysteria2 AWS ip4 alone | **67.6 — FAIL** |
+
+Hysteria2 cause (timeline of the node's tc and a 20 s packet capture per
+run): in steady state the user's class carried ≈ 32–38 Mbit/s in every run;
+the bad runs differ in the first seconds: Hysteria2 is shaped by the
+client's address, learnt at login, and the shaper was re-applied only at
+the agent's 5 s tick; Hysteria2 sent 150–200 MB at 200+ Mbit/s before.
+4 of 9 single runs averaged 55–72 Mbit/s. Fixed in e58f801 (a new client
+address of a limited user triggers the reshape at once,
+`TestHysteriaNewClientReshapesAtOnce`); re-test on rc.4 below.
+
 ### Upgrade v1.2.0 → v1.3.0-rc.2 and backup/restore with the app (Z-41)
 
 Temporary Hetzner server `Vaslid-Mig-Test` (mig1.hztest.vaslid.com),
