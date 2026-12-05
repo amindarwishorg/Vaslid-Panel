@@ -475,6 +475,12 @@ func (k *KQuota) Arm(allow map[int64]KQAllow, force map[int64]bool) error {
 			}
 		}
 		over := kqThreshold(cur[1], al.Allowed, kqRatioOf(ratio, k.hy[uid]))
+		if al.Allowed <= 0 {
+			// spent: never move up (the kernel stops counting at the
+			// threshold, so used+slack on every move let 256 KiB through
+			// each time — real node, dev.191)
+			over = min(over, cur[0])
+		}
 		if k.start[name] {
 			// first threshold after an agent start: what passed while the
 			// agent was down is in the kernel's counter, not in the engine's
@@ -498,6 +504,27 @@ func (k *KQuota) Arm(allow map[int64]KQAllow, force map[int64]bool) error {
 		return err
 	}
 	return nil
+}
+
+// Covered returns the users with a kernel quota object (every plane of the
+// user goes through it: Xray marks, tunnel addresses, PPP links, Hysteria2
+// flows), nil when the kernel quota is off.
+func (k *KQuota) Covered() map[int64]bool {
+	if !k.Active() {
+		return nil
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.err != "" {
+		return nil // the table may not match the mapping
+	}
+	out := make(map[int64]bool, len(k.have))
+	for name := range k.have {
+		if uid, err := strconv.ParseInt(strings.TrimPrefix(name, "u"), 10, 64); err == nil {
+			out[uid] = true
+		}
+	}
+	return out
 }
 
 // Tripped returns the users whose kernel quota is used up right now.

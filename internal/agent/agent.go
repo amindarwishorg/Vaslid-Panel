@@ -144,6 +144,10 @@ type Agent struct {
 	certSrc   certs.CertSource // served mTLS certificate (hot-swapped on rotation)
 	held      map[int64]bool   // users blocked on this node by their byte lease
 	preHeld   map[int64]int64  // held by the lease watch: uid -> collectGen at that time
+	// softHeld: exhausted leases stalled by the kernel quota (packets
+	// dropped, connections kept) while the panel is asked for more; taken
+	// out (held) only after leaseSoftHold without a raise
+	softHeld map[int64]time.Time
 	rates     map[int64]int64  // bytes/s per user over the last collection
 	lastColl  time.Time
 }
@@ -1751,6 +1755,9 @@ func (a *Agent) Loop(ctx context.Context) {
 			}
 			if a.reshapePending.Load() {
 				a.reshape(ctx)
+			}
+			if a.softHoldDue() {
+				a.evalHolds(ctx) // no raise came: take the user out
 			}
 			if time.Since(a.devCheckAt) >= deviceCheckEvery {
 				a.devCheckAt = time.Now()

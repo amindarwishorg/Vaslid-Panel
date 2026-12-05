@@ -103,6 +103,7 @@ func (a *Agent) evalHolds(ctx context.Context) {
 	_, cum, lim := a.journal.CumSnapshot()
 	gen := a.collectGen.Load()
 	next := map[int64]bool{}
+	covered := a.kq.Covered() // before a.mu (lock order)
 	a.mu.Lock()
 	for uid, ceiling := range lim {
 		if cum[uid] >= ceiling {
@@ -117,6 +118,41 @@ func (a *Agent) evalHolds(ctx context.Context) {
 		} else {
 			delete(a.preHeld, uid)
 		}
+	}
+	// soft hold: with the kernel quota in front of every plane of the user,
+	// an exhausted lease first only stalls the user (the kernel drops its
+	// packets at the threshold, connections stay open) while the panel is
+	// asked for more — at the end of a lease that is not the end of the
+	// quota the transfer continues instead of being cut (real node,
+	// dev.192: trojan, 300 MiB in 3 s, cut at 297 MiB with the rest
+	// granted 1.9 s later). No raise within leaseSoftHold: held as before.
+	var softNew []int64
+	now := time.Now()
+	if a.softHeld == nil {
+		a.softHeld = map[int64]time.Time{}
+	}
+	for uid := range a.softHeld {
+		if !next[uid] {
+			delete(a.softHeld, uid) // raised (or lease gone)
+		}
+	}
+	for uid := range next {
+		if a.held[uid] || !covered[uid] {
+			continue
+		}
+		at, ok := a.softHeld[uid]
+		if !ok {
+			a.softHeld[uid] = now
+			softNew = append(softNew, uid)
+		}
+		if !ok || now.Sub(at) < leaseSoftHold {
+			delete(next, uid)
+		}
+	}
+	if len(softNew) > 0 {
+		defer a.noteWants(nil, nil)
+		sort.Slice(softNew, func(i, j int) bool { return softNew[i] < softNew[j] })
+		a.Log.Info("byte lease exhausted: user stalled by the kernel quota while the panel is asked for more", "users", softNew)
 	}
 	var added []int64
 	changed := len(next) != len(a.held)
@@ -173,6 +209,23 @@ func (a *Agent) evalHolds(ctx context.Context) {
 		}
 		a.Log.Info("byte lease exhausted: user held on this node", "users", added, "over_bytes", over, "live_ips", len(live), "cut_ms", cutMs, "hold_ms", time.Since(t0).Milliseconds(), "apply_ms", steps)
 	}
+}
+
+// leaseSoftHold: how long an exhausted lease only stalls a user in the
+// kernel quota before the user is taken out (a top-up from the panel takes
+// ~1-2 s: poll, policy, push).
+const leaseSoftHold = 3 * time.Second
+
+// softHoldDue reports a soft hold that ran out (the user is to be held).
+func (a *Agent) softHoldDue() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, at := range a.softHeld {
+		if time.Since(at) >= leaseSoftHold {
+			return true
+		}
+	}
+	return false
 }
 
 // isHeld reports whether a user is blocked by its byte lease.
