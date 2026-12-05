@@ -35,6 +35,12 @@ type leaseWant struct {
 	ch   chan struct{}   // closed and replaced on every increment
 	want map[int64]int64 // uid -> ceiling it asked for more at
 	from map[int64]int64 // uid -> counter when its current ceiling was set
+	// stage: how urgent the user's last request was (1 half spent, 2 runs
+	// out within leaseAskWindow, 3 held). An unanswered request is repeated
+	// when it becomes more urgent: real nodes (rc.7, 500 Mbit/s) — the
+	// panel declined the half-spent request, the agent never asked again
+	// and the user was held and cut 115 MiB before the quota.
+	stage map[int64]int
 }
 
 func (w *leaseWant) init() {
@@ -42,6 +48,7 @@ func (w *leaseWant) init() {
 		w.ch = make(chan struct{})
 		w.want = map[int64]int64{}
 		w.from = map[int64]int64{}
+		w.stage = map[int64]int{}
 	}
 }
 
@@ -54,39 +61,51 @@ func (w *leaseWant) granted(limits map[int64]int64, removed []int64, cum map[int
 	for uid, c := range limits {
 		if at, ok := w.want[uid]; !ok || at != c {
 			delete(w.want, uid)
+			delete(w.stage, uid)
 		}
 		w.from[uid] = cum[uid]
 	}
 	for _, uid := range removed {
 		delete(w.want, uid)
 		delete(w.from, uid)
+		delete(w.stage, uid)
 	}
 }
 
 // check adds users whose lease is at least half spent (counter + pending),
 // who would spend the rest within leaseAskWindow at their measured rate
-// (soon, from the lease watch) or who are held; returns true when the list
-// grew.
+// (soon, from the lease watch) or who are held, and asks again for a user
+// whose request became more urgent; returns true when the list grew.
 func (w *leaseWant) check(lim, cum, pending map[int64]int64, held, soon map[int64]bool) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.init()
 	grew := false
 	for uid, ceiling := range lim {
-		if _, asked := w.want[uid]; asked {
-			continue
-		}
 		spent := cum[uid] + pending[uid]
 		base, ok := w.from[uid]
 		if !ok || base > ceiling {
 			base = 0
 		}
 		size := ceiling - base
-		need := held[uid] || (pending[uid] > 0 && (soon[uid] || size <= 0 || spent-base >= size/2))
-		if need {
-			w.want[uid] = ceiling
-			grew = true
+		stage := 0
+		switch {
+		case held[uid]:
+			stage = 3
+		case pending[uid] > 0 && soon[uid]:
+			stage = 2
+		case pending[uid] > 0 && (size <= 0 || spent-base >= size/2):
+			stage = 1
 		}
+		if stage == 0 {
+			continue
+		}
+		if _, asked := w.want[uid]; asked && w.stage[uid] >= stage {
+			continue
+		}
+		w.want[uid] = ceiling
+		w.stage[uid] = stage
+		grew = true
 	}
 	if grew {
 		w.gen++

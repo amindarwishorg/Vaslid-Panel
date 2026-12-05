@@ -96,3 +96,32 @@ func TestLeaseWantSoonAsksEarly(t *testing.T) {
 		t.Fatal("asked once per ceiling")
 	}
 }
+
+// rc.7 (real nodes, 500 Mbit/s): the panel declined the half-spent request,
+// the agent never asked again and the user was held and cut 115 MiB before
+// the quota. An unanswered request is repeated when it gets more urgent
+// (half spent -> runs out soon -> held), once per stage.
+func TestLeaseWantAsksAgainWhenMoreUrgent(t *testing.T) {
+	var w leaseWant
+	w.granted(map[int64]int64{7: 1000}, nil, map[int64]int64{7: 0})
+	lim := map[int64]int64{7: 1000}
+	if !w.check(lim, map[int64]int64{7: 500}, map[int64]int64{7: 10}, nil, nil) {
+		t.Fatal("half spent: request")
+	}
+	if w.check(lim, map[int64]int64{7: 600}, map[int64]int64{7: 10}, nil, nil) {
+		t.Fatal("same stage again: no new generation")
+	}
+	soon := map[int64]bool{7: true}
+	if !w.check(lim, map[int64]int64{7: 850}, map[int64]int64{7: 10}, nil, soon) {
+		t.Fatal("unanswered and now running out: ask again")
+	}
+	if w.check(lim, map[int64]int64{7: 900}, map[int64]int64{7: 10}, nil, soon) {
+		t.Fatal("soon asked already: no new generation")
+	}
+	if !w.check(lim, map[int64]int64{7: 1000}, map[int64]int64{}, map[int64]bool{7: true}, nil) {
+		t.Fatal("unanswered and now held: ask again")
+	}
+	if gen, _, _ := w.snapshot(); gen != 3 {
+		t.Fatalf("three requests expected, gen %d", gen)
+	}
+}

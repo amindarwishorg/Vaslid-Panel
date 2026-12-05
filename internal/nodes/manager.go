@@ -68,6 +68,9 @@ type Manager struct {
 	// two interleaved passes could raise from each other's stale rows
 	policyMu sync.Mutex
 	waiters  map[int64]bool // nodes with a running lease long-poll (under mu)
+	// asked: users that asked a node for a top-up (GET /v1/wait), raised by
+	// the next policy push whatever the hysteresis (under mu)
+	asked map[int64]map[int64]bool
 }
 
 // ErrSuperseded: the agent is held by another panel instance (fencing).

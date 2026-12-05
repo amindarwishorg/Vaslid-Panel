@@ -80,6 +80,9 @@ type polNode struct {
 	Ratio  float64
 	Epoch  string
 	Online bool // reachable now (can receive a new policy)
+	// Asked: users that asked this node's agent for a top-up; their ceiling
+	// is raised whenever more is available (no refresh hysteresis)
+	Asked map[int64]bool
 }
 
 // polKey identifies a (node, user) row.
@@ -263,7 +266,11 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 					// node in use held almost all of the rest, so the seed
 					// freed elsewhere passed the half rule only when ~2 s were
 					// left, less than a top-up takes: cut 115 MiB early
-					if r.Held || left < leaseRefresh*float64(desired-r.Cum) || left < float64(r.Rate)*leaseRaiseSecs {
+					// and always for a user that asked (real nodes, rc.7: the
+					// agent asked once at half of a 1172 MiB lease, the half
+					// rule declined, the agent did not ask again and the
+					// user was held and cut 115 MiB before the quota)
+					if r.Held || n.Asked[u.ID] || left < leaseRefresh*float64(desired-r.Cum) || left < float64(r.Rate)*leaseRaiseSecs {
 						plan.node(n).ByteLimits[u.ID] = desired
 					}
 				}
@@ -436,6 +443,12 @@ func (m *Manager) pushPolicies(ctx context.Context) {
 		nodes = append(nodes, polNode{ID: n.ID, Ratio: n.UsageRatio, Epoch: n.UsageEpoch,
 			Online: (n.Status == "online" || n.Status == "error") && !unsupported})
 	}
+	m.mu.Lock()
+	for i := range nodes {
+		nodes[i].Asked = m.asked[nodes[i].ID]
+		delete(m.asked, nodes[i].ID)
+	}
+	m.mu.Unlock()
 	users, err := m.S.PolicyUsers(ctx)
 	if err != nil {
 		return
@@ -658,14 +671,25 @@ func (m *Manager) leaseWaiter(ctx context.Context, n *store.Node) {
 			continue
 		}
 		t0 := time.Now()
-		m.topUp(ctx, n.ID)
+		m.topUp(ctx, n.ID, out.Want)
 		m.Log.Debug("lease top-up", "node", n.Name, "users", out.Want, "ms", time.Since(t0).Milliseconds())
 	}
 }
 
 // topUp collects one node and re-plans the leases (lease top-up request).
-func (m *Manager) topUp(ctx context.Context, nodeID int64) {
+func (m *Manager) topUp(ctx context.Context, nodeID int64, want []int64) {
 	m.mu.Lock()
+	if len(want) > 0 {
+		if m.asked == nil {
+			m.asked = map[int64]map[int64]bool{}
+		}
+		if m.asked[nodeID] == nil {
+			m.asked[nodeID] = map[int64]bool{}
+		}
+		for _, uid := range want {
+			m.asked[nodeID][uid] = true
+		}
+	}
 	l := m.syncMu[nodeID]
 	m.mu.Unlock()
 	if l != nil {

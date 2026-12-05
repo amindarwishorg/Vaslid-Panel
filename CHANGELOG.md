@@ -38,7 +38,11 @@ for Android 1.0.0** (docs/app.md).
   all of the rest at once. A node's lease is also raised when what is
   left lasts less than 6 s at its rate (real test: at 500 Mbit/s the node
   in use was raised only ~2 s before running out, later than a top-up
-  takes, and the connection dropped ~115 MiB before the quota).
+  takes, and the connection dropped ~115 MiB before the quota). A node's
+  top-up request is always answered with a raise when more is available,
+  and the agent repeats an unanswered request when it becomes more urgent
+  (lease half spent → runs out within 3 s → held); before, the agent asked
+  once per ceiling and a declined request was never repeated.
 - A node asks for more through a panel long-poll (`GET /v1/wait`) as soon as
   half of its lease is spent or less than 3 s are left at the user's rate;
   the panel collects that node and re-plans at once. Σ leases ≤ remaining

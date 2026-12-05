@@ -460,3 +460,24 @@ func TestFastNodeRaisedBeforeItRunsOut(t *testing.T) {
 		}
 	}
 }
+
+// rc.7: a user that asked a node for a top-up is raised even when the
+// refresh hysteresis would wait (more than half of the lease left).
+func TestAskedUserIsRaised(t *testing.T) {
+	defer func(f func() int64) { policyNow = f }(policyNow)
+	policyNow = func() int64 { return 10000 }
+	nodes := twoNodes()
+	u := store.QuotaUser{ID: 7, DataLimit: 1300 * mb, UsedBytes: 472 * mb, Allowed: true}
+	rows := rowsOf(store.PolicyRow{NodeID: 1, UserID: 7, Cum: 472 * mb, ByteLimit: 1172 * mb, Rate: 55 * mb, ActiveAt: 10000},
+		store.PolicyRow{NodeID: 2, UserID: 7, Cum: 0, ByteLimit: 0, ActiveAt: 10000 - 3600})
+	if raise := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, false, true); raise[1] != nil {
+		if _, ok := raise[1].ByteLimits[7]; ok {
+			t.Fatalf("not asked, 700 MiB left at 55 MiB/s: hysteresis keeps the lease: %+v", raise[1])
+		}
+	}
+	nodes[0].Asked = map[int64]bool{7: true}
+	raise := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, false, true)
+	if raise[1] == nil || raise[1].ByteLimits[7] < 1290*mb || raise[1].ByteLimits[7] > 1300*mb {
+		t.Fatalf("asked: the node must get all of the rest: %+v", raise[1])
+	}
+}
