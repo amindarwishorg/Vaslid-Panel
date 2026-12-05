@@ -98,6 +98,7 @@ type Agent struct {
 	lastEff        *contract.NodeState     // effective state of the last apply (applyMu)
 	cutSeen        map[int64]time.Time     // cut users still seen transferring (mu)
 	watchFull      atomic.Bool             // the lease watch re-decides its close set now
+	kqForce        map[int64]bool          // kernel thresholds to move at the next watch read (a.mu)
 	collectGen     atomic.Int64            // incremented by every collection
 	// device leases (devicelease.go), under mu
 	devLeases   map[int64]contract.DeviceLease
@@ -134,6 +135,7 @@ type Agent struct {
 	hookToken string // PPP hooks' secret (HookHeaderFile)
 
 	wg   *WGCollector
+	kq   *KQuota // kernel quota (kquota.go)
 	swan *SwanCollector
 	ppp  *PPPCollector
 	// Resolve looks up the panel host for the agent port guard (tests override).
@@ -170,6 +172,7 @@ func New(cfg Config, r Runner, log *slog.Logger) (*Agent, error) {
 		hy:       &HysteriaClient{HTTP: &http.Client{Timeout: 5 * time.Second}, Secret: secret},
 		services: map[string]*contract.ServiceStatus{}, reshapeCh: make(chan struct{}, 1), kickedUsers: map[int64]kick{}, kickedXray: map[string]kick{}, kickedHy: map[string]kick{},
 		hyClients: map[int64]map[string]hyClient{}, held: map[int64]bool{}, rates: map[int64]int64{}, wgLive: map[string]*wgLiveState{}, xconn: newXrayConnTracker(XrayAccessLog),
+		kq:   &KQuota{Runner: r, TmpDir: cfg.DataDir},
 		wg:   &WGCollector{Runner: r, Base: filterBase(base, "wg:")},
 		swan: &SwanCollector{Runner: r, Base: filterBase(base, "swan:")},
 		ppp:  &PPPCollector{Runner: r, LiveDir: cfg.sys(PPPLiveDir), DoneDir: cfg.sys(PPPDoneDir), SysNet: cfg.sys("/sys/class/net"), Base: filterBase(base, "ppp:")},
@@ -367,6 +370,7 @@ func (a *Agent) applyLocked(ctx context.Context, orig *contract.NodeState) error
 	t0 = time.Now()
 	if !a.Cfg.DryRun {
 		note("netfilter", a.net.Apply(ctx, plan))
+		note("kquota", a.kqSync(ctx, orig))
 	}
 	b, _ := json.Marshal(orig)
 	writeFileAtomic(filepath.Join(a.Cfg.DataDir, "state.json"), b, 0o600)
@@ -526,7 +530,8 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 		}
 		return c, k
 	}
-	cfg, err := RenderXray(&withKicks, st.SpeedLimits, certFor)
+	marks := a.xrayMarks(st)
+	cfg, err := RenderXray(&withKicks, marks, certFor)
 	if err != nil {
 		a.setService("xray", nil, false, err, nil)
 		return err
@@ -535,7 +540,7 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 	// removing a user's speed limit is applied live (ado/adrules/rmo) instead
 	// of restarting xray and dropping every user's sessions.
 	skeleton, err := XraySkeleton(&spec, nil, certFor)
-	shaped := shapedIDs(st.SpeedLimits)
+	shaped := shapedIDs(marks)
 	userOut := XrayUserOutbounds(cfg)
 	if err != nil {
 		return err
@@ -1841,6 +1846,9 @@ func (a *Agent) reshape(ctx context.Context) {
 	a.mu.Lock()
 	st, base := a.state, a.basePlan
 	a.mu.Unlock()
+	if err := a.kqSync(ctx, st); err != nil {
+		a.Log.Warn("kernel quota", "err", err)
+	}
 	st = a.effectiveState(st)
 	if st == nil || base == nil || (len(st.SpeedLimits) == 0 && !a.poolActive()) {
 		return

@@ -1,0 +1,208 @@
+package agent
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/amindarwishorg/vaslid-panel/internal/contract"
+)
+
+// fakeKQ is an in-memory kernel: name -> (threshold, used).
+type fakeKQ struct {
+	q    map[string][2]uint64
+	sets int
+}
+
+func (f *fakeKQ) Quotas() (map[string][2]uint64, error) {
+	out := map[string][2]uint64{}
+	for k, v := range f.q {
+		out[k] = v
+	}
+	return out, nil
+}
+
+func (f *fakeKQ) SetOver(over map[string]uint64) error {
+	f.sets++
+	for k, v := range over {
+		c := f.q[k]
+		f.q[k] = [2]uint64{v, c[1]} // the counter is kept
+	}
+	return nil
+}
+
+// recRunner records commands and, for "nft -f", mirrors created quota
+// objects into the fake kernel.
+type kqRunner struct {
+	calls []string
+	k     *fakeKQ
+	files []string
+}
+
+func (r *kqRunner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
+	r.calls = append(r.calls, name+" "+strings.Join(args, " "))
+	return nil, nil
+}
+
+func TestKQuotaRenderMapsEveryPlane(t *testing.T) {
+	m := KQMap{
+		Users:   map[int64]bool{7: true, 8: true, 9: true},
+		Xray:    map[int64]bool{7: true, 8: true, 99: true}, // 99 has no lease: no element
+		Tunnel:  map[string]int64{"10.66.0.2": 7, "10.73.0.3": 8, "bad": 7, "fd00::1": 7},
+		PPP:     map[string]int64{"ppp0": 9, "ppp1;drop": 9},
+		Hy:      map[string]int64{"203.0.113.5:40000": 7, "[2001:db8::5]:40001": 8, "203.0.113.6:99999": 7},
+		HyPorts: []int{8443, 0},
+	}
+	s := RenderKQuotaSync(map[string]uint64{"u7": 5000, "u42": 10}, m, map[int64]uint64{8: 123456, 9: 1})
+	for _, want := range []string{
+		"add table inet vaslid_quota",
+		"add map inet vaslid_quota xm { type mark : quota; }",
+		"flush chain inet vaslid_quota qout",
+		"add rule inet vaslid_quota qout meta mark @xs ct mark set meta mark",
+		"add rule inet vaslid_quota qin quota name ct mark map @xm drop",
+		"add rule inet vaslid_quota qfwd quota name ip daddr map @t4 drop",
+		"delete quota inet vaslid_quota u42",     // no lease any more
+		"add quota inet vaslid_quota u8 { over 123456 bytes }",
+		"add quota inet vaslid_quota u9 { over 1 bytes }",
+		`add element inet vaslid_quota xm { 0x10000007 : "u7" }`,
+		`add element inet vaslid_quota t4 { 10.66.0.2 : "u7" }`,
+		`add element inet vaslid_quota t4 { 10.73.0.3 : "u8" }`,
+		`add element inet vaslid_quota pi { "ppp0" : "u9" }`,
+		`add element inet vaslid_quota h4 { 203.0.113.5 . 40000 : "u7" }`,
+		`add element inet vaslid_quota h6 { 2001:db8::5 . 40001 : "u8" }`,
+		"add element inet vaslid_quota hp { 8443 }",
+	} {
+		if !strings.Contains(s, want+"\n") {
+			t.Errorf("missing %q in\n%s", want, s)
+		}
+	}
+	for _, bad := range []string{"u7 { over", "0x10000063", "bad", "fd00::1", "ppp1;drop", "99999", "hp { 0 }"} {
+		if strings.Contains(s, bad) {
+			t.Errorf("rendered %q:\n%s", bad, s)
+		}
+	}
+	// objects of removed users are deleted after their elements were flushed
+	if strings.Index(s, "flush map inet vaslid_quota xm") > strings.Index(s, "delete quota inet vaslid_quota u42") {
+		t.Error("an object is deleted before the maps referencing it are flushed")
+	}
+}
+
+func TestKQuotaThresholdsMoveNeverReset(t *testing.T) {
+	k := &fakeKQ{q: map[string][2]uint64{}}
+	r := &kqRunner{k: k}
+	now := time.Unix(1000, 0)
+	kq := &KQuota{Runner: r, TmpDir: t.TempDir(), K: k, now: func() time.Time { return now }}
+	m := KQMap{Users: map[int64]bool{7: true}, Xray: map[int64]bool{7: true}}
+	init := KQInitial(100<<20, false)
+	if err := kq.Sync(context.Background(), m, map[int64]uint64{7: init}); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.calls) != 1 || !strings.HasPrefix(r.calls[0], "nft -f ") {
+		t.Fatalf("calls %v", r.calls)
+	}
+	// unchanged mapping: no nft process
+	kq.Sync(context.Background(), m, map[int64]uint64{7: init})
+	if len(r.calls) != 1 {
+		t.Fatalf("unchanged mapping ran nft again: %v", r.calls)
+	}
+	// the kernel object (created by nft -f in reality)
+	k.q["u7"] = [2]uint64{init, 0}
+	if want := kqThreshold(0, 100<<20, false); init != want {
+		t.Fatalf("initial threshold %d, want %d", init, want)
+	}
+	// 42 MiB used: allowance 58 MiB > half of 100: no move
+	k.q["u7"] = [2]uint64{init, 44 << 20} // kernel counts a little more (headers)
+	kq.Arm(map[int64]int64{7: 58 << 20}, nil)
+	if k.sets != 0 {
+		t.Fatal("moved a threshold without need")
+	}
+	// allowance halved: moved from the kernel's counter, counter kept
+	k.q["u7"] = [2]uint64{init, 62 << 20}
+	kq.Arm(map[int64]int64{7: 20 << 20}, nil)
+	got := k.q["u7"]
+	if want := kqThreshold(62<<20, 20<<20, false); got[0] != want || got[1] != 62<<20 {
+		t.Fatalf("threshold %v, want over %d with the counter kept", got, want)
+	}
+	// a raise of the lease (force) moves it up at once
+	kq.Arm(map[int64]int64{7: 300 << 20}, map[int64]bool{7: true})
+	if k.q["u7"][0] <= got[0] {
+		t.Fatal("a raised lease did not raise the threshold")
+	}
+	// refresh after kqRefresh even without change
+	sets := k.sets
+	now = now.Add(kqRefresh)
+	kq.Arm(map[int64]int64{7: 300 << 20}, nil)
+	if k.sets != sets && k.q["u7"][0] == 0 {
+		t.Fatal("refresh broke the threshold")
+	}
+}
+
+func TestKQuotaKeepsKernelCountAcrossAgentRestart(t *testing.T) {
+	// the agent was down: the kernel object passed 90 of 100 MiB while the
+	// journal (engine) knows only 50; the first threshold after the start
+	// keeps the lower of the two
+	k := &fakeKQ{q: map[string][2]uint64{"u7": {100 << 20, 90 << 20}}}
+	kq := &KQuota{Runner: &kqRunner{k: k}, TmpDir: t.TempDir(), K: k}
+	m := KQMap{Users: map[int64]bool{7: true}, Xray: map[int64]bool{7: true}}
+	kq.Sync(context.Background(), m, map[int64]uint64{7: KQInitial(50<<20, false)})
+	kq.Arm(map[int64]int64{7: 50 << 20}, nil)
+	if got := k.q["u7"][0]; got != 100<<20 {
+		t.Fatalf("threshold after restart %d, want the old 100 MiB (lower than 90 + 50 MiB)", got)
+	}
+	// afterwards thresholds follow the engine again
+	kq.Arm(map[int64]int64{7: 4 << 20}, nil)
+	if got := k.q["u7"][0]; got != kqThreshold(90<<20, 4<<20, false) {
+		t.Fatalf("threshold %d", got)
+	}
+}
+
+func TestKQuotaHysteriaMargin(t *testing.T) {
+	// threshold = used + allowed × (1 + h) + slack
+	if got := kqThreshold(5000, 1000, false); got != 5000+1100+kqSlack {
+		t.Fatalf("threshold %d", got)
+	}
+	if got := kqThreshold(0, 1000, true); got != 1300+kqSlack {
+		t.Fatalf("Hysteria2 threshold %d", got)
+	}
+	if KQInitial(10<<20, true) <= KQInitial(10<<20, false) {
+		t.Fatal("Hysteria2 flows need the larger header margin")
+	}
+	if KQInitial(-5, false) != kqSlack {
+		t.Fatal("a spent lease must leave only the slack")
+	}
+}
+
+func TestKQuotaOffWithoutKernel(t *testing.T) {
+	r := &kqRunner{}
+	kq := &KQuota{Runner: r, TmpDir: t.TempDir()}
+	if kq.Active() {
+		t.Fatal("active without a kernel")
+	}
+	if err := kq.Sync(context.Background(), KQMap{Users: map[int64]bool{1: true}}, nil); err != nil || len(r.calls) != 0 {
+		t.Fatalf("inactive quota ran %v (%v)", r.calls, err)
+	}
+	kq.Arm(map[int64]int64{1: 5}, nil)
+}
+
+func TestXrayMarksFollowLeasesWithKernelQuota(t *testing.T) {
+	a, _ := testAgent(t)
+	st := sampleState()
+	epoch, _, _ := a.journal.CumSnapshot()
+	if _, _, err := a.journal.ApplyPolicy(contract.Policy{Epoch: epoch, ByteLimits: map[int64]int64{7: 1 << 30, 8: 1 << 30}}); err != nil {
+		t.Fatal(err)
+	}
+	if m := a.xrayMarks(st); len(m) != len(st.SpeedLimits) {
+		t.Fatalf("without the kernel quota only speed-limited users are marked: %v", m)
+	}
+	a.kq.K = &fakeKQ{q: map[string][2]uint64{}}
+	m := a.xrayMarks(st)
+	if _, ok := m[8]; !ok {
+		t.Fatalf("leased user 8 not marked: %v", m)
+	}
+	for uid, v := range st.SpeedLimits {
+		if m[uid] != v {
+			t.Fatalf("speed limit of %d changed: %v", uid, m)
+		}
+	}
+}

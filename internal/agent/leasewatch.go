@@ -116,6 +116,14 @@ func (a *Agent) leaseWatch(ctx context.Context) bool {
 		pending = a.pendingUsage(ctx, st, true)
 	}
 	a.collectMu.Unlock()
+	// kernel quota: thresholds from the counters just read (engine first,
+	// then the kernel's counter in Arm)
+	force := a.takeKQForce()
+	if full {
+		a.kqArm(pending, nil, force)
+	} else {
+		a.kqArm(pending, w.closeSet, force)
+	}
 	hit := false
 	for uid, ceiling := range lim {
 		if !held[uid] && pending[uid] > 0 && cum[uid]+pending[uid] >= ceiling {
@@ -221,6 +229,7 @@ func (a *Agent) leaseLand(ctx context.Context) bool {
 	if pending == nil {
 		return false
 	}
+	a.kqArm(pending, w.landSet, nil)
 	hit := false
 	for uid := range w.landSet {
 		if ceiling, ok := lim[uid]; ok && !held[uid] && pending[uid] > 0 && cum[uid]+pending[uid] >= ceiling {

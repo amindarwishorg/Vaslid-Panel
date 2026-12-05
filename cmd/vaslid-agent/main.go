@@ -75,6 +75,10 @@ func main() {
 			fmt.Fprintln(os.Stderr, "Vaslid:", err)
 			os.Exit(1)
 		}
+		// kernel quota (v1.4.0): off without nftables (the lease alone, as before)
+		if !a.EnableKernelQuota() {
+			log.Warn("kernel quota off: nft not available (install the nftables package)")
+		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		go a.Loop(ctx)

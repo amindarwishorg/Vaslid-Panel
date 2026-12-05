@@ -41,6 +41,7 @@ func (a *Agent) SetPolicy(ctx context.Context, p contract.Policy) error {
 	}
 	if bytesChanged {
 		a.watchFull.Store(true)
+		a.kqLeasesChanged(ctx, p)
 		a.evalHolds(ctx)
 	}
 	if speedChanged {

@@ -1,0 +1,450 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"net"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Kernel quota (v1.4.0, docs/v1.4.0-plan.md E2; completes plan D3 of v1.3.0).
+//
+// The byte lease is enforced by the engines' counters: the agent reads them
+// (every 500 ms, 100 ms near the ceiling, 25 ms in the last moment) and cuts
+// the user when the counter reaches the lease. What passes between the
+// crossing and the cut is the overshoot: rate × (read interval + cut), which
+// was +8.8…+13.5 MiB at 500 Mbit/s and up to +30 MiB unshaped (rc.8).
+//
+// The kernel quota adds a bound in the data plane itself. The nftables table
+// inet vaslid_quota holds one named quota object per user with a lease on
+// this node; every packet of the user is counted against it and dropped once
+// it is used up — per packet, independent of the agent's reads, its loop and
+// the panel, and also while the agent is down (the table stays).
+//
+// Mapping packets to users:
+//   - Xray: every leased user leaves through its own outbound with the
+//     socket mark ShapedMark(uid) (the speed shaper's mark); the output hook
+//     counts by that mark and saves it as the connection mark, the input hook
+//     counts the replies by the connection mark. The node-side (destination)
+//     leg is counted: it carries the same payload the engine counts.
+//   - Hysteria2: the client's QUIC flow (client address and port, known from
+//     the auth hook) on the core's port, both directions.
+//   - WireGuard, IKEv2, XAuth: the client's tunnel address in the forward
+//     hook, both directions. L2TP: the session's ppp interface.
+//
+// Thresholds: a quota object counts monotonically from its creation; the
+// agent moves its threshold, never resets it, so bytes the kernel has seen
+// but the engine has not counted yet (socket buffers) are never allowed
+// twice. threshold = used(kernel) + allowed × (1 + h) + kqSlack, where
+// allowed = lease ceiling − engine counter (collected + pending) read just
+// before the kernel's used. h covers bytes the kernel counts and the engine
+// does not (IP/TCP/QUIC headers, ACKs, retransmissions); together with the
+// slack it keeps the kernel from cutting before the engine's ceiling, so the
+// lease alone decides when a user is cut early; the kernel only bounds the
+// overshoot. The threshold is moved again when the lease changes and, as the
+// lease runs out, every time the allowance has halved, so the final bound is
+// h × (small allowance) + slack instead of rate × latency.
+const (
+	KQTable  = "vaslid_quota"
+	kqSlack  = 256 << 10
+	kqHead   = 0.10 // Xray (destination leg) and tunnels
+	kqHeadHy = 0.30 // Hysteria2: QUIC framing, ACKs and Brutal's retransmissions
+	// kqRefresh: thresholds older than this are recomputed (drift between
+	// kernel and engine counts never accumulates over a long lease)
+	kqRefresh = 30 * time.Second
+)
+
+// KQMap says whose packets are whose (from the applied state).
+type KQMap struct {
+	Users   map[int64]bool   // users with a lease on this node: one quota object each
+	Xray    map[int64]bool   // users with a marked xray outbound
+	Tunnel  map[string]int64 // client tunnel IPv4 (WireGuard / IKEv2 / XAuth) -> user
+	PPP     map[string]int64 // ppp interface (L2TP) -> user
+	Hy      map[string]int64 // Hysteria2 client "ip:port" -> user
+	HyPorts []int            // Hysteria2 listen ports
+}
+
+// KQName is the quota object of a user.
+func KQName(uid int64) string { return "u" + strconv.FormatInt(uid, 10) }
+
+// kqHyUsers: users mapped through a Hysteria2 flow (larger h).
+func (m KQMap) hyUsers() map[int64]bool {
+	out := map[int64]bool{}
+	for _, uid := range m.Hy {
+		out[uid] = true
+	}
+	return out
+}
+
+// RenderKQuotaSkeleton declares the table, its maps and chains (idempotent:
+// "add" of an existing object of the same kind is a no-op) and replaces the
+// chains' rules. Maps and sets are emptied here; the caller adds elements in
+// the same transaction.
+func RenderKQuotaSkeleton() string {
+	var b strings.Builder
+	t := "inet " + KQTable
+	fmt.Fprintf(&b, "add table %s\n", t)
+	for _, s := range []string{
+		"map xm { type mark : quota; }",
+		"set xs { type mark; }",
+		"map t4 { type ipv4_addr : quota; }",
+		"map pi { type ifname : quota; }",
+		"map h4 { type ipv4_addr . inet_service : quota; }",
+		"map h6 { type ipv6_addr . inet_service : quota; }",
+		"set hp { type inet_service; }",
+	} {
+		fmt.Fprintf(&b, "add %s %s\n", strings.SplitN(s, " ", 2)[0], t+" "+strings.SplitN(s, " ", 2)[1])
+	}
+	for _, c := range []struct{ name, hook string }{{"qout", "output"}, {"qin", "input"}, {"qfwd", "forward"}} {
+		// priority mangle: before the filter tables (the agent's iptables
+		// chains); a packet dropped later is still counted, never the reverse
+		fmt.Fprintf(&b, "add chain %s %s { type filter hook %s priority -150; policy accept; }\n", t, c.name, c.hook)
+		fmt.Fprintf(&b, "flush chain %s %s\n", t, c.name)
+	}
+	for _, s := range []string{"xm", "xs", "t4", "pi", "h4", "h6", "hp"} {
+		fmt.Fprintf(&b, "flush %s %s %s\n", map[bool]string{true: "set", false: "map"}[s == "xs" || s == "hp"], t, s)
+	}
+	rules := []string{
+		// Xray: the user's outbound mark, saved for the replies
+		"qout meta mark @xs ct mark set meta mark",
+		"qout quota name meta mark map @xm drop",
+		"qin quota name ct mark map @xm drop",
+		// Hysteria2 client flows
+		"qout udp sport @hp quota name ip daddr . udp dport map @h4 drop",
+		"qout udp sport @hp quota name ip6 daddr . udp dport map @h6 drop",
+		"qin udp dport @hp quota name ip saddr . udp sport map @h4 drop",
+		"qin udp dport @hp quota name ip6 saddr . udp sport map @h6 drop",
+		// tunnels: client address (WireGuard / IKEv2 / XAuth), ppp interface (L2TP)
+		"qfwd quota name ip saddr map @t4 drop",
+		"qfwd quota name ip daddr map @t4 drop",
+		"qfwd quota name iifname map @pi drop",
+		"qfwd quota name oifname map @pi drop",
+	}
+	for _, r := range rules {
+		fmt.Fprintf(&b, "add rule %s %s\n", t, r)
+	}
+	return b.String()
+}
+
+// kqElements renders "add element" lines for the mapping m.
+func kqElements(m KQMap) string {
+	var b strings.Builder
+	t := "inet " + KQTable
+	for _, uid := range sortedUIDs(boolToInt(m.Xray)) {
+		if !m.Users[uid] {
+			continue
+		}
+		mk := fmt.Sprintf("0x%x", ShapedMark(uid))
+		fmt.Fprintf(&b, "add element %s xm { %s : \"%s\" }\nadd element %s xs { %s }\n", t, mk, KQName(uid), t, mk)
+	}
+	for _, ip := range sortedKeys(m.Tunnel) {
+		uid := m.Tunnel[ip]
+		if p := net.ParseIP(ip); p == nil || p.To4() == nil || !m.Users[uid] {
+			continue
+		}
+		fmt.Fprintf(&b, "add element %s t4 { %s : \"%s\" }\n", t, ip, KQName(uid))
+	}
+	for _, ifc := range sortedKeys(m.PPP) {
+		uid := m.PPP[ifc]
+		if !validIface(ifc) || !m.Users[uid] {
+			continue
+		}
+		fmt.Fprintf(&b, "add element %s pi { \"%s\" : \"%s\" }\n", t, ifc, KQName(uid))
+	}
+	for _, addr := range sortedKeys(m.Hy) {
+		uid := m.Hy[addr]
+		host, port, err := net.SplitHostPort(addr)
+		ip := net.ParseIP(host)
+		if err != nil || ip == nil || !validPort(port) || !m.Users[uid] {
+			continue
+		}
+		mp := "h4"
+		if ip.To4() == nil {
+			mp = "h6"
+		}
+		fmt.Fprintf(&b, "add element %s %s { %s . %s : \"%s\" }\n", t, mp, ip.String(), port, KQName(uid))
+	}
+	ports := append([]int(nil), m.HyPorts...)
+	sort.Ints(ports)
+	for _, p := range ports {
+		if p > 0 && p < 65536 {
+			fmt.Fprintf(&b, "add element %s hp { %d }\n", t, p)
+		}
+	}
+	return b.String()
+}
+
+func boolToInt(m map[int64]bool) map[int64]int {
+	out := make(map[int64]int, len(m))
+	for k, v := range m {
+		if v {
+			out[k] = 1
+		}
+	}
+	return out
+}
+
+// RenderKQuotaSync renders one transaction that moves the table from the
+// objects `have` (name -> threshold) to the mapping m: the skeleton (rules,
+// emptied maps), objects of users no longer leased deleted, new users'
+// objects created with the threshold initial[uid], the map elements of m.
+// Existing objects keep their counters.
+func RenderKQuotaSync(have map[string]uint64, m KQMap, initial map[int64]uint64) string {
+	var b strings.Builder
+	t := "inet " + KQTable
+	b.WriteString(RenderKQuotaSkeleton())
+	for _, name := range sortedKeys(have) {
+		uid, err := strconv.ParseInt(strings.TrimPrefix(name, "u"), 10, 64)
+		if err != nil || !strings.HasPrefix(name, "u") || !m.Users[uid] {
+			fmt.Fprintf(&b, "delete quota %s %s\n", t, name)
+		}
+	}
+	for _, uid := range sortedUIDs(boolToInt(m.Users)) {
+		if _, ok := have[KQName(uid)]; ok {
+			continue
+		}
+		fmt.Fprintf(&b, "add quota %s %s { over %d bytes }\n", t, KQName(uid), max(initial[uid], 1))
+	}
+	b.WriteString(kqElements(m))
+	return b.String()
+}
+
+// kqKernel reads and moves quota thresholds (netlink on Linux).
+type kqKernel interface {
+	// Quotas returns every quota object of the table: name -> (threshold, used).
+	Quotas() (map[string][2]uint64, error)
+	// SetOver moves the thresholds of existing objects (counters kept).
+	SetOver(over map[string]uint64) error
+}
+
+type kqArm struct {
+	over    uint64
+	allowed int64
+	at      time.Time
+}
+
+// KQuota keeps the kernel quota table in step with the leases.
+type KQuota struct {
+	Runner Runner
+	TmpDir string
+	K      kqKernel // nil: the table is not used (no netlink / not Linux)
+
+	mu      sync.Mutex
+	loaded  bool                // existing objects read (agent start)
+	have    map[string]uint64   // objects in the kernel -> threshold
+	start   map[string]bool     // objects found at agent start (kept counters)
+	mapping string              // rendered elements last applied
+	armed   map[int64]kqArm     // last threshold per user
+	hy      map[int64]bool      // users mapped through Hysteria2
+	err     string
+	now     func() time.Time
+}
+
+func (k *KQuota) clock() time.Time {
+	if k.now != nil {
+		return k.now()
+	}
+	return time.Now()
+}
+
+// Err is the last error (empty when the table is in step).
+func (k *KQuota) Err() string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.err
+}
+
+// Active reports whether the kernel quota is in use.
+func (k *KQuota) Active() bool { return k != nil && k.K != nil }
+
+// Sync applies the mapping m. New users' objects start with the threshold
+// initial[uid] (their allowance with header and slack margin).
+func (k *KQuota) Sync(ctx context.Context, m KQMap, initial map[int64]uint64) error {
+	if !k.Active() {
+		return nil
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if !k.loaded {
+		q, err := k.K.Quotas()
+		if err != nil {
+			q = map[string][2]uint64{} // no table yet
+		}
+		k.have, k.start, k.armed = map[string]uint64{}, map[string]bool{}, map[int64]kqArm{}
+		for name, v := range q {
+			k.have[name] = v[0]
+			k.start[name] = true
+		}
+		k.loaded = true
+	}
+	elems := kqElements(m)
+	newUsers := false
+	for uid := range m.Users {
+		if _, ok := k.have[KQName(uid)]; !ok {
+			newUsers = true
+			break
+		}
+	}
+	gone := false
+	for name := range k.have {
+		uid, _ := strconv.ParseInt(strings.TrimPrefix(name, "u"), 10, 64)
+		if !m.Users[uid] {
+			gone = true
+			break
+		}
+	}
+	k.hy = m.hyUsers()
+	if !newUsers && !gone && elems == k.mapping && k.err == "" {
+		return nil
+	}
+	script := RenderKQuotaSync(k.have, m, initial)
+	f := filepath.Join(k.TmpDir, "kquota.nft")
+	if err := os.WriteFile(f, []byte(script), 0o600); err != nil {
+		k.err = err.Error()
+		return err
+	}
+	if out, err := k.Runner.Run(ctx, "nft", "-f", f); err != nil {
+		k.err = strings.TrimSpace(string(out) + " " + err.Error())
+		k.loaded = false // read the kernel again next time
+		return fmt.Errorf("kernel quota: %s", k.err)
+	}
+	for name := range k.have {
+		uid, _ := strconv.ParseInt(strings.TrimPrefix(name, "u"), 10, 64)
+		if !m.Users[uid] {
+			delete(k.have, name)
+			delete(k.start, name)
+			delete(k.armed, uid)
+		}
+	}
+	for uid := range m.Users {
+		if _, ok := k.have[KQName(uid)]; !ok {
+			k.have[KQName(uid)] = max(initial[uid], 1)
+			k.armed[uid] = kqArm{over: max(initial[uid], 1), allowed: kqAllowedOf(initial[uid]), at: k.clock()}
+		}
+	}
+	k.mapping, k.err = elems, ""
+	return nil
+}
+
+// kqAllowedOf inverts kqThreshold for a fresh object (used 0).
+func kqAllowedOf(over uint64) int64 {
+	if over <= kqSlack {
+		return 0
+	}
+	return int64(float64(over-kqSlack) / (1 + kqHead))
+}
+
+// KQInitial is the threshold of a new object for an allowance.
+func KQInitial(allowed int64, hy bool) uint64 {
+	return kqThreshold(0, allowed, hy)
+}
+
+func kqThreshold(used uint64, allowed int64, hy bool) uint64 {
+	h := kqHead
+	if hy {
+		h = kqHeadHy
+	}
+	if allowed < 0 {
+		allowed = 0
+	}
+	add := float64(allowed)*(1+h) + kqSlack
+	if add > math.MaxInt64/2 {
+		add = math.MaxInt64 / 2
+	}
+	return used + uint64(add)
+}
+
+// Arm moves thresholds for the given allowances (lease ceiling − engine
+// counter, read just before). force: users whose lease changed (moved even
+// when the allowance did not change much). A user's threshold is moved when
+// it was never armed, the lease changed, its allowance halved since the last
+// move (the end of the lease is near: a smaller bound), or kqRefresh passed.
+// Objects found at agent start keep the lower of their old and the new
+// threshold the first time (bytes passed while the agent was down count).
+func (k *KQuota) Arm(allowed map[int64]int64, force map[int64]bool) error {
+	if !k.Active() || len(allowed) == 0 {
+		return nil
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if !k.loaded {
+		return nil // Sync creates the objects first
+	}
+	now := k.clock()
+	due := map[int64]bool{}
+	for uid, a := range allowed {
+		if _, ok := k.have[KQName(uid)]; !ok {
+			continue
+		}
+		prev, armed := k.armed[uid]
+		switch {
+		case !armed, force[uid], k.start[KQName(uid)]:
+			due[uid] = true
+		case a < prev.allowed/2, a > prev.allowed+prev.allowed/4+kqSlack:
+			due[uid] = true
+		case now.Sub(prev.at) >= kqRefresh:
+			due[uid] = true
+		}
+	}
+	if len(due) == 0 {
+		return nil
+	}
+	q, err := k.K.Quotas()
+	if err != nil {
+		k.err = err.Error()
+		return err
+	}
+	set := map[string]uint64{}
+	for uid := range due {
+		name := KQName(uid)
+		cur, ok := q[name]
+		if !ok {
+			continue
+		}
+		over := kqThreshold(cur[1], allowed[uid], k.hy[uid])
+		if k.start[name] {
+			// first threshold after an agent start: what passed while the
+			// agent was down is in the kernel's counter, not in the engine's
+			over = min(over, cur[0])
+			delete(k.start, name)
+		}
+		if over != cur[0] {
+			set[name] = over
+		}
+		k.armed[uid] = kqArm{over: over, allowed: allowed[uid], at: now}
+		k.have[name] = over
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	if err := k.K.SetOver(set); err != nil {
+		k.err = err.Error()
+		return err
+	}
+	return nil
+}
+
+// Tripped returns the users whose kernel quota is used up right now.
+func (k *KQuota) Tripped() map[int64]bool {
+	if !k.Active() {
+		return nil
+	}
+	q, err := k.K.Quotas()
+	if err != nil {
+		return nil
+	}
+	out := map[int64]bool{}
+	for name, v := range q {
+		if uid, err := strconv.ParseInt(strings.TrimPrefix(name, "u"), 10, 64); err == nil && v[1] >= v[0] {
+			out[uid] = true
+		}
+	}
+	return out
+}

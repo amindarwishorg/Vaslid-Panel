@@ -77,7 +77,7 @@ tar -xzf "$tmp/node.tgz" -C "$tmp"
 # server and may ask about services; services are handled by this script.
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l
 need=""
-for p in wireguard-tools strongswan-swanctl charon-systemd libcharon-extra-plugins libstrongswan-extra-plugins xl2tpd ppp iptables conntrack kmod; do
+for p in wireguard-tools strongswan-swanctl charon-systemd libcharon-extra-plugins libstrongswan-extra-plugins xl2tpd ppp iptables nftables conntrack kmod; do
   dpkg -s "$p" >/dev/null 2>&1 || need="$need $p"
 done
 modinfo l2tp_ppp >/dev/null 2>&1 || need="$need linux-modules-extra-$(uname -r)"

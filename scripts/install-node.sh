@@ -76,7 +76,7 @@ info "installing system packages (WireGuard, strongSwan, xl2tpd, ppp) ..."
 # server and may ask about services; services are handled by this script.
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l
 apt-get update -qq || warn "apt-get update failed; continuing"
-apt-get install -y -qq curl ca-certificates tar iproute2 iptables conntrack kmod ppp \
+apt-get install -y -qq curl ca-certificates tar iproute2 iptables nftables conntrack kmod ppp \
   wireguard-tools strongswan-swanctl charon-systemd libcharon-extra-plugins libstrongswan-extra-plugins \
   xl2tpd >/dev/null || die "package installation failed (see apt output above)"
 # L2TP needs l2tp_ppp/l2tp_netlink, which Ubuntu ships in linux-modules-extra
