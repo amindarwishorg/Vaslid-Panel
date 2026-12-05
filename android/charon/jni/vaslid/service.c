@@ -426,9 +426,11 @@ static void add_psk(service_t *this, const char *psk)
 	shared_key_t *key;
 
 	key = shared_key_create(SHARED_IKE, chunk_clone(chunk_from_str((char*)psk)));
-	/* no owner: matches any identity (IKEv1 main mode looks it up before
-	 * identities are known) */
-	this->creds->add_shared(this->creds, key, NULL);
+	/* owner %any: matches every identity (IKEv1 main mode looks the key
+	 * up by IP address before identities are known); a key without any
+	 * owner is never found when charon asks for one */
+	this->creds->add_shared(this->creds, key,
+							identification_create_from_string("%any"), NULL);
 }
 
 static void add_password(service_t *this, const char *user, const char *pw)

@@ -1,5 +1,52 @@
 # Test evidence
 
+## Session 15 — v1.4.0 / Android v1.1.0 development (2026-12-05): IPsec in the app, app matrix
+
+Emulator only: AVD `vaslid-test` (Android 15, arm64-v8a, not a real phone),
+app `com.vaslid.vpn.debug` from `dev/v1.4.0`. Panel paneltest.vaslid.com
+`v1.4.0-dev.210`, node hetzner-node `v1.4.0-dev.195`. The test Mac reaches
+the Internet through a commercial VPN (OpenVPN client); see the path note
+below.
+
+**App endpoint matrix (W-23)**, `app_matrix.py`, user `app140`, 39
+endpoints, every one connected in the app and checked with the exit IP:
+
+| Result | hetzner-node | AWS-Stockholm |
+|---|---|---|
+| PASS (connected, exit IP = node) | 24 | 0 |
+| FAIL | 0 | 7 (node offline: agent unreachable from the panel and from here; not an app result) |
+| N/A (not offered in the app) | 7 (6 × plain VLESS/Trojan without TLS: `insecure_not_allowed`, setting off; 1 × XAuth before the helper existed) | 1 (XAuth, same) |
+
+PASS on Hetzner: VLESS/VMess/Trojan × TCP/WS/gRPC with TLS, VMess without
+TLS (protocol encryption), VLESS/Trojan REALITY (TCP, gRPC, Vision),
+Shadowsocks 2022 (blake3-aes-128-gcm, 2022-256) and AEAD (chacha20,
+aes-256-gcm), Hysteria2, WireGuard. The AWS rows must be repeated when the
+AWS node is back (blocked: AWS session of the test profile expired).
+
+**IPsec XAuth and IKEv2 PSK + EAP in the app (W-25/W-26)**, strongSwan
+6.1.0 helper (`android/charon`):
+
+| Check | Result |
+|---|---|
+| XAuth to hetzner-node, direct | IKE main mode + NAT-T, XAuth `u54` successful, virtual IP 10.72.0.2, ESP AES-CBC-256/SHA-256 up, exit IP verified once; then no inbound ESP (see path note) |
+| first attempt | **bug found and fixed**: the PSK had no owner in charon's credential set, never found ("no shared key found"); now owner `%any` |
+| disconnect | IKE DELETE sent, 0 SAs left on the node, helper process gone |
+| XAuth via test relay, user own1 (dedicated FIP) | connected, exit IP 167.233.x.x verified, ping 0 % loss, DNS, 1372-byte packets, stable 60 s, one helper start |
+| IKEv2 PSK + EAP via test relay | server authenticated with PSK (`fip1.hztest.vaslid.com`), EAP-MSCHAPv2 `u2` successful, virtual IP 10.73.0.1, ESP AES-GCM-256; exit IP verified, ping, DNS, 1372 bytes; first attempt lost the server's answers on the client path, the app's retry connected |
+| Wi-Fi + mobile data both up | **bug found and fixed** (also for Xray): the network watcher took every matching network as "the" network and restarted the engine; now the system's best network (Android 12+) — stable 90 s, one helper start |
+| Wi-Fi off → mobile → Wi-Fi on | follows each change (IKE from 10.0.2.15 on mobile), connected, ping 0 % loss after each |
+| Xray after the watcher change | REALITY connected, no reconnects in 65 s |
+| panel accounting | sessions `ipsec` and `ikev2` on node 1 for the user, usage counted |
+
+Path note: the node sends ESP-in-UDP (IPv4) with UDP checksum 0, as Linux
+always does (RFC 3948 allows it). On this test Mac's VPN path those
+datagrams never arrived (tcpdump on the node: `[no cksum]` ESP out, the
+emulator's UDP counters unchanged), while IKE packets (with checksum)
+arrived. A user-space UDP relay on the test panel host (`vt-ikerelay`,
+ports 500/4500 → node, test-only, removed afterwards) re-sends with
+checksums; through it both modes work. Real phones on mobile/Wi-Fi networks
+were not tested here; the owner's real-phone test is still needed.
+
 ## Session 14 — v1.4.0 / Android v1.1.0 development (2026-12-05): app on the emulator
 
 Emulator only: AVD `vaslid-test` (Android 15, Play image, not a real phone).

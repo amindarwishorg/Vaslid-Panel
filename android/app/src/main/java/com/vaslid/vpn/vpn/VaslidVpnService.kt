@@ -196,7 +196,15 @@ class VaslidVpnService : VpnService(), Platform {
         tun = null
     }
 
-    /** Follows the real (non-VPN) networks: a change restarts the engine. */
+    /**
+     * Follows the real (non-VPN) network the system would use: a change
+     * restarts the engine. A phone often has Wi-Fi and mobile data up at the
+     * same time; only the best one counts (a plain network callback reports
+     * every matching network, and switching between them restarted the
+     * engine for nothing). Android 12+: the system's best match; older
+     * versions: keep the current network until it is lost, Wi-Fi/Ethernet
+     * before mobile data.
+     */
     private fun watchNetworks() {
         if (netCallback != null) return
         val cm = getSystemService(ConnectivityManager::class.java)
@@ -204,22 +212,41 @@ class VaslidVpnService : VpnService(), Platform {
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
-        val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                val prev = underlying
-                underlying = network
-                setUnderlyingNetworks(arrayOf(network))
-                if (prev != null && prev != network) VaslidApp.get(this@VaslidVpnService).connection.onNetworkChanged("network changed")
+        val candidates = LinkedHashMap<Network, Boolean>() // network -> unmetered transport (Wi-Fi/Ethernet)
+        fun switchTo(network: Network?, reason: String) {
+            val prev = underlying
+            if (network == prev) return
+            underlying = network
+            setUnderlyingNetworks(network?.let { arrayOf(it) })
+            if (prev != null || network == null) VaslidApp.get(this@VaslidVpnService).connection.onNetworkChanged(reason)
+        }
+        val cb = if (Build.VERSION.SDK_INT >= 31) {
+            object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) = switchTo(network, "network changed")
+                override fun onLost(network: Network) { if (network == underlying) switchTo(null, "network lost") }
             }
-
-            override fun onLost(network: Network) {
-                if (network == underlying) {
-                    underlying = null
-                    VaslidApp.get(this@VaslidVpnService).connection.onNetworkChanged("network lost")
+        } else {
+            object : ConnectivityManager.NetworkCallback() {
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    val fixed = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                    candidates[network] = fixed
+                    val cur = underlying
+                    when {
+                        cur == null -> switchTo(network, "network changed")
+                        cur != network && fixed && candidates[cur] != true -> switchTo(network, "network changed")
+                    }
+                }
+                override fun onLost(network: Network) {
+                    candidates.remove(network)
+                    if (network != underlying) return
+                    val next = candidates.entries.sortedByDescending { it.value }.firstOrNull()?.key
+                    switchTo(next, if (next == null) "network lost" else "network changed")
                 }
             }
         }
-        cm.registerNetworkCallback(req, cb)
+        val main = android.os.Handler(mainLooper)
+        if (Build.VERSION.SDK_INT >= 31) cm.registerBestMatchingNetworkCallback(req, cb, main)
+        else cm.registerNetworkCallback(req, cb, main)
         netCallback = cb
     }
 

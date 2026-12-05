@@ -66,8 +66,22 @@ signer_sha256, min_sdk, notes_fa, notes_en, released_at}`.
 `{"version": "<hash>", "dns": [...], "endpoints": [AppEndpoint]}` — see
 `internal/subscription/appconfig.go`. `engine` is `xray` (with `outbound`,
 optional `extra_outbounds`), `ikev2` (with `ikev2{server, remote_id,
-username, password, ca_cert}`) or `none` (with `reason`: `ikev2_psk_eap`, `ikev2_server_id`, `ikev2_cert_ecdsa`, `legacy_vpn`, `plain_unencrypted`, `insecure_not_allowed`, `insecure_tls_engine`, `unsupported link`). Contains the
+username, password, ca_cert}`: Android's own IKEv2 with a certificate),
+`charon` (v1.4.0, with `charon{mode, server, port, remote_id, username,
+password, psk}`) or `none` (with `reason`: `ikev2_server_id`, `ikev2_cert_ecdsa`, `plain_unencrypted`, `insecure_not_allowed`, `insecure_tls_engine`, `unsupported link`; panels before v1.4.0 also sent `ikev2_psk_eap` and `legacy_vpn`). Contains the
 user's proxy credentials: the app keeps it only in its encrypted store.
+
+`charon` endpoints run on the app's strongSwan helper (`android/charon`,
+GPLv2+): `mode` is `ikev2-psk-eap` (IKEv2, server authenticated with the
+PSK, user with EAP-MSCHAPv2) or `ikev1-xauth-psk` (IPsec XAuth: IKEv1 main
+mode PSK + XAuth). IKEv2 cores in `psk` mode use it with `remote_id` =
+the core's `server_address`; `cert` cores whose certificate path does not
+work on Android (server ID other than the address dialed, ECDSA
+certificate) use their PSK + EAP connection with `remote_id`
+`psk.<server_address>` when the core has a PSK, otherwise they stay `none`
+with the reason. `username` is the user's IPsec name (`u<id>`). App
+versions without the helper (before v1.1.0, or a build for another ABI)
+treat `charon` as unusable.
 
 v1.4.0: each endpoint has `security_class`, how its traffic is really
 protected: `reality`, `tls` (certificate verified or pinned), `tls_noverify`

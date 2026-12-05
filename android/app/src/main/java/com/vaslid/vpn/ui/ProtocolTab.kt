@@ -84,7 +84,8 @@ private fun EndpointRow(ep: Endpoint, selected: Boolean, delay: Long?, fa: Boole
         })
         if (!ep.usable) {
             Text(stringResource(R.string.not_in_app), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
-            Text(when (ep.reason) {
+            Text(when (if (ep.engine == "charon") "charon_missing" else ep.reason) {
+                "charon_missing" -> stringResource(R.string.err_charon_missing)
                 "legacy_vpn" -> stringResource(R.string.reason_legacy_vpn)
                 "ikev2_psk_eap" -> stringResource(R.string.reason_ikev2_psk_eap)
                 "ikev2_server_id" -> stringResource(R.string.reason_ikev2_server_id)

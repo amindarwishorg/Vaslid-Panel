@@ -49,7 +49,7 @@
     <string name="delay_ms">%1$s ms</string>
     <string name="delay_failed">Failed</string>
     <string name="not_in_app">Not supported in this app</string>
-    <string name="reason_legacy_vpn">Android no longer lets apps use L2TP or IPsec XAuth. Use another protocol from this list or another device profile.</string>
+    <string name="reason_legacy_vpn">Android does not let apps use L2TP. Use another protocol from this list or another device\'s profile (e.g. iOS/macOS).</string>
     <string name="reason_plain_unencrypted">This server works without encryption (no TLS or REALITY): your traffic would cross the internet unencrypted, and current Xray versions refuse it. Pick another server from this list.</string>
     <string name="reason_insecure_not_allowed">This server works without full encryption or without TLS certificate verification and is not protected against eavesdropping or a fake server; your administrator has not allowed insecure configurations in the app. Pick another server from this list.</string>
     <string name="reason_insecure_tls_engine">This server has no verifiable TLS certificate (no valid certificate or certificate pin). The app\'s Xray engine refuses such a connection. Pick another server from this list.</string>

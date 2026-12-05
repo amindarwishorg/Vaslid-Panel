@@ -111,8 +111,20 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           mkdir -p android/app/libs && cd android/engine && GOFLAGS=-mod=mod "$(go env GOPATH)/bin/gomobile" bind -target=android/arm64,android/arm,android/amd64 \
             -androidapi 26 -javapkg com.vaslid -trimpath -ldflags="-s -w -buildid= -checklinkname=0" -o ../app/libs/vaslid-engine.aar .
+      - name: IPsec helper cache (pinned strongSwan/OpenSSL archives, OpenSSL builds)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            android/charon/build/dl
+            android/charon/build/ossl
+          key: charon-${{ hashFiles('android/charon/build.sh') }}
+      - name: IPsec helper (strongSwan charon)
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          bash android/charon/build.sh arm64-v8a armeabi-v7a x86_64
       - name: App unit tests and debug build
         run: |
           mkdir -p android/app/src/main/assets
           bash scripts/android/notices.sh android/app/src/main/assets/third_party_notices.txt
           cd android && ./gradlew --no-daemon :app:testDirectDebugUnitTest :app:assembleDirectDebug :app:assemblePlayDebug -Pvaslid.version=1.0.0
+          unzip -l app/build/outputs/apk/direct/debug/app-direct-debug.apk | grep -q lib/arm64-v8a/libvaslidcharon.so
