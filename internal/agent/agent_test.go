@@ -1079,6 +1079,20 @@ func TestProxyCannotReachTheNodeItself(t *testing.T) {
 	if !strings.Contains(v6, "-A VASLID-OUT6 -m mark --mark 0x10000000/0xf0000000 -d ::1/128 -j REJECT") {
 		t.Fatalf("v6:\n%s", v6)
 	}
+	// v1.3.0: the node's own addresses (public, floating) too
+	if !strings.Contains(v4, "-A VASLID-OUT -m mark --mark 0x10000000/0xf0000000 -m addrtype --dst-type LOCAL -j REJECT") ||
+		!strings.Contains(v6, "-A VASLID-OUT6 -m mark --mark 0x10000000/0xf0000000 -m addrtype --dst-type LOCAL -j REJECT") {
+		t.Fatalf("own addresses not refused:\n%s\n%s", v4, v6)
+	}
+	hySelf := RenderHysteria(contract.Hysteria2Spec{CoreID: 3, Port: 8443}, "c", "k", "s", "91.107.244.174", "2a01:4f8:c17::1", "bogus")
+	for _, want := range []string{"reject(91.107.244.174/32)", "reject(2a01:4f8:c17::1/128)"} {
+		if !strings.Contains(hySelf, want) {
+			t.Fatalf("hysteria ACL missing own address %q:\n%s", want, hySelf)
+		}
+	}
+	if strings.Contains(hySelf, "bogus") {
+		t.Fatal("invalid address rendered into the hysteria ACL")
+	}
 	hy := RenderHysteria(contract.Hysteria2Spec{CoreID: 3, Port: 8443}, "c", "k", "s")
 	for _, want := range []string{"acl:", "reject(localhost)", "reject(127.0.0.0/8)", "reject(169.254.0.0/16)", "reject(::1/128)"} {
 		if !strings.Contains(hy, want) {

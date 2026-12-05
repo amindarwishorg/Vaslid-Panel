@@ -798,7 +798,7 @@ func (a *Agent) applyHysteria(ctx context.Context, st *contract.NodeState, block
 		// The certificate digest is part of the file, so a renewed (ACME)
 		// certificate restarts hysteria, which loads certificates only at start.
 		h.SendFrom = a.poolSharedSrc()
-		conf := RenderHysteria(h, cert, key, a.hy.Secret) + "# certificate sha256: " + fileDigest(cert) + "\n"
+		conf := RenderHysteria(h, cert, key, a.hy.Secret, ownAddrs()...) + "# certificate sha256: " + fileDigest(cert) + "\n"
 		changed, err := writeFileAtomic(filepath.Join(dir, name+".yaml"), []byte(conf), 0o600)
 		if err != nil {
 			errs = append(errs, err.Error())

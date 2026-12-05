@@ -246,6 +246,11 @@ func RenderIPTables(p NetPlan) string {
 	for _, n := range proxyBlocked4 {
 		fmt.Fprintf(&b, "-A VASLID-OUT -m mark --mark %s -d %s -j REJECT\n", proxyMarkMatch, n)
 	}
+	// v1.3.0: and the node's own addresses (any address configured on it,
+	// floating IPs included): a service listening there (sshd, an operator's
+	// service) would otherwise be reachable through the proxy from inside the
+	// host, past a cloud firewall that limits it by source address
+	fmt.Fprintf(&b, "-A VASLID-OUT -m mark --mark %s -m addrtype --dst-type LOCAL -j REJECT\n", proxyMarkMatch)
 	b.WriteString("-A VASLID-FWD -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\n")
 	b.WriteString("-A VASLID-FWD -d 169.254.0.0/16 -j DROP\n")
 	// tunnel clients reach the internet only: not the provider's private
@@ -574,6 +579,7 @@ func RenderIP6Tables(p NetPlan) string {
 	for _, n := range proxyBlocked6 {
 		fmt.Fprintf(&b, "-A VASLID-OUT6 -m mark --mark %s -d %s -j REJECT\n", proxyMarkMatch, n)
 	}
+	fmt.Fprintf(&b, "-A VASLID-OUT6 -m mark --mark %s -m addrtype --dst-type LOCAL -j REJECT\n", proxyMarkMatch)
 	if p.AgentPort <= 0 || len(p.AgentAllow) == 0 {
 		b.WriteString("COMMIT\n") // guard off: empty VASLID-IN6
 		return b.String()
