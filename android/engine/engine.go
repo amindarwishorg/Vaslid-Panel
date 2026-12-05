@@ -100,6 +100,7 @@ func Start(configJSON string, tunFd int, p Platform) error {
 	// phones: keep the heap small (the VPN service runs for days)
 	debug.SetGCPercent(20)
 	debug.SetMemoryLimit(96 << 20)
+	configJSON = pinWireGuardPeers(configJSON)
 	cfg, err := core.LoadConfig("json", bytes.NewReader([]byte(configJSON)))
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
@@ -192,6 +193,7 @@ func Probe(endpointJSON, url string, timeoutMs int) int64 {
 		return -1
 	}
 	registerProtect()
+	cfg = pinWireGuardPeers(cfg)
 	c, err := core.LoadConfig("json", bytes.NewReader([]byte(cfg)))
 	if err != nil {
 		logf(2, "probe: %v", err)

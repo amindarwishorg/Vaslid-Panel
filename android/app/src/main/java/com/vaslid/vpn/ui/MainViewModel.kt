@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import com.vaslid.vpn.data.Endpoint
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val va = VaslidApp.get(app)
@@ -113,26 +114,39 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Delay of every usable Xray endpoint, 4 at a time. */
+    private fun probe(ep: Endpoint): Long =
+        try { BootstrapDns.apply(getApplication()); Engine.probe(ep.raw, "https://www.gstatic.com/generate_204", 8000) } catch (_: Exception) { -1L }
+
+    /**
+     * Delay of every usable Xray endpoint, 4 at a time; an endpoint that
+     * fails in the parallel pass is probed once more on its own before it is
+     * shown as failed (parallel engine instances on a slow phone can miss
+     * the timeout although the server is fine).
+     */
     fun testAll() {
         val eps = config.value?.endpoints?.filter { it.engine == "xray" } ?: return
         viewModelScope.launch {
             val sem = Semaphore(4)
-            eps.map { ep ->
+            val failed = eps.map { ep ->
                 async(Dispatchers.IO) {
                     sem.withPermit {
-                        val ms = try { BootstrapDns.apply(getApplication()); Engine.probe(ep.raw, "https://www.gstatic.com/generate_204", 8000) } catch (_: Exception) { -1L }
-                        delays.value = delays.value + (ep.id to ms)
+                        val ms = probe(ep)
+                        if (ms >= 0) delays.value = delays.value + (ep.id to ms)
+                        if (ms < 0) ep else null
                     }
                 }
-            }.awaitAll()
+            }.awaitAll().filterNotNull()
+            for (ep in failed) {
+                val ms = withContext(Dispatchers.IO) { probe(ep) }
+                delays.value = delays.value + (ep.id to ms)
+            }
         }
     }
 
     fun testOne(id: Long) {
         val ep = config.value?.endpoints?.firstOrNull { it.id == id && it.engine == "xray" } ?: return
         viewModelScope.launch {
-            val ms = withContext(Dispatchers.IO) { try { BootstrapDns.apply(getApplication()); Engine.probe(ep.raw, "https://www.gstatic.com/generate_204", 8000) } catch (_: Exception) { -1L } }
+            val ms = withContext(Dispatchers.IO) { probe(ep) }
             delays.value = delays.value + (id to ms)
         }
     }
