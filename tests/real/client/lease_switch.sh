@@ -16,12 +16,17 @@
 # If B's download is cut (its node holds the user until a top-up arrives),
 # "recover_s" is the time from the cut until a new 4 MiB download through B
 # succeeds (-1: not within 30 s).
+# ECHO is the echo observer's address (http://ECHO:18080/bytes?n=N) or a URL
+# prefix to which the byte count is appended (contains "://"). It must not
+# run on node A or B: traffic to a node's own address stays on its loopback
+# interface and bypasses its shaper and counters' realistic path.
 # Last line: "A <bytes> <s> gap <s> B <bytes> <s> first_MiB_s <s> curl_rc <rc>
 # recover_s <s>".
 set -u
 read -r SUB
 H=${HIDDIFY:-/opt/vaslid-test/hiddify/hiddify-core-linux-amd64/hiddify-core}
 ECHO=$3
+case $ECHO in *://*) URL=$ECHO ;; *) URL="http://$ECHO:18080/bytes?n=" ;; esac
 d=$(mktemp -d); px=""; trap 'kill $px 2>/dev/null; rm -rf "$d"' EXIT
 curl -s -A HiddifyNext "$SUB" | base64 -d > "$d/all.txt"
 grep -m1 -E -- "$1" "$d/all.txt" > "$d/a.txt"; grep -m1 -E -- "$2" "$d/all.txt" > "$d/b.txt"
@@ -31,7 +36,7 @@ grep -m1 -E -- "$1" "$d/all.txt" > "$d/a.txt"; grep -m1 -E -- "$2" "$d/all.txt" 
 start() {
   (cd "$d" && exec timeout 900 "$H" run -c "$1" --in-proxy-port 21991 >/dev/null 2>&1) & px=$!
   for i in $(seq 1 60); do
-    curl -s --max-time 3 -x socks5h://127.0.0.1:21991 -o /dev/null "http://$ECHO:18080/" && return 0
+    curl -sf --max-time 3 -x socks5h://127.0.0.1:21991 -o /dev/null "${URL}1000" && return 0
     sleep 0.5
   done
   echo "proxy for $1 did not come up"; exit 1
@@ -41,12 +46,12 @@ now() { date +%s.%N; }
 
 start "$d/a.txt"
 t0=$(now)
-ga=$(curl -s --max-time 300 -x socks5h://127.0.0.1:21991 -o /dev/null -w '%{size_download}' "http://$ECHO:18080/bytes?n=$(( $4 * 1048576 ))")
+ga=$(curl -s --max-time 300 -x socks5h://127.0.0.1:21991 -o /dev/null -w '%{size_download}' "${URL}$(( $4 * 1048576 ))")
 t1=$(now)
 stop
 start "$d/b.txt"
 t2=$(now)
-curl -s --max-time 300 ${RATE:+--limit-rate $RATE} -x socks5h://127.0.0.1:21991 -o "$d/b.bin" "http://$ECHO:18080/bytes?n=$(( $5 * 1048576 ))" & pc=$!
+curl -s --max-time 300 ${RATE:+--limit-rate $RATE} -x socks5h://127.0.0.1:21991 -o "$d/b.bin" "${URL}$(( $5 * 1048576 ))" & pc=$!
 first=""; i=0
 while kill -0 $pc 2>/dev/null; do
   sleep 0.5; i=$((i+1))
@@ -59,7 +64,7 @@ rec=""
 if [ $rc -ne 0 ]; then
   rec=-1
   while [ "$(echo "$(now) - $t3 < 30" | bc)" = 1 ]; do
-    g=$(curl -s --max-time 5 -x socks5h://127.0.0.1:21991 -o /dev/null -w '%{size_download}' "http://$ECHO:18080/bytes?n=4194304")
+    g=$(curl -s --max-time 5 -x socks5h://127.0.0.1:21991 -o /dev/null -w '%{size_download}' "${URL}4194304")
     [ "$g" = 4194304 ] && { rec=$(echo "$(now) - $t3" | bc); break; }
     sleep 0.2
   done

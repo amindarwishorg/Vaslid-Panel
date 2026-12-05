@@ -130,7 +130,7 @@ func (a *Agent) evalHolds(ctx context.Context) {
 	a.mu.Unlock()
 	if len(added) > 0 {
 		// held: the panel may have more of the quota for this node
-		defer a.noteWants(nil)
+		defer a.noteWants(nil, nil)
 	}
 	if !changed || st == nil {
 		return

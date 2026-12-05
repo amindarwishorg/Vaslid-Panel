@@ -1376,7 +1376,7 @@ func (a *Agent) CollectOnce(ctx context.Context) error {
 	}
 	a.mu.Unlock()
 	a.evalHolds(ctx)
-	a.noteWants(nil)
+	a.noteWants(nil, nil)
 	a.sweepHeld(ctx, sessions)
 	a.sweepRevoked(ctx, sessions)
 	a.escalateProxyCut(ctx, st, entries)

@@ -63,9 +63,11 @@ func (w *leaseWant) granted(limits map[int64]int64, removed []int64, cum map[int
 	}
 }
 
-// check adds users whose lease is at least half spent (counter + pending)
-// or who are held; returns true when the list grew.
-func (w *leaseWant) check(lim, cum, pending map[int64]int64, held map[int64]bool) bool {
+// check adds users whose lease is at least half spent (counter + pending),
+// who would spend the rest within leaseAskWindow at their measured rate
+// (soon, from the lease watch) or who are held; returns true when the list
+// grew.
+func (w *leaseWant) check(lim, cum, pending map[int64]int64, held, soon map[int64]bool) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.init()
@@ -80,7 +82,7 @@ func (w *leaseWant) check(lim, cum, pending map[int64]int64, held map[int64]bool
 			base = 0
 		}
 		size := ceiling - base
-		need := held[uid] || (pending[uid] > 0 && size > 0 && spent-base >= size/2) || (pending[uid] > 0 && size <= 0)
+		need := held[uid] || (pending[uid] > 0 && (soon[uid] || size <= 0 || spent-base >= size/2))
 		if need {
 			w.want[uid] = ceiling
 			grew = true
@@ -133,9 +135,18 @@ func (a *Agent) WaitLease(ctx context.Context, since int64, max time.Duration) W
 	}
 }
 
-// noteWants evaluates the want list from the journal and the given
-// uncollected counters (nil: none known).
-func (a *Agent) noteWants(pending map[int64]int64) {
+// leaseAskWindow: a user whose lease would end within this time at the rate
+// the lease watch measures asks for more even before half of it is spent.
+// v1.3.0 real test (Hetzner node <-> AWS node): a top-up took 0.6-1.8 s
+// (wake, collection of the node, both policy phases), so at 100 Mbit/s the
+// second half of a 16 MiB lease (0.67 s) ran out before it arrived and the
+// user's first connection on the node it had moved to was cut.
+const leaseAskWindow = 3 * time.Second
+
+// noteWants evaluates the want list from the journal, the given uncollected
+// counters (nil: none known) and the users about to run out (soon, may be
+// nil).
+func (a *Agent) noteWants(pending map[int64]int64, soon map[int64]bool) {
 	_, cum, lim := a.journal.CumSnapshot()
 	if len(lim) == 0 {
 		return
@@ -160,7 +171,7 @@ func (a *Agent) noteWants(pending map[int64]int64) {
 			}
 		}
 	}
-	if a.want.check(lim, cum, pending, held) {
+	if a.want.check(lim, cum, pending, held, soon) {
 		a.Log.Debug("lease top-up requested")
 	}
 }

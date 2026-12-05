@@ -286,7 +286,7 @@ func TestMovedUserGetsTheRestAfterTheWindow(t *testing.T) {
 	lower := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, false, false)
 	v, ok := lower[1].ByteLimits[7]
 	if !ok || v-300*mb > leaseIdleCap {
-		t.Fatalf("the node left must keep only its seed (≤ 1 MiB), got %+v", lower[1])
+		t.Fatalf("the node left must keep only its seed (≤ leaseIdleCap), got %+v", lower[1])
 	}
 	rows[polKey{1, 7}].ByteLimit = v
 	raise := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, false, true)
@@ -298,9 +298,11 @@ func TestMovedUserGetsTheRestAfterTheWindow(t *testing.T) {
 	if (v-300*mb)+got > 400*mb {
 		t.Fatalf("leases exceed the remaining quota: %d + %d", (v-300*mb)/mb, got/mb)
 	}
-	// inside the window the split is kept (a short pause is not a move)
+	// inside the window the split is kept (a short pause is not a move):
+	// node 1 keeps its share by weight (4 of 12 MiB/s: ~133 MiB), far more
+	// than a seed
 	rows = rowsOf(store.PolicyRow{NodeID: 1, UserID: 7, Cum: 300 * mb, ByteLimit: 500 * mb, ActiveAt: 10000 - 10},
-		store.PolicyRow{NodeID: 2, UserID: 7, Cum: 300 * mb, ByteLimit: 480 * mb, Rate: 50 * mb, ActiveAt: 10000})
+		store.PolicyRow{NodeID: 2, UserID: 7, Cum: 300 * mb, ByteLimit: 480 * mb, Rate: 8 * mb, ActiveAt: 10000})
 	if l := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, false, false); l[1] != nil && l[1].ByteLimits[7] != 0 && l[1].ByteLimits[7]-300*mb < leaseIdleCap {
 		t.Fatalf("a node used 10 s ago must not be lowered to its seed: %+v", l[1])
 	}

@@ -164,7 +164,13 @@ func (a *Agent) leaseWatch(ctx context.Context) bool {
 			}
 		}
 		w.closeSet, w.close, w.at, w.pending = next, len(next) > 0, now, pending
-		a.noteWants(pending)
+		soon := map[int64]bool{}
+		for uid, ceiling := range lim {
+			if r := w.rate[uid]; r > 0 && float64(ceiling-cum[uid]-pending[uid]) < r*leaseAskWindow.Seconds() {
+				soon[uid] = true
+			}
+		}
+		a.noteWants(pending, soon)
 	}
 	w.landSet = a.landing(lim, cum, held, pending)
 	return hit

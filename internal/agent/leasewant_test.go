@@ -12,17 +12,17 @@ func TestLeaseWantHalfSpentOncePerCeiling(t *testing.T) {
 	var w leaseWant
 	w.granted(map[int64]int64{7: 200, 8: 1000}, nil, map[int64]int64{7: 100, 8: 0})
 	lim := map[int64]int64{7: 200, 8: 1000}
-	if w.check(lim, map[int64]int64{7: 120, 8: 10}, map[int64]int64{7: 10, 8: 10}, nil) {
+	if w.check(lim, map[int64]int64{7: 120, 8: 10}, map[int64]int64{7: 10, 8: 10}, nil, nil) {
 		t.Fatal("30 % of the lease spent: no request yet")
 	}
-	if !w.check(lim, map[int64]int64{7: 140, 8: 10}, map[int64]int64{7: 10, 8: 10}, nil) {
+	if !w.check(lim, map[int64]int64{7: 140, 8: 10}, map[int64]int64{7: 10, 8: 10}, nil, nil) {
 		t.Fatal("half of the lease spent: request")
 	}
 	gen, _, list := w.snapshot()
 	if gen != 1 || len(list) != 1 || list[0] != 7 {
 		t.Fatalf("want list: gen %d %v", gen, list)
 	}
-	if w.check(lim, map[int64]int64{7: 190, 8: 10}, map[int64]int64{7: 5, 8: 10}, nil) {
+	if w.check(lim, map[int64]int64{7: 190, 8: 10}, map[int64]int64{7: 5, 8: 10}, nil, nil) {
 		t.Fatal("already asked at this ceiling: no new generation")
 	}
 	// same ceiling sent again: the request stays
@@ -36,15 +36,15 @@ func TestLeaseWantHalfSpentOncePerCeiling(t *testing.T) {
 	if _, _, l := w.snapshot(); len(l) != 0 {
 		t.Fatalf("a new ceiling must clear the request: %v", l)
 	}
-	if w.check(lim, map[int64]int64{7: 250, 8: 10}, map[int64]int64{7: 1, 8: 10}, nil) {
+	if w.check(lim, map[int64]int64{7: 250, 8: 10}, map[int64]int64{7: 1, 8: 10}, nil, nil) {
 		t.Fatal("29 % of the new lease: no request")
 	}
 	// an idle user is never asked for, even past half
-	if w.check(map[int64]int64{8: 1000}, map[int64]int64{8: 900}, nil, nil) {
+	if w.check(map[int64]int64{8: 1000}, map[int64]int64{8: 900}, nil, nil, nil) {
 		t.Fatal("idle user (nothing pending) must not ask")
 	}
 	// held: asks even when idle
-	if !w.check(map[int64]int64{8: 1000}, map[int64]int64{8: 1000}, nil, map[int64]bool{8: true}) {
+	if !w.check(map[int64]int64{8: 1000}, map[int64]int64{8: 1000}, nil, map[int64]bool{8: true}, nil) {
 		t.Fatal("a held user asks for more")
 	}
 	w.granted(nil, []int64{8}, nil)
@@ -65,7 +65,7 @@ func TestWaitLeaseWakesOnRequest(t *testing.T) {
 	}
 	go func() {
 		time.Sleep(20 * time.Millisecond)
-		a.want.check(map[int64]int64{5: 100}, map[int64]int64{5: 60}, map[int64]int64{5: 1}, nil)
+		a.want.check(map[int64]int64{5: 100}, map[int64]int64{5: 60}, map[int64]int64{5: 1}, nil, nil)
 	}()
 	t0 = time.Now()
 	r = a.WaitLease(context.Background(), 0, 2*time.Second)
@@ -74,5 +74,25 @@ func TestWaitLeaseWakesOnRequest(t *testing.T) {
 	}
 	if r2 := a.WaitLease(context.Background(), 0, time.Second); r2.Gen != 1 {
 		t.Fatalf("an older generation returns at once: %+v", r2)
+	}
+}
+
+// v1.3.0: a user about to run out at its measured rate (soon) asks before
+// half of the lease is spent; soon alone does not ask for an idle user.
+func TestLeaseWantSoonAsksEarly(t *testing.T) {
+	var w leaseWant
+	lim := map[int64]int64{7: 1000}
+	w.granted(lim, nil, map[int64]int64{7: 0})
+	if w.check(lim, map[int64]int64{7: 100}, map[int64]int64{7: 50}, nil, nil) {
+		t.Fatal("15 % spent and not about to run out: no request")
+	}
+	if w.check(lim, map[int64]int64{7: 100}, nil, nil, map[int64]bool{7: true}) {
+		t.Fatal("no traffic pending: no request even if marked soon")
+	}
+	if !w.check(lim, map[int64]int64{7: 100}, map[int64]int64{7: 50}, nil, map[int64]bool{7: true}) {
+		t.Fatal("about to run out at its rate: must ask")
+	}
+	if w.check(lim, map[int64]int64{7: 200}, map[int64]int64{7: 50}, nil, map[int64]bool{7: true}) {
+		t.Fatal("asked once per ceiling")
 	}
 }
