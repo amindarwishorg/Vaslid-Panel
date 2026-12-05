@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build the Vaslid VPN app: the Go engine AAR (gomobile), then the signed
-# direct APK and the Play AAB, with SHA256SUMS, into dist/android.
+# direct APK and the Play AAB, with an SBOM (CycloneDX), the licence notices,
+# the signer fingerprint and SHA256SUMS, into dist/android.
 #
 # usage: scripts/android/build.sh VERSION        (e.g. 1.0.0)
 #   env: ANDROID_HOME (default ~/Library/Android/sdk or ~/Android/Sdk),
@@ -38,6 +39,14 @@ rm -rf "$OUT"; mkdir -p "$OUT"
 cp android/app/build/outputs/apk/direct/release/app-direct-release.apk "$OUT/Vaslid-VPN-$V.apk"
 cp android/app/build/outputs/bundle/playRelease/app-play-release.aab "$OUT/Vaslid-VPN-$V-play.aab"
 BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-"$BT/apksigner" verify --print-certs "$OUT/Vaslid-VPN-$V.apk" | grep -E 'SHA-256' | head -1 > "$OUT/SIGNER.txt"
-(cd "$OUT" && sha256sum -- *.apk *.aab > SHA256SUMS)
-echo "built $OUT:"; ls -la "$OUT"; cat "$OUT/SIGNER.txt"
+"$BT/apksigner" verify --print-certs "$OUT/Vaslid-VPN-$V.apk" | grep -E 'SHA-256' | head -1 > "$OUT/Vaslid-VPN-SIGNER.txt"
+# SBOM (engine modules compiled in + release runtime classpath) and the
+# licence notices the app shows
+T=$(mktemp -d)
+(cd android/engine && go list -deps -json ./... > "$T/go.json")
+(cd android && ./gradlew --no-daemon -q :app:dependencies --configuration directReleaseRuntimeClasspath -Pvaslid.version="$V" > "$T/gradle.txt")
+python3 -I scripts/android/sbom.py "$V" "$T/go.json" "$T/gradle.txt" > "$OUT/Vaslid-VPN-$V.sbom.cdx.json"
+rm -rf "$T"
+cp android/app/src/main/assets/third_party_notices.txt "$OUT/Vaslid-VPN-$V-THIRD_PARTY_NOTICES.txt"
+(cd "$OUT" && sha256sum -- *.apk *.aab *.json *.txt > Vaslid-VPN-SHA256SUMS)
+echo "built $OUT:"; ls -la "$OUT"; cat "$OUT/Vaslid-VPN-SIGNER.txt"

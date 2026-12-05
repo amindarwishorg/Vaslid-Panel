@@ -91,7 +91,9 @@ an echo on a node itself is not realistic (finding 103) and `curl
 | dev.5 | 1 MiB / at half of the lease | (cut after 1.4–2.5 MiB with curl's rate limit, recovered in 0.4–3.1 s) | — | — | cut after 1.6–2.4 MiB, recovered in 3.1 s |
 | dev.6 | 16 MiB / at half | 2/2 no cut | 2/2 no cut | 0/2: cut after ~16 MiB, recovered in 2.4–3.5 s | 1/2 |
 | rc.2 (rc.1 code) | 32 MiB / at half or < 3 s left at the rate | 4/4 no cut | 4/4 no cut | 2/4 no cut; 2 cut after ~33 MiB, recovered in 1.0–2.3 s | 1/4 no cut; 3 cut after 18–38 MiB, recovered in 1.9–5.1 s |
-| rc.4 | 128 MiB / same | see below | | | |
+| rc.4 (total scope) | 128 MiB / same | 4/4 no cut | 4/4 no cut | 4/4 no cut | 4/4 no cut |
+| rc.5 (node scope) | same | — | — | 4/4 no cut | 4/4 no cut |
+| rc.8 (node scope) | same, re-ask when more urgent | — | 4/4 no cut | 4/4 no cut | 4/4 no cut |
 
 Panel rows sampled every 0.2 s during a switch show the cause: a top-up
 (agent request, collection of that node, both policy phases) took 0.6–1.8 s,
@@ -104,7 +106,68 @@ lowered A 0.2 s later and raised B (to 4.3 GiB) 0.8 s after that, but the
 connection had been cut at the seed's end; the client was back after 4 s.
 The reaction is in time for 100 Mbit/s at the asked moment; the seed was too
 small for the first burst. rc.4: seed 128 MiB (Σ leases ≤ remaining
-unchanged).
+unchanged). With it every switch ran through: rc.4 in total scope 16/16
+(8 MiB on A, then 40 MiB on B, Cloudflare target, two rounds of 0/100/20/5
+Mbit/s), rc.5 in node scope 8/8 at 100 Mbit/s and unlimited; no new
+connection was needed in any run (recover_s 0). The rate-limited rows take
+longer only because of the limit (5 Mbit/s: 94–96 s for 40 MiB).
+
+### Quota overshoot and early cut, rc.5 → rc.8 (Z-04, Z-05)
+
+`overshoot3.sh`/`overshoot4.sh`: user `lease2`, one stream through REALITY on
+the Hetzner node to the observer on the AWS node (13.63.157.39), quota and
+speed set and usage reset before each run; the client asks for 3 × the
+quota. Bound set before the test (engineering-decisions, byte leases):
+overshoot ≈ rate × (0.25–0.5 s + ~0.05 s) per node at the final cut, i.e.
+≤ ~1 MiB at 20 Mbit/s, ≤ ~7 MiB at 100, ≤ ~33 MiB at 500 and at this
+path's unlimited rate. The Hetzner → AWS path carried 53–55 MiB/s (≈ 450
+Mbit/s, panel rows), so the "500" and unlimited rows run at the path's
+rate; a 1000 Mbit/s path is not available (known gap 55). Quotas of 1500
+and 2000 MiB were not measurable: the observer serves at most 4 GiB per
+request (test tool limit), so 1300 MiB was used for 500/unlimited.
+
+| Version | 20 Mbit/s, 100 MiB | 100 Mbit/s, 400 MiB | 500 Mbit/s, 1300 MiB | unlimited, 1300 MiB |
+|---|---|---|---|---|
+| rc.5 | +0.05 (first run); −0.42 (user still active) | +0.88 | **−113.3 (cut early, user still active)** | +17.8 |
+| rc.6 (no idle seeds in the last 256 MiB) | +0.06 | +2.89 | **−114.6, −118.7** | **−102.3** |
+| rc.7 (raise when < 6 s left) | — | +0.30 | **−121.0, −115.6** | **−112.3, −111.8** |
+| rc.8 (every top-up request answered, re-ask when more urgent) | +0.41, +0.06 | +0.51, +1.47 | **+8.80, +13.50** | **+12.25, +30.04** |
+
+Client − panel ≤ 0.07 MiB in every run (rc.7 one run −2.7 MiB, the client
+was killed mid-transfer at the cut).
+
+**Real finding (fixed, rc.8): fast users cut ~115 MiB before the quota.**
+Panel rows sampled every 0.25 s (rc.6, rc.7): the node in use held a 1172
+MiB lease at ~53 MiB/s, the idle node's 128 MiB seed was given back within
+seconds, but the node in use was never raised before it was held. The
+agent asked for a top-up once per ceiling (at half of the lease); the
+panel's raise hysteresis declined that request (700 MiB left), the ceiling
+did not change, and the agent never asked again, neither at 3 s left nor
+when held; the regular cycle raised it ~2 s after the connection had been
+closed. rc.6 and rc.7 changed other parts of the lease rule and did not
+fix it (shown above; kept: they do no harm and are covered by tests).
+rc.8 (c49fcab): a request is always answered with a raise when more is
+available (`TestAskedUserIsRaised`), and the agent repeats an unanswered
+request when it gets more urgent (`TestLeaseWantAsksAgainWhenMoreUrgent`).
+
+Lease switches on rc.8 (node scope, Hetzner ⇄ AWS ip4, two rounds): 12/12
+without a cut at 100 Mbit/s, unlimited and 20 Mbit/s (recover_s 0).
+
+### Idle nodes on rc.8 (Z-42)
+
+60 s of /proc/stat and the agent's own CPU time, nodes idle (no client
+traffic; test users hold leases), then `strace -e execve` on the agent for
+10 s:
+
+| Node | Host busy (all CPUs) | Agent (one CPU) | v1.2.0 (rc.4+dev1 fix) |
+|---|---|---|---|
+| Hetzner nodetest (2 vCPU, amd64) | 4.0 % | 2.2 % | 10–11.5 % host, agent 2.2 % |
+| AWS t4g.small (2 vCPU, arm64) | 2.7 % | 1.6 % | — |
+
+Processes the idle agent started in 10 s (Hetzner): 2 regular collections
+(each `xray api statsquery -reset`, `statsgetallonlineusers`, `ufw status`,
+`iptables -L ufw-user-input`, `iptables -V`, `sysctl ip_forward`) and 20
+`wg` reads (the 500 ms WireGuard lease watch). No collection storm.
 
 ### Finding 103: proxy traffic to the node's own address
 
@@ -176,6 +239,32 @@ the agent's 5 s tick; Hysteria2 sent 150–200 MB at 200+ Mbit/s before.
 4 of 9 single runs averaged 55–72 Mbit/s. Fixed in e58f801 (a new client
 address of a limited user triggers the reshape at once,
 `TestHysteriaNewClientReshapesAtOnce`); re-test on rc.4 below.
+
+### Aggregate speed limit on rc.4 and rc.5 (Z-06, lease2, 40 Mbit/s)
+
+rc.4 (e58f801, Hysteria2 reshaped at once) fixed the burst: Hysteria2 on
+AWS ip4 alone, total scope, 5 × 30 s: 30.1 / 27.7 / 26.7 / 24.6 / 24.7
+Mbit/s (≤ 40, PASS). Two protocols on **one** node still had one limit
+each: Hysteria2 + REALITY on ip4, total scope: 50.8 / 55.4 / 54.8 Mbit/s
+(**FAIL**: the shaper had one class per protocol).
+
+rc.5 (f350ffd, f6faa17): one HTB class per user on the node's IFB for all
+download paths (Xray by mark; Hysteria2, VIP, WireGuard, PPP redirected
+with `skbedit priority 2:<minor>`), one shared hashlimit per user for tunnel
+upload. Node scope, 30 s each:
+
+| Paths (one node, AWS) | Runs (Mbit/s, sum) |
+|---|---|
+| Hysteria2 + REALITY on ip4 | 37.1 / 37.2 / 36.9 (≈ 18 + 19 each) |
+| Hysteria2 alone | 36.9 / 36.5 / 36.7 |
+| WireGuard + REALITY on ip4 | 37.1 / 37.2 |
+| IKEv2 (app on the emulator, path-limited ~3.5 Mbit/s) + REALITY | 2.2 + 35.3 = 37.5 |
+
+Node state during the runs: one IFB class for lease2, VIP redirects on ens5
+and ens6, a single hashlimit table `vu34r28` with two rules. The rendered tc
+and iptables were accepted by the kernel tools in a throwaway namespace on
+the test panel host (tc rc=0, iptables-restore OK) and by CI `TestReal*`
+as root. Upload of Xray and Hysteria2 keep separate limits (known gap 1).
 
 ### Upgrade v1.2.0 → v1.3.0-rc.2 and backup/restore with the app (Z-41)
 

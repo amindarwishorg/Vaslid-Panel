@@ -9,7 +9,7 @@
     Google enforces developer verification for installs on certified
     devices from 2026-09-30 in Brazil, Indonesia, Singapore and Thailand and
     plans it worldwide in 2027. The owner should register the app's signing
-    key (SHA-256 in `dist/android/SIGNER.txt`) under a verified Android
+    key (SHA-256 in `dist/android/Vaslid-VPN-SIGNER.txt`, also attached to the release) under a verified Android
     developer account; until then users may see a Play Protect warning or a
     block and need the "install anyway" path where Android offers it.
 59. **Shadowsocks 2022 and TCP half-close** (External Limitation,
