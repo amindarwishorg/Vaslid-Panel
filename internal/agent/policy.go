@@ -276,13 +276,21 @@ func (a *Agent) counters() map[int64]contract.UserCounter {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	out := map[int64]contract.UserCounter{}
+	// a soft-held user (stalled by the kernel quota) is held for the panel:
+	// it boosts the node's share and raises at once
+	held := func(uid int64) bool { _, soft := a.softHeld[uid]; return a.held[uid] || soft }
 	for uid, c := range cum {
-		if a.held[uid] || a.rates[uid] > 0 || recent[uid] {
-			out[uid] = contract.UserCounter{Cum: c, Rate: a.rates[uid], Held: a.held[uid]}
+		if held(uid) || a.rates[uid] > 0 || recent[uid] {
+			out[uid] = contract.UserCounter{Cum: c, Rate: a.rates[uid], Held: held(uid)}
 		}
 	}
 	for uid := range a.held {
 		if _, ok := out[uid]; !ok && a.held[uid] {
+			out[uid] = contract.UserCounter{Cum: cum[uid], Held: true}
+		}
+	}
+	for uid := range a.softHeld {
+		if _, ok := out[uid]; !ok {
 			out[uid] = contract.UserCounter{Cum: cum[uid], Held: true}
 		}
 	}

@@ -148,8 +148,8 @@ type Agent struct {
 	// dropped, connections kept) while the panel is asked for more; taken
 	// out (held) only after leaseSoftHold without a raise
 	softHeld map[int64]time.Time
-	rates     map[int64]int64  // bytes/s per user over the last collection
-	lastColl  time.Time
+	rates    map[int64]int64 // bytes/s per user over the last collection
+	lastColl time.Time
 }
 
 // New creates an agent.

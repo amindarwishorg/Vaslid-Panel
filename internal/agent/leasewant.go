@@ -171,9 +171,12 @@ func (a *Agent) noteWants(pending map[int64]int64, soon map[int64]bool) {
 		return
 	}
 	a.mu.Lock()
-	held := make(map[int64]bool, len(a.held))
+	held := make(map[int64]bool, len(a.held)+len(a.softHeld))
 	for k, v := range a.held {
 		held[k] = v
+	}
+	for k := range a.softHeld { // stalled: the panel is to raise at once
+		held[k] = true
 	}
 	rates := make(map[int64]int64, len(a.rates))
 	for k, v := range a.rates {
