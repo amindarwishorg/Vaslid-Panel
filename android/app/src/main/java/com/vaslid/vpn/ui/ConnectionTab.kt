@@ -107,7 +107,11 @@ fun ConnectionTab(vm: MainViewModel, onChoose: () -> Unit) {
         }
         if (s is VpnState.Connected) {
             Section {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                // Android's built-in IKEv2 runs in the system: it gives the
+                // app no byte counts (no misleading zeros)
+                if (s.endpoint.engine == "ikev2") Text(stringResource(R.string.ikev2_no_stats), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Stat(stringResource(R.string.upload), Format.rate((rates?.optLong("up_rate") ?: 0) / 5, fa), Format.bytes(rates?.optLong("up") ?: 0, fa))
                     Stat(stringResource(R.string.download), Format.rate((rates?.optLong("down_rate") ?: 0) / 5, fa), Format.bytes(rates?.optLong("down") ?: 0, fa))
                 }
