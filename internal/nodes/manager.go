@@ -42,6 +42,8 @@ type Manager struct {
 	Dial func(n *store.Node) string
 	// GeoLookup resolves IP -> country/provider ("" disables).
 	GeoURL string
+	// GeoURL2: fallback lookup service, {ip} replaced (v1.4.0)
+	GeoURL2 string
 
 	mu sync.Mutex
 	// speedKey is the last shared speed-limit split (checkSpeedShare).
@@ -58,6 +60,7 @@ type Manager struct {
 	devSent map[int64]string // device leases last confirmed per node (JSON)
 	kick    chan struct{}
 	geoDone map[int64]string
+	geoFail map[string]time.Time // address -> last failed lookup (v1.4.0)
 	// instance is this panel's fencing identity (store.PanelInstance),
 	// sent on every agent request
 	instance atomic.Value
@@ -118,7 +121,7 @@ func (m *Manager) TakeOver(ctx context.Context) (string, error) {
 // NewManager creates a manager.
 func NewManager(s *store.Store, ca *certs.CA, env func() protocols.Env, log *slog.Logger) *Manager {
 	return &Manager{S: s, CA: ca, Env: env, Log: log, clients: map[int64]*http.Client{}, busy: map[int64]bool{}, syncMu: map[int64]*sync.Mutex{}, devSent: map[int64]string{}, noPolicy: map[int64]bool{}, agentVers: map[int64]string{}, kick: make(chan struct{}, 1), geoDone: map[int64]string{},
-		GeoURL: "https://ipwho.is/"}
+		GeoURL: "https://ipwho.is/", GeoURL2: "https://ipapi.co/{ip}/json/"}
 }
 
 func (m *Manager) client(id int64) *http.Client {
@@ -238,6 +241,7 @@ func (m *Manager) Run(ctx context.Context) {
 	defer statusTick.Stop()
 	certTick := time.NewTicker(time.Hour)
 	defer certTick.Stop()
+	go m.geoLoop(ctx)
 	for {
 		m.cycle(ctx)
 		select {

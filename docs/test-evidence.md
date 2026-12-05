@@ -66,6 +66,18 @@ Findings and fixes:
   connections kept, the panel sees the user as held and raises at once);
   held as before only after 3 s without a raise. After the fix 4 of 4 runs
   reached the quota.
+- **Agent down mid-transfer** (dev.195, REALITY, 600 MiB at 200 Mbit/s,
+  `systemctl stop` 5 s into the transfer for 49 s): Xray kept serving; the
+  kernel stopped the user exactly at the node's lease threshold
+  (`used == over`, 530 MB) — before the kernel quota the user could transfer
+  without limit while the agent was down. The client stalled at 501 MiB:
+  the rest of the quota was leased to the other nodes (idle seeds) and only
+  the agent can take a raise, so the node stays within its own lease
+  (fail-closed). Accounting exact after the restart (panel = client).
+- **Agent crash mid-transfer** (`kill -9`, systemd restart after 2 s; 1300
+  MiB at 500 Mbit/s): quota reached, +0.50 MiB (and +4.88 MiB in a second
+  run where the kill reported an error for auxiliary processes); the
+  restarted agent kept the kernel's count (lower of old and new threshold).
 - **WireGuard counts tunnel bytes**: the panel charges ~9 % more than the
   payload the client received (275 MiB payload for a 300 MiB charge): the
   WireGuard counters include the encrypted packet (outer and inner headers,

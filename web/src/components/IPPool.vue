@@ -44,6 +44,38 @@ async function saveGeo(clear) {
     geo.value = null; load()
   } catch (e) { g.err = e.message }
 }
+// v1.4.0 (W-28/29): locations are looked up automatically; a manual entry
+// wins until it is reset to the automatic one
+function flag(cc) {
+  if (!/^[A-Za-z]{2}$/.test(cc || '')) return ''
+  return String.fromCodePoint(...[...cc.toUpperCase()].map(c => 0x1F1E6 + c.charCodeAt(0) - 65))
+}
+function geoSource(g) {
+  if (!g) return ''
+  if (g.manual) return t('دستی')
+  if ((g.source || '').startsWith('provider')) return t('دیتاسنتر ارائه‌دهنده')
+  return t('خودکار') + (g.source ? ' (' + g.source + ')' : '')
+}
+const geoBusy = ref(false)
+async function refreshGeo() {
+  geoBusy.value = true
+  try {
+    const r = await act(() => post('/nodes/ips/geo/refresh'))
+    if (r) { load() }
+  } finally { geoBusy.value = false }
+}
+async function resetGeo() {
+  const g = geo.value
+  try {
+    await act(() => api('PUT', `/nodes/${props.nodeId}/ips/${g.ip.id}/geo`, null))
+    await act(() => post('/nodes/ips/geo/refresh'), t('موقعیت خودکار دوباره پیدا شد'))
+    geo.value = null; load()
+  } catch (e) { g.err = e.message }
+}
+function osmLink(g) {
+  const lat = Number(g.lat).toFixed(4), lon = Number(g.lon).toFixed(4)
+  return `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=8/${lat}/${lon}`
+}
 const assign = ref(null), users = ref([]), userQ = ref('')
 const showEvents = ref(false)
 const statuses = ['available', 'reserved', 'assigned', 'provisioning', 'releasing', 'error', 'disabled']
@@ -164,6 +196,7 @@ async function doAssign(u) {
         <button class="sm primary" data-testid="ippool-sync" @click="sync" :disabled="!data.supported">⟳ {{ t('همگام‌سازی IPهای نود') }}</button>
         <button class="sm" data-testid="ippool-discover" @click="discover" :disabled="!data.supported">⌕ {{ t('شناسایی IPهای نود') }}</button>
         <button class="sm" data-testid="ippool-add" @click="openForm()">＋ {{ t('ثبت IP') }}</button>
+        <button class="sm" data-testid="ippool-geo-refresh" :disabled="geoBusy" @click="refreshGeo">📍 {{ geoBusy ? '…' : t('به‌روزرسانی موقعیت IPها') }}</button>
       </div>
     </div>
     <div class="small muted" data-testid="ippool-synced" style="margin-bottom:6px">{{ t('آخرین همگام‌سازی') }}: <span class="ltr">{{ data.synced_at ? toFa(dt(data.synced_at)) : t('هرگز') }}</span>
@@ -210,7 +243,8 @@ async function doAssign(u) {
           <tr v-for="ip in shown" :key="ip.id" data-testid="ippool-row">
             <td><input type="checkbox" v-if="independent(ip)" :checked="picked.includes(ip.id)" @change="togglePick(ip.id)" data-testid="ippool-pick"></td>
             <td class="ltr"><b>{{ ip.public_ip }}</b> <span v-if="ip.kind === 'primary'" class="badge" data-testid="ippool-main">{{ t('اصلی') }}</span><div class="small muted">{{ ip.provider }}{{ ip.region ? ' · ' + ip.region : '' }} · {{ ip.kind }}{{ ip.iface ? ' · ' + ip.iface : '' }}{{ ip.source === 'sync' ? ' · sync' : '' }}</div>
-              <div class="small muted" v-if="ip.geo" data-testid="ippool-geo">📍 {{ [ip.geo.city, ip.geo.country].filter(Boolean).join('، ') || (ip.geo.lat.toFixed(2) + ', ' + ip.geo.lon.toFixed(2)) }}</div>
+              <div class="small muted" v-if="ip.geo" data-testid="ippool-geo"><span class="flag" aria-hidden="true">{{ flag(ip.geo.country_code) || '📍' }}</span> {{ [ip.geo.city, ip.geo.country].filter(Boolean).join('، ') || (ip.geo.lat.toFixed(2) + ', ' + ip.geo.lon.toFixed(2)) }} · <span data-testid="ippool-geo-source">{{ geoSource(ip.geo) }}</span></div>
+              <div class="small muted" v-else data-testid="ippool-geo-none">📍 {{ t('موقعیت هنوز پیدا نشده') }}</div>
               <div class="small muted" v-if="ip.aws_allocation_id">{{ ip.aws_allocation_id }}</div></td>
             <td class="ltr">{{ ip.local_ip }}<div class="small muted" v-if="ip.aws_eni_id">{{ ip.aws_eni_id }}</div></td>
             <td class="ltr">{{ ip.domain || '—' }}</td>
@@ -343,6 +377,22 @@ async function doAssign(u) {
     <IPWizard v-if="wizard" :node-id="nodeId" :ip="wizard" :names="data.user_names" :access-supported="data.access" :endpoint="data.endpoint" :ip-cores="data.ip_cores" @close="wizard = null" @done="load" />
     <Modal v-if="geo" :title="t('موقعیت تقریبی IP') + ' ' + geo.ip.public_ip" @close="geo = null">
     <p class="muted small">{{ t('اپ Vaslid VPN در حالت «هماهنگ کردن موقعیت» این موقعیت را برای کاربرانی که از این IP خارج می‌شوند گزارش می‌کند. دقت در حد شهر کافی است.') }}</p>
+    <p class="muted small">{{ t('موقعیت هر IP خودکار پیدا می‌شود (سرویس موقعیت IP، در غیر این صورت محل دیتاسنتر ارائه‌دهنده). ذخیره در این فرم موقعیت دستی می‌سازد که تا «بازگشت به خودکار» تغییر نمی‌کند.') }}</p>
+    <div v-if="geo.ip.geo" class="row" style="gap:10px;align-items:center;margin-bottom:8px" data-testid="ippool-geo-map">
+      <svg viewBox="0 0 360 180" width="180" height="90" role="img" :aria-label="t('نقشه')" style="background:var(--bg-soft, #eef2f7);border-radius:6px;direction:ltr">
+        <g stroke="currentColor" stroke-opacity=".15" stroke-width=".6" fill="none">
+          <line v-for="x in [60,120,180,240,300]" :key="'x'+x" :x1="x" :x2="x" y1="0" y2="180" />
+          <line v-for="y in [30,60,90,120,150]" :key="'y'+y" x1="0" x2="360" :y1="y" :y2="y" />
+        </g>
+        <circle :cx="geo.ip.geo.lon + 180" :cy="90 - geo.ip.geo.lat" r="5" fill="#e5484d" stroke="#fff" stroke-width="1.5" />
+      </svg>
+      <div class="small">
+        <div>{{ flag(geo.ip.geo.country_code) }} {{ [geo.ip.geo.city, geo.ip.geo.region, geo.ip.geo.country].filter(Boolean).join('، ') }}</div>
+        <div class="ltr mono muted">{{ geo.ip.geo.lat.toFixed(4) }}, {{ geo.ip.geo.lon.toFixed(4) }}</div>
+        <div class="muted">{{ geoSource(geo.ip.geo) }}</div>
+        <a :href="osmLink(geo.ip.geo)" target="_blank" rel="noopener noreferrer">{{ t('نمایش روی OpenStreetMap') }}</a>
+      </div>
+    </div>
     <div class="form" data-testid="ippool-geo-form">
       <label class="f">{{ t('کشور') }}<input v-model="geo.country" maxlength="80"></label>
       <label class="f">{{ t('کد کشور') }}<input v-model="geo.country_code" maxlength="2" class="ltr mono" placeholder="DE"></label>
@@ -355,6 +405,7 @@ async function doAssign(u) {
     <div v-if="geo.err" class="bad-text small">{{ geo.err }}</div>
     <div class="row" style="margin-top:10px">
       <button class="primary" data-testid="ippool-geo-save" @click="saveGeo(false)">{{ t('ذخیره') }}</button>
+      <button v-if="geo.ip.geo && geo.ip.geo.manual" data-testid="ippool-geo-auto" @click="resetGeo">{{ t('بازگشت به موقعیت خودکار') }}</button>
       <button class="danger" v-if="geo.ip.geo" data-testid="ippool-geo-clear" @click="saveGeo(true)">{{ t('حذف موقعیت') }}</button>
     </div>
   </Modal>
