@@ -57,6 +57,22 @@ Continued (2026-12-04/05, rc.2 → rc.4, tag v1.3.0-rc.4 = 3b08107):
   deleted); commit e58f801's message names docs it does not contain (docs
   in 8b75226).
 
+Continued (2026-12-05, rc.5 → rc.8, tag v1.3.0-rc.8 = c49fcab):
+- Z-06 fixed: one speed class per user on a node for every protocol
+  (IFB class + shared upload bucket, f350ffd; rc.5 37 Mbit/s of 40 for
+  Hy2 + REALITY, WG + REALITY, IKEv2 + REALITY on one node).
+- Real finding fixed (rc.8): users at 500 Mbit/s or unlimited were cut
+  ~115 MiB before the quota; the agent asked once per lease and the panel's
+  hysteresis declined. rc.6 (no seeds at the end) and rc.7 (raise by time
+  left) did not fix it — the panel rows sampled at 0.25 s showed the real
+  cause; rc.8 answers every request and re-asks when more urgent.
+- Verified on rc.8: overshoot 20/100/500/unlimited within the bound, lease
+  switches 12/12, regression smoke 167/167 links + tamper + tunnels, idle
+  CPU 4.0 % (v1.2.0 10–11.5 %), App API/download load. App release assets
+  with SBOM and licence notices.
+- Own lapse: f350ffd failed CI (TestReal assertion outdated), fixed in
+  f6faa17 before any tag; not bypassed.
+
 ## Session 11 (2026-12-03/04): v1.2.0 (branch dev/v1.2.0)
 
 Done: every IPv4 an independent entity incl. the main IP (migration 0012,

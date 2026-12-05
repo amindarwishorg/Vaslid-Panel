@@ -76,8 +76,15 @@ def run(name, fn, n, c):
 
 
 page = lambda: get(SUB, {"Accept": "text/html"})
-run("subscription page", page, N // 4, C)
+pres = run("subscription page", page, N // 4, C)
+limited = sum(1 for r in pres if r[0] == 429)
 run("app info", lambda: get(BASE + "/api/app/v1/info"), N, C)
+
+# the page allows 120 requests per client IP per minute (internal/api/sub.go):
+# after a limited burst, wait for the window before the page form is read
+if limited:
+    print(f"  {limited} answered 429 by the page's per-IP limit; waiting 61 s")
+    time.sleep(61)
 
 # one ticket through the page form (csrf from the page)
 req = urllib.request.Request(SUB, headers={"User-Agent": UA, "Accept": "text/html"})

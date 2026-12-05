@@ -169,6 +169,41 @@ Processes the idle agent started in 10 s (Hetzner): 2 regular collections
 `iptables -L ufw-user-input`, `iptables -V`, `sysctl ip_forward`) and 20
 `wg` reads (the 500 ms WireGuard lease watch). No collection storm.
 
+### Regression smoke on rc.8 (Z-40, v1.2.0 IP architecture)
+
+- Xray/Hysteria2, every link of the test users with egress seen by an
+  observer on the **other** node: AWS links scA 23, scB 12, scC 14 (A: main,
+  ip3, ip4; B: ip2, ip4; C: ip3, ip4); Hetzner links scA/scB/scC 23 each,
+  own1 26 (3 through the Floating IP 167.233.177.86), shared1 23: **167/167**
+  TCP and UDP from the expected IP. (First pass: the 69 Hetzner links of
+  scA/scB/scC were pointed at the observer on the Hetzner node itself and
+  refused — finding 103's guard, expected.)
+- Tamper (`v120_tamper.sh`): 9/9 cross-IP and foreign-UUID attempts
+  REFUSED; baselines A main 13.63.157.39 and B ip4 51.20.221.254 up (one
+  baseline failed while a second test job shared the client host; alone it
+  was up).
+- Tunnels: IKEv2 scA → ip3 (13.63.243.249), XAuth scB → ip2 (13.61.70.13),
+  L2TP scC → ip4 (51.20.221.254), WireGuard scC → ip3 and own1 → Hetzner main
+  (91.107.244.174): all up, TCP and UDP egress from that IP; metadata
+  service unreachable from WireGuard (IMDS=000).
+
+### App API and APK download load on rc.8 (Z-39)
+
+`tests/real/client/appload.py 50 2000 20`, run on the Hetzner node against
+the test panel (2 vCPU), user lease2's subscription URL on stdin:
+
+| Phase | Requests | Result |
+|---|---|---|
+| subscription page (HTML), concurrency 50 | 500 | 120 × 200, 380 × 429 = the page's per-IP limit (120/min, `internal/api/sub.go`); p50 290 ms, p95 1017 ms |
+| `GET /api/app/v1/info`, concurrency 50 | 2000 | 2000 × 200, 170 req/s, p50 264 ms, p95 495 ms, p99 596 ms |
+| APK full GET, one ticket, 20 at once | 20 | 8 × 200 (= `download_concurrent` 8, panel-wide default), 12 × 503 with `Retry-After: 30`; the 8 files identical (one sha256), 188 MiB at ≈ 1.1 Gbit/s |
+| APK ranged GET (resume), 20 at once | 20 | 18 × 206, 2 × 503 (slots still held) |
+| APK HEAD | 20 | 20 × 200 |
+
+No 5xx other than the designed 503; the panel stayed healthy. The script
+waits for the page's rate window before it reads the download form (first
+run: the form request itself got 429).
+
 ### Finding 103: proxy traffic to the node's own address
 
 During the lease test a proxy link reached a test echo on the Hetzner node's

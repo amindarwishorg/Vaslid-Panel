@@ -1,24 +1,19 @@
 # Next actions (in order)
 
-## v1.3.0 + Vaslid VPN 1.0.0 — in progress (branch dev/v1.3.0)
+## v1.3.0 + Vaslid VPN 1.0.0 — release in progress (2026-12-05)
 
-Status per requirement: docs/v1.3.0-plan.md (Z-01 … Z-48). Latest
-pre-release: v1.3.0-rc.4 (3b08107) on the test panel and both nodes.
-Open, in order:
-1. rc.4 measurements: lease matrix (running), Hysteria2 aggregate speed,
-   overshoot, idle CPU, regression smoke, App API / download load
-   (`tests/real/client/appload.py`).
-2. Final app build (APK + AAB) from the release commit; replace the test
-   releases on the test panel; final emulator pass.
-3. Cleanup: AWS observer rules TCP 18080 / UDP 18054, vt-echo units,
-   /root/hytime.sh on the AWS node, test users/cores (or list them in the
-   handover), speed scope of the test panel back to "node", Cloudflare
-   protected-record check.
-4. Stable: PR dev/v1.3.0 → main, tag v1.3.0, release verification,
-   HANDOVER.md, final report.
-5. Owner actions: Google developer verification and Play submission
+Status per requirement: docs/v1.3.0-plan.md (Z-01 … Z-48). Last
+pre-release: v1.3.0-rc.8 (c49fcab), on the test panel and both nodes; all
+measurements done on it. Open, in order:
+1. Stable: PR dev/v1.3.0 → main, tag v1.3.0, release verification.
+2. App: build APK/AAB from the tagged commit (`scripts/android/build.sh
+   1.0.0`), attach to the release; replace the test releases on the test
+   panel; final emulator pass.
+3. Cleanup and HANDOVER.md; AWS observer rules TCP 18080 / UDP 18054 need
+   `aws login --profile vaslid-test` (the session expired).
+4. Owner actions: Google developer verification and Play submission
    (docs/android-play.md, known-gaps 58); physical-phone tests; external
-   penetration test; read-only Hetzner token if API discovery is wanted.
+   penetration test; a 1000 Mbit/s path (known gap 55).
 
 ## v1.2.0 — released (2026-12-04)
 

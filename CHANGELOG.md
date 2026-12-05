@@ -5,7 +5,7 @@ All notable changes of Vaslid Panel. Versions follow [semver](https://semver.org
 [docs/release-readiness.md](docs/release-readiness.md)). Every release on GitHub
 carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
 
-## [1.3.0] — UNRELEASED
+## [1.3.0] — 2026-12-05
 
 Upgrade from v1.0.0 … v1.2.0: update the panel first, then the nodes.
 Database schema 13; agent feature `lease-wait`. Guide:
@@ -29,24 +29,25 @@ for Android 1.0.0** (docs/app.md).
 - Panel: App page (overview, devices, releases, settings, events), per-user
   login codes, device and session limits, APK downloads from the
   subscription page with daily limits and one-time tickets.
+- Release assets: signed direct APK, Play AAB, CycloneDX SBOM, licence
+  notices, signer fingerprint and checksums (docs/app.md, "Release assets").
 
 ### Byte lease v2 (known gap 56)
 - A node counts as active for 30 s after traffic (was 15 min); with nobody
   active the node used last keeps the bulk; idle nodes keep a seed of at
   most 128 MiB that shrinks with the remainder (remaining / 2 per online
-  node), and none in the last 256 MiB of a quota: the node in use then gets
-  all of the rest at once. A node's lease is also raised when what is
-  left lasts less than 6 s at its rate (real test: at 500 Mbit/s the node
-  in use was raised only ~2 s before running out, later than a top-up
-  takes, and the connection dropped ~115 MiB before the quota). A node's
-  top-up request is always answered with a raise when more is available,
-  and the agent repeats an unanswered request when it becomes more urgent
-  (lease half spent → runs out within 3 s → held); before, the agent asked
-  once per ceiling and a declined request was never repeated.
+  node), and none in the last 256 MiB of a quota.
 - A node asks for more through a panel long-poll (`GET /v1/wait`) as soon as
-  half of its lease is spent or less than 3 s are left at the user's rate;
-  the panel collects that node and re-plans at once. Σ leases ≤ remaining
-  quota is unchanged.
+  half of its lease is spent, less than 3 s are left at the user's rate or
+  the user is held; the panel collects that node and re-plans at once, and
+  a request is always answered with a raise when more is available. An
+  unanswered request is repeated when it gets more urgent. Σ leases ≤
+  remaining quota is unchanged.
+- Real nodes: moving between nodes no longer cuts the connection (100
+  Mbit/s and unlimited: 12/12, was 2/4 and 1/4); a user at 500 Mbit/s or
+  unlimited gets the whole quota (+8.8 … +30 MiB at the cut; the release
+  candidates before rc.8 cut such users ~115 MiB early because the agent
+  asked only once per lease).
 
 ### Hetzner Floating IPs through the API (§19)
 - Optional owner-only Hetzner Cloud token (sealed, never returned). Node IP
