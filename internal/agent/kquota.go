@@ -340,7 +340,9 @@ func (k *KQuota) Sync(ctx context.Context, m KQMap, initial map[int64]uint64) er
 	for uid := range m.Users {
 		if _, ok := k.have[KQName(uid)]; !ok {
 			k.have[KQName(uid)] = max(initial[uid], 1)
-			k.armed[uid] = kqArm{over: max(initial[uid], 1), allowed: kqAllowedOf(initial[uid]), at: k.clock()}
+			// no ratio baseline yet (engine −1): the journal's total is not
+			// 0 when the kernel's counter starts
+			k.armed[uid] = kqArm{over: max(initial[uid], 1), allowed: kqAllowedOf(initial[uid]), at: k.clock(), engine: -1}
 		}
 	}
 	k.mapping, k.err = elems, ""
@@ -422,6 +424,8 @@ func (k *KQuota) Arm(allow map[int64]KQAllow, force map[int64]bool) error {
 		switch {
 		case !armed, force[uid], k.start[KQName(uid)]:
 			due[uid] = true
+		case prev.engine < 0 && !al.Inexact:
+			due[uid] = true // the ratio baseline of a new object
 		case a <= 0 && prev.allowed <= 0:
 			// spent and already at the slack: nothing to move (held)
 		case a < prev.allowed-prev.allowed/4, a > prev.allowed+prev.allowed/4+kqSlack:

@@ -273,3 +273,20 @@ func TestKQuotaInexactMoveKeepsRatioBaseline(t *testing.T) {
 		t.Fatalf("ratio %.4f measured from the inexact baseline, want 1.03", r)
 	}
 }
+
+// Regression (real node, dev.191): a new object got the engine baseline 0
+// while the journal's total was 42 GB, so the measured ratio was 0.03.
+func TestKQuotaNewObjectHasNoEngineBaseline(t *testing.T) {
+	k := &fakeKQ{q: map[string][2]uint64{}}
+	kq := &KQuota{Runner: &kqRunner{k: k}, TmpDir: t.TempDir(), K: k}
+	m := KQMap{Users: map[int64]bool{7: true}, Xray: map[int64]bool{7: true}}
+	kq.Sync(context.Background(), m, map[int64]uint64{7: KQInitial(1<<30, false)})
+	k.q["u7"] = [2]uint64{KQInitial(1<<30, false), 0}
+	const total = 42 << 30 // the journal's total before this lease
+	kq.Arm(map[int64]KQAllow{7: {Allowed: 1 << 30, Engine: total}}, map[int64]bool{7: true})
+	k.q["u7"] = [2]uint64{k.q["u7"][0], 505 << 20}
+	kq.Arm(map[int64]KQAllow{7: {Allowed: 524 << 20, Engine: total + 500<<20}}, nil)
+	if r := kq.armed[7].ratio; r < 1.009 || r > 1.011 {
+		t.Fatalf("ratio %.4f, want 1.01", r)
+	}
+}
