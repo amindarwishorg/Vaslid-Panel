@@ -76,6 +76,6 @@ fi
   echo "Vazirmatn v33.003 (res/font/vazirmatn.ttf, converted from the panel's"
   echo "internal/brand/files/fonts/Vazirmatn-Variable.woff2 to TTF)"
   echo
-  sed 's/\r$//' internal/brand/files/fonts/OFL-Vazirmatn.txt
+  sed 's/\r$//' "$ROOT/internal/brand/files/fonts/OFL-Vazirmatn.txt"
 } >> "$OUT"
 echo "notices: $n Go modules -> $OUT ($(wc -c < "$OUT" | tr -d ' ') bytes)"
