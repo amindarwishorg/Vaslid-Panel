@@ -31,9 +31,9 @@ func TestIPGeoAutomatic(t *testing.T) {
 		}
 		return r
 	}
-	main := add("198.51.100.10", "hetzner", "fsn1", "primary")
-	second := add("198.51.100.11", "aws", "eu-north-1", "")
-	manual := add("198.51.100.12", "", "", "")
+	main := add("5.9.10.10", "hetzner", "fsn1", "primary")
+	second := add("5.9.10.11", "aws", "eu-north-1", "")
+	manual := add("5.9.10.12", "", "", "")
 	s.SetIPGeo(ctx, manual.ID, &store.IPGeo{City: "Manual", Lat: 1, Lon: 2, Manual: true})
 
 	var primaryUp atomic.Bool
@@ -46,7 +46,7 @@ func TestIPGeoAutomatic(t *testing.T) {
 			fmt.Fprintf(w, `{"success":true,"country":"Germany","country_code":"de","city":"Nuremberg","latitude":49.45,"longitude":11.08,"connection":{"isp":"Hetzner Online GmbH"}}`)
 		case strings.HasPrefix(r.URL.Path, "/a/"):
 			http.Error(w, "rate limited", 429)
-		case strings.HasPrefix(r.URL.Path, "/b/") && ip == "198.51.100.10":
+		case strings.HasPrefix(r.URL.Path, "/b/") && ip == "5.9.10.10":
 			fmt.Fprintf(w, `{"country_name":"Germany","country_code":"DE","city":"Falkenstein","latitude":50.47,"longitude":12.37,"org":"Hetzner"}`)
 		default:
 			fmt.Fprintf(w, `{"error":true,"reason":"RateLimited"}`)
@@ -80,7 +80,7 @@ func TestIPGeoAutomatic(t *testing.T) {
 	asked = nil
 	m.RefreshIPGeo(ctx, false)
 	for _, p := range asked {
-		if strings.Contains(p, "198.51.100.11") {
+		if strings.Contains(p, "5.9.10.11") {
 			t.Fatalf("failed address asked again at once: %v", asked)
 		}
 	}
@@ -108,7 +108,7 @@ func TestIPGeoAutomatic(t *testing.T) {
 	if len(asked) != 0 {
 		t.Fatalf("GeoIP disabled but asked %v", asked)
 	}
-	if geoPublic("10.0.0.1") || geoPublic("127.0.0.1") || geoPublic("100.64.1.1") || !geoPublic("198.51.100.10") {
+	if geoPublic("10.0.0.1") || geoPublic("127.0.0.1") || geoPublic("100.64.1.1") || geoPublic("203.0.113.5") || !geoPublic("5.9.10.10") {
 		t.Fatal("private address classification")
 	}
 }

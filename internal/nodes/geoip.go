@@ -106,10 +106,28 @@ func (m *Manager) RefreshIPGeo(ctx context.Context, force bool) int {
 	return updated
 }
 
+// geoNoLookup: ranges that are never a node's real public address
+// (CGNAT, benchmarking, documentation): nothing to look up
+var geoNoLookup = func() []*net.IPNet {
+	var out []*net.IPNet
+	for _, c := range []string{"100.64.0.0/10", "198.18.0.0/15", "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24"} {
+		_, n, _ := net.ParseCIDR(c)
+		out = append(out, n)
+	}
+	return out
+}()
+
 func geoPublic(ip string) bool {
 	p := net.ParseIP(ip)
-	return p != nil && p.To4() != nil && p.IsGlobalUnicast() && !p.IsPrivate() && !p.IsLoopback() &&
-		!strings.HasPrefix(ip, "100.64.") // CGNAT range start; other reserved ranges have no lookup data
+	if p == nil || p.To4() == nil || !p.IsGlobalUnicast() || p.IsPrivate() || p.IsLoopback() {
+		return false
+	}
+	for _, n := range geoNoLookup {
+		if n.Contains(p) {
+			return false
+		}
+	}
+	return true
 }
 
 // lookupGeo asks the lookup services in order (ipwho.is, ipapi.co).

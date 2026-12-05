@@ -198,7 +198,7 @@ const certInfo = computed(() => Object.values(st.value?.tls || {}))
                 <button type="button" class="sm" @click="st.settings.xray_proxy_header = 'X-Vaslid-' + Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('')">{{ t('ساخت نام تصادفی') }}</button></span>
               <span class="hint">{{ t('فقط وقتی کاربران از طریق CDN یا پراکسی معکوس به WebSocket وصل می‌شوند: پراکسی شما باید این هدر مخفی را همراه IP واقعی کاربر بفرستد. Xray آدرس واقعی را فقط از درخواست‌هایی می‌پذیرد که این هدر را دارند؛ هدر X-Forwarded-For جعلی از کلاینت‌ها نادیده گرفته می‌شود. نام را مثل رمز نگه دارید.') }}</span></label>
             <label class="f">{{ t('ایمیل Let\'s Encrypt (اختیاری)') }}<input v-model.trim="st.settings.acme_email" class="ltr"></label>
-            <label class="f">{{ t('شناسایی کشور و ارائه‌دهنده IP نودها') }}<select v-model="st.settings.geoip_enabled"><option value="1">{{ t('فعال') }} (ipwho.is، ipapi.co)</option><option value="0">{{ t('غیرفعال') }}</option></select></label>
+            <label class="f">{{ t('شناسایی کشور و ارائه‌دهنده IP نودها') }}<select v-model="st.settings.geoip_enabled"><option value="1">{{ t('فعال') }} (ipwho.is, ipapi.co)</option><option value="0">{{ t('غیرفعال') }}</option></select></label>
             <div class="full row" style="justify-content:flex-end"><button class="primary" data-testid="set-address-save" @click="saveAddress">{{ t('ذخیره') }}</button></div>
           </div>
         </div>
