@@ -4,6 +4,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** One connection choice (panel AppEndpoint). [raw] goes to the engine as is. */
+/** The strongSwan helper is part of this build (set at app start). */
+@Volatile var charonAvailable = false
+
 data class Endpoint(
     val id: Long,
     val protocol: String,
@@ -20,7 +23,7 @@ data class Endpoint(
     val ikev2: Ikev2Params?,
     val raw: String,
 ) {
-    val usable get() = engine == "xray" || engine == "ikev2"
+    val usable get() = engine == "xray" || engine == "ikev2" || (engine == "charon" && charonAvailable)
 }
 
 data class Ikev2Params(val server: String, val remoteId: String, val username: String, val password: String, val caCert: String)

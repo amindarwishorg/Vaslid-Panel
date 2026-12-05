@@ -97,8 +97,12 @@ class VaslidVpnService : VpnService(), Platform {
         return pfd
     }
 
+    private var charon: CharonHelper? = null
+
     /** Starts (or restarts) the engine on the TUN. Blocking: call off the main thread. */
     fun startEngine(ep: Endpoint, dns: List<String>) {
+        if (ep.engine == "charon") return startCharon(ep, dns)
+        charon?.stop()
         val pfd = ensureTun(ep)
         Engine.stop()
         BootstrapDns.apply(this, underlying)
@@ -113,10 +117,79 @@ class VaslidVpnService : VpnService(), Platform {
 
     fun stopEngine() {
         try { Engine.stop() } catch (_: Exception) {}
+        charon?.stop()
+    }
+
+    private var charonDns: List<String> = emptyList()
+
+    /**
+     * IKEv2 PSK + EAP / IKEv1 XAuth through the strongSwan helper. The
+     * server name is resolved here on the real network (the helper cannot
+     * use DNS outside the tunnel). Returns when the tunnel is up; throws
+     * with the helper's failure otherwise.
+     */
+    private fun startCharon(ep: Endpoint, dns: List<String>) {
+        Engine.stop()
+        val o = JSONObject(ep.raw).optJSONObject("charon") ?: throw IllegalStateException("charon_config")
+        val host = o.optString("server")
+        val net = underlying
+        val addr = (if (net != null) net.getAllByName(host) else java.net.InetAddress.getAllByName(host))
+            .firstOrNull { it is java.net.Inet4Address }?.hostAddress ?: throw java.io.IOException("lookup")
+        charonDns = dns
+        val h = charon ?: CharonHelper(this).also { charon = it }
+        h.start(CharonHelper.Config(o.optString("mode"), addr, o.optInt("port", 500), o.optString("remote_id"),
+            o.optString("username"), o.optString("password"), o.optString("psk")))
+        val deadline = System.currentTimeMillis() + 30_000
+        while (true) {
+            when (val st = h.status.value) {
+                "up" -> { watchNetworks(); return }
+                "", "down" -> {}
+                else -> { h.stop(); throw java.io.IOException(if (st == "auth" || st == "peer_auth") "ike_$st" else "ike_failed") }
+            }
+            if (System.currentTimeMillis() > deadline) { h.stop(); throw java.io.IOException("ike_timeout") }
+            Thread.sleep(100)
+        }
+    }
+
+    /** The helper's state while connected ("" when not on the helper). */
+    val charonStatus get() = charon?.status
+
+    /**
+     * The TUN device the helper asked for: its virtual IP, DNS servers and
+     * routes. IPv6 is routed into the TUN as well (the tunnel carries IPv4
+     * only: IPv6 is dropped there, not leaked). Replaces the previous TUN
+     * (the new interface is up before the old one is closed).
+     */
+    fun establishCharonTun(m: CharonHelper.Frame): ParcelFileDescriptor {
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val b = Builder().setSession("Vaslid").setConfigureIntent(open)
+            .setMtu(m.first("mtu")?.toIntOrNull()?.coerceIn(1280, 1500) ?: 1400)
+        val addrs = m.all("addr")
+        if (addrs.isEmpty()) throw IllegalStateException("no address")
+        for (a in addrs) { val (ip, len) = a.split('/'); b.addAddress(ip, len.toInt()) }
+        b.addAddress("fdfe:dcba:9876::1", 126)
+        var routes = 0
+        for (r in m.all("route")) {
+            val (ip, len) = r.split('/')
+            if (len.toInt() == 0) { b.addRoute("0.0.0.0", 0) } else b.addRoute(ip, len.toInt())
+            routes++
+        }
+        if (routes == 0) b.addRoute("0.0.0.0", 0)
+        b.addRoute("::", 0)
+        val dns = m.all("dns").ifEmpty { charonDns }
+        for (d in dns) runCatching { b.addDnsServer(d) }
+        if (Build.VERSION.SDK_INT >= 29) b.setMetered(false)
+        underlying?.let { b.setUnderlyingNetworks(arrayOf(it)) }
+        val pfd = b.establish() ?: throw IllegalStateException("vpn_permission")
+        val old = tun
+        tun = pfd
+        if (old != null && old !== pfd) runCatching { old.close() }
+        return pfd
     }
 
     fun teardown() {
         stopEngine()
+        charon = null
         netCallback?.let { runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) } }
         netCallback = null
         try { tun?.close() } catch (_: Exception) {}

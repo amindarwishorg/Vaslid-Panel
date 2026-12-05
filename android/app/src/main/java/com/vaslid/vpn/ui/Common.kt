@@ -41,6 +41,9 @@ fun Section(title: String? = null, modifier: Modifier = Modifier, content: @Comp
 fun errorText(code: String, detail: String = ""): String = when (code) {
     "session_limit" -> stringResource(R.string.err_session_limit)
     "device_limit" -> stringResource(R.string.err_device_limit)
+    "ike_auth" -> stringResource(R.string.err_ike_auth)
+    "ike_peer_auth" -> stringResource(R.string.err_ike_peer_auth)
+    "charon_missing" -> stringResource(R.string.err_charon_missing)
     "clock_skew" -> detail.split("/").let { stringResource(R.string.err_clock_skew, it.getOrElse(0) { "?" }, it.getOrElse(1) { "?" }) }
     "account_limited" -> stringResource(R.string.err_account_limited)
     "account_expired" -> stringResource(R.string.err_account_expired)

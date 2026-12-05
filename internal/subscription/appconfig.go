@@ -45,6 +45,10 @@ type AppEndpoint struct {
 	// (verified or pinned) | tls_noverify | protocol (encrypted by the
 	// protocol, no TLS) | ipsec | none
 	SecurityClass string `json:"security_class,omitempty"`
+	// Charon: the strongSwan helper's parameters for Engine charon (v1.4.0:
+	// IKEv2 PSK + EAP and IKEv1 PSK + XAuth, which Android's own VPN API
+	// does not offer).
+	Charon *AppCharon `json:"charon,omitempty"`
 	// Outbound: the Xray outbound (tag "proxy") for Engine xray.
 	Outbound map[string]any `json:"outbound,omitempty"`
 	// Extra: further outbounds the proxy needs (the TLS fragment dialer).
@@ -63,6 +67,17 @@ type AppIKEv2 struct {
 	// CACert: PEM of the server's self-signed certificate; empty = the
 	// server presents a publicly trusted certificate (system trust).
 	CACert string `json:"ca_cert,omitempty"`
+}
+
+// AppCharon: one connection of the app's strongSwan helper.
+type AppCharon struct {
+	Mode     string `json:"mode"` // ikev2-psk-eap | ikev1-xauth-psk
+	Server   string `json:"server"`
+	Port     int    `json:"port"`
+	RemoteID string `json:"remote_id,omitempty"` // empty: any (IKEv1) / the address (IKEv2)
+	Username string `json:"username"`
+	Password string `json:"password"`
+	PSK      string `json:"psk"`
 }
 
 // AppConfig is the answer of GET /api/app/v1/config.
@@ -182,10 +197,15 @@ func (c *Context) AppConfig(meta map[int64]HostMeta) AppConfig {
 			var ic protocols.IKEv2Config
 			json.Unmarshal(core.Config, &ic)
 			e.Variant = "ikev2 · eap-mschapv2"
+			// v1.4.0: PSK + EAP through the app's strongSwan helper
+			// (Android's built-in IKEv2 has no PSK + EAP)
+			pskEAP := func(remoteID string) {
+				e.Engine, e.Reason, e.Variant, e.SecurityClass = "charon", "", "ikev2 · psk + eap", "ipsec"
+				e.Charon = &AppCharon{Mode: "ikev2-psk-eap", Server: h.Address, Port: 500, RemoteID: remoteID,
+					Username: contract.UserEmail(c.User.ID), Password: c.User.Secret, PSK: core.Secrets["psk"]}
+			}
 			if ic.AuthMode == "psk" {
-				// Android's built-in IKEv2 offers EAP with a server
-				// certificate or PSK alone, not PSK + EAP (this core's mode)
-				e.Engine, e.Reason, e.Variant = "none", "ikev2_psk_eap", "ikev2 · psk + eap"
+				pskEAP(ic.ServerAddress)
 				break
 			}
 			if id := strings.TrimSuffix(strings.TrimSpace(ic.ServerAddress), "."); id != "" && !strings.EqualFold(id, strings.TrimSuffix(h.Address, ".")) {
@@ -193,6 +213,11 @@ func (c *Context) AppConfig(meta map[int64]HostMeta) AppConfig {
 				// the address dialed; this core identifies by another name
 				// (real test: charon "no matching peer config", AUTH_FAILED)
 				e.Engine, e.Reason = "none", "ikev2_server_id"
+				if core.Secrets["psk"] != "" {
+					// the cert core's optional PSK + EAP connection
+					// (agent: id "psk.<server address>")
+					pskEAP("psk." + ic.ServerAddress)
+				}
 				break
 			}
 			if ic.CertSource != "acme" && !protocols.RSACert(core.Secrets["cert_pem"]) {
@@ -201,6 +226,9 @@ func (c *Context) AppConfig(meta map[int64]HostMeta) AppConfig {
 				// objects for Signature algorithm and Hash"). Agent v1.3.0
 				// obtains RSA certificates for acme cores.
 				e.Engine, e.Reason = "none", "ikev2_cert_ecdsa"
+				if core.Secrets["psk"] != "" {
+					pskEAP("psk." + ic.ServerAddress)
+				}
 				break
 			}
 			ik := &AppIKEv2{Server: h.Address, RemoteID: ic.ServerAddress, Username: contract.UserEmail(c.User.ID), Password: c.User.Secret}
@@ -214,7 +242,10 @@ func (c *Context) AppConfig(meta map[int64]HostMeta) AppConfig {
 			// subscription page and profiles, and in accounting
 			continue
 		case contract.ProtoIPsec:
-			e.Engine, e.Reason, e.Variant = "none", "legacy_vpn", "ipsec xauth psk"
+			// v1.4.0: IKEv1 PSK + XAuth through the app's strongSwan helper
+			e.Engine, e.Variant, e.SecurityClass = "charon", "ipsec xauth psk", "ipsec"
+			e.Charon = &AppCharon{Mode: "ikev1-xauth-psk", Server: h.Address, Port: 500,
+				Username: contract.UserEmail(c.User.ID), Password: c.User.Secret, PSK: core.Secrets["psk"]}
 		default:
 			continue
 		}
@@ -236,8 +267,10 @@ func engineRank(e string) int {
 		return 0
 	case "ikev2":
 		return 1
+	case "charon":
+		return 2
 	}
-	return 2
+	return 3
 }
 
 func xrayVariant(ib *store.Inbound, e effective, link string) string {

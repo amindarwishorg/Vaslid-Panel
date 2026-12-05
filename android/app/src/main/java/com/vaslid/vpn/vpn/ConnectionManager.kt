@@ -134,7 +134,7 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
                 }
             }
             when (cur.engine) {
-                "xray" -> startXray(cur)
+                "xray", "charon" -> startXray(cur)
                 "ikev2" -> startIkev2(cur)
             }
         }
@@ -154,7 +154,7 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
     /** VPN consent given: continue the pending connection. */
     fun onConsentGranted() {
         val ep = pending ?: return
-        if (ep.engine == "ikev2") scope.launch { startIkev2(ep) } else startXray(ep)
+        if (ep.engine == "ikev2") scope.launch { startIkev2(ep) } else startXray(ep) // xray and charon: VaslidVpnService
     }
 
     fun onConsentDenied() {
@@ -173,7 +173,7 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
     /** Started by Android (Always-on, boot): connect the last endpoint. */
     fun onSystemStart(svc: VaslidVpnService) {
         val ep = if (session.signedIn.value) selectedEndpoint() else null
-        if (ep == null || ep.engine != "xray") {
+        if (ep == null || (ep.engine != "xray" && ep.engine != "charon")) {
             svc.teardown(); svc.stopSelf(); return
         }
         session.wantConnected = true
@@ -204,6 +204,9 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
                 throw e
             } catch (e: Exception) {
                 if (e.message == "vpn_permission") return fail("consent_denied")
+                // the server refused the user name/password or the key: no retry loop
+                if (e.message == "ike_auth" || e.message == "ike_peer_auth") return fail(e.message!!)
+                if (e.message == "charon_missing") return fail("charon_missing")
                 false
             }
             currentCoroutineContext().ensureActive()
@@ -217,7 +220,7 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
                 var beat = 0
                 while (currentCoroutineContext().isActive && session.wantConnected && mine() && _state.value is VpnState.Connected) {
                     delay(5_000)
-                    rates.value = runCatching { JSONObject(Engine.stats()) }.getOrNull()
+                    if (ep.engine == "xray") rates.value = runCatching { JSONObject(Engine.stats()) }.getOrNull()
                     if (++beat % 4 == 0) {
                         misses = if (verify()) 0 else misses + 1
                         if (misses >= 2) break
@@ -285,7 +288,23 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
      * from the offline period can fail it.
      */
     private suspend fun verify(): Boolean = runInterruptible(Dispatchers.IO) {
-        CHECK_URLS.any { u -> runCatching { Engine.check(u, 6_000) }.getOrDefault(-1L) >= 0 }
+        val ep = when (val st = _state.value) { is VpnState.Connected -> st.endpoint; is VpnState.Connecting -> st.endpoint; is VpnState.Reconnecting -> st.endpoint; else -> pending }
+        if (ep?.engine == "charon") {
+            // IPsec: the app's own requests go through the tunnel (only the
+            // helper's IKE sockets are protected)
+            if (VaslidVpnService.instance?.charonStatus?.value?.let { it == "up" } == false) return@runInterruptible false
+            CHECK_URLS.any { u -> runCatching { httpCheck(u) }.getOrDefault(false) }
+        } else {
+            CHECK_URLS.any { u -> runCatching { Engine.check(u, 6_000) }.getOrDefault(-1L) >= 0 }
+        }
+    }
+
+    private fun httpCheck(u: String): Boolean {
+        val c = java.net.URL(u).openConnection() as java.net.HttpURLConnection
+        return try {
+            c.connectTimeout = 6_000; c.readTimeout = 6_000; c.useCaches = false; c.instanceFollowRedirects = false
+            c.responseCode in 200..399
+        } finally { c.disconnect() }
     }
 
     /**

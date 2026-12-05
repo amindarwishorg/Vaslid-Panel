@@ -133,7 +133,11 @@ func TestAppConfigEndpoints(t *testing.T) {
 	// v1.4.0 (W-27): L2TP is not listed in the app at all (5 unusable
 	// endpoints remain, each with its reason); the user still has it in
 	// the subscription items
-	if engines["xray"] < 10 || engines["ikev2"] != 1 || engines["none"] != 5 {
+	// v1.4.0 (W-25/W-26): IKEv2 PSK + EAP, the cert cores' PSK + EAP
+	// connection where the certificate path does not work on Android, and
+	// IPsec XAuth run on the app's strongSwan helper (engine charon); only
+	// the plain VLESS endpoint stays unusable
+	if engines["xray"] < 10 || engines["ikev2"] != 1 || engines["charon"] != 4 || engines["none"] != 1 {
 		t.Fatalf("engines %v", engines)
 	}
 	l2tpItems := 0
@@ -150,29 +154,56 @@ func TestAppConfigEndpoints(t *testing.T) {
 			t.Fatalf("L2TP endpoint listed in the app: %+v", e)
 		}
 	}
-	idMismatch := 0
-	for _, e := range cfg.Endpoints {
-		if e.Reason == "ikev2_server_id" {
-			idMismatch++
-			if e.IKEv2 != nil || e.Engine != "none" {
-				t.Errorf("server id mismatch still usable: %+v", e)
+	corePSK := func(e AppEndpoint) string {
+		for _, h := range sc.Hosts {
+			if h.ID == e.ID {
+				return sc.Cores[h.CoreID].Secrets["psk"]
 			}
 		}
+		return ""
+	}
+	charonOK := func(e AppEndpoint, mode, remoteID string) {
+		t.Helper()
+		ch := e.Charon
+		if e.Engine != "charon" || ch == nil || ch.Mode != mode || ch.RemoteID != remoteID || ch.Server != e.Address || ch.Port != 500 ||
+			ch.Username != contract.UserEmail(f.user.ID) || ch.Password != f.user.Secret || ch.PSK == "" || ch.PSK != corePSK(e) || e.SecurityClass != "ipsec" || e.Reason != "" {
+			t.Fatalf("%s: charon endpoint %+v %+v", e.Remark, e, ch)
+		}
+	}
+	idMismatch := 0
+	for _, e := range cfg.Endpoints {
 		if e.Engine == "ikev2" && (e.IKEv2 == nil || !strings.EqualFold(e.IKEv2.RemoteID, e.IKEv2.Server)) {
 			t.Errorf("usable IKEv2 endpoint with a server id other than its address: %+v", e.IKEv2)
 		}
+		if e.Charon != nil && e.Charon.Mode == "ikev2-psk-eap" && strings.HasPrefix(e.Charon.RemoteID, "psk.") && e.Remark != "ikev2-ecdsa" {
+			// cert core whose server id is not the address dialed
+			idMismatch++
+			charonOK(e, "ikev2-psk-eap", e.Charon.RemoteID)
+			if e.IKEv2 != nil {
+				t.Errorf("server id mismatch still on the built-in IKEv2: %+v", e)
+			}
+		}
+		if e.Engine != "charon" && e.Charon != nil {
+			t.Errorf("charon parameters on engine %s", e.Engine)
+		}
 	}
-	if e := byVariant["ikev2-ecdsa"]; e.Engine != "none" || e.Reason != "ikev2_cert_ecdsa" {
-		t.Fatalf("ikev2 with an ECDSA certificate: %+v", e)
-	}
+	charonOK(byVariant["ikev2-ecdsa"], "ikev2-psk-eap", "psk.de3.example.com")
 	if e := byVariant["ikev2-same-id"]; e.Engine != "ikev2" || !protocols.RSACert(e.IKEv2.CACert) {
 		t.Fatalf("self-signed IKEv2 certificate must be RSA for Android: %+v", e)
 	}
 	if idMismatch != 1 {
 		t.Fatalf("IKEv2 endpoints with another server id: %d", idMismatch)
 	}
-	if e := byVariant["ikev2-psk"]; e.Engine != "none" || e.Reason != "ikev2_psk_eap" {
-		t.Fatalf("ikev2 psk: %+v", e)
+	charonOK(byVariant["ikev2-psk"], "ikev2-psk-eap", "vpn2.example.com")
+	xauth := 0
+	for _, e := range cfg.Endpoints {
+		if e.Protocol == contract.ProtoIPsec {
+			xauth++
+			charonOK(e, "ikev1-xauth-psk", "")
+		}
+	}
+	if xauth != 1 {
+		t.Fatalf("XAuth endpoints: %d", xauth)
 	}
 	if e := byVariant["vtls-self"]; !strings.Contains(mustJSON(e.Outbound), "pinnedPeerCertSha256") {
 		t.Fatalf("self-signed TLS must be pinned: %s", mustJSON(e.Outbound))

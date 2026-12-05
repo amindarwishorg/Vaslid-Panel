@@ -110,6 +110,9 @@
     <string name="err_generic">Error: %1$s</string>
     <string name="err_session_limit">This account reached its concurrent connection limit. Disconnect another device.</string>
     <string name="err_device_limit">This account reached its device limit with other devices online now (this app or other VPN apps). Disconnect one of them.</string>
+    <string name="err_ike_auth">The server did not accept the user name, password or shared key. If your account is active, try again in a few minutes or pick another server.</string>
+    <string name="err_ike_peer_auth">The server\'s identity could not be verified (shared key or server ID does not match). Pick another server and tell support.</string>
+    <string name="err_charon_missing">This build of the app has no IPsec component for this phone. Pick another server.</string>
     <string name="err_clock_skew">This phone\'s clock is %1$s seconds off. This kind of connection works only within %2$s seconds. Turn on automatic date and time in Android settings, or pick another server.</string>
     <string name="err_account_limited">This account has used all its data.</string>
     <string name="err_account_expired">This account has expired.</string>

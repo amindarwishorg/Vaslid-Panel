@@ -68,6 +68,26 @@ if [ -n "$apache" ]; then
 else
   echo "https://www.apache.org/licenses/LICENSE-2.0" >> "$OUT"
 fi
+# the IPsec helper (android/charon): strongSwan + OpenSSL, GPLv2+
+{
+  echo
+  echo "== IPsec helper (IKEv2 PSK + EAP, IPsec XAuth) =="
+  echo
+  echo "lib/<abi>/libvaslidcharon.so, libstrongswan.so, libcharon.so, libipsec.so:"
+  echo "strongSwan 6.1.0 (https://www.strongswan.org) with a bridge to the app,"
+  echo "licensed under the GNU General Public License version 2 or later."
+  echo "Copyright (C) the strongSwan Project and its contributors; bridge"
+  echo "Copyright (C) 2026 Vaslid contributors. Statically linked with OpenSSL 3.5.10"
+  echo "(Apache License 2.0, https://www.openssl.org). Complete corresponding source:"
+  echo "https://github.com/amindarwishorg/Vaslid-Panel (android/charon: bridge, build"
+  echo "script, pinned upstream archives and their SHA-256), the upstream archives at"
+  echo "https://download.strongswan.org/strongswan-6.1.0.tar.bz2 and"
+  echo "https://github.com/openssl/openssl/releases/tag/openssl-3.5.10, and attached"
+  echo "to every app release on GitHub."
+  echo
+  sed 's/\r$//' "$ROOT/android/charon/COPYING"
+} >> "$OUT"
+
 # fonts bundled in the app (res/font): Vazirmatn, SIL Open Font License 1.1
 {
   echo
