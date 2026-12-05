@@ -22,6 +22,11 @@ import java.security.cert.X509Certificate
  * offer it. A self-signed server certificate is pinned as the profile's
  * root CA; a publicly trusted one uses the system trust store.
  */
+/** The server identifies with a name other than the address dialed. */
+class Ikev2ServerIdMismatch : Exception("ikev2_server_id")
+
+private fun sameId(a: String, b: String) = b.isBlank() || a.trim().trimEnd('.').equals(b.trim().trimEnd('.'), ignoreCase = true)
+
 @RequiresApi(30)
 class Ikev2Controller(private val ctx: Context) {
     private val vm = ctx.getSystemService(VpnManager::class.java)
@@ -33,9 +38,17 @@ class Ikev2Controller(private val ctx: Context) {
         val ca: X509Certificate? = p.caCert.takeIf { it.isNotBlank() }?.let {
             CertificateFactory.getInstance("X.509").generateCertificate(ByteArrayInputStream(it.toByteArray())) as X509Certificate
         }
-        val b = Ikev2VpnProfile.Builder(p.server, p.remoteId)
-            .setAuthUsernamePassword(p.username, p.password, ca)
-            .setBypassable(false)
+        // Ikev2VpnProfile.Builder(server, identity): the second argument is
+        // the client's own identity (the user's EAP name, as in the panel's
+        // Apple profiles), and Android expects the server to identify as the
+        // address dialed. A core that identifies by another name (its
+        // certificate name) is refused by charon ("no matching peer config",
+        // real test); the panel lists such endpoints as unsupported, this is
+        // the last check. (Full IKE parameters, API 33+, were refused by
+        // Android on the test image: "PersistableBundle was null".)
+        if (!sameId(p.server, p.remoteId)) throw Ikev2ServerIdMismatch()
+        val b = Ikev2VpnProfile.Builder(p.server, p.username).setAuthUsernamePassword(p.username, p.password, ca)
+        b.setBypassable(false)
             .setMetered(false)
             .setMaxMtu(1350)
         if (Build.VERSION.SDK_INT >= 33) b.setRequiresInternetValidation(false)

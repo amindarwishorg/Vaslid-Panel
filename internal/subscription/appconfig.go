@@ -161,6 +161,21 @@ func (c *Context) AppConfig(meta map[int64]HostMeta) AppConfig {
 				e.Engine, e.Reason, e.Variant = "none", "ikev2_psk_eap", "ikev2 · psk + eap"
 				break
 			}
+			if id := strings.TrimSuffix(strings.TrimSpace(ic.ServerAddress), "."); id != "" && !strings.EqualFold(id, strings.TrimSuffix(h.Address, ".")) {
+				// Android's built-in IKEv2 expects the server to identify as
+				// the address dialed; this core identifies by another name
+				// (real test: charon "no matching peer config", AUTH_FAILED)
+				e.Engine, e.Reason = "none", "ikev2_server_id"
+				break
+			}
+			if ic.CertSource != "acme" && !protocols.RSACert(core.Secrets["cert_pem"]) {
+				// Android's built-in IKEv2 verifies RSA signatures only
+				// (real test: ECDSA server certificate, "Unrecognized ASN.1
+				// objects for Signature algorithm and Hash"). Agent v1.3.0
+				// obtains RSA certificates for acme cores.
+				e.Engine, e.Reason = "none", "ikev2_cert_ecdsa"
+				break
+			}
 			ik := &AppIKEv2{Server: h.Address, RemoteID: ic.ServerAddress, Username: contract.UserEmail(c.User.ID), Password: c.User.Secret}
 			if ic.CertSource != "panel" && ic.CertSource != "acme" {
 				ik.CACert = core.Secrets["cert_pem"]

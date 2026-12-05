@@ -63,6 +63,12 @@ for Android 1.0.0** (docs/app.md).
 - Owner-only Settings controls (rotate the panel SSH key, Hetzner token)
   were hidden even from the owner (the UI checked a field the API never
   sends).
+- Vaslid VPN in-app IKEv2: Android's built-in client accepts RSA server
+  certificates only and expects the server to identify as the address
+  dialed. Self-signed IKEv2 certificates are now RSA-2048, the agent obtains
+  RSA Let's Encrypt certificates for IKEv2 `acme` cores (TLS inbounds keep
+  ECDSA), and the app lists other IKEv2 endpoints as unavailable with the
+  reason instead of failing at connect.
 - Backups and panel migrations carry the uploaded APK files, so downloads
   and in-app updates keep working on the new server.
 - Hysteria2: a new client of a speed-limited user is shaped at once, not

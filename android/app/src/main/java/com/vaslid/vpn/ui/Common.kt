@@ -50,5 +50,6 @@ fun errorText(code: String, detail: String = ""): String = when (code) {
     "timeout" -> stringResource(R.string.err_timeout)
     "app_disabled" -> stringResource(R.string.err_app_disabled)
     "ikev2_android11" -> stringResource(R.string.reason_ikev2_android11)
+    "ikev2_server_id" -> stringResource(R.string.reason_ikev2_server_id)
     else -> stringResource(R.string.err_generic, (code + " " + detail).trim())
 }

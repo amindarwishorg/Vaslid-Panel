@@ -52,6 +52,8 @@
     <string name="reason_plain_unencrypted">This server works without encryption (no TLS or REALITY): your traffic would cross the internet unencrypted, and current Xray versions refuse it. Pick another server from this list.</string>
     <string name="reason_ikev2_psk_eap">This IKEv2 server uses a pre-shared key with EAP, which Android\'s built-in client lacks. Use strongSwan or another protocol.</string>
     <string name="reason_ikev2_android11">Android\'s built-in IKEv2 needs Android 11 or later.</string>
+    <string name="reason_ikev2_cert_ecdsa">This IKEv2 server has an ECDSA certificate; Android\'s built-in IKEv2 accepts RSA certificates only. Choose another server or protocol (admin: regenerate the core\'s certificate, or use Let\'s Encrypt on the node, both RSA).</string>
+    <string name="reason_ikev2_server_id">This IKEv2 server identifies with a name other than the address you connect to, which Android\'s built-in IKEv2 does not accept. Choose another server or protocol (admin: set the IKEv2 core\'s server address to the host\'s address).</string>
     <string name="access_dedicated">Dedicated IP</string>
     <string name="access_selected">Shared IP (selected)</string>
     <string name="access_public">Public</string>

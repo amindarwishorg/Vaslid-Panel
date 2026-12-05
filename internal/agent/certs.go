@@ -2,9 +2,11 @@ package agent
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -17,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -74,8 +77,9 @@ func (c *CertManager) work() {
 		d := c.queue[0]
 		c.queue = c.queue[1:]
 		c.mu.Unlock()
-		cp, kp := c.paths("acme-" + d)
-		err := c.obtain(context.Background(), d, cp, kp)
+		domain, rsaKey := acmeJobDomain(d)
+		cp, kp := c.paths(acmeName(domain, rsaKey))
+		err := c.obtain(context.Background(), domain, rsaKey, cp, kp)
 		c.mu.Lock()
 		delete(c.pending, d)
 		if err != nil {
@@ -138,37 +142,74 @@ func (c *CertManager) Ensure(ctx context.Context, src *contract.TLSSource) (stri
 	case "self":
 		return c.selfSigned(src.Domain, nil)
 	case "acme":
-		cp, kp := c.paths("acme-" + src.Domain)
-		if valid(cp, 20*24*time.Hour) {
-			return cp, kp, nil
-		}
-		if c.acmeFail == nil {
-			c.acmeFail, c.acmeErr = map[string]time.Time{}, map[string]string{}
-		}
-		if t, ok := c.acmeFail[src.Domain]; ok && time.Since(t) < 10*time.Minute {
-			if valid(cp, 0) {
-				return cp, kp, nil
-			}
-			return c.selfSigned(src.Domain, fmt.Errorf("ACME for %s failed (DNS must point to this node and port 80 must be reachable): %s; serving self-signed until retry", src.Domain, c.acmeErr[src.Domain]))
-		}
-		if !c.Sync {
-			c.enqueue(src.Domain)
-			if valid(cp, 0) {
-				return cp, kp, nil // renewal in the background
-			}
-			return c.selfSigned(src.Domain, fmt.Errorf("obtaining a Let's Encrypt certificate for %s (in progress; self-signed until then)", src.Domain))
-		}
-		if err := c.obtain(ctx, src.Domain, cp, kp); err != nil {
-			c.acmeFail[src.Domain] = time.Now()
-			c.acmeErr[src.Domain] = err.Error()
-			if valid(cp, 0) {
-				return cp, kp, fmt.Errorf("renewal failed: %w", err)
-			}
-			return c.selfSigned(src.Domain, fmt.Errorf("ACME for %s failed (DNS must point to this node and port 80 must be free): %w", src.Domain, err))
-		}
-		return cp, kp, nil
+		return c.ensureACME(ctx, src.Domain, false)
 	}
 	return "", "", fmt.Errorf("unknown tls mode %q", src.Mode)
+}
+
+// acmeName is the cache name of a Let's Encrypt certificate: ECDSA for
+// TLS inbounds, RSA (separate file) for IKEv2, because Android's built-in
+// IKEv2 client verifies RSA signatures only.
+func acmeName(domain string, rsaKey bool) string {
+	if rsaKey {
+		return "acme-rsa-" + domain
+	}
+	return "acme-" + domain
+}
+
+func acmeJob(domain string, rsaKey bool) string {
+	if rsaKey {
+		return "rsa:" + domain
+	}
+	return domain
+}
+
+func acmeJobDomain(job string) (string, bool) {
+	if d, ok := strings.CutPrefix(job, "rsa:"); ok {
+		return d, true
+	}
+	return job, false
+}
+
+// ensureACME returns a Let's Encrypt certificate for domain (c.mu held).
+func (c *CertManager) ensureACME(ctx context.Context, domain string, rsaKey bool) (string, string, error) {
+	cp, kp := c.paths(acmeName(domain, rsaKey))
+	job := acmeJob(domain, rsaKey)
+	if valid(cp, 20*24*time.Hour) {
+		return cp, kp, nil
+	}
+	if c.acmeFail == nil {
+		c.acmeFail, c.acmeErr = map[string]time.Time{}, map[string]string{}
+	}
+	if t, ok := c.acmeFail[job]; ok && time.Since(t) < 10*time.Minute {
+		if valid(cp, 0) {
+			return cp, kp, nil
+		}
+		return c.selfSigned(domain, fmt.Errorf("ACME for %s failed (DNS must point to this node and port 80 must be reachable): %s; serving self-signed until retry", domain, c.acmeErr[job]))
+	}
+	if !c.Sync {
+		c.enqueue(job)
+		if valid(cp, 0) {
+			return cp, kp, nil // renewal in the background
+		}
+		return c.selfSigned(domain, fmt.Errorf("obtaining a Let's Encrypt certificate for %s (in progress; self-signed until then)", domain))
+	}
+	if err := c.obtain(ctx, domain, rsaKey, cp, kp); err != nil {
+		c.acmeFail[job] = time.Now()
+		c.acmeErr[job] = err.Error()
+		if valid(cp, 0) {
+			return cp, kp, fmt.Errorf("renewal failed: %w", err)
+		}
+		return c.selfSigned(domain, fmt.Errorf("ACME for %s failed (DNS must point to this node and port 80 must be free): %w", domain, err))
+	}
+	return cp, kp, nil
+}
+
+// EnsureACMERSA is ensureACME with an RSA key (IKEv2 server certificates).
+func (c *CertManager) EnsureACMERSA(ctx context.Context, domain string) (string, string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.ensureACME(ctx, domain, true)
 }
 
 func valid(certPath string, margin time.Duration) bool {
@@ -220,7 +261,7 @@ func (c *CertManager) selfSigned(domain string, cause error) (string, string, er
 // TLS-ALPN-01 first, the validation failed, and every retry added a failed
 // validation (Let's Encrypt allows 5 per hostname per hour), so one domain
 // never got a certificate. Errors carry the CA's own reason.
-func (c *CertManager) obtain(ctx context.Context, domain, cp, kp string) error {
+func (c *CertManager) obtain(ctx context.Context, domain string, rsaKey bool, cp, kp string) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	key, err := c.accountKey()
@@ -285,7 +326,12 @@ func (c *CertManager) obtain(ctx context.Context, domain, cp, kp string) error {
 	if order, err = client.WaitOrder(ctx, order.URI); err != nil {
 		return fmt.Errorf("acme order: %w", err)
 	}
-	certKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	var certKey crypto.Signer
+	if rsaKey {
+		certKey, err = rsa.GenerateKey(rand.Reader, 2048)
+	} else {
+		certKey, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	}
 	if err != nil {
 		return err
 	}
@@ -343,8 +389,8 @@ func (a *Agent) acmeCertFor(ctx context.Context, domain, local string) (string, 
 	if a.certs == nil || domain == "" {
 		return "", "", false
 	}
-	cp, kp, err := a.certs.Ensure(ctx, &contract.TLSSource{Mode: "acme", Domain: domain})
-	want, _ := a.certs.paths("acme-" + domain)
+	cp, kp, err := a.certs.EnsureACMERSA(ctx, domain)
+	want, _ := a.certs.paths(acmeName(domain, true))
 	if cp != want || !valid(cp, 0) {
 		if err != nil && a.Log != nil {
 			a.Log.Info("IKEv2 certificate", "domain", domain, "note", err.Error())

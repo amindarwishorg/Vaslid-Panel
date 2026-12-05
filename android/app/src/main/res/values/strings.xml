@@ -61,6 +61,8 @@
     <string name="reason_plain_unencrypted">این سرور بدون رمزنگاری (بدون TLS یا REALITY) کار می‌کند و ترافیک شما در اینترنت بدون رمز جابه‌جا می‌شد؛ هسته Xray نسخه‌های جدید آن را نمی‌پذیرد. یک سرور دیگر از این فهرست انتخاب کنید.</string>
     <string name="reason_ikev2_psk_eap">این سرور IKEv2 با کلید مشترک (PSK + EAP) کار می‌کند که کلاینت داخلی اندروید ندارد. از strongSwan یا پروتکل دیگر استفاده کنید.</string>
     <string name="reason_ikev2_android11">IKEv2 داخلی اندروید از اندروید ۱۱ به بعد در دسترس است.</string>
+    <string name="reason_ikev2_cert_ecdsa">گواهی این سرور IKEv2 از نوع ECDSA است و IKEv2 داخلی اندروید فقط گواهی RSA را می‌پذیرد. سرور یا پروتکل دیگری انتخاب کنید (برای مدیر: گواهی هسته را با «ساخت دوباره» یا منبع Let\'s Encrypt روی نود با کلید RSA بسازید).</string>
+    <string name="reason_ikev2_server_id">این سرور IKEv2 خود را با نامی غیر از نشانی‌ای که به آن وصل می‌شوید معرفی می‌کند و IKEv2 داخلی اندروید این را نمی‌پذیرد. سرور یا پروتکل دیگری انتخاب کنید (برای مدیر: نشانی سرور هسته IKEv2 را همان نشانی میزبان قرار دهید).</string>
     <string name="access_dedicated">IP اختصاصی</string>
     <string name="access_selected">IP مشترک انتخابی</string>
     <string name="access_public">عمومی</string>

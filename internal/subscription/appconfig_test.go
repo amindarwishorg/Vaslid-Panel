@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/amindarwishorg/vaslid-panel/internal/protocols"
 	"github.com/amindarwishorg/vaslid-panel/internal/store"
@@ -58,6 +59,29 @@ func appFixture(t *testing.T) (*fixture, *Context) {
 	core, _ := f.s.SaveCore(ctx, &store.Core{Name: "ikev2-psk", Protocol: "ikev2", Config: c, Secrets: sec})
 	f.s.SetCoreNodes(ctx, core.ID, []int64{n.ID})
 	f.s.SaveHost(ctx, &store.Host{Remark: "ikev2-psk", Address: "de.example.com", Protocol: "ikev2", CoreID: core.ID, NodeID: &n.ID, Public: true})
+	// IKEv2 (cert + EAP) whose server identity is the address dialed: usable
+	// in Android's built-in client. The shared fixture's core identifies as
+	// vpn.example.com on host de.example.com: unsupported (ikev2_server_id).
+	c2, sec2, err := a.Normalize(protocols.CoreInput{Config: json.RawMessage(`{"auth_mode":"cert","server_address":"de2.example.com","cert_source":"self"}`), Secrets: map[string]string{"psk": "pskpskpsk12"}}, nil, protocols.Env{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	core2, _ := f.s.SaveCore(ctx, &store.Core{Name: "ikev2-same-id", Protocol: "ikev2", Config: c2, Secrets: sec2})
+	f.s.SetCoreNodes(ctx, core2.ID, []int64{n.ID})
+	f.s.SaveHost(ctx, &store.Host{Remark: "ikev2-same-id", Address: "de2.example.com", Protocol: "ikev2", CoreID: core2.ID, NodeID: &n.ID, Public: true})
+	// IKEv2 with an ECDSA server certificate (custom): Android's built-in
+	// client verifies RSA only, so the app gets no usable endpoint
+	ec, ek, err := protocols.SelfSigned("de3.example.com", time.Hour*24*365)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c3, sec3, err := a.Normalize(protocols.CoreInput{Config: json.RawMessage(`{"auth_mode":"cert","server_address":"de3.example.com","cert_source":"custom"}`), Secrets: map[string]string{"psk": "pskpskpsk12", "cert_pem": ec, "key_pem": ek}}, nil, protocols.Env{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	core3, _ := f.s.SaveCore(ctx, &store.Core{Name: "ikev2-ecdsa", Protocol: "ikev2", Config: c3, Secrets: sec3})
+	f.s.SetCoreNodes(ctx, core3.ID, []int64{n.ID})
+	f.s.SaveHost(ctx, &store.Host{Remark: "ikev2-ecdsa", Address: "de3.example.com", Protocol: "ikev2", CoreID: core3.ID, NodeID: &n.ID, Public: true})
 	sc, err := Load(ctx, f.s, f.user)
 	if err != nil {
 		t.Fatal(err)
@@ -105,8 +129,29 @@ func TestAppConfigEndpoints(t *testing.T) {
 	if plain != 1 {
 		t.Fatalf("plain VLESS endpoints marked: %d", plain)
 	}
-	if engines["xray"] < 10 || engines["ikev2"] != 1 || engines["none"] != 4 {
+	if engines["xray"] < 10 || engines["ikev2"] != 1 || engines["none"] != 6 {
 		t.Fatalf("engines %v", engines)
+	}
+	idMismatch := 0
+	for _, e := range cfg.Endpoints {
+		if e.Reason == "ikev2_server_id" {
+			idMismatch++
+			if e.IKEv2 != nil || e.Engine != "none" {
+				t.Errorf("server id mismatch still usable: %+v", e)
+			}
+		}
+		if e.Engine == "ikev2" && (e.IKEv2 == nil || !strings.EqualFold(e.IKEv2.RemoteID, e.IKEv2.Server)) {
+			t.Errorf("usable IKEv2 endpoint with a server id other than its address: %+v", e.IKEv2)
+		}
+	}
+	if e := byVariant["ikev2-ecdsa"]; e.Engine != "none" || e.Reason != "ikev2_cert_ecdsa" {
+		t.Fatalf("ikev2 with an ECDSA certificate: %+v", e)
+	}
+	if e := byVariant["ikev2-same-id"]; e.Engine != "ikev2" || !protocols.RSACert(e.IKEv2.CACert) {
+		t.Fatalf("self-signed IKEv2 certificate must be RSA for Android: %+v", e)
+	}
+	if idMismatch != 1 {
+		t.Fatalf("IKEv2 endpoints with another server id: %d", idMismatch)
 	}
 	if e := byVariant["ikev2-psk"]; e.Engine != "none" || e.Reason != "ikev2_psk_eap" {
 		t.Fatalf("ikev2 psk: %+v", e)

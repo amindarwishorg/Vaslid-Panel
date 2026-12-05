@@ -300,7 +300,7 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
     private suspend fun startIkev2(ep: Endpoint) {
         val c = ikev2 ?: return fail("ikev2_android11")
         val p = ep.ikev2 ?: return fail("endpoint_removed")
-        val consent = try { c.provision(p) } catch (e: Exception) { return fail("ikev2_profile", e.message ?: "") }
+        val consent = try { c.provision(p) } catch (e: Ikev2ServerIdMismatch) { return fail("ikev2_server_id") } catch (e: Exception) { return fail("ikev2_profile", e.message ?: "") }
         if (consent != null) {
             pending = ep
             _consent.tryEmit(consent)

@@ -33,6 +33,10 @@ Nodes:
   ICMP and DNS (port 53) reach the node; a service on the node that tunnel
   users relied on (for example a web page on the node's address) is no
   longer reachable through the tunnel (intended).
+- Agent v1.3.0 obtains a second, RSA Let's Encrypt certificate for IKEv2
+  cores with the `acme` source (Android's built-in IKEv2 accepts RSA only);
+  until it is issued charon keeps the current certificate. Clients see the
+  same domain under a public Let's Encrypt root, so profiles stay valid.
 - Node binaries: Xray-core v26.3.27 and Hysteria app/v2.14.0 rebuilt with
   patched dependencies; links and client profiles are unchanged.
 

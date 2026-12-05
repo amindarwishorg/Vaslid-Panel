@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/amindarwishorg/vaslid-panel/internal/contract"
 	"github.com/amindarwishorg/vaslid-panel/internal/db"
@@ -372,5 +373,28 @@ func TestHysteriaSNIChangeRegeneratesCert(t *testing.T) {
 	_, sec3, _ := a.Normalize(CoreInput{Config: json.RawMessage(`{"port":8443,"sni":"www.apple.com"}`)}, &store.Core{Protocol: "hysteria2", Config: cfg2, Secrets: sec2}, Env{})
 	if sec3["cert_pem"] != sec2["cert_pem"] {
 		t.Fatal("certificate regenerated without a change")
+	}
+}
+
+// IKEv2 certificates the panel generates must carry an RSA key: Android's
+// built-in IKEv2 client (the Vaslid VPN app) verifies RSA signatures only.
+func TestIKEv2SelfSignedIsRSA(t *testing.T) {
+	a, _ := Adapter("ikev2")
+	for _, src := range []string{"self", "acme"} {
+		c, sec, err := a.Normalize(CoreInput{Config: json.RawMessage(`{"auth_mode":"cert","server_address":"vpn.example.com","cert_source":"` + src + `"}`), Secrets: map[string]string{"psk": "abcdefgh12"}}, nil, Env{})
+		if err != nil {
+			t.Fatal(src, err)
+		}
+		_ = c
+		if !RSACert(sec["cert_pem"]) || !strings.Contains(sec["key_pem"], "RSA PRIVATE KEY") {
+			t.Fatalf("%s: IKEv2 certificate is not RSA", src)
+		}
+	}
+	ec, _, err := SelfSigned("vpn.example.com", time.Hour)
+	if err != nil || RSACert(ec) {
+		t.Fatalf("SelfSigned (TLS inbounds) stays ECDSA: %v", err)
+	}
+	if RSACert("garbage") {
+		t.Fatal("garbage accepted as RSA")
 	}
 }
