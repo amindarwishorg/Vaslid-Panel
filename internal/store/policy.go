@@ -98,11 +98,14 @@ type QuotaUser struct {
 	UsedBytes  int64
 	Allowed    bool
 	SpeedLimit int
+	// SharedSpeed: the speed limit is one limit across all nodes (scope total)
+	SharedSpeed bool
 }
 
 // PolicyUsers returns users with a data limit or a speed limit.
 func (s *Store) PolicyUsers(ctx context.Context) ([]QuotaUser, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id,data_limit,used_bytes,status,speed_limit_mbps FROM users WHERE data_limit>0 OR speed_limit_mbps>0`)
+	def := s.DefaultSpeedScope(ctx)
+	rows, err := s.DB.QueryContext(ctx, `SELECT id,data_limit,used_bytes,status,speed_limit_mbps,speed_scope FROM users WHERE data_limit>0 OR speed_limit_mbps>0`)
 	if err != nil {
 		return nil, err
 	}
@@ -110,11 +113,15 @@ func (s *Store) PolicyUsers(ctx context.Context) ([]QuotaUser, error) {
 	var out []QuotaUser
 	for rows.Next() {
 		var u QuotaUser
-		var st string
-		if err := rows.Scan(&u.ID, &u.DataLimit, &u.UsedBytes, &st, &u.SpeedLimit); err != nil {
+		var st, scope string
+		if err := rows.Scan(&u.ID, &u.DataLimit, &u.UsedBytes, &st, &u.SpeedLimit, &scope); err != nil {
 			return nil, err
 		}
 		u.Allowed = Allowed(st)
+		if scope != SpeedScopeNode && scope != SpeedScopeTotal {
+			scope = def
+		}
+		u.SharedSpeed = scope == SpeedScopeTotal
 		out = append(out, u)
 	}
 	return out, rows.Err()

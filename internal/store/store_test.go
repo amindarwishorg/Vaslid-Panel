@@ -634,3 +634,43 @@ func TestSessionReopenedAfterAFailedPoll(t *testing.T) {
 		t.Fatalf("live rejected session no longer counted: %v", act)
 	}
 }
+
+// v1.4.0 (W-10): new users get the panel's default scope (total unless an
+// administrator chose node); an update without a scope keeps the user's.
+func TestSpeedScopePerUser(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	u, err := s.CreateUser(ctx, UserInput{Username: "scope1", SpeedLimitMbps: 40}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := u.ID
+	if u.SpeedScope != SpeedScopeTotal || !s.SharedSpeed(ctx, u) {
+		t.Fatalf("new user scope %q, want total", u.SpeedScope)
+	}
+	s.SetSetting(ctx, SetSpeedScope, SpeedScopeNode)
+	u2, _ := s.CreateUser(ctx, UserInput{Username: "scope2", SpeedLimitMbps: 40}, 0)
+	id2 := u2.ID
+	if u2.SpeedScope != SpeedScopeNode {
+		t.Fatalf("with default node the new user got %q", u2.SpeedScope)
+	}
+	if _, err := s.UpdateUser(ctx, id, UserInput{Username: "scope1", SpeedLimitMbps: 50}); err != nil {
+		t.Fatal(err)
+	}
+	if u, _ = s.GetUser(ctx, id); u.SpeedScope != SpeedScopeTotal {
+		t.Fatalf("update without a scope changed it to %q", u.SpeedScope)
+	}
+	if _, err := s.UpdateUser(ctx, id, UserInput{Username: "scope1", SpeedLimitMbps: 50, SpeedScope: "global"}); err == nil {
+		t.Fatal("invalid scope accepted")
+	}
+	shared, _ := s.SharedSpeedUsers(ctx)
+	if !shared[id] || shared[id2] {
+		t.Fatalf("shared users %v", shared)
+	}
+	pu, _ := s.PolicyUsers(ctx)
+	for _, q := range pu {
+		if (q.ID == id) != q.SharedSpeed {
+			t.Fatalf("policy user %d shared=%v", q.ID, q.SharedSpeed)
+		}
+	}
+}

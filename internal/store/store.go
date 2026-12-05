@@ -92,9 +92,11 @@ const (
 	SetPanelPublicIP = "panel_public_ip"
 	SetServerName    = "server_name" // {server_name} remark variable
 	SetDNS           = "vpn_dns"     // comma separated DNS for IKEv2/L2TP/WG clients
-	// SetSpeedScope: "node" = a user's speed limit applies on every node
-	// independently (2 nodes = up to 2x); "total" = the limit is shared: it is
-	// split across the nodes where the user currently has sessions.
+	// SetSpeedScope: the speed limit scope of NEW users (v1.4.0: each user
+	// has its own, users.speed_scope). "node" = the limit applies on every
+	// node independently (2 nodes = up to 2x); "total" = one limit for the
+	// user across every node, IP, protocol and device, split by demand
+	// across the nodes where the user currently has sessions.
 	SetSpeedScope = "speed_limit_scope"
 	// SetXrayProxyHeader: name of a secret request header that a trusted
 	// reverse proxy/CDN adds; only then is X-Forwarded-For taken as the
@@ -120,7 +122,7 @@ var DefaultSettings = map[string]string{
 	SetGeoIP:      "1",
 	SetServerName: "Vaslid",
 	SetDNS:        "1.1.1.1,8.8.8.8",
-	SetSpeedScope: "node",
+	SetSpeedScope: SpeedScopeTotal, // v1.4.0 (before: "node"; migration 0014 keeps existing users)
 }
 
 // EnsureDefaults inserts missing default settings.

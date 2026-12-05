@@ -99,10 +99,10 @@ func (sn *Snapshot) acmeDomain(ib *store.Inbound, nodeID int64) string {
 
 // Snapshot is the data a renderer needs; loaded once per render cycle.
 type Snapshot struct {
-	// SpeedShared: speed limits are shared across nodes (setting
-	// speed_limit_scope=total); ActiveNodes is then, per speed-limited user,
-	// the set of nodes the user currently has sessions on.
-	SpeedShared bool
+	// SharedSpeed: users whose speed limit is shared across nodes (scope
+	// total, v1.4.0 per user); ActiveNodes is then, per such user, the set
+	// of nodes the user currently has sessions on.
+	SharedSpeed map[int64]bool
 	ActiveNodes map[int64]map[int64]bool
 	// ProxyHeader: setting xray_proxy_header (trusted proxy/CDN), empty = none
 	ProxyHeader string
@@ -140,8 +140,11 @@ func LoadSnapshot(ctx context.Context, s *store.Store, env Env) (*Snapshot, erro
 		return nil, err
 	}
 	sn := &Snapshot{Users: users, Hosts: hosts, Cores: cores, DNS: dns, Env: env, ProxyHeader: s.Setting(ctx, store.SetXrayProxyHeader), IPs: ipv}
-	if s.Setting(ctx, store.SetSpeedScope) == "total" {
-		sn.SpeedShared = true
+	// v1.4.0: the scope is per user (users.speed_scope)
+	if sn.SharedSpeed, err = s.SharedSpeedUsers(ctx); err != nil {
+		return nil, err
+	}
+	if len(sn.SharedSpeed) > 0 {
 		sn.ActiveNodes, err = SpeedActiveNodes(ctx, s)
 		if err != nil {
 			return nil, err
@@ -522,7 +525,7 @@ func PortConflictsNode(cores []*store.Core, bindIP func(coreID int64) string, sh
 // until a share arrives: the full limit where the user is active only here
 // (or nowhere yet), else the floor (max(1, 5 % of the limit)).
 func (sn *Snapshot) nodeSpeed(u *store.User, nodeID int64) int {
-	if !sn.SpeedShared {
+	if !sn.SharedSpeed[u.ID] {
 		return u.SpeedLimitMbps
 	}
 	act := sn.ActiveNodes[u.ID]

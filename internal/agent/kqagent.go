@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"net"
+	"os"
 	"strings"
 
 	"github.com/amindarwishorg/vaslid-panel/internal/contract"
@@ -16,6 +17,9 @@ func (a *Agent) EnableKernelQuota() bool {
 		return false
 	}
 	a.kq.K = newKQKernel(a.Runner)
+	if os.Getenv("VASLID_KQ_DEBUG") == "1" {
+		a.kq.Debug = func(msg string, args ...any) { a.Log.Info(msg, args...) }
+	}
 	return a.kq.Active()
 }
 

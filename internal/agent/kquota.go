@@ -235,6 +235,8 @@ type KQuota struct {
 	Runner Runner
 	TmpDir string
 	K      kqKernel // nil: the table is not used (no netlink / not Linux)
+	// Debug: log every threshold decision (VASLID_KQ_DEBUG=1, real tests)
+	Debug func(msg string, args ...any)
 
 	mu      sync.Mutex
 	loaded  bool              // existing objects read (agent start)
@@ -381,6 +383,9 @@ func (k *KQuota) Arm(allowed map[int64]int64, force map[int64]bool) error {
 	due := map[int64]bool{}
 	for uid, a := range allowed {
 		if _, ok := k.have[KQName(uid)]; !ok {
+			if k.Debug != nil {
+				k.Debug("kquota no object", "user", uid)
+			}
 			continue
 		}
 		prev, armed := k.armed[uid]
@@ -409,6 +414,9 @@ func (k *KQuota) Arm(allowed map[int64]int64, force map[int64]bool) error {
 			continue
 		}
 		over := kqThreshold(cur[1], allowed[uid], k.hy[uid])
+		if k.Debug != nil {
+			k.Debug("kquota move", "user", uid, "used", cur[1], "allowed", allowed[uid], "old", cur[0], "new", over, "start", k.start[name])
+		}
 		if k.start[name] {
 			// first threshold after an agent start: what passed while the
 			// agent was down is in the kernel's counter, not in the engine's

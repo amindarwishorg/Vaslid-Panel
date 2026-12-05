@@ -103,7 +103,7 @@ func (p policyPlan) node(n polNode) *contract.Policy {
 // only raises, with every cap computed from the confirmed values of the other
 // nodes — so the confirmed totals never exceed a user's remaining quota or
 // speed cap, even while some pushes fail.
-func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*store.PolicyRow, active map[int64]map[int64]bool, shared bool, raise bool) policyPlan {
+func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*store.PolicyRow, active map[int64]map[int64]bool, raise bool) policyPlan {
 	plan := policyPlan{}
 	row := func(n, u int64) *store.PolicyRow {
 		if r := rows[polKey{n, u}]; r != nil {
@@ -277,7 +277,7 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 			}
 		}
 		// ---- shared speed ----
-		if shared && u.SpeedLimit > 0 {
+		if u.SharedSpeed && u.SpeedLimit > 0 {
 			planSpeed(plan, nodes, u, row, active[u.ID], raise)
 		}
 	}
@@ -291,7 +291,7 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 					}
 				}
 			}
-			if r.Speed > 0 && (!shared || !speedLimited(users, k.user)) {
+			if r.Speed > 0 && !sharedLimited(users, k.user) {
 				for _, n := range nodes {
 					if n.ID == k.node && n.Online {
 						plan.node(n).SpeedRemove = append(plan.node(n).SpeedRemove, k.user)
@@ -310,10 +310,11 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 	return plan
 }
 
-func speedLimited(users []store.QuotaUser, uid int64) bool {
+// sharedLimited: uid has a speed limit shared across nodes (scope total).
+func sharedLimited(users []store.QuotaUser, uid int64) bool {
 	for _, u := range users {
 		if u.ID == uid {
-			return u.SpeedLimit > 0
+			return u.SpeedLimit > 0 && u.SharedSpeed
 		}
 	}
 	return false
@@ -453,10 +454,12 @@ func (m *Manager) pushPolicies(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	shared := m.S.Setting(ctx, store.SetSpeedScope) == "total"
 	active := map[int64]map[int64]bool{}
-	if shared {
-		active, _ = activeNodesByUser(ctx, m.S)
+	for _, u := range users {
+		if u.SharedSpeed && u.SpeedLimit > 0 {
+			active, _ = activeNodesByUser(ctx, m.S)
+			break
+		}
 	}
 	for _, raise := range []bool{false, true} {
 		list, err := m.S.PolicyRows(ctx)
@@ -467,7 +470,7 @@ func (m *Manager) pushPolicies(ctx context.Context) {
 		for i := range list {
 			rows[polKey{list[i].NodeID, list[i].UserID}] = &list[i]
 		}
-		plan := computePolicy(nodes, users, rows, active, shared, raise)
+		plan := computePolicy(nodes, users, rows, active, raise)
 		var wg sync.WaitGroup
 		for id, p := range plan {
 			n := byID[id]

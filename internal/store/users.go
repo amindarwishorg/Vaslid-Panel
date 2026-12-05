@@ -40,8 +40,10 @@ type User struct {
 	ActivatedAt    *int64  `json:"activated_at"`
 	DeviceLimit    int     `json:"device_limit"`
 	SpeedLimitMbps int     `json:"speed_limit_mbps"`
-	Note           string  `json:"note"`
-	SubToken       string  `json:"sub_token"`
+	// SpeedScope (v1.4.0): "node" or "total" (SpeedScopeOf; "" = the panel's default)
+	SpeedScope string `json:"speed_scope"`
+	Note       string `json:"note"`
+	SubToken   string `json:"sub_token"`
 	UUID           string  `json:"-"`
 	Secret         string  `json:"-"`
 	WGPrivateKey   string  `json:"-"`
@@ -90,9 +92,12 @@ type UserInput struct {
 	ExpireAt       *int64  `json:"expire_at"`     // nil = never
 	DeviceLimit    int     `json:"device_limit"`  // 0 = unlimited
 	SpeedLimitMbps int     `json:"speed_limit_mbps"`
-	Note           string  `json:"note"`
-	OnHold         bool    `json:"on_hold"`
-	GroupIDs       []int64 `json:"group_ids"`
+	// SpeedScope: "node" | "total"; "" = the panel's default for new users
+	// on creation, unchanged on update
+	SpeedScope string  `json:"speed_scope"`
+	Note       string  `json:"note"`
+	OnHold     bool    `json:"on_hold"`
+	GroupIDs   []int64 `json:"group_ids"`
 	// CreateGroup (create only, v1.1.0): also create a group named exactly
 	// like the user and make the user its member, in the same transaction
 	CreateGroup bool `json:"create_group"`
@@ -116,6 +121,9 @@ func (in *UserInput) validate(now int64) error {
 	if in.SpeedLimitMbps < 0 || in.SpeedLimitMbps > 100000 {
 		return errf("محدودیت سرعت نامعتبر است")
 	}
+	if in.SpeedScope != "" && in.SpeedScope != SpeedScopeNode && in.SpeedScope != SpeedScopeTotal {
+		return errf("دامنه محدودیت سرعت نامعتبر است")
+	}
 	if len(in.Note) > 1000 {
 		return errf("یادداشت بیش از حد طولانی است")
 	}
@@ -128,7 +136,7 @@ func (in *UserInput) validate(now int64) error {
 
 func gbToBytes(gb float64) int64 { return int64(gb * float64(gib)) }
 
-const userCols = `id,username,status,forced_status,data_limit,used_bytes,lifetime_bytes,expire_at,on_hold,on_hold_days,activated_at,device_limit,speed_limit_mbps,note,sub_token,uuid,secret,wg_private_key,wg_public_key,created_at,updated_at,last_online_at`
+const userCols = `id,username,status,forced_status,data_limit,used_bytes,lifetime_bytes,expire_at,on_hold,on_hold_days,activated_at,device_limit,speed_limit_mbps,note,sub_token,uuid,secret,wg_private_key,wg_public_key,created_at,updated_at,last_online_at,speed_scope`
 
 type scanner interface{ Scan(...any) error }
 
@@ -138,7 +146,7 @@ func (s *Store) scanUser(r scanner) (*User, error) {
 	var onHold int
 	var secret, wgPriv string
 	if err := r.Scan(&u.ID, &u.Username, &u.Status, &u.ForcedStatus, &u.DataLimit, &u.UsedBytes, &u.LifetimeBytes, &exp, &onHold, &u.OnHoldDays, &act,
-		&u.DeviceLimit, &u.SpeedLimitMbps, &u.Note, &u.SubToken, &u.UUID, &secret, &wgPriv, &u.WGPublicKey, &u.CreatedAt, &u.UpdatedAt, &lo); err != nil {
+		&u.DeviceLimit, &u.SpeedLimitMbps, &u.Note, &u.SubToken, &u.UUID, &secret, &wgPriv, &u.WGPublicKey, &u.CreatedAt, &u.UpdatedAt, &lo, &u.SpeedScope); err != nil {
 		return nil, mapErr(err)
 	}
 	u.ExpireAt, u.ActivatedAt, u.LastOnlineAt = ptrInt(exp), ptrInt(act), ptrInt(lo)
@@ -202,10 +210,21 @@ func (s *Store) insertUser(ctx context.Context, tx *sql.Tx, in UserInput, create
 		COALESCE((SELECT MAX(id) FROM users), 0) + 1)`).Scan(&next); err != nil {
 		return 0, err
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO users(id,username,status,data_limit,expire_at,on_hold,on_hold_days,device_limit,speed_limit_mbps,note,sub_token,uuid,secret,wg_private_key,wg_public_key,created_at,updated_at,created_by)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	scope := in.SpeedScope
+	if scope == "" {
+		// read inside the transaction (SQLite: one connection; s.Setting
+		// would wait for this transaction forever)
+		var v string
+		tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=?`, SetSpeedScope).Scan(&v)
+		scope = SpeedScopeTotal
+		if v == SpeedScopeNode {
+			scope = SpeedScopeNode
+		}
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO users(id,username,status,data_limit,expire_at,on_hold,on_hold_days,device_limit,speed_limit_mbps,note,sub_token,uuid,secret,wg_private_key,wg_public_key,created_at,updated_at,created_by,speed_scope)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		next, in.Username, status, u.DataLimit, nullInt(u.ExpireAt), boolInt(in.OnHold), onHoldDays, in.DeviceLimit, in.SpeedLimitMbps, in.Note,
-		auth.RandomAlnum(24), keys.UUID(), s.seal(auth.RandomAlnum(20)), s.seal(wgPriv), wgPub, now, now, createdBy)
+		auth.RandomAlnum(24), keys.UUID(), s.seal(auth.RandomAlnum(20)), s.seal(wgPriv), wgPub, now, now, createdBy, scope)
 	if err != nil {
 		if mapErr(err) == ErrConflict {
 			return 0, errf("نام کاربری %s قبلاً ثبت شده است", in.Username)
@@ -275,6 +294,7 @@ type BulkInput struct {
 	GroupIDs       []int64 `json:"group_ids"`
 	DeviceLimit    int     `json:"device_limit"`
 	SpeedLimitMbps int     `json:"speed_limit_mbps"`
+	SpeedScope     string  `json:"speed_scope"`
 	OnHold         bool    `json:"on_hold"`
 	Note           string  `json:"note"`
 }
@@ -298,7 +318,7 @@ func (s *Store) BulkCreateUsers(ctx context.Context, in BulkInput, createdBy int
 		}
 		for i := 0; i < in.Count; i++ {
 			ui := UserInput{Username: fmt.Sprintf("%s%d", in.Prefix, in.StartFrom+i), DataLimitGB: in.DataLimitGB, ExpireAt: in.ExpireAt,
-				GroupIDs: in.GroupIDs, DeviceLimit: in.DeviceLimit, SpeedLimitMbps: in.SpeedLimitMbps, OnHold: in.OnHold, Note: in.Note}
+				GroupIDs: in.GroupIDs, DeviceLimit: in.DeviceLimit, SpeedLimitMbps: in.SpeedLimitMbps, SpeedScope: in.SpeedScope, OnHold: in.OnHold, Note: in.Note}
 			if err := ui.validate(s.now()); err != nil {
 				return err
 			}
@@ -329,6 +349,9 @@ func (s *Store) UpdateUser(ctx context.Context, id int64, in UserInput) (*User, 
 			return err
 		}
 		u.Username, u.DataLimit, u.DeviceLimit, u.SpeedLimitMbps, u.Note = in.Username, gbToBytes(in.DataLimitGB), in.DeviceLimit, in.SpeedLimitMbps, in.Note
+		if in.SpeedScope != "" {
+			u.SpeedScope = in.SpeedScope
+		}
 		now := s.now()
 		if in.OnHold && u.ActivatedAt == nil {
 			u.OnHold = true
@@ -345,8 +368,8 @@ func (s *Store) UpdateUser(ctx context.Context, id int64, in UserInput) (*User, 
 			}
 		}
 		u.Status = EffectiveStatus(u, now)
-		_, err = tx.ExecContext(ctx, `UPDATE users SET username=?,data_limit=?,expire_at=?,on_hold=?,on_hold_days=?,device_limit=?,speed_limit_mbps=?,note=?,status=?,updated_at=? WHERE id=?`,
-			u.Username, u.DataLimit, nullInt(u.ExpireAt), boolInt(u.OnHold), u.OnHoldDays, u.DeviceLimit, u.SpeedLimitMbps, u.Note, u.Status, now, id)
+		_, err = tx.ExecContext(ctx, `UPDATE users SET username=?,data_limit=?,expire_at=?,on_hold=?,on_hold_days=?,device_limit=?,speed_limit_mbps=?,note=?,status=?,updated_at=?,speed_scope=? WHERE id=?`,
+			u.Username, u.DataLimit, nullInt(u.ExpireAt), boolInt(u.OnHold), u.OnHoldDays, u.DeviceLimit, u.SpeedLimitMbps, u.Note, u.Status, now, u.SpeedScope, id)
 		if mapErr(err) == ErrConflict {
 			return errf("نام کاربری %s قبلاً ثبت شده است", in.Username)
 		}
@@ -768,6 +791,49 @@ func (s *Store) SpeedLimits(ctx context.Context) (map[int64]int, error) {
 			return nil, err
 		}
 		out[id] = l
+	}
+	return out, rows.Err()
+}
+
+// Speed limit scopes (users.speed_scope).
+const (
+	SpeedScopeNode  = "node"
+	SpeedScopeTotal = "total"
+)
+
+// DefaultSpeedScope is the scope new users get (setting SetSpeedScope).
+func (s *Store) DefaultSpeedScope(ctx context.Context) string {
+	if v := s.Setting(ctx, SetSpeedScope); v == SpeedScopeNode {
+		return v
+	}
+	return SpeedScopeTotal
+}
+
+// SharedSpeed reports whether u's speed limit is one limit across all nodes.
+// An empty scope (a row written by an older panel after a rollback and
+// roll-forward) follows the panel's default.
+func (s *Store) SharedSpeed(ctx context.Context, u *User) bool {
+	if u.SpeedScope == SpeedScopeNode || u.SpeedScope == SpeedScopeTotal {
+		return u.SpeedScope == SpeedScopeTotal
+	}
+	return s.DefaultSpeedScope(ctx) == SpeedScopeTotal
+}
+
+// SharedSpeedUsers returns the users with a speed limit whose scope is total.
+func (s *Store) SharedSpeedUsers(ctx context.Context) (map[int64]bool, error) {
+	def := s.DefaultSpeedScope(ctx)
+	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM users WHERE speed_limit_mbps > 0 AND (speed_scope = 'total' OR (speed_scope NOT IN ('node','total') AND ? = 'total'))`, def)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
 	}
 	return out, rows.Err()
 }

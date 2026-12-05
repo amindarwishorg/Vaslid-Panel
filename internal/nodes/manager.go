@@ -564,15 +564,23 @@ func (m *Manager) collectUsage(ctx context.Context, n *store.Node) {
 // shaper rates change on the nodes (xray's routing depends on which users
 // are limited, not on their rates), so this never restarts a data plane.
 func (m *Manager) checkSpeedShare(ctx context.Context) {
-	if m.S.Setting(ctx, store.SetSpeedScope) != "total" {
+	shared, err := m.S.SharedSpeedUsers(ctx)
+	if err != nil {
+		return
+	}
+	if len(shared) == 0 {
 		m.mu.Lock()
 		m.speedKey = ""
 		m.mu.Unlock()
 		return
 	}
-	limits, err := m.S.SpeedLimits(ctx)
-	if err != nil || len(limits) == 0 {
+	all, err := m.S.SpeedLimits(ctx)
+	if err != nil {
 		return
+	}
+	limits := map[int64]int{}
+	for uid := range shared {
+		limits[uid] = all[uid]
 	}
 	active, err := protocols.SpeedActiveNodes(ctx, m.S)
 	if err != nil {
