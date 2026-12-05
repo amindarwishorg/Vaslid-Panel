@@ -9,6 +9,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
+import androidx.compose.material3.Typography
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.size
@@ -54,6 +61,31 @@ private val Dark = darkColorScheme(
     surfaceContainerHigh = Color(0xFF1A2438), surfaceContainerHighest = Color(0xFF212C42),
 )
 
+/**
+ * Vazirmatn v33.003 (SIL OFL 1.1, assets/licenses/OFL-Vazirmatn.txt): the
+ * brand's Persian typeface, the same file as the panel's (converted from
+ * internal/brand/files/fonts/Vazirmatn-Variable.woff2 to TTF, unchanged
+ * otherwise). One variable font, instanced per weight (API 26+).
+ */
+@OptIn(ExperimentalTextApi::class)
+val Vazirmatn = FontFamily(
+    listOf(FontWeight.Light, FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold).map { w ->
+        Font(com.vaslid.vpn.R.font.vazirmatn, weight = w, variationSettings = FontVariation.Settings(FontVariation.weight(w.weight)))
+    },
+)
+
+private fun TextStyle.vazir() = copy(fontFamily = Vazirmatn)
+
+private val VaslidTypography = Typography().run {
+    Typography(
+        displayLarge = displayLarge.vazir(), displayMedium = displayMedium.vazir(), displaySmall = displaySmall.vazir(),
+        headlineLarge = headlineLarge.vazir(), headlineMedium = headlineMedium.vazir(), headlineSmall = headlineSmall.vazir(),
+        titleLarge = titleLarge.vazir(), titleMedium = titleMedium.vazir(), titleSmall = titleSmall.vazir(),
+        bodyLarge = bodyLarge.vazir(), bodyMedium = bodyMedium.vazir(), bodySmall = bodySmall.vazir(),
+        labelLarge = labelLarge.vazir(), labelMedium = labelMedium.vazir(), labelSmall = labelSmall.vazir(),
+    )
+}
+
 /** The app icon as a composable: brand gradient tile with the route mark. */
 @Composable
 fun BrandMark(size: androidx.compose.ui.unit.Dp) {
@@ -74,6 +106,7 @@ fun VaslidTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = if (isSystemInDarkTheme()) Dark else Light,
         shapes = Shapes(small = RoundedCornerShape(10.dp), medium = RoundedCornerShape(16.dp), large = RoundedCornerShape(24.dp)),
+        typography = VaslidTypography,
         content = content,
     )
 }

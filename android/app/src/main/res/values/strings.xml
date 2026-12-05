@@ -132,5 +132,9 @@
     <string name="err_timeout">اتصال در زمان مقرر برقرار نشد.</string>
     <string name="err_app_disabled">دسترسی برنامه برای این حساب غیرفعال است.</string>
     <string name="licenses">مجوزهای متن‌باز</string>
+    <string name="about_legal">درباره و مجوزها</string>
+    <string name="version">نسخه</string>
+    <string name="source_code">کد منبع برنامه</string>
+    <string name="about_legal_note">Vaslid VPN متن‌باز است. موتور اتصال از Xray-core (مجوز MPL 2.0) و کتابخانه‌های متن‌باز دیگر استفاده می‌کند؛ فهرست کامل و متن مجوزها در «مجوزهای متن‌باز» است. فونت: وزیرمتن (SIL OFL 1.1).</string>
     <string name="close">بستن</string>
 </resources>

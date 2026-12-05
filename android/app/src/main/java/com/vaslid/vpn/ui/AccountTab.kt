@@ -156,14 +156,22 @@ fun AccountTab(vm: MainViewModel) {
             }
         }
 
-        OutlinedButton(onClick = { confirm = true }, modifier = Modifier.fillMaxWidth().testTag("logout")) { Text(stringResource(R.string.logout)) }
-        Text("Vaslid VPN ${BuildConfig.VERSION_NAME} (${BuildConfig.FLAVOR})", style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        TextButton(onClick = {
-            scope.launch {
-                notices = withContext(Dispatchers.IO) { loadNotices(ctx) }
+        // v1.1.0 (W-37): version, source and the open-source licences in
+        // their own "About and legal" section
+        Section(stringResource(R.string.about_legal), Modifier.testTag("about")) {
+            Line(stringResource(R.string.version), "${BuildConfig.VERSION_NAME} (${BuildConfig.FLAVOR})")
+            TextButton(onClick = {
+                scope.launch {
+                    notices = withContext(Dispatchers.IO) { loadNotices(ctx) }
+                }
+            }, modifier = Modifier.testTag("licenses")) { Text(stringResource(R.string.licenses)) }
+            TextButton(onClick = { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(SOURCE_URL))) }, modifier = Modifier.testTag("source")) {
+                Text(stringResource(R.string.source_code))
             }
-        }, modifier = Modifier.testTag("licenses")) { Text(stringResource(R.string.licenses)) }
+            Text(stringResource(R.string.about_legal_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+
+        OutlinedButton(onClick = { confirm = true }, modifier = Modifier.fillMaxWidth().testTag("logout")) { Text(stringResource(R.string.logout)) }
     }
     notices?.let { paras ->
         Dialog(onDismissRequest = { notices = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -197,6 +205,8 @@ fun AccountTab(vm: MainViewModel) {
 }
 
 /** Third-party notices (generated at build time, scripts/android/notices.sh), by paragraph. */
+private const val SOURCE_URL = "https://github.com/amindarwishorg/Vaslid-Panel"
+
 private fun loadNotices(ctx: android.content.Context): List<String> = try {
     ctx.assets.open("third_party_notices.txt").bufferedReader().use { it.readText() }
         .split(Regex("\n\\s*\n")).map { it.trimEnd() }.filter { it.isNotBlank() }

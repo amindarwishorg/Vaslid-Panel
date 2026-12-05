@@ -68,4 +68,14 @@ if [ -n "$apache" ]; then
 else
   echo "https://www.apache.org/licenses/LICENSE-2.0" >> "$OUT"
 fi
+# fonts bundled in the app (res/font): Vazirmatn, SIL Open Font License 1.1
+{
+  echo
+  echo "== Fonts =="
+  echo
+  echo "Vazirmatn v33.003 (res/font/vazirmatn.ttf, converted from the panel's"
+  echo "internal/brand/files/fonts/Vazirmatn-Variable.woff2 to TTF)"
+  echo
+  sed 's/\r$//' internal/brand/files/fonts/OFL-Vazirmatn.txt
+} >> "$OUT"
 echo "notices: $n Go modules -> $OUT ($(wc -c < "$OUT" | tr -d ' ') bytes)"

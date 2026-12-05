@@ -117,5 +117,9 @@
     <string name="err_timeout">The connection timed out.</string>
     <string name="err_app_disabled">App access is disabled for this account.</string>
     <string name="licenses">Open-source licences</string>
+    <string name="about_legal">About and legal</string>
+    <string name="version">Version</string>
+    <string name="source_code">Source code</string>
+    <string name="about_legal_note">Vaslid VPN is open source. The connection engine uses Xray-core (MPL 2.0) and other open-source libraries; the full list and licence texts are under "Open-source licences". Font: Vazirmatn (SIL OFL 1.1).</string>
     <string name="close">Close</string>
 </resources>
