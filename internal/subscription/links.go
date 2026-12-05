@@ -33,6 +33,9 @@ type Context struct {
 	// DedicatedIPs: the user's own dedicated IPs ("ip (domain)"), shown on
 	// the page when the admin allows it
 	DedicatedIPs []string
+	// AllowInsecureApp: the app may use Xray configs with an unverified TLS
+	// certificate (panel setting, default off; v1.4.0)
+	AllowInsecureApp bool
 }
 
 // Item is one rendered connection of the user.

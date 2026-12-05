@@ -90,6 +90,8 @@ private fun EndpointRow(ep: Endpoint, selected: Boolean, delay: Long?, fa: Boole
                 "ikev2_server_id" -> stringResource(R.string.reason_ikev2_server_id)
                 "ikev2_cert_ecdsa" -> stringResource(R.string.reason_ikev2_cert_ecdsa)
                 "plain_unencrypted" -> stringResource(R.string.reason_plain_unencrypted)
+                "insecure_not_allowed" -> stringResource(R.string.reason_insecure_not_allowed)
+                "insecure_tls_engine" -> stringResource(R.string.reason_insecure_tls_engine)
                 else -> ep.reason
             }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }

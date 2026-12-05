@@ -285,3 +285,48 @@ func TestPlainOverInternet(t *testing.T) {
 		}
 	}
 }
+
+// v1.4.0 (W-24, plan E6): every endpoint carries how its traffic is really
+// protected; TLS without verification and unencrypted configs are not used
+// by the app unless the administrator allows insecure configurations, and
+// even then the app's engine (Xray 26) refuses unverified TLS.
+func TestAppSecurityClass(t *testing.T) {
+	for _, tc := range []struct {
+		proto string
+		ob    map[string]any
+		want  string
+	}{
+		{"vless", map[string]any{"streamSettings": map[string]any{"security": "reality"}}, "reality"},
+		{"trojan", map[string]any{"streamSettings": map[string]any{"security": "tls", "tlsSettings": map[string]any{"pinnedPeerCertSha256": "ab"}}}, "tls"},
+		{"vless", map[string]any{"streamSettings": map[string]any{"security": "tls", "tlsSettings": map[string]any{"allowInsecure": true}}}, "tls_noverify"},
+		{"vmess", map[string]any{"streamSettings": map[string]any{"security": "none"}}, "protocol"},
+		{"shadowsocks", map[string]any{"settings": map[string]any{"servers": []any{map[string]any{"method": "2022-blake3-aes-128-gcm"}}}}, "protocol"},
+		{"shadowsocks", map[string]any{"settings": map[string]any{"servers": []any{map[string]any{"method": "none"}}}}, "none"},
+		{"vless", map[string]any{"settings": map[string]any{"vnext": []any{map[string]any{"users": []any{map[string]any{"encryption": "mlkem768x25519plus.native.0rtt.x"}}}}}}, "protocol"},
+		{"vless", map[string]any{"settings": map[string]any{"vnext": []any{map[string]any{"users": []any{map[string]any{"encryption": "none"}}}}}}, "none"},
+	} {
+		if got := securityClass(tc.proto, tc.ob); got != tc.want {
+			t.Errorf("%s %v: %s, want %s", tc.proto, tc.ob, got, tc.want)
+		}
+	}
+	for link, want := range map[string]bool{
+		"vless://u@h:443?security=tls&allowInsecure=1#x":            true,
+		"vless://u@h:443?security=tls&allowInsecure=1&pcs=abcdef#x": false, // pinned
+		"trojan://p@h:443?security=tls&sni=h#x":                     false,
+		"vmess://eyJhbGxvd0luc2VjdXJlIjoiMSIsImFkZCI6ImgifQ==":      true, // {"allowInsecure":"1","add":"h"}
+		"vmess://eyJhZGQiOiJoIn0=":                                  false,
+	} {
+		if got := linkUnverifiedTLS(link); got != want {
+			t.Errorf("%s: %v, want %v", link, got, want)
+		}
+	}
+	_, sc := appFixture(t)
+	for _, e := range sc.AppConfig(nil).Endpoints {
+		if e.SecurityClass == "" && e.Engine != "none" {
+			t.Errorf("%s: no security class", e.Remark)
+		}
+		if e.Engine != "none" && (e.SecurityClass == "none" || e.SecurityClass == "tls_noverify") {
+			t.Errorf("%s: insecure endpoint usable by default (%s)", e.Remark, e.SecurityClass)
+		}
+	}
+}

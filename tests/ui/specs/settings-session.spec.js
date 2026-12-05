@@ -29,6 +29,26 @@ test('SET settings page loads; saving a harmless setting (server name) persists'
   }
 })
 
+test('W-24 "allow insecure Xray configurations": off by default, saved and shown again', async ({ page, api }) => {
+  const before = (await api.get('/settings')).settings.app_allow_insecure || '0'
+  try {
+    await open(page, '#/settings', '/api/settings')
+    await page.getByTestId('settings-sec-address').click()
+    await expect(page.getByTestId('set-app-insecure')).toHaveValue(before)
+    await page.getByTestId('set-app-insecure').selectOption('1')
+    await page.getByTestId('set-address-save').click()
+    await expect(page.getByTestId('toast').filter({ hasText: 'تنظیمات ذخیره شد' })).toBeVisible()
+    expect((await api.get('/settings')).settings.app_allow_insecure).toBe('1')
+    await open(page, '#/settings', '/api/settings')
+    await page.getByTestId('settings-sec-address').click()
+    await expect(page.getByTestId('set-app-insecure')).toHaveValue('1')
+    // the API refuses anything but 0/1
+    await expect(api.put('/settings', { app_allow_insecure: 'yes' })).rejects.toThrow(/→ 400/)
+  } finally {
+    await api.put('/settings', { app_allow_insecure: before })
+  }
+})
+
 test('UI-01 header: username and a ticking Jalali clock', async ({ page }) => {
   await open(page, '#/')
   await expect(page.getByTestId('header-user')).toHaveText(process.env.VASLID_USER || 'admin')

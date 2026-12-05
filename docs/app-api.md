@@ -66,8 +66,18 @@ signer_sha256, min_sdk, notes_fa, notes_en, released_at}`.
 `{"version": "<hash>", "dns": [...], "endpoints": [AppEndpoint]}` — see
 `internal/subscription/appconfig.go`. `engine` is `xray` (with `outbound`,
 optional `extra_outbounds`), `ikev2` (with `ikev2{server, remote_id,
-username, password, ca_cert}`) or `none` (with `reason`: `ikev2_psk_eap`, `legacy_vpn`, `plain_unencrypted`, `unsupported link`). Contains the
+username, password, ca_cert}`) or `none` (with `reason`: `ikev2_psk_eap`, `ikev2_server_id`, `ikev2_cert_ecdsa`, `legacy_vpn`, `plain_unencrypted`, `insecure_not_allowed`, `insecure_tls_engine`, `unsupported link`). Contains the
 user's proxy credentials: the app keeps it only in its encrypted store.
+
+v1.4.0: each endpoint has `security_class`, how its traffic is really
+protected: `reality`, `tls` (certificate verified or pinned), `tls_noverify`
+(TLS without verification and without a pin), `protocol` (the protocol's own
+encryption, no TLS: VMess, Shadowsocks AEAD, VLESS encryption, WireGuard),
+`ipsec`, `none`. `tls_noverify` and `none` endpoints are `engine: none`
+with `insecure_not_allowed` unless the panel setting `app_allow_insecure`
+is `1`; with it, `none` endpoints the engine accepts are offered and
+`tls_noverify` ones still get `insecure_tls_engine` (Xray 26 removed
+`allowInsecure`). Subscription links for other clients are unchanged.
 A user who may not connect (limited, expired, disabled, on hold) gets
 `{"version": "blocked-<status>", "blocked": "<status>", "endpoints": []}`.
 

@@ -46,7 +46,7 @@ async function delAdmin(a) { if (await confirmBox(t('ادمین') + ' ' + a.user
 function togglePerm(list, p) { const i = list.indexOf(p); i >= 0 ? list.splice(i, 1) : list.push(p) }
 async function saveAddress() {
   const s = st.value.settings
-  await act(() => put('/settings', { panel_domain: s.panel_domain || '', panel_path: s.panel_path || '/', sub_domain: s.sub_domain || '', sub_path: s.sub_path || '/sub', server_name: s.server_name || '', vpn_dns: s.vpn_dns || '', geoip_enabled: s.geoip_enabled || '1', acme_email: s.acme_email || '', speed_limit_scope: s.speed_limit_scope || 'total', xray_proxy_header: s.xray_proxy_header || '', sub_show_dedicated_ip: s.sub_show_dedicated_ip || '1', device_expiry_days: String(s.device_expiry_days || '0') }), t('تنظیمات ذخیره شد'))
+  await act(() => put('/settings', { panel_domain: s.panel_domain || '', panel_path: s.panel_path || '/', sub_domain: s.sub_domain || '', sub_path: s.sub_path || '/sub', server_name: s.server_name || '', vpn_dns: s.vpn_dns || '', geoip_enabled: s.geoip_enabled || '1', acme_email: s.acme_email || '', speed_limit_scope: s.speed_limit_scope || 'total', xray_proxy_header: s.xray_proxy_header || '', sub_show_dedicated_ip: s.sub_show_dedicated_ip || '1', app_allow_insecure: s.app_allow_insecure || '0', device_expiry_days: String(s.device_expiry_days || '0') }), t('تنظیمات ذخیره شد'))
   loadSettings()
 }
 async function obtainSSL() {
@@ -190,6 +190,9 @@ const certInfo = computed(() => Object.values(st.value?.tls || {}))
               <span class="hint">{{ t('«مجموع مشترک»: یک سقف برای همه نودها، IPها، پروتکل‌ها و دستگاه‌های کاربر که بین نودهای فعال تقسیم می‌شود. هر کاربر دامنه خودش را دارد (فرم کاربر)؛ این گزینه فقط کاربران جدید را تعیین می‌کند.') }}</span></label>
             <label class="f">{{ t('نمایش IP اختصاصی در صفحه اشتراک') }}
               <select data-testid="set-sub-show-ip" v-model="st.settings.sub_show_dedicated_ip"><option value="1">{{ t('نمایش به همان کاربر') }}</option><option value="0">{{ t('عدم نمایش') }}</option></select></label>
+            <label class="f">{{ t('اجازه پیکربندی‌های ناامن Xray در برنامه') }}
+              <select data-testid="set-app-insecure" v-model="st.settings.app_allow_insecure"><option value="0">{{ t('خیر (پیشنهادی)') }}</option><option value="1">{{ t('بله') }}</option></select>
+              <span class="hint">{{ t('برنامه Vaslid VPN به‌طور پیش‌فرض اتصال بدون رمزنگاری یا TLS بدون بررسی گواهی را استفاده نمی‌کند. لینک‌های اشتراک برای کلاینت‌های دیگر تغییری نمی‌کند.') }}</span></label>
             <label class="f">{{ t('حذف خودکار دستگاه‌های بدون فعالیت (روز)') }}
               <input data-testid="set-device-expiry" v-model.trim="st.settings.device_expiry_days" type="number" min="0" max="3650" class="ltr" placeholder="0">
               <span class="hint">{{ t('۰ = هرگز. دستگاهی که در این مدت لینک اشتراک را باز نکرده حذف می‌شود و جای آن در سقف دستگاه آزاد می‌شود.') }}</span></label>

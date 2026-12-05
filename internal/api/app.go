@@ -452,6 +452,7 @@ func (s *Server) appConfig(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	sc.AllowInsecureApp = s.S.Setting(ctx, store.SetAppAllowInsecure) == "1"
 	writeJSON(w, 200, sc.AppConfig(s.hostMeta(ctx, sc)))
 }
 

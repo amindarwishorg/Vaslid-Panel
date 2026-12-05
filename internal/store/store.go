@@ -105,6 +105,9 @@ const (
 	// SetSubShowIP: "1" (default) shows a user its own dedicated IPs on its
 	// subscription page, "0" hides them.
 	SetSubShowIP = "sub_show_dedicated_ip"
+	// SetAppAllowInsecure: "1" lets the Vaslid VPN app use Xray configs
+	// whose TLS certificate is not verified (no pin); default "0" (v1.4.0)
+	SetAppAllowInsecure = "app_allow_insecure"
 	// SetSubCSRFKey: random key of the subscription page's form tokens
 	// (never editable through the API, never returned by it).
 	SetSubCSRFKey = "sub_csrf_key"

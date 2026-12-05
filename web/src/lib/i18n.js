@@ -250,6 +250,8 @@ export const en = {
   'ایجنت این نود از IP اختصاصی پشتیبانی نمی‌کند؛ ابتدا نود را آپدیت کنید. تا آن زمان صاحبان IP روی این نود سرویس نمی‌گیرند و ایجنت قدیمی ممکن است ترافیک کاربران مشترک را از هر IP تنظیم‌شده روی سرور خارج کند؛ نود دارای IP اختصاصی را به نسخه قدیمی‌تر از v1.0.1 برنگردانید.': 'This node\'s agent does not support dedicated IPs; update the node. Until then IP owners get no service on this node, and an older agent may send shared users out of any address configured on the server: do not roll a node with dedicated IPs back below v1.0.1.',
   'ظرفیت و بار فعلی': 'Capacity and current load', 'کاربران آنلاین': 'Online users', 'نشست‌ها': 'Sessions', 'دیسک': 'Disk', 'دانلود/آپلود لحظه‌ای': 'Live download/upload', 'پیشنهادهای ظرفیت (بر اساس داده اندازه‌گیری‌شده)': 'Capacity advice (from measured data)',
   'نمایش IP اختصاصی در صفحه اشتراک': 'Show dedicated IP on the subscription page', 'نمایش به همان کاربر': 'Show to that user', 'عدم نمایش': 'Hide',
+  'اجازه پیکربندی‌های ناامن Xray در برنامه': 'Allow insecure Xray configurations in the app', 'خیر (پیشنهادی)': 'No (recommended)', 'بله': 'Yes',
+  'برنامه Vaslid VPN به‌طور پیش‌فرض اتصال بدون رمزنگاری یا TLS بدون بررسی گواهی را استفاده نمی‌کند. لینک‌های اشتراک برای کلاینت‌های دیگر تغییری نمی‌کند.': 'By default the Vaslid VPN app does not use connections without encryption or TLS without certificate verification. Subscription links for other clients do not change.',
   '٪': '%',
   'داشبورد': 'Dashboard', 'کاربران': 'Users', 'هاست‌ها': 'Hosts', 'گروه‌ها': 'Groups', 'نودها': 'Nodes', 'هسته‌ها': 'Cores', 'تنظیمات': 'Settings',
   'خروج': 'Log out', 'ورود': 'Log in', 'نام کاربری': 'Username', 'رمز عبور': 'Password', 'کد دو مرحله‌ای': 'Two-factor code',

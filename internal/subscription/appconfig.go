@@ -2,9 +2,12 @@ package subscription
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -38,6 +41,10 @@ type AppEndpoint struct {
 	// Reason says why and which external route works).
 	Engine string `json:"engine"`
 	Reason string `json:"reason,omitempty"`
+	// SecurityClass: how the traffic is protected (v1.4.0): reality | tls
+	// (verified or pinned) | tls_noverify | protocol (encrypted by the
+	// protocol, no TLS) | ipsec | none
+	SecurityClass string `json:"security_class,omitempty"`
 	// Outbound: the Xray outbound (tag "proxy") for Engine xray.
 	Outbound map[string]any `json:"outbound,omitempty"`
 	// Extra: further outbounds the proxy needs (the TLS fragment dialer).
@@ -115,11 +122,31 @@ func (c *Context) AppConfig(meta map[int64]HostMeta) AppConfig {
 			}
 			e.Engine, e.Outbound = "xray", ob
 			e.Variant = xrayVariant(ib, eff, it.Link)
-			if plainOverInternet(it.Protocol, ob) {
+			e.SecurityClass = securityClass(it.Protocol, ob)
+			if e.SecurityClass == "tls" && linkUnverifiedTLS(it.Link) {
+				e.SecurityClass = "tls_noverify" // the parser drops allowInsecure; the link says it
+			}
+			switch {
+			case e.SecurityClass == "tls_noverify":
+				// TLS without certificate verification (no pin): open to an
+				// active man in the middle. Not allowed by default (W-24);
+				// allowed, the app's engine still refuses it — Xray 26
+				// removed allowInsecure (pinning or a valid certificate)
+				reason := "insecure_not_allowed"
+				if c.AllowInsecureApp {
+					reason = "insecure_tls_engine"
+				}
+				e.Engine, e.Reason, e.Outbound, e.Extra = "none", reason, nil, nil
+			case plainOverInternet(it.Protocol, ob):
 				// Xray ≥ 26.11 (the app's engine) refuses VLESS without
 				// TLS/REALITY/encryption and Trojan without TLS to a public
 				// address: the traffic would cross the internet unencrypted.
 				e.Engine, e.Reason, e.Outbound, e.Extra = "none", "plain_unencrypted", nil, nil
+			case e.SecurityClass == "none" && !c.AllowInsecureApp:
+				// no encryption at all (e.g. Shadowsocks "none") and the
+				// engine would run it: only when the administrator allows
+				// insecure configurations
+				e.Engine, e.Reason, e.Outbound, e.Extra = "none", "insecure_not_allowed", nil, nil
 			}
 		case contract.ProtoHysteria2:
 			var hc protocols.HysteriaConfig
@@ -137,7 +164,7 @@ func (c *Context) AppConfig(meta map[int64]HostMeta) AppConfig {
 			if o := core.Secrets["obfs_password"]; o != "" {
 				ss["finalmask"] = map[string]any{"udp": []any{map[string]any{"type": "salamander", "settings": map[string]any{"password": o}}}}
 			}
-			e.Engine, e.Variant = "xray", "hysteria2"
+			e.Engine, e.Variant, e.SecurityClass = "xray", "hysteria2", "tls"
 			e.Outbound = map[string]any{"tag": "proxy", "protocol": "hysteria",
 				"settings": map[string]any{"version": 2, "address": h.Address, "port": hc.Port}, "streamSettings": ss}
 		case contract.ProtoWireGuard:
@@ -147,7 +174,7 @@ func (c *Context) AppConfig(meta map[int64]HostMeta) AppConfig {
 			if err != nil {
 				continue
 			}
-			e.Engine, e.Variant = "xray", "wireguard"
+			e.Engine, e.Variant, e.SecurityClass = "xray", "wireguard", "protocol"
 			e.Outbound = map[string]any{"tag": "proxy", "protocol": "wireguard", "settings": map[string]any{
 				"secretKey": c.User.WGPrivateKey, "address": []string{ip + "/32"}, "mtu": wc.MTU, "noKernelTun": true,
 				"peers": []any{map[string]any{"publicKey": wc.PublicKey, "endpoint": joinHostPort(h.Address, wc.Port), "keepAlive": 25, "allowedIPs": []string{"0.0.0.0/0", "::/0"}}}}}
@@ -180,7 +207,7 @@ func (c *Context) AppConfig(meta map[int64]HostMeta) AppConfig {
 			if ic.CertSource != "panel" && ic.CertSource != "acme" {
 				ik.CACert = core.Secrets["cert_pem"]
 			}
-			e.Engine, e.IKEv2 = "ikev2", ik
+			e.Engine, e.IKEv2, e.SecurityClass = "ikev2", ik, "ipsec"
 		case contract.ProtoL2TP:
 			e.Engine, e.Reason, e.Variant = "none", "legacy_vpn", "l2tp/ipsec"
 		case contract.ProtoIPsec:
@@ -226,6 +253,78 @@ func xrayVariant(ib *store.Inbound, e effective, link string) string {
 
 // plainOverInternet: a VLESS (without VLESS encryption) or Trojan outbound
 // with no transport security to a non-private server address.
+// securityClass classifies an Xray outbound by how its traffic is really
+// protected (plan E6): REALITY; TLS verified or pinned; TLS without
+// verification; encryption of the protocol itself without TLS (VMess,
+// Shadowsocks AEAD, VLESS encryption); none.
+func securityClass(proto string, ob map[string]any) string {
+	ss, _ := ob["streamSettings"].(map[string]any)
+	sec, _ := ss["security"].(string)
+	switch sec {
+	case "reality":
+		return "reality"
+	case "tls":
+		ts, _ := ss["tlsSettings"].(map[string]any)
+		insecure, _ := ts["allowInsecure"].(bool)
+		pin, _ := ts["pinnedPeerCertSha256"].(string)
+		if insecure && pin == "" {
+			return "tls_noverify"
+		}
+		return "tls"
+	}
+	settings, _ := ob["settings"].(map[string]any)
+	switch proto {
+	case "vmess":
+		return "protocol"
+	case "shadowsocks":
+		if sv, _ := settings["servers"].([]any); len(sv) > 0 {
+			if s0, _ := sv[0].(map[string]any); s0 != nil {
+				if m, _ := s0["method"].(string); m == "none" || m == "plain" {
+					return "none"
+				}
+			}
+		}
+		return "protocol"
+	case "vless":
+		if vn, _ := settings["vnext"].([]any); len(vn) > 0 {
+			if v, _ := vn[0].(map[string]any); v != nil {
+				if users, _ := v["users"].([]any); len(users) > 0 {
+					if u, _ := users[0].(map[string]any); u != nil {
+						if enc, _ := u["encryption"].(string); enc != "" && enc != "none" {
+							return "protocol"
+						}
+					}
+				}
+			}
+		}
+	}
+	return "none"
+}
+
+// linkUnverifiedTLS: the share link asks for TLS without certificate
+// verification and without a certificate pin.
+func linkUnverifiedTLS(link string) bool {
+	u, err := url.Parse(link)
+	if err != nil || u.Scheme == "vmess" {
+		if strings.HasPrefix(link, "vmess://") {
+			raw := strings.TrimPrefix(link, "vmess://")
+			b, err := base64.StdEncoding.DecodeString(raw)
+			if err != nil {
+				b, _ = base64.RawStdEncoding.DecodeString(raw)
+			}
+			var v map[string]any
+			if json.Unmarshal(b, &v) == nil {
+				ai := fmt.Sprint(v["allowInsecure"])
+				return (ai == "1" || ai == "true") && fmt.Sprint(v["pcs"]) == "<nil>"
+			}
+		}
+		return false
+	}
+	q := u.Query()
+	ai := q.Get("allowInsecure")
+	return (ai == "1" || ai == "true" || q.Get("insecure") == "1") && q.Get("pcs") == ""
+}
+
 func plainOverInternet(proto string, ob map[string]any) bool {
 	if proto != "vless" && proto != "trojan" {
 		return false

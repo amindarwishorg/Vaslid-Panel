@@ -135,6 +135,7 @@ unless the field name says `_gb` / `_mbps`.
 | POST | /api/nodes/{id}/ips/{ipid}/{action} | nodes | `assign` `{user_id}` (available/reserved only; 409 on a concurrent assignment; one IP per user per node), `access` `{access: selected\|public, user_ids[]}` (v1.1.0: free IP or an IP that already is selected/public; removed users' sessions are closed; a dedicated IP must be released first), `release` (→ releasing until the node applied it, then available), `disable`, `enable`, `reserve` |
 | GET | /api/users/{id}/ips | users | dedicated IPs the user owns |
 | PUT | /api/nodes/{id}/ips/{ipid}/geo | nodes | v1.3.0: approximate location of the IP `{country, country_code, region, city, postal, lat, lon, accuracy_km}` (stored as manual; a lookup never overwrites it), `null` clears it. Used by the app's optional location sync |
+| POST | /api/nodes/ips/geo/refresh | nodes | v1.4.0: looks up the location of every node address now (ipwho.is, then ipapi.co, then the provider's data centre; manual entries stay) → `{updated}`. The panel also does this on its own every 10 minutes for missing or 30-day-old locations (GeoIP setting on) |
 
 ### Cores (protocols), inbounds, routing
 | Method | Path | Perm | Body / notes |
@@ -158,7 +159,7 @@ unless the field name says `_gb` / `_mbps`.
 | Method | Path | Perm | Body / notes |
 |---|---|---|---|
 | GET | /api/settings | settings | |
-| PUT | /api/settings | settings | any of `panel_domain, panel_path, sub_domain, sub_path, acme_email, geoip_enabled, server_name, vpn_dns, speed_limit_scope (node\|total), xray_proxy_header, sub_show_dedicated_ip (0\|1), device_expiry_days (0–3650, v1.1.0: subscription devices not seen for that many days are removed; 0 = never)` |
+| PUT | /api/settings | settings | any of `panel_domain, panel_path, sub_domain, sub_path, acme_email, geoip_enabled, server_name, vpn_dns, speed_limit_scope (node\|total), xray_proxy_header, sub_show_dedicated_ip (0\|1), device_expiry_days (0–3650, v1.1.0: subscription devices not seen for that many days are removed; 0 = never), app_allow_insecure (0\|1, v1.4.0: the app may use Xray configs whose TLS certificate is not verified; default 0)`; v1.4.0: speed_limit_scope is the scope of NEW users (default total), each user has its own `speed_scope` |
 | POST | /api/settings/ssl | settings | obtain the panel certificate now |
 | GET | /api/settings/backup | owner | downloads a `.tar.gz` (DB snapshot + master key + CA key: owner only since v1.0.0) |
 | POST | /api/settings/restore | owner | multipart upload of a backup |
