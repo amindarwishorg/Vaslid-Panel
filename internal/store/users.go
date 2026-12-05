@@ -27,32 +27,32 @@ const gib = int64(1024 * 1024 * 1024)
 
 // User is a VPN subscriber.
 type User struct {
-	ID             int64   `json:"id"`
-	Username       string  `json:"username"`
-	Status         string  `json:"status"`
-	ForcedStatus   string  `json:"forced_status"`
-	DataLimit      int64   `json:"data_limit"`
-	UsedBytes      int64   `json:"used_bytes"`
-	LifetimeBytes  int64   `json:"lifetime_bytes"`
-	ExpireAt       *int64  `json:"expire_at"`
-	OnHold         bool    `json:"on_hold"`
-	OnHoldDays     int     `json:"on_hold_days"`
-	ActivatedAt    *int64  `json:"activated_at"`
-	DeviceLimit    int     `json:"device_limit"`
-	SpeedLimitMbps int     `json:"speed_limit_mbps"`
+	ID             int64  `json:"id"`
+	Username       string `json:"username"`
+	Status         string `json:"status"`
+	ForcedStatus   string `json:"forced_status"`
+	DataLimit      int64  `json:"data_limit"`
+	UsedBytes      int64  `json:"used_bytes"`
+	LifetimeBytes  int64  `json:"lifetime_bytes"`
+	ExpireAt       *int64 `json:"expire_at"`
+	OnHold         bool   `json:"on_hold"`
+	OnHoldDays     int    `json:"on_hold_days"`
+	ActivatedAt    *int64 `json:"activated_at"`
+	DeviceLimit    int    `json:"device_limit"`
+	SpeedLimitMbps int    `json:"speed_limit_mbps"`
 	// SpeedScope (v1.4.0): "node" or "total" (SpeedScopeOf; "" = the panel's default)
-	SpeedScope string `json:"speed_scope"`
-	Note       string `json:"note"`
-	SubToken   string `json:"sub_token"`
-	UUID           string  `json:"-"`
-	Secret         string  `json:"-"`
-	WGPrivateKey   string  `json:"-"`
-	WGPublicKey    string  `json:"-"`
-	CreatedAt      int64   `json:"created_at"`
-	UpdatedAt      int64   `json:"updated_at"`
-	LastOnlineAt   *int64  `json:"last_online_at"`
-	GroupIDs       []int64 `json:"group_ids"`
-	Online         bool    `json:"online"`
+	SpeedScope   string  `json:"speed_scope"`
+	Note         string  `json:"note"`
+	SubToken     string  `json:"sub_token"`
+	UUID         string  `json:"-"`
+	Secret       string  `json:"-"`
+	WGPrivateKey string  `json:"-"`
+	WGPublicKey  string  `json:"-"`
+	CreatedAt    int64   `json:"created_at"`
+	UpdatedAt    int64   `json:"updated_at"`
+	LastOnlineAt *int64  `json:"last_online_at"`
+	GroupIDs     []int64 `json:"group_ids"`
+	Online       bool    `json:"online"`
 }
 
 // OnlineWindow is how recent traffic/session must be to count as online.
