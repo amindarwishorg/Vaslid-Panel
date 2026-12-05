@@ -21,7 +21,7 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 } > "$OUT"
 
 # modules linked into the Android engine (not the main module, not std)
-GOOS=android GOARCH=arm64 CGO_ENABLED=1 GOFLAGS=-mod=mod \
+GOOS=android GOARCH=arm64 CGO_ENABLED=1 GOFLAGS=-mod=readonly \
   go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}}|{{.Version}}|{{.Dir}}{{end}}{{end}}' . \
   | sort -u | grep -v '^$' > "$tmp/mods"
 n=0
