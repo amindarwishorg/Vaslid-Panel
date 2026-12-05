@@ -5,6 +5,62 @@ All notable changes of Vaslid Panel. Versions follow [semver](https://semver.org
 [docs/release-readiness.md](docs/release-readiness.md)). Every release on GitHub
 carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
 
+## [1.3.0] — UNRELEASED
+
+Upgrade from v1.0.0 … v1.2.0: update the panel first, then the nodes.
+Database schema 13; agent feature `lease-wait`. Guide:
+[docs/upgrade-1.3.0.md](docs/upgrade-1.3.0.md). Companion: **Vaslid VPN
+for Android 1.0.0** (docs/app.md).
+
+### Vaslid VPN for Android (new)
+- Kotlin/Compose app with a Go engine (Xray-core 26.11.9 through gomobile):
+  VLESS/VMess/Trojan (TCP/WS/gRPC, TLS/REALITY), Shadowsocks (AEAD,
+  2022), Hysteria2 and WireGuard in one TUN engine; IKEv2 through Android's
+  built-in client (Android 11+). Plain VLESS/Trojan without encryption over
+  the internet is listed as unsupported with the reason.
+- Login with a 6-character code (panel identified by the stamped APK, a
+  `vaslid://pair` link/QR or typed), device key in the Android Keystore with
+  key attestation, rotating tokens; Account / Protocol / Connection tabs;
+  Persian first (RTL, Jalali), English.
+- Reliable reconnect after network changes, live server switch, kill switch
+  through Android's Always-on + Lockdown, notification and Quick Settings
+  tile, optional mock location from the panel's IP location, self update
+  with sha256 + signer checks (direct flavor), Play flavor (AAB).
+- Panel: App page (overview, devices, releases, settings, events), per-user
+  login codes, device and session limits, APK downloads from the
+  subscription page with daily limits and one-time tickets.
+
+### Byte lease v2 (known gap 56)
+- A node counts as active for 30 s after traffic (was 15 min); with nobody
+  active the node used last keeps the bulk; idle nodes keep a seed of at
+  most 32 MiB that shrinks with the remainder.
+- A node asks for more through a panel long-poll (`GET /v1/wait`) as soon as
+  half of its lease is spent or less than 3 s are left at the user's rate;
+  the panel collects that node and re-plans at once. Σ leases ≤ remaining
+  quota is unchanged.
+
+### Hetzner Floating IPs through the API (§19)
+- Optional owner-only Hetzner Cloud token (sealed, never returned). Node IP
+  discovery reads only the node's own server and its Floating IPs; assigned
+  FIPs not yet on the OS are offered and configured by the agent; sync notes
+  pool FIPs Hetzner no longer reports on the server.
+
+### Security
+- `GET /api/settings` no longer returns sealed secrets (finding 100).
+- Proxy users can no longer reach the node's own public/floating addresses
+  (finding 103): Xray traffic to any local address is rejected in the
+  kernel, Hysteria2's ACL rejects the node's addresses.
+- Node binaries: Xray-core v26.3.27 and Hysteria app/v2.14.0 rebuilt with
+  patched dependencies (x/net, x/crypto, gRPC …); app engine on Xray 26.11.9
+  (govulncheck clean, toolchain go1.27.4).
+
+### Fixes
+- Owner-only Settings controls (rotate the panel SSH key, Hetzner token)
+  were hidden even from the owner (the UI checked a field the API never
+  sends).
+- Disabled IPs (§20) verified on real nodes for every protocol with live and
+  stale client configurations: no traffic leaves (test evidence session 12).
+
 ## [1.2.0] — 2026-12-04
 
 Upgrade from v1.0.0, v1.0.1, v1.0.2 or v1.1.0: update the panel first, then

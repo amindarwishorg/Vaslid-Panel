@@ -47,6 +47,63 @@ action (documented in the admin guide). The panel only sends GET requests
 panel after the test.
 
 
+### §20 Disabled IP, live and stale configurations (v1.3.0-dev.4/dev.5)
+
+`tests/real/ippool/disabled_ip_test.sh`: every link of a test user through
+the IP, then the IP disabled in the pool; "live" = the subscription after
+the disable, "stale" = the configuration fetched before (replayed from a
+local copy, `subsnap.py`); then enabled again. Observer on the AWS
+instance 13.63.157.39 (Hetzner node, AWS ip3) or on the Hetzner node (AWS
+main IP); a probe passes only if the observer sees it.
+
+| IP | Before | Live (subscription) | Stale configuration | Enabled again |
+|---|---|---|---|---|
+| Hetzner FIP 167.233.177.86 (dedicated `own1`): Hysteria2, REALITY, Trojan-TLS, XAuth, L2TP, IKEv2 | 6/6 TCP+UDP from the FIP | hosts and profiles gone | **0 leaks**: Xray/Hy2 TCP fail, XAuth and L2TP refused, IKEv2 SA up without traffic | 6/6, same owner and mode |
+| AWS ip3 13.63.243.249 (selected users): 8 Xray/Hy2, XAuth, WireGuard, IKEv2, L2TP | 12/12 (REALITY UDP n/a on that host) | gone; WireGuard with the live config: no traffic | **0 leaks** (12/12 fail; XAuth/IKEv2 authenticate, no traffic) | 11/12 at once; ip3-trojan-tls failed once, 3/3 afterwards (known gap 62) |
+| AWS main 13.63.157.39 (dedicated `scA`): 9 Xray/Hy2, 2 WireGuard, XAuth, IKEv2, L2TP | 14/14 | gone | **0 leaks** (14/14 fail) | 14/14, same owner |
+
+IKEv2 EAP and XAuth authenticated on a disabled IP with a stale profile
+(charon's shared EAP/XAuth secret type) but carried nothing and were
+terminated by the agent in the same second (security review finding 101).
+The cloud metadata address stayed unreachable through WireGuard (IMDS=000).
+
+### App engine on Xray 26.11.9 (v1.3.0-dev.5/dev.6, emulator `vaslid-test`)
+
+| Check | Result |
+|---|---|
+| "Test all" after the engine update | **Bug found and fixed** (7022267): every WireGuard endpoint with a domain timed out on Android (passed on macOS): Xray 26.x resolves the peer through its DNS module, whose `localhost` server reads the missing `/etc/resolv.conf`, and the fallback DNS is routed into the tunnel being built. Engine test binary run on the emulator showed the error; the engine now resolves peers with the bootstrap resolver. Afterwards **41/41** Xray endpoints answered in the app (IKEv2 not probeable) |
+| WireGuard connection in the app | AWS ip4 WireGuard → exit 51.20.221.254 (2/2); live switch to Hetzner `wg-fresh` → 91.107.244.174 (2/2) |
+| Hetzner node after the node binaries update (Xray 26.3.27 + patched deps, Hysteria app/v2.14.0) | 23/23 Xray/Hysteria2 links TCP+UDP, Linux client |
+| Plain VLESS/Trojan over the internet | listed as unsupported with reason `plain_unencrypted` (Xray ≥ 26.11 refuses them; known gap 61) |
+
+### Byte lease v2: moving to another node (Z-05, real nodes)
+
+`tests/real/client/lease_switch.sh`, test user `lease2` (5 GiB quota),
+Hetzner REALITY ⇄ AWS ip4 REALITY: A downloads first (A becomes the active
+node), then B within ~0.7 s; result: does B's first connection run through,
+and how long a new connection needs after a cut. The speed limit is set on
+the user (enforced by the node) and the target is a public speed-test URL:
+an echo on a node itself is not realistic (finding 103) and `curl
+--limit-rate` does not slow the node (buffers fill at line rate).
+
+| Version | Idle seed / agent request | 5 Mbit/s | 20 Mbit/s | 100 Mbit/s | unlimited |
+|---|---|---|---|---|---|
+| dev.5 | 1 MiB / at half of the lease | (cut after 1.4–2.5 MiB with curl's rate limit, recovered in 0.4–3.1 s) | — | — | cut after 1.6–2.4 MiB, recovered in 3.1 s |
+| dev.6 | 16 MiB / at half | 2/2 no cut | 2/2 no cut | 0/2: cut after ~16 MiB, recovered in 2.4–3.5 s | 1/2 |
+| rc.1 | 32 MiB / at half or < 3 s left at the rate | see below | | | |
+
+Panel rows sampled every 0.2 s during a switch show the cause: a top-up
+(agent request, collection of that node, both policy phases) took 0.6–1.8 s,
+longer than the second half of the seed lasts at 100 Mbit/s. The sum of the
+leases never exceeded the remaining quota in any sample.
+
+### Finding 103: proxy traffic to the node's own address
+
+During the lease test a proxy link reached a test echo on the Hetzner node's
+own public address (91.107.244.174:18080) at loopback speed, past the
+shaper. The agent API stayed closed (its guard admits only the panel). Fixed
+in da7a194 (marked traffic to any local address rejected; Hysteria2 ACL).
+
 ## Session 11 — v1.2.0 (2026-12-03): every IP independent, per-IP cores, PPTP removed
 
 Environment: test panel paneltest.vaslid.com (Hetzner, also the test
