@@ -472,9 +472,29 @@ func (s *Server) hostMeta(ctx context.Context, sc *subscription.Context) map[int
 		if _, ok := ipsByNode[*h.NodeID]; !ok {
 			ipsByNode[*h.NodeID], _ = s.S.ListNodeIPs(ctx, *h.NodeID)
 		}
+		// v1.4.0 (W-36): country code and city for the app's flags and
+		// groups, from the geo of the host's own IP, else the node's
+		// primary IP
+		var geoIP, primary *store.NodeIP
 		for _, ip := range ipsByNode[*h.NodeID] {
 			if ip.PublicIP == h.Address || (ip.Domain != "" && strings.EqualFold(ip.Domain, h.Address)) {
 				m.Access = ip.Access
+				geoIP = ip
+			}
+			if h.IPID != nil && ip.ID == *h.IPID {
+				geoIP = ip
+			}
+			if ip.IsMain() && primary == nil {
+				primary = ip
+			}
+		}
+		if geoIP == nil || geoIP.Geo == nil {
+			geoIP = primary
+		}
+		if geoIP != nil && geoIP.Geo != nil {
+			m.CountryCode, m.City = strings.ToUpper(geoIP.Geo.CountryCode), geoIP.Geo.City
+			if m.Country == "" {
+				m.Country = geoIP.Geo.Country
 			}
 		}
 		out[h.ID] = m

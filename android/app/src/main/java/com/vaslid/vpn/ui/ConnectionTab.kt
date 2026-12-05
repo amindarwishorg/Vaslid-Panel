@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
@@ -62,11 +63,14 @@ fun ConnectionTab(vm: MainViewModel, onChoose: () -> Unit) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(state) { while (state is VpnState.Connected) { now = System.currentTimeMillis(); delay(1000) } }
 
-    val color by animateColorAsState(when (state) {
+    val verifiedAt by vm.connection.lastVerified.collectAsStateWithLifecycle()
+    val color by animateColorAsState(when (val st = state) {
         is VpnState.Connected -> Brand.Green
         is VpnState.Connecting, is VpnState.Reconnecting -> Brand.Amber
+        is VpnState.Disconnected -> if (st.error != null) Brand.Red else Brand.Slate
         else -> Brand.Slate
     }, label = "state")
+    val busy = state is VpnState.Connecting || state is VpnState.Reconnecting
     val label = when (state) {
         is VpnState.Connected -> stringResource(R.string.state_connected)
         is VpnState.Connecting -> stringResource(R.string.state_connecting)
@@ -76,8 +80,10 @@ fun ConnectionTab(vm: MainViewModel, onChoose: () -> Unit) {
     }
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
-        // the big button
-        Box(Modifier.padding(top = 12.dp).size(184.dp).clip(CircleShape).border(6.dp, color.copy(alpha = 0.35f), CircleShape)
+        // the big button; a turning ring while the tunnel is being set up
+        Box(Modifier.padding(top = 12.dp).size(200.dp), contentAlignment = Alignment.Center) {
+        if (busy) CircularProgressIndicator(Modifier.size(200.dp).testTag("connecting_ring"), color = color, strokeWidth = 4.dp)
+        Box(Modifier.size(184.dp).clip(CircleShape).border(6.dp, color.copy(alpha = 0.35f), CircleShape)
             .background(color.copy(alpha = 0.12f))
             .clickable(enabled = ep != null || state.active) { vm.toggleConnection() }
             .semantics { contentDescription = label }
@@ -88,6 +94,7 @@ fun ConnectionTab(vm: MainViewModel, onChoose: () -> Unit) {
                 Text(if (state.active) stringResource(R.string.disconnect) else stringResource(R.string.connect), color = color,
                     fontWeight = FontWeight.SemiBold)
             }
+        }
         }
         Text(label, style = MaterialTheme.typography.titleLarge, color = color, modifier = Modifier.testTag("state"))
         val s = state
@@ -111,13 +118,24 @@ fun ConnectionTab(vm: MainViewModel, onChoose: () -> Unit) {
                 // app no byte counts (no misleading zeros)
                 if (s.endpoint.engine == "ikev2") Text(stringResource(R.string.ikev2_no_stats), style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Stat(stringResource(R.string.upload), Format.rate((rates?.optLong("up_rate") ?: 0) / 5, fa), Format.bytes(rates?.optLong("up") ?: 0, fa))
-                    Stat(stringResource(R.string.download), Format.rate((rates?.optLong("down_rate") ?: 0) / 5, fa), Format.bytes(rates?.optLong("down") ?: 0, fa))
+                else {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Stat(stringResource(R.string.upload), Format.rate((rates?.optLong("up_rate") ?: 0) / 5, fa), Format.bytes(rates?.optLong("up") ?: 0, fa))
+                        Stat(stringResource(R.string.download), Format.rate((rates?.optLong("down_rate") ?: 0) / 5, fa), Format.bytes(rates?.optLong("down") ?: 0, fa))
+                    }
+                    if (s.endpoint.engine == "charon") Text(stringResource(R.string.stats_ipsec_overhead), style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 exit?.optString("ip")?.takeIf { it.isNotEmpty() }?.let {
                     Text(stringResource(R.string.exit_ip) + ": " + it, modifier = Modifier.padding(top = 8.dp).testTag("exit_ip"))
                 }
+                exit?.optJSONObject("geo")?.let { g ->
+                    val place = listOf(g.optString("city"), g.optString("country")).filter { it.isNotEmpty() }.joinToString(fa.let { if (it) "، " else ", " })
+                    if (place.isNotEmpty()) Text(flag(g.optString("country_code")) + " " + place, style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.testTag("exit_place"))
+                }
+                if (verifiedAt > 0) Text(stringResource(R.string.health_checked, Format.duration(((now - verifiedAt) / 1000).coerceAtLeast(0), fa)),
+                    style = MaterialTheme.typography.labelSmall, color = Brand.Green, modifier = Modifier.padding(top = 4.dp).testTag("health"))
             }
         }
         Section {

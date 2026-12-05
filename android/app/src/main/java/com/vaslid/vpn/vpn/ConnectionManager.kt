@@ -50,6 +50,27 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
     /** Exit IP and location seen by the panel through the tunnel. */
     val exit = MutableStateFlow<JSONObject?>(null)
     val rates = MutableStateFlow<JSONObject?>(null)
+    /** When the tunnel last passed a connectivity check (0: not yet). */
+    val lastVerified = MutableStateFlow(0L)
+    private var uidBase: LongArray? = null
+    private var uidLast: LongArray? = null
+
+    /**
+     * Byte counts for the strongSwan helper: it runs under the app's UID, so
+     * the UID's traffic counters are the tunnel's (ESP-in-UDP, i.e. with
+     * the IPsec overhead) — plus the app's own few requests to the panel.
+     */
+    private fun uidRates(): JSONObject? {
+        val uid = android.os.Process.myUid()
+        val rx = android.net.TrafficStats.getUidRxBytes(uid)
+        val tx = android.net.TrafficStats.getUidTxBytes(uid)
+        if (rx < 0 || tx < 0) return null
+        val base = uidBase ?: longArrayOf(rx, tx).also { uidBase = it }
+        val last = uidLast ?: base
+        uidLast = longArrayOf(rx, tx)
+        return JSONObject().put("up", tx - base[1]).put("down", rx - base[0])
+            .put("up_rate", tx - last[1]).put("down_rate", rx - last[0])
+    }
 
     private var job: Job? = null
     private val generation = java.util.concurrent.atomic.AtomicLong()
@@ -213,6 +234,8 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
             if (!mine()) return
             if (ok) {
                 attempt = 0
+                lastVerified.value = System.currentTimeMillis()
+                uidBase = null; uidLast = null
                 set(VpnState.Connected(ep, System.currentTimeMillis()))
                 afterConnected(ep)
                 // watch: two failed checks in a row = connection lost
@@ -220,9 +243,13 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
                 var beat = 0
                 while (currentCoroutineContext().isActive && session.wantConnected && mine() && _state.value is VpnState.Connected) {
                     delay(5_000)
-                    if (ep.engine == "xray") rates.value = runCatching { JSONObject(Engine.stats()) }.getOrNull()
+                    rates.value = when (ep.engine) {
+                        "xray" -> runCatching { JSONObject(Engine.stats()) }.getOrNull()
+                        "charon" -> uidRates()
+                        else -> null
+                    }
                     if (++beat % 4 == 0) {
-                        misses = if (verify()) 0 else misses + 1
+                        misses = if (verify()) { lastVerified.value = System.currentTimeMillis(); 0 } else misses + 1
                         if (misses >= 2) break
                     }
                     if (beat % 60 == 0) { heartbeat(ep); recheckExit() }

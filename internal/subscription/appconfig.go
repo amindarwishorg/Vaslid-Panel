@@ -34,6 +34,9 @@ type AppEndpoint struct {
 	NodeID   int64  `json:"node_id,omitempty"`
 	NodeName string `json:"node_name,omitempty"`
 	Country  string `json:"country,omitempty"`
+	// v1.4.0: from the geo of the endpoint's IP (flags, grouping)
+	CountryCode string `json:"country_code,omitempty"`
+	City        string `json:"city,omitempty"`
 	// Access: dedicated|selected|public (the IP's mode) when known.
 	Access string `json:"access,omitempty"`
 	// Engine: xray (Xray core in the app: proxies, Hysteria2, WireGuard),
@@ -89,10 +92,12 @@ type AppConfig struct {
 
 // HostMeta adds node/IP facts to endpoints (looked up by the API layer).
 type HostMeta struct {
-	NodeID   int64
-	NodeName string
-	Country  string
-	Access   string
+	NodeID      int64
+	NodeName    string
+	Country     string
+	CountryCode string // ISO 3166-1 alpha-2 (v1.4.0)
+	City        string
+	Access      string
 }
 
 // AppConfig builds the app configuration from the user's items.
@@ -113,6 +118,7 @@ func (c *Context) AppConfig(meta map[int64]HostMeta) AppConfig {
 		e := AppEndpoint{ID: it.HostID, Protocol: it.Protocol, Remark: it.Remark, Address: it.Address, Port: it.Port, Security: it.Security}
 		if m, ok := meta[it.HostID]; ok {
 			e.NodeID, e.NodeName, e.Country, e.Access = m.NodeID, m.NodeName, m.Country, m.Access
+			e.CountryCode, e.City = m.CountryCode, m.City
 		}
 		core := c.Cores[h.CoreID]
 		switch it.Protocol {

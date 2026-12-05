@@ -41,6 +41,14 @@ AWS node is back (blocked: AWS session of the test profile expired).
 | PSK rotated while connected | running connection kept (SA stays, ping 0 % loss); disconnect + connect without a manual refresh: the app had the new config, connected with the new key |
 | CI | Android job builds the helper on Linux (pinned archives) and checks it is in the APK: green |
 
+**W-24 in the app**: test host with TLS and `allow_insecure` (no pin) next
+to plain VLESS (`m-vless-tcp-none`). Setting `app_allow_insecure` = 0
+(default): TLS host shown as "not allowed (insecure)", plain VLESS as
+"unencrypted, refused". Setting 1 + refresh: TLS host "the app's Xray
+engine does not accept TLS without a verifiable certificate or pin", plain
+VLESS still refused (Xray 26.11 rule). Setting back to 0, test host
+deleted, app list without it.
+
 Path note: the node sends ESP-in-UDP (IPv4) with UDP checksum 0, as Linux
 always does (RFC 3948 allows it). On this test Mac's VPN path those
 datagrams never arrived (tcpdump on the node: `[no cksum]` ESP out, the

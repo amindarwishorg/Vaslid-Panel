@@ -129,4 +129,11 @@
     <string name="source_code">Source code</string>
     <string name="about_legal_note">Vaslid VPN is open source. The connection engine uses Xray-core (MPL 2.0) and other open-source libraries; the full list and licence texts are under \"Open-source licences\". Font: Vazirmatn (SIL OFL 1.1).</string>
     <string name="close">Close</string>
+    <string name="stats_ipsec_overhead">For IPsec, traffic is counted with the encryption overhead.</string>
+    <string name="health_checked">Connection checked %1$s ago</string>
+    <string name="unusable_show">Show servers this app cannot use (%1$s)</string>
+    <string name="unusable_hide">Hide servers this app cannot use (%1$s)</string>
+    <string name="other_servers">Other servers</string>
+    <string name="sec_protocol">Protocol encryption</string>
+    <string name="sec_weak">Weak security</string>
 </resources>

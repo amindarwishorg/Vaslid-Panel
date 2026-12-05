@@ -144,4 +144,11 @@
     <string name="source_code">کد منبع برنامه</string>
     <string name="about_legal_note">Vaslid VPN متن‌باز است. موتور اتصال از Xray-core (مجوز MPL 2.0) و کتابخانه‌های متن‌باز دیگر استفاده می‌کند؛ فهرست کامل و متن مجوزها در «مجوزهای متن‌باز» است. فونت: وزیرمتن (SIL OFL 1.1).</string>
     <string name="close">بستن</string>
+    <string name="stats_ipsec_overhead">برای IPsec، حجم با سربار رمزنگاری شمرده می‌شود.</string>
+    <string name="health_checked">اتصال بررسی شد: %1$s پیش</string>
+    <string name="unusable_show">نمایش سرورهایی که در این برنامه کار نمی‌کنند (%1$s)</string>
+    <string name="unusable_hide">پنهان کردن سرورهایی که در این برنامه کار نمی‌کنند (%1$s)</string>
+    <string name="other_servers">سرورهای دیگر</string>
+    <string name="sec_protocol">رمزنگاری پروتکل</string>
+    <string name="sec_weak">امنیت ضعیف</string>
 </resources>

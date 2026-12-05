@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/amindarwishorg/vaslid-panel/internal/contract"
+	"github.com/amindarwishorg/vaslid-panel/internal/protocols"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -556,4 +557,50 @@ func mustUser(t *testing.T, h *harness, name string) *store.User {
 		t.Fatal(err)
 	}
 	return u
+}
+
+// v1.4.0 (W-36): app endpoints carry the country code and city of their
+// IP's location (the node's primary IP when the host has no own IP) for the
+// app's flags and groups.
+func TestAppConfigEndpointGeo(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	n, _ := h.s.CreateNode(ctx, store.NodeInput{Name: "n1", Address: "n1.example.com"})
+	ip, err := h.s.AddNodeIP(ctx, n.ID, store.NodeIPInput{PublicIP: "203.0.113.7", Kind: "primary"}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.s.SetIPGeo(ctx, ip.ID, &store.IPGeo{Country: "Germany", CountryCode: "de", City: "Nuremberg", Lat: 49.45, Lon: 11.08, Source: "manual", Manual: true}); err != nil {
+		t.Fatal(err)
+	}
+	wa, _ := protocols.Adapter("wireguard")
+	cfg, sec, _ := wa.Normalize(protocols.CoreInput{Config: json.RawMessage(`{"port":51820}`)}, nil, protocols.Env{})
+	c, _ := h.s.SaveCore(ctx, &store.Core{Name: "wg", Protocol: "wireguard", Config: cfg, Secrets: sec})
+	h.s.SetCoreNodes(ctx, c.ID, []int64{n.ID})
+	h.s.SetCoreNodeStatus(ctx, c.ID, n.ID, "running", "")
+	if _, err := protocols.SyncAutoHosts(ctx, h.s, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	hosts, _ := h.s.ListHosts(ctx, "")
+	for _, x := range hosts {
+		x.Public = true
+		if _, err := h.s.SaveHost(ctx, x); err != nil {
+			t.Fatal(err)
+		}
+	}
+	u, _ := h.s.CreateUser(ctx, store.UserInput{Username: "geouser", DataLimitGB: 5}, 0)
+	code, _ := h.s.SetLoginCode(ctx, u.ID, "")
+	d := newAppDev(h)
+	if st, m := d.enroll(code); st != 200 {
+		t.Fatalf("enroll %d %v", st, m)
+	}
+	st, m := d.call("GET", "/api/app/v1/config", nil, d.access)
+	eps, _ := m["endpoints"].([]any)
+	if st != 200 || len(eps) != 1 {
+		t.Fatalf("config %d %v", st, m)
+	}
+	e := eps[0].(map[string]any)
+	if e["country_code"] != "DE" || e["city"] != "Nuremberg" || e["country"] != "Germany" || e["node_name"] != "n1" {
+		t.Fatalf("endpoint geo: %v", e)
+	}
 }

@@ -17,6 +17,9 @@ data class Endpoint(
     val security: String,
     val nodeName: String,
     val country: String,
+    val countryCode: String = "", // ISO alpha-2 of the endpoint's IP location (v1.4.0 panels)
+    val city: String = "",
+    val securityClass: String = "", // reality | tls | tls_noverify | protocol | ipsec | none
     val access: String,
     val engine: String, // xray | ikev2 | none
     val reason: String,
@@ -83,6 +86,7 @@ object Parse {
                 id = e.optLong("id"), protocol = e.optString("protocol"), variant = e.optString("variant"),
                 remark = e.optString("remark"), address = e.optString("address"), port = e.optInt("port"),
                 security = e.optString("security"), nodeName = e.optString("node_name"), country = e.optString("country"),
+                countryCode = e.optString("country_code"), city = e.optString("city"), securityClass = e.optString("security_class"),
                 access = e.optString("access"), engine = e.optString("engine"), reason = e.optString("reason"),
                 ikev2 = ik, raw = e.toString(),
             )

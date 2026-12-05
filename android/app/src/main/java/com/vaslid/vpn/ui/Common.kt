@@ -58,3 +58,10 @@ fun errorText(code: String, detail: String = ""): String = when (code) {
     "ikev2_server_id" -> stringResource(R.string.reason_ikev2_server_id)
     else -> stringResource(R.string.err_generic, (code + " " + detail).trim())
 }
+
+/** Flag emoji for an ISO 3166-1 alpha-2 code ("" for anything else). */
+fun flag(cc: String): String {
+    val c = cc.trim().uppercase()
+    if (c.length != 2 || c.any { it !in 'A'..'Z' }) return ""
+    return String(Character.toChars(0x1F1E6 + (c[0] - 'A'))) + String(Character.toChars(0x1F1E6 + (c[1] - 'A')))
+}
