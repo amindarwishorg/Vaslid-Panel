@@ -1,5 +1,24 @@
 # Next actions (in order)
 
+## v1.4.0 + Vaslid VPN 1.1.0 — in progress (branch dev/v1.4.0)
+
+Plan and status per item: docs/v1.4.0-plan.md (W-01…W-63). State at the
+end of session 13 (2026-12-05):
+- Done: speed scope per user (W-10), kernel quota with measured ratio and
+  soft hold (W-05 real on Xray/Hy2/WG, W-07 bound), WireGuard billing fix
+  (F-140-01), quota matrix 20…1300 MiB (W-08 partly).
+- Test environment: test node runs `v1.4.0-dev.195` with a debug drop-in
+  `/etc/systemd/system/vaslid-agent.service.d/90-vt-kqdebug.conf`
+  (VASLID_KQ_DEBUG=1: remove before the RC); previous binary at
+  `vaslid-agent.devprev`. Test panel runs `v1.4.0-dev.196` (schema 14).
+  Build on the hosts: `~/.vaslid-test/devdeploy.sh panel|node|ec2`.
+  Quota tests: `~/.vaslid-test/os4.sh` / `overshoot3.sh` (user lease2).
+- Temporary AWS SG rules `vt-observer-v140` (18080/tcp, 18054/udp) and the
+  vt-echo unit on EC2: remove after the tests (W-62 re-verify).
+- Next: W-08 rest (agent restart/crash mid-transfer, multi-node, IKEv2/L2TP
+  real), W-09 lease review, W-11 multi-node speed, W-12…W-17, then the
+  Android, GeoIP, UI and release items in plan order.
+
 ## v1.3.0 + Vaslid VPN 1.0.0 — released (2026-12-05)
 
 Released from PR #9 (dev/v1.3.0 → main), tag v1.3.0 (a799adc); the app

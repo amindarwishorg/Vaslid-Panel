@@ -1,5 +1,14 @@
 # Progress log
 
+## Session 13 (2026-12-05): v1.4.0 (branch dev/v1.4.0)
+
+Done: per-user speed scope with migration 0014 (existing users keep their
+scope, new users default to total; verified on the test panel), kernel
+quota (nftables quota objects per user over every plane, thresholds from
+the measured kernel/engine ratio, soft hold before the lease hold), fix of
+WireGuard bytes lost when a peer was removed between collections (billing;
+released versions affected). Real tests: test-evidence session 13.
+
 ## Session 12 (2026-12-04): v1.3.0 + Vaslid VPN 1.0.0 (branch dev/v1.3.0)
 
 Done: byte lease v2 (a4db5d4), App backend (login codes, enrolment with
