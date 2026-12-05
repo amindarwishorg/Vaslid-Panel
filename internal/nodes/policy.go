@@ -62,6 +62,9 @@ const (
 	// (remaining / 2·online nodes), so near the end of a quota the seeds are
 	// small again and the node in use asks for the rest.
 	leaseIdleCap = 128 << 20
+	// leaseEndGame: below this rest the seeds go to the node in use
+	// (computePolicy): 2 s at 1 Gbit/s, enough for one last top-up.
+	leaseEndGame = 2 * leaseIdleCap
 )
 
 // policyNow is the clock of the lease computation (tests replace it).
@@ -187,6 +190,16 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 			idleCap := float64(leaseIdleCap)
 			if online > 0 {
 				idleCap = math.Min(idleCap, remaining/float64(2*online))
+			}
+			// end of the quota: idle nodes hold no seed, the node in use
+			// gets all of the rest in one grant. Real nodes (rc.5, 500
+			// Mbit/s, 1300 MiB): with seeds of remaining/(2·online) every
+			// top-up left the node in use with ¾ of the rest, each top-up
+			// took longer than that lasted, and the connection was cut 113
+			// MiB before the quota (2 of 2 runs). A node switch inside the
+			// last leaseEndGame starts without a seed (it asks at once).
+			if remaining < leaseEndGame {
+				idleCap = 0
 			}
 			if anyActive && remaining > 0 && sumW > 0 {
 				for _, n := range nodes {
