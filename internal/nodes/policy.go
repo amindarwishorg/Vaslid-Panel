@@ -53,11 +53,15 @@ const (
 	// real test nodes; 1 MiB lasts 0.08 s at 100 Mbit/s, so the first
 	// connection on a node the user had moved to was cut. With the agent
 	// asking when less than 3 s are left at its rate (leaseAskWindow), 32 MiB
-	// (2.7 s at 100 Mbit/s) lets the top-up arrive in time up to about
-	// 100–150 Mbit/s; faster first bursts can still be cut once (the new
-	// connection then works). The cap still shrinks with the rest
-	// (remaining / 2·online nodes), and Σ leases ≤ remaining is unchanged.
-	leaseIdleCap = 32 << 20
+	// (2.7 s at 100 Mbit/s) was still cut in 2 of 4 real switches at 100
+	// Mbit/s and 3 of 4 unlimited (rc.2): the AWS test node took its first
+	// 34 MiB in 0.5 s (≈ 550 Mbit/s), the panel raised it 0.8 s later, but
+	// the connection was already cut (client back after 1–5 s). 128 MiB lasts
+	// 10 s at 100 Mbit/s and ~2 s at 550 Mbit/s. A larger seed changes no
+	// bound: Σ leases ≤ remaining holds, and the cap shrinks with the rest
+	// (remaining / 2·online nodes), so near the end of a quota the seeds are
+	// small again and the node in use asks for the rest.
+	leaseIdleCap = 128 << 20
 )
 
 // policyNow is the clock of the lease computation (tests replace it).

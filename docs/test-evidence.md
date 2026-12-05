@@ -90,12 +90,21 @@ an echo on a node itself is not realistic (finding 103) and `curl
 |---|---|---|---|---|---|
 | dev.5 | 1 MiB / at half of the lease | (cut after 1.4–2.5 MiB with curl's rate limit, recovered in 0.4–3.1 s) | — | — | cut after 1.6–2.4 MiB, recovered in 3.1 s |
 | dev.6 | 16 MiB / at half | 2/2 no cut | 2/2 no cut | 0/2: cut after ~16 MiB, recovered in 2.4–3.5 s | 1/2 |
-| rc.1 | 32 MiB / at half or < 3 s left at the rate | see below | | | |
+| rc.2 (rc.1 code) | 32 MiB / at half or < 3 s left at the rate | 4/4 no cut | 4/4 no cut | 2/4 no cut; 2 cut after ~33 MiB, recovered in 1.0–2.3 s | 1/4 no cut; 3 cut after 18–38 MiB, recovered in 1.9–5.1 s |
+| rc.4 | 128 MiB / same | see below | | | |
 
 Panel rows sampled every 0.2 s during a switch show the cause: a top-up
 (agent request, collection of that node, both policy phases) took 0.6–1.8 s,
 longer than the second half of the seed lasts at 100 Mbit/s. The sum of the
 leases never exceeded the remaining quota in any sample.
+
+rc.3 sample (unlimited, A = Hetzner, B = AWS ip4): B took its 32 MiB seed in
+about 0.5 s (≈ 550 Mbit/s to the public target); the panel saw it exhausted,
+lowered A 0.2 s later and raised B (to 4.3 GiB) 0.8 s after that, but the
+connection had been cut at the seed's end; the client was back after 4 s.
+The reaction is in time for 100 Mbit/s at the asked moment; the seed was too
+small for the first burst. rc.4: seed 128 MiB (Σ leases ≤ remaining
+unchanged).
 
 ### Finding 103: proxy traffic to the node's own address
 
@@ -103,6 +112,61 @@ During the lease test a proxy link reached a test echo on the Hetzner node's
 own public address (91.107.244.174:18080) at loopback speed, past the
 shaper. The agent API stayed closed (its guard admits only the panel). Fixed
 in da7a194 (marked traffic to any local address rejected; Hysteria2 ACL).
+
+### Pre-releases rc.1 – rc.3
+
+- **rc.1** (7a73d1d): CI green, but the release job's `gh release create
+  --target` was refused (HTTP 403 "Resource not accessible by integration",
+  twice; no ruleset involved). No release; fixed in a7ef70b (`--verify-tag`,
+  then upload).
+- **rc.2** (a7ef70b): published by the workflow, 9 assets, every SHA256SUMS
+  line OK, provenance verified (`gh attestation verify`) for the panel and
+  node bundles and install.sh. Test panel and both nodes (Hetzner amd64, AWS
+  arm64) updated with the release's own updaters (checksum checked): panel
+  healthy with a pre-update backup, both nodes online on agent rc.2 with the
+  desired revision applied.
+- **rc.3** (cb9c5f8): finding 106 fix, published the same way.
+
+### Finding 103 on real nodes (rc.2): proxy to the node's own addresses
+
+`selfaddr.sh` (each link of a test user's subscription: control request to
+1.1.1.1, then a raw TCP read through the proxy to each target): Hetzner node,
+user shared1, **24 links** (VLESS ws/grpc/REALITY, VMess ×6, Trojan
+tcp/ws/grpc/REALITY, Shadowsocks ×4): main IP :22 and :18080, Floating IP
+:22 and :18080, 127.0.0.1:22 all **refused**; control OK on every link; the
+test panel's sshd (another host) reachable. Hysteria2 (main IP and the FIP
+link, users scA/own1): own addresses refused, other host reachable.
+Two first-pass "refused" for the other host were 6 s timeouts and passed on
+the recheck.
+
+### Finding 106 (new, rc.2): tunnel clients reached the node itself
+
+Same test through **WireGuard** (wg-fresh, users scA and own1): the node's
+main IP :22 answered with the SSH banner and the echo on :18080 answered
+with the client's tunnel address (`10.66.0.x`). **IKEv2** (own1, PSK on the
+Floating IP; `ike_test.sh` with the observer on the node itself): TCP and UDP
+reached the node's echo (`10.73.0.1`); with the AWS observer the egress was
+the FIP as configured. Cause: kernel tunnels enter through INPUT; finding
+103's rule covers proxy sockets (OUTPUT) only. Fix cb9c5f8 (rc.3): from the
+client pools only ICMP and DNS reach the node. The harness itself had used
+the node as its default observer (earlier tunnel tests passed through this
+gap); `ECHO` is now required. After-fix results: below.
+
+### Upgrade v1.2.0 → v1.3.0-rc.2 and backup/restore with the app (Z-41)
+
+Temporary Hetzner server `Vaslid-Mig-Test` (mig1.hztest.vaslid.com),
+installed with **v1.2.0** from its release; test users mig_a/b/c (3 GiB, 20
+Mbit/s, 2 devices, expiry 2027-12-28); fingerprint per user: id, name,
+limits, expiry, status, sha256 of the subscription token.
+- `update-panel.sh` of rc.2 (checksum checked): pre-update backup, healthy,
+  `v1.3.0-rc.2 schema v13`. Users **identical** to the v1.2.0 fingerprint.
+- App: APK 1.0.0 uploaded (signer f9d8b662…, stored as
+  `app/releases/<sha256>.apk`); panel backup (owner download) contains
+  `vaslid.db`, `master.key`, `manifest.json` and the APK.
+- Restore: panel stopped, the APK file **deleted**, `vaslid-panel setup
+  --restore`: APK back (same size and sha256), release listed with its file,
+  users identical again. Download through mig_a's subscription page
+  (ticket → 303 → stamped APK): valid APK (25 900 325 bytes, classes.dex).
 
 ## Session 11 — v1.2.0 (2026-12-03): every IP independent, per-IP cores, PPTP removed
 

@@ -28,7 +28,7 @@ Continued (same day, v1.3.0-dev.5 → rc.1, tag v1.3.0-rc.1 = 7a73d1d):
 - Real findings fixed: WireGuard endpoints never connected in the app on
   Xray 26.11.9 (finding 104, 7022267); lease v2 cut the first connection on
   a node the user moved to at ≥ 100 Mbit/s (agent asks when < 3 s are left,
-  seed 32 MiB); proxy users reached the node's own public/floating
+  seed 32 → 128 MiB after rc.2); proxy users reached the node's own public/floating
   addresses (finding 103); learnt panel addresses never expired on the
   agent port (finding 105); owner-only Settings controls never shown (UI
   checked `admin.owner`); APK files missing from backups/migrations; no
