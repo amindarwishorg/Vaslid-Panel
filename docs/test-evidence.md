@@ -1,5 +1,32 @@
 # Test evidence
 
+## Session 14 — v1.4.0 / Android v1.1.0 development (2026-12-05): app on the emulator
+
+Emulator only: AVD `vaslid-test` (Android 15, Play image, not a real phone).
+App: `com.vaslid.vpn.debug` built from `dev/v1.4.0` (debug variant, used for
+emulator tests only; release signing and package name unchanged). Panel:
+paneltest.vaslid.com `v1.4.0-dev.206`/`dev.208`; nodes hetzner-node
+(`v1.4.0-dev.195`) and AWS-Stockholm (`v1.3.0`). Test user `app140` (id 54,
+created for this; new users get speed scope `total`, confirmed). Driver:
+`~/.vaslid-test/ui.sh` (masks input fields) and `app_matrix.py`.
+
+| Check | Result |
+|---|---|
+| W-35 Vazirmatn | Persian UI renders in the bundled font (screenshot) — PASS |
+| W-27 L2TP | test panel has 7 L2TP hosts; the app's Protocol tab lists none (IPsec XAuth still listed with its reason) — PASS |
+| W-31 opt-in | option off by default; turning it on while connected applies at once — PASS |
+| W-31 not allowed | app-op `MOCK_LOCATION` deny → "not allowed" + "Open Developer options" button — PASS |
+| W-30 exit IP location | allowed → gps/network/fused report 49.4521, 11.0767, hAcc 20 km = the panel's location of exit IP 91.107.244.174 (Nuremberg, manual entry); all fixes flagged `mock` — PASS |
+| W-30 another exit | AWS endpoint (exit 51.20.x.x) → 59.3293, 18.0686 (Stockholm, provider data) — PASS |
+| W-31 cleanup | switched off while connected → `[mock]` removed from gps/network at once, VPN stays up; on + disconnect → removed — PASS |
+| Clock skew (new) | emulator clock 125 s behind → Shadowsocks 2022 failed silently ("failed to read complete server response", retry loop). After the fix: the app stops with "clock 124 s off, limit 30 s"; clock corrected → SS2022 connects — FIXED AND VERIFIED (emulator) |
+
+Finding: Shadowsocks 2022 (30 s) and VMess (120 s) need a correct phone
+clock; before 891858d the app only retried. Standalone Xray 26.11.9 (the
+app's engine version) with the same links passed all four Shadowsocks
+variants from the Mac, which isolated the cause. The app's mock-location
+app-op was reset to `default` after the test.
+
 ## Session 13 — v1.4.0 development (2026-12-05): kernel quota, WireGuard billing, soft hold
 
 Real servers: test panel paneltest.vaslid.com (91.107.244.251) and test node
