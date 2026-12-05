@@ -28,6 +28,12 @@ func TestBackupRestoreRoundTrip(t *testing.T) {
 	os.WriteFile(filepath.Join(p.ACMEDir, "acme_account+key"), []byte("ACCOUNT"), 0o600)
 	os.WriteFile(filepath.Join(p.ACMEDir, "panel.example.com"), []byte("CERT"), 0o600)
 	os.WriteFile(filepath.Join(p.PKIDir, "ca.crt"), []byte("CA"), 0o600)
+	// v1.3.0: app releases travel too (downloads and in-app updates after a
+	// migration); other files in that directory do not
+	apkName := strings.Repeat("ab", 32) + ".apk"
+	os.MkdirAll(filepath.Join(dir, "a", "app", "releases"), 0o755)
+	os.WriteFile(filepath.Join(dir, "a", "app", "releases", apkName), []byte("APK"), 0o644)
+	os.WriteFile(filepath.Join(dir, "a", "app", "releases", "notes.txt"), []byte("x"), 0o644)
 	key, _ := secretbox.LoadOrCreateKey(p.MasterKey)
 	box, _ := secretbox.New(key)
 	d, err := db.Open(p.DBPath)
@@ -71,6 +77,16 @@ func TestBackupRestoreRoundTrip(t *testing.T) {
 			t.Fatalf("acme cache %s not restored", name)
 		}
 	}
+	rel := filepath.Join(dir, "b", "app", "releases")
+	if b, _ := os.ReadFile(filepath.Join(rel, apkName)); string(b) != "APK" {
+		t.Fatal("app release not restored")
+	}
+	if fi, err := os.Stat(filepath.Join(rel, apkName)); err != nil || fi.Mode().Perm() != 0o644 {
+		t.Fatalf("app release mode: %v %v", fi, err)
+	}
+	if _, err := os.Stat(filepath.Join(rel, "notes.txt")); err == nil {
+		t.Fatal("a file that is not a release travelled with the backup")
+	}
 }
 
 func TestStageRejectsMaliciousArchives(t *testing.T) {
@@ -89,7 +105,8 @@ func TestStageRejectsMaliciousArchives(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		typ  byte
-	}{{"../../etc/cron.d/x", tar.TypeReg}, {"/etc/passwd", tar.TypeReg}, {"pki", tar.TypeSymlink}, {"evil.sh", tar.TypeReg}, {"pki/a/b", tar.TypeReg}, {"acme/../x", tar.TypeReg}, {"acme/a/b", tar.TypeReg}, {"acme/.hidden", tar.TypeReg}} {
+	}{{"../../etc/cron.d/x", tar.TypeReg}, {"/etc/passwd", tar.TypeReg}, {"pki", tar.TypeSymlink}, {"evil.sh", tar.TypeReg}, {"pki/a/b", tar.TypeReg}, {"acme/../x", tar.TypeReg}, {"acme/a/b", tar.TypeReg}, {"acme/.hidden", tar.TypeReg},
+		{"app/releases/x.apk", tar.TypeReg}, {"app/releases/" + strings.Repeat("AB", 32) + ".apk", tar.TypeReg}, {"app/releases/../../x", tar.TypeReg}, {"app/other/" + strings.Repeat("ab", 32) + ".apk", tar.TypeReg}} {
 		if _, err := Stage(bytes.NewReader(mk(c.name, c.typ)), 1<<20); err == nil {
 			t.Errorf("accepted %s", c.name)
 		}
