@@ -674,3 +674,30 @@ func TestSpeedScopePerUser(t *testing.T) {
 		}
 	}
 }
+
+// W-12: batches can arrive out of order inside a request, and two pulls can
+// overlap (a top-up pull and the regular poll): the later pull carries every
+// unacknowledged batch, so a stale earlier pull applied afterwards must
+// neither count twice nor lose bytes.
+func TestOutOfOrderAndOverlappingPulls(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	u, _ := s.CreateUser(ctx, UserInput{Username: "ooo"}, 0)
+	n := mustNode(t, s, "n", 1)
+	// one request, batches in reverse order
+	if _, err := s.IngestUsage(ctx, n.ID, "e", []contract.UsageBatch{batch(3, u.ID, "vless", 3, 0), batch(1, u.ID, "vless", 1, 0), batch(2, u.ID, "vless", 2, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	pullA := []contract.UsageBatch{batch(4, u.ID, "vless", 40, 0), batch(5, u.ID, "vless", 50, 0)}
+	pullB := []contract.UsageBatch{batch(4, u.ID, "vless", 40, 0), batch(5, u.ID, "vless", 50, 0), batch(6, u.ID, "vless", 600, 0)}
+	if _, err := s.IngestUsage(ctx, n.ID, "e", pullB); err != nil { // the later pull commits first
+		t.Fatal(err)
+	}
+	if _, err := s.IngestUsage(ctx, n.ID, "e", pullA); err != nil { // the stale pull arrives late
+		t.Fatal(err)
+	}
+	got, _ := s.GetUser(ctx, u.ID)
+	if got.UsedBytes != 1+2+3+40+50+600 {
+		t.Fatalf("out-of-order/overlapping pulls: used %d, want %d", got.UsedBytes, 1+2+3+40+50+600)
+	}
+}
