@@ -59,6 +59,11 @@ dev.223 … dev.237. These are datacentre paths, not Iranian networks.
   - The exit sends ESP-in-UDP with UDP checksum 0, as Linux does. Counted on the relay: ESP 34/34 zero, IKE 6/6 set.
   - The test Mac's commercial VPN drops such datagrams (session 15 path note). Direct connections are affected the same way, so this is not a relay defect.
   - XAuth, IKEv2 and L2TP through the relay passed from the Linux client (rows 7 and 15 above).
+- **Backup and restore with a tunnel (T-17), real test panel:**
+  - Command: `go run ./tests/real/backupcheck -archive <vaslid-panel backup>`, restoring with the panel's own restore code into a scratch directory.
+  - The restored panel equals the live one: tunnel, 11 ports, relay role, IPs, cores, inbounds, hosts, users, events and benchmarks.
+  - Tunnel 1's keys decrypt, equal the live ones, and are not in the archive in plain text.
+  - The archive was deleted afterwards.
 - **Final app run through the relay:** PASS for trojan-tcp-tls, vless-grpc-reality, vless-tcp-reality, vless-ws-tls, vmess-ws, Shadowsocks 2022, Hysteria2 and WireGuard (8/8, exit 3.225.x.x).
 - **Panel update did not reach the node (8103812).** The fix above stayed unapplied: the exit was at its desired revision, and *Sync* only polled it. Now the panel re-renders every node's state when it starts as a new version, and *Sync* pushes. Verified: the dev.248 deploy applied the UDP rule on the exit without any other action.
 
