@@ -244,6 +244,7 @@ func (m *Manager) Changed(ctx context.Context) {
 
 // Run polls nodes until ctx ends.
 func (m *Manager) Run(ctx context.Context) {
+	m.rerenderAfterUpdate(ctx)
 	t := time.NewTicker(PollInterval)
 	defer t.Stop()
 	statusTick := time.NewTicker(30 * time.Second)
@@ -329,6 +330,9 @@ type SyncResult struct {
 
 // SyncNow synchronises one node immediately.
 func (m *Manager) SyncNow(ctx context.Context, id int64) (*SyncResult, error) {
+	// "push state now": a node already at its desired revision gets the
+	// state again (rendered by this panel), not only a poll
+	m.S.BumpRevisions(ctx, []int64{id})
 	n, err := m.S.GetNode(ctx, id)
 	if err != nil {
 		return nil, err
@@ -1106,5 +1110,20 @@ func (m *Manager) syncL2TPHosts(ctx context.Context, nodeID int64) {
 		if res, err := protocols.SyncAutoHosts(ctx, m.S, ids, true); err == nil && res.Created > 0 {
 			m.Log.Info("automatic L2TP hosts for dedicated IPs", "node", nodeID, "created", res.Created)
 		}
+	}
+}
+
+// rerenderAfterUpdate: the node states are rendered by the panel; after a
+// panel update (another version than the one that rendered them last) every
+// node gets a fresh state, so render fixes of the new version apply without
+// waiting for a configuration change (found: the Shadowsocks UDP ingress fix
+// stayed unapplied on a node at its desired revision).
+func (m *Manager) rerenderAfterUpdate(ctx context.Context) {
+	if m.S.Setting(ctx, store.SetStateRenderer) == version.Version {
+		return
+	}
+	m.S.BumpRevisions(ctx, nil)
+	if err := m.S.SetSetting(ctx, store.SetStateRenderer, version.Version); err != nil {
+		m.Log.Warn("state renderer version", "err", err)
 	}
 }

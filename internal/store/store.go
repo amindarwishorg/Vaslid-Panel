@@ -108,6 +108,10 @@ const (
 	// SetAppAllowInsecure: "1" lets the Vaslid VPN app use Xray configs
 	// whose TLS certificate is not verified (no pin); default "0" (v1.4.0)
 	SetAppAllowInsecure = "app_allow_insecure"
+	// SetStateRenderer: panel version that last rendered the node states;
+	// a different version at start sends every node a fresh state (a
+	// render fix of a panel-only update reaches the nodes; v1.4.0)
+	SetStateRenderer = "state_renderer"
 	// SetSubCSRFKey: random key of the subscription page's form tokens
 	// (never editable through the API, never returned by it).
 	SetSubCSRFKey = "sub_csrf_key"
