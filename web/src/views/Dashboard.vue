@@ -67,8 +67,9 @@ const flag = (cc) => (cc && cc.length === 2 ? String.fromCodePoint(...[...cc.toU
     <div class="card">
       <div class="card-h">
         <h2>{{ t('ترافیک مصرفی') }}</h2>
-        <div class="row">
-          <select v-model.number="node" style="width:auto">
+        <div class="row" style="min-width:0;max-width:100%">
+          <!-- long node names must not widen the page on a phone (CI DS-01) -->
+          <select v-model.number="node" style="width:auto;max-width:100%;min-width:0;flex:0 1 auto;text-overflow:ellipsis">
             <option :value="0">{{ t('همه نودها') }}</option>
             <option v-for="n in d.nodes" :key="n.id" :value="n.id">{{ n.name }}</option>
           </select>

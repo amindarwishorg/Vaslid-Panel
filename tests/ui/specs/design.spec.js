@@ -2,7 +2,15 @@
 // desktop widths, in Persian (RTL) and English (LTR), light and dark: no
 // horizontal overflow, the page title in the header, one icon set (no emoji
 // glyphs as icons), and a theme switch kept across reloads.
-import { test, expect, useLang } from '../helpers.js'
+import { test, expect, useLang, Api, uid } from '../helpers.js'
+
+// a node with a long name: selects sized by their longest option widened the
+// dashboard on phones in CI (fonts there are wider than on a Mac)
+test.beforeAll(async () => {
+  const api = await Api.open()
+  await api.createNode('ds-very-long-node-name-for-the-layout-check-' + uid(), '127.0.0.1')
+  await api.dispose()
+})
 
 const pages = [
   ['', 'داشبورد', 'Dashboard'], ['users', 'کاربران', 'Users'], ['hosts', 'هاست‌ها', 'Hosts'],

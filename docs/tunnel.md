@@ -130,6 +130,13 @@ the exit sees the real client address. Measured: a 20 Mbit/s user limit gave
 - A panel older than v1.4.0 ignores tunnels.
 - An agent rolled back to v1.3.0 or older removes every tunnel rule and the tunnel daemon at start (rollback guard). The exit IP is then reachable directly again.
 
+**Exit node address changes:** the relay reaches the exit at the exit node's
+main public IP (its IP pool entry). On AWS, a stop/start gives the main
+interface a new auto-assigned address unless it has an Elastic IP. The panel
+never rewrites the public address of an IP in use: it flags the mismatch on
+that IP. The tunnel then fails closed until the admin updates the main IP.
+Give the exit node's main interface an Elastic IP.
+
 **Backups:** backups contain the tunnel tables, with keys sealed like every other secret.
 
 ## Threat model (summary)
