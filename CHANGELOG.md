@@ -13,7 +13,6 @@ Database schema 15; new agent feature `tunnel`. Guide:
 for Android 1.1.0**.
 
 ### Relay tunnels (new, optional — docs/tunnel.md)
-- **Fixed (security, restore):** restoring an older backup revived app sessions: a device revoked after the backup was valid again with the backup's tokens, and "allow insecure configurations" switched off after it was on again. A restore now ends every app session (devices stay registered; users sign in again with their login code) and resets the insecure setting to off.
 - **Path:** a client connects to a relay server; its traffic reaches the selected exit IP through an encrypted tunnel and leaves the internet from exactly that IP.
 - **Engines:**
   - WireGuard: carries every protocol.
@@ -49,6 +48,9 @@ for Android 1.1.0**.
   - The Xray device limit did not refuse new connections of a device over the limit on cores bound to a pool IP, because the kick rule came after the IP's egress rule (F-140-03).
 - One device limit for the app and every other client.
 - **Fixed (released versions affected):** Shadowsocks UDP (DNS, QUIC, games) on a dedicated or pool IP was dropped by the IP's input filter, which opened only the TCP port of Xray inbounds; Shadowsocks TCP worked. Found through the relay tests.
+
+### Backup and restore
+- **Fixed (security, restore):** restoring an older backup revived app sessions: a device revoked after the backup was valid again with the backup's tokens, and "allow insecure configurations" switched off after it was on again. A restore now ends every app session (devices stay registered; users sign in again with their login code) and resets the insecure setting to off.
 
 ### Node state delivery
 - After a panel update, every node receives a state rendered by the new version. Fixes in how the panel renders node state now apply without waiting for a configuration change.

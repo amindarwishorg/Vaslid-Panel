@@ -144,7 +144,10 @@ onepriv() { # private repository: the token is read from /etc/vaslid/github-toke
 PRE=""
 case "$V" in *-*) PRE="> **Pre-release** — not production-ready until every gate in docs/release-readiness.md is green." ;; esac
 # the CHANGELOG section of this version ("## [0.1.0-alpha.4] ...") up to the next version
-CHANGES="$(awk -v v="## [${V#v}]" 'index($0, v) == 1 {on=1; next} on && /^## \[/ {exit} on && !/^\[[^]]+\]: / {print}' CHANGELOG.md 2>/dev/null || true)"
+section() { awk -v v="## [$1]" 'index($0, v) == 1 {on=1; next} on && /^## \[/ {exit} on && !/^\[[^]]+\]: / {print}' CHANGELOG.md 2>/dev/null || true; }
+CHANGES="$(section "${V#v}")"
+# a pre-release without its own section shows the section of the version it leads to
+if [ -z "$CHANGES" ] && [ "${V#*-}" != "$V" ]; then CHANGES="$(section "$(echo "${V#v}" | cut -d- -f1)")"; fi
 cat > "$OUT/notes.md" <<NOTES
 # Vaslid Panel $V
 $PRE
