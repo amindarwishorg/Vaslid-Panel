@@ -120,6 +120,12 @@ func (xrayCore) Ports(c *store.Core) []string {
 	out := []string{}
 	for _, ib := range c.Inbounds {
 		out = append(out, strconv.Itoa(ib.Port)+"/tcp")
+		// Shadowsocks carries UDP on the same port (network "tcp,udp"):
+		// without it a dedicated IP's input filter dropped every UDP
+		// datagram (DNS, QUIC, games) of Shadowsocks clients
+		if ib.Protocol == "shadowsocks" {
+			out = append(out, strconv.Itoa(ib.Port)+"/udp")
+		}
 	}
 	return out
 }
