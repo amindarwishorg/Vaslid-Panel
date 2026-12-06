@@ -287,3 +287,28 @@ func TestViciLoadConnEncoding(t *testing.T) {
 		t.Fatalf("remote_ts %v", ch["remote_ts"])
 	}
 }
+
+// TestTunSwanConfPlugins: the tunnel daemon loads a fixed minimal plugin
+// list (farp with an exit's 0.0.0.0/0 selector answered ARP for the
+// node's own gateway on the real AWS exit and cut every address).
+func TestTunSwanConfPlugins(t *testing.T) {
+	var load string
+	for _, l := range strings.Split(tunSwanConf, "\n") {
+		if f := strings.Fields(l); len(f) > 2 && f[0] == "load" && f[1] == "=" {
+			load = " " + strings.Join(f[2:], " ") + " "
+		}
+	}
+	if load == "" {
+		t.Fatal("no explicit plugin list")
+	}
+	for _, need := range []string{"kernel-netlink", "socket-default", "vici", "curve25519", "gcm", "chapoly", "kdf", "nonce", "random"} {
+		if !strings.Contains(load, " "+need+" ") {
+			t.Errorf("plugin %s missing", need)
+		}
+	}
+	for _, bad := range []string{"farp", "forecast", "connmark", "dhcp", "bypass-lan", "updown", "attr", "resolve", "eap", "xauth"} {
+		if strings.Contains(load, bad) {
+			t.Errorf("plugin %s must not load in the tunnel daemon", bad)
+		}
+	}
+}

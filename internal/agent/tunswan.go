@@ -5,12 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"time"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/amindarwishorg/vaslid-panel/internal/contract"
 )
@@ -43,6 +43,11 @@ const tunSwanConf = `# Managed by vaslid-agent. Do not edit.
 # Tunnel IKE daemon (vaslid-tunswan.service), separate from the node's
 # strongSwan: other ports, no routes, no virtual IPs, own vici socket.
 charon-systemd {
+  # only what a PSK tunnel needs. Without a list charon loads every plugin
+  # of the build; farp then answers ARP for every address of a CHILD_SA's
+  # remote selector, which on an exit (0.0.0.0/0) includes the default
+  # gateway: the node lost all its addresses (found on the real AWS exit).
+  load = random nonce openssl aes sha2 sha1 hmac kdf gcm chapoly curve25519 kernel-netlink socket-default vici
   port = 51500
   port_nat_t = 51501
   install_routes = no
@@ -56,12 +61,6 @@ charon-systemd {
   plugins {
     vici {
       socket = unix:///run/vaslid-tunswan.vici
-    }
-    resolve {
-      load = no
-    }
-    attr {
-      load = no
     }
   }
 }
