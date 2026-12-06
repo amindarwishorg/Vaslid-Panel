@@ -48,6 +48,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vaslid.vpn.BuildConfig
 import com.vaslid.vpn.R
 import com.vaslid.vpn.update.Updater
+import com.vaslid.vpn.util.Versions
 import com.vaslid.vpn.util.Format
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -71,7 +72,7 @@ fun AccountTab(vm: MainViewModel) {
         (if (fa) a.maintenanceFa else a.maintenanceEn).takeIf { it.isNotBlank() }?.let { Section { Text(it, color = MaterialTheme.colorScheme.tertiary) } }
 
         // update
-        a.update?.takeIf { it.versionCode > BuildConfig.VERSION_CODE }?.let { u ->
+        a.update?.takeIf { Versions.isNewer(it.versionCode.toLong(), it.versionName, BuildConfig.VERSION_CODE.toLong(), BuildConfig.VERSION_NAME) }?.let { u ->
             Section(stringResource(R.string.update_available, u.versionName)) {
                 if (u.mandatory || a.minVersionCode > BuildConfig.VERSION_CODE) Text(stringResource(R.string.update_required), color = MaterialTheme.colorScheme.error)
                 (if (fa) u.notesFa else u.notesEn).takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
