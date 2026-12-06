@@ -138,8 +138,25 @@ func (a *Agent) kqSync(ctx context.Context, st *contract.NodeState) error {
 	for uid, v := range allowed {
 		initial[uid] = KQInitial(v, kqInitRatio(hy[uid], m.Kernel[uid]))
 	}
+	before := a.kq.initRatios()
 	err := a.kq.Sync(ctx, m, initial)
 	a.setService("kquota", nil, err == nil, err, nil)
+	// a user whose initial ratio changed (an IKEv2 SA or ppp session came
+	// up after the lease, or an xray/Hysteria2 flow joined) is re-armed at
+	// the next watch read: real node, dev.258 — the lease arrived before
+	// the SA, the threshold kept 1.05 and the burst passed it by 4.5 MiB
+	if after := a.kq.initRatios(); err == nil {
+		a.mu.Lock()
+		for uid := range allowed {
+			if before[uid] != after[uid] {
+				if a.kqForce == nil {
+					a.kqForce = map[int64]bool{}
+				}
+				a.kqForce[uid] = true
+			}
+		}
+		a.mu.Unlock()
+	}
 	return err
 }
 

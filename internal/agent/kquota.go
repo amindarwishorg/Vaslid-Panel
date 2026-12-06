@@ -387,6 +387,20 @@ func kqInitRatio(hy, kern bool) float64 {
 	return kqRatioInit
 }
 
+// initRatios are the users' current initial ratios (hy/kern classes).
+func (k *KQuota) initRatios() map[int64]float64 {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	out := make(map[int64]float64, len(k.hy)+len(k.kern))
+	for uid := range k.hy {
+		out[uid] = kqInitRatio(true, false)
+	}
+	for uid := range k.kern {
+		out[uid] = kqInitRatio(k.hy[uid], true)
+	}
+	return out
+}
+
 func kqRatioOf(measured, init float64) float64 {
 	if measured > 0 {
 		return min(max(measured, 1), kqRatioMax)

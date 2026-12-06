@@ -328,3 +328,37 @@ func TestKQuotaKernelPlanesStartAtRatioOne(t *testing.T) {
 		t.Fatal("xray and Hysteria2 users keep their larger initial ratio")
 	}
 }
+
+// The lease usually arrives before the IKEv2 SA or ppp session is up: the
+// threshold was set with 1.05, and the burst after the SA came up passed it
+// by 4.5 MiB (real node, dev.258). A user whose initial ratio changes is
+// re-armed at the next watch read.
+func TestKQuotaRearmsWhenKernelPlaneSessionComesUp(t *testing.T) {
+	a, _ := testAgent(t)
+	a.kq.K = &fakeKQ{q: map[string][2]uint64{}}
+	epoch, _, _ := a.journal.CumSnapshot()
+	if _, _, err := a.journal.ApplyPolicy(contract.Policy{Epoch: epoch, ByteLimits: map[int64]int64{7: 96 << 20}}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := a.kqSync(ctx, &contract.NodeState{}); err != nil {
+		t.Fatal(err)
+	}
+	a.takeKQForce()
+	live := a.Cfg.sys(PPPLiveDir)
+	os.MkdirAll(live, 0o755)
+	os.WriteFile(filepath.Join(live, "ppp0.json"), []byte(`{"iface":"ppp0","user":"u7","param":"vaslid-l2tp","start":5,"pid":"70"}`), 0o644)
+	os.MkdirAll(filepath.Join(a.ppp.SysNet, "ppp0"), 0o755)
+	if err := a.kqSync(ctx, &contract.NodeState{}); err != nil {
+		t.Fatal(err)
+	}
+	if f := a.takeKQForce(); !f[7] {
+		t.Fatalf("user 7's session came up: threshold must be re-armed, force %v", f)
+	}
+	if err := a.kqSync(ctx, &contract.NodeState{}); err != nil {
+		t.Fatal(err)
+	}
+	if f := a.takeKQForce(); f[7] {
+		t.Fatal("no change: no re-arm")
+	}
+}
