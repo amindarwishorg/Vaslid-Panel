@@ -62,8 +62,8 @@ func TestRealTCAcceptsRenderedShaper(t *testing.T) {
 	if _, err := exec.LookPath("tc"); err != nil {
 		t.Skip("tc not installed")
 	}
-	dev, wg, ppp, nic := "vsltc0", "vsltc1", "vsltc2", "vsltc3"
-	for _, d := range []string{dev, wg, ppp, nic} {
+	dev, wg, ppp, nic, tun := "vsltc0", "vsltc1", "vsltc2", "vsltc3", "vsltc4"
+	for _, d := range []string{dev, wg, ppp, nic, tun} {
 		exec.Command("ip", "link", "del", d).Run()
 		if out, err := exec.Command("ip", "link", "add", d, "type", "dummy").CombinedOutput(); err != nil {
 			t.Skipf("no dummy interfaces: %v %s", err, out)
@@ -89,7 +89,9 @@ func TestRealTCAcceptsRenderedShaper(t *testing.T) {
 		// (user 8 also has Hysteria2); 10.66.0.3 keeps its own class
 		VIPUser: map[string]int64{"10.73.0.2": 8}, WGUser: map[string]int64{"10.66.0.2": 8}, PPPUser: map[string]int64{ppp: 8},
 		// a pool address on a second interface (AWS second ENI) is shaped too
-		NICs: []NICRoute{{Iface: nic, Index: 9, Locals: []string{"172.31.18.246"}}}}
+		NICs: []NICRoute{{Iface: nic, Index: 9, Locals: []string{"172.31.18.246"}}},
+		// v1.4.0: the exit side of a relay tunnel is shaped like the main interface
+		TunIfaces: []string{tun}}
 	// Without the leading "del" lines (they fail on a fresh device) every
 	// remaining command must succeed: run without -force so tc stops at the
 	// first error.
@@ -120,6 +122,9 @@ func TestRealTCAcceptsRenderedShaper(t *testing.T) {
 	}
 	if show, _ := exec.Command("tc", "filter", "show", "dev", nic).CombinedOutput(); !shaped(show) {
 		t.Fatalf("second interface not shaped:\n%s", show)
+	}
+	if show, _ := exec.Command("tc", "filter", "show", "dev", tun).CombinedOutput(); !shaped(show) {
+		t.Fatalf("tunnel interface not shaped:\n%s", show)
 	}
 	if ifb != "" {
 		in, _ := exec.Command("tc", "filter", "show", "dev", dev, "ingress").CombinedOutput()
