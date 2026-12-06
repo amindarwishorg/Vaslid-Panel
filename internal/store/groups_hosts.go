@@ -217,9 +217,11 @@ type Host struct {
 	// TunnelID (v1.4.0, set in subscription copies only): the host's
 	// endpoint was replaced by a relay tunnel's; TunnelPort is the relay
 	// port for protocols whose port comes from the core (Hysteria2,
-	// WireGuard).
+	// WireGuard). TunnelMTU is the largest client WireGuard MTU whose
+	// packets fit through the tunnel unfragmented (0 = keep the core's).
 	TunnelID   int64 `json:"tunnel_id,omitempty"`
 	TunnelPort int   `json:"-"`
+	TunnelMTU  int   `json:"-"`
 }
 
 // Host access modes (derived from Public and GroupIDs).

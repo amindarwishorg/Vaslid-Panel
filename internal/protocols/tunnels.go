@@ -282,10 +282,11 @@ func (sn *Snapshot) tunnelSpecs(nodeID int64) []contract.TunnelSpec {
 			spec.Ports = append(spec.Ports, contract.TunnelPort{Proto: p.Proto, Ingress: p.IngressPort, Exit: p.ExitPort, Kernel: p.Kind == "wireguard"})
 		}
 		ids := [2]string{fmt.Sprintf("relay-%d.tunnel.vaslid", t.Slot), fmt.Sprintf("exit-%d.tunnel.vaslid", t.Slot)}
+		spec.MTU = TunnelInnerMTU(t.Engine)
 		if t.Engine == contract.TunnelIPsec {
-			spec.MTU, spec.PSK = 1400, t.Keys.IPsecPSK
+			spec.PSK = t.Keys.IPsecPSK
 		} else {
-			spec.MTU, spec.PSK = 1420, t.Keys.WGPSK
+			spec.PSK = t.Keys.WGPSK
 		}
 		if nodeID == t.RelayNodeID {
 			spec.Role, spec.PeerAddr, spec.InnerLocal, spec.InnerPeer = "relay", sn.nodePublic(exit), rin, ein
@@ -334,6 +335,17 @@ func (v *TunnelView) hostIP(h *store.Host, cores map[int64]*store.Core, ipv *IPV
 	}
 	return 0, 0
 }
+
+// TunnelInnerMTU is the MTU of a tunnel interface (underlay 1500).
+func TunnelInnerMTU(engine string) int {
+	if engine == contract.TunnelIPsec {
+		return 1400
+	}
+	return 1420
+}
+
+// wgOverhead: IPv4 + UDP + WireGuard header and tag of a client packet.
+const wgOverhead = 20 + 8 + 32
 
 // ApplyToHosts returns the hosts with the endpoints of tunnelled IPs
 // replaced by the relay's (copies; the stored hosts are unchanged). The
@@ -406,6 +418,14 @@ func (v *TunnelView) ApplyToHosts(hosts []*store.Host, cores map[int64]*store.Co
 			}
 		} else {
 			hc.TunnelPort = in
+			// a full-size WireGuard client packet (1420 + 60) does not fit
+			// through the tunnel (1420/1400) and would be fragmented on the
+			// relay; fragments are lost on many client networks (measured:
+			// the app's WireGuard through the relay connected but no HTTPS
+			// completed). The client MTU is lowered so its packets fit.
+			if c.Protocol == contract.ProtoWireGuard {
+				hc.TunnelMTU = TunnelInnerMTU(t.Engine) - wgOverhead
+			}
 			if c.Protocol == contract.ProtoHysteria2 && hc.SNI == "" && isDomain(orig) {
 				hc.SNI = orig
 			}

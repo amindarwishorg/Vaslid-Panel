@@ -181,3 +181,54 @@ func TestTunnelApplyToHostsAndState(t *testing.T) {
 		t.Fatal("disabled tunnel still in a node state")
 	}
 }
+
+// A WireGuard client behind a relay gets an MTU whose packets fit through
+// the tunnel unfragmented: tunnel MTU − 60 (IPv4 + UDP + WireGuard).
+// Measured: with the core's 1420 the app's WireGuard through the relay
+// connected but no HTTPS request completed (fragments lost on the client
+// network).
+func TestTunnelWireGuardClientMTU(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		engine string
+		want   int
+	}{{contract.TunnelWireGuard, 1360}, {contract.TunnelIPsec, 1340}} {
+		f, _, tn := tunFixture(t, tc.engine)
+		wc, _ := f.s.SaveCore(ctx, &store.Core{Name: "wg-ip4", Protocol: contract.ProtoWireGuard,
+			Config: []byte(`{"port":51820,"mtu":1420,"subnet":"10.80.0.0/16","public_key":"pub"}`)})
+		ipID := f.ip4.ID
+		f.s.SetCoreNodes(ctx, wc.ID, []int64{f.node.ID})
+		if err := f.s.SetCoreNodeIP(ctx, wc.ID, f.node.ID, &ipID); err != nil {
+			t.Fatal(err)
+		}
+		f.s.SaveHost(ctx, &store.Host{Remark: "wg-ip4", Address: f.ip4.PublicIP, Protocol: contract.ProtoWireGuard, CoreID: wc.ID, NodeID: &f.node.ID, Public: true, IPID: &ipID})
+		cores, ipv, hosts := f.views(t)
+		ports, _ := AssignTunnelPorts(TunnelExitPorts(tn, cores, ipv, hosts), nil, map[string]bool{})
+		if _, err := f.s.SetTunnelPorts(ctx, tn, "203.0.113.9", ports); err != nil {
+			t.Fatal(err)
+		}
+		f.s.SetTunnelEnabled(ctx, tn.ID, true)
+		tn, _ = f.s.GetTunnel(ctx, tn.ID)
+		f.s.UpdateTunnelHealth(ctx, tn, store.TunnelHealthUpdate{Status: store.TunActive, Activated: true, Healthy: true})
+		byID := map[int64]*store.Core{}
+		for _, c := range cores {
+			byID[c.ID] = c
+		}
+		tv, _ := LoadTunnels(ctx, f.s, "")
+		var got *store.Host
+		for _, h := range tv.ApplyToHosts(hosts, byID, ipv) {
+			if h.Remark == "wg-ip4" {
+				got = h
+			}
+			if h.Remark == "x-ip4" && h.TunnelMTU != 0 {
+				t.Fatal("an Xray host got a WireGuard MTU")
+			}
+		}
+		if got == nil || got.TunnelID == 0 || got.TunnelPort != 51820 || got.TunnelMTU != tc.want {
+			t.Fatalf("%s engine: wireguard host %+v (want MTU %d)", tc.engine, got, tc.want)
+		}
+		if tc.want+wgOverhead > TunnelInnerMTU(tc.engine) {
+			t.Fatal("client packets larger than the tunnel")
+		}
+	}
+}

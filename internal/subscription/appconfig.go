@@ -197,6 +197,9 @@ func (c *Context) AppConfig(meta map[int64]HostMeta) AppConfig {
 			if h.TunnelPort > 0 {
 				wc.Port = h.TunnelPort
 			}
+			if h.TunnelMTU > 0 && (wc.MTU == 0 || wc.MTU > h.TunnelMTU) {
+				wc.MTU = h.TunnelMTU
+			}
 			ip, err := protocols.WireGuardPeerIP(wc.Subnet, c.User.ID)
 			if err != nil {
 				continue
