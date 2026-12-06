@@ -68,6 +68,36 @@ dev.223 … dev.237. These are datacentre paths, not Iranian networks.
   - Setup: `lease_switch.sh` on the test panel host, test user with 307.2 MiB, echo observer on the relay host (not on node A or B).
   - Hetzner REALITY 60 MiB, then AWS a11-vless-tcp-reality (through the relay) 220 MiB, 1.0 s later: B completed (curl 0, no cut). One 1.5 s pause at 55 MiB for the top-up. Charged 285.3 MiB.
   - Then 5 MiB on A and 100 MiB requested on B with about 22 MiB left: B cut at the quota. Final 307.28 / 307.20 MiB (+0.08 MiB), status `limited`.
+- **Kernel quota on IKEv2, XAuth and L2TP (W-05), real node (Hetzner, Floating IP), user with 100 MiB left, 200 MB download:**
+  - Harness: `ike_test.sh` / `pppsub.sh` on the test panel host; echo observer on the relay host. Bound for these planes: 2 % of the allowance + 256 KiB (about 2.2 MiB here).
+  - Found and fixed on the way. Each value is the overshoot over the quota, on the version where it was found:
+
+    | Version | Finding | Overshoot |
+    |---|---|---|
+    | dev.250 | IKEv2 login refused on an idle node in the last 256 MiB: zero end-game seed, user held, no session, no ask (v1.3.0 affected) | — |
+    | dev.257 | the 1.05 initial ratio stopped a fast first burst | +3.77 MiB |
+    | dev.258 | the lease arrived before the SA; the class change was not re-armed | +4.50 MiB |
+    | dev.259 | the re-arm anchored at the kernel's current count while the IPsec engine total was uncollected | +38.56 MiB |
+    | dev.260 | the ratio was measured against that stale total (1.40) | +40.13 MiB |
+    | dev.261 | XAuth kernel/engine ratio 0.98, floored at 1 | +2.72 MiB |
+
+  - Final (dev.261 for IKEv2, dev.263 for all):
+
+    | Protocol | Runs | Overshoot (MiB) |
+    |---|---|---|
+    | IKEv2 | 4 | +0.05, +0.73, +0.86, +0.21 |
+    | XAuth | 2 | +1.25, +0.25 |
+    | L2TP | 2 | +0.06, +0.31 |
+
+    Every run ended with status `limited`.
+  - One L2TP run did not run (SSH from the test Mac dropped). It is not counted.
+  - PPTP: not tested (no PPTP core on the test node).
+- **Node switch in the last 256 MiB (W-09 follow-up), real nodes, 100 MiB user:**
+  - Setup: Hetzner REALITY 30 MiB, then AWS a11 (through the relay) 100 MiB requested. Echo observer on the relay host.
+  - dev.264–266: A was cut after its 2 MiB connection seed in 4 of 7 runs. The soft hold asked the panel before the agent had collected the bytes just spent, so the panel saw an idle node and kept the rest on the node used last. Found with the new panel debug log (`VASLID_LOG_LEVEL=debug`: what a pass sees per node for an asked user).
+  - dev.268 (collect before the soft hold asks, with the kernel quota): 5 of 5 runs passed. A got 30 MiB in 0.78–0.82 s. Overshoot +0.49, +1.74, +1.33, +1.21 MiB (one reading lost to the Mac's network). B was cut at the quota each time.
+  - Harness observation, not a product result: B's start-up ("gap") was 9–15 s in 4 of 5 runs after a fast 30 MiB on A, and about 1 s when A was cut early. The AWS agent saw no refusal and had a lease during the gap; `hiddify-core` uses a fixed control port and A is stopped just before B starts.
+  - Also found: a deleted user's lease stayed on every node (journal, kernel quota object, ask lists). Policy rows are deleted with the user, so nothing removed the lease. Fixed: the panel removes leases of users that no longer exist; seen on all three nodes for user 55.
 - **Final app run through the relay:** PASS for trojan-tcp-tls, vless-grpc-reality, vless-tcp-reality, vless-ws-tls, vmess-ws, Shadowsocks 2022, Hysteria2 and WireGuard (8/8, exit 3.225.x.x).
 - **Panel update did not reach the node (8103812).** The fix above stayed unapplied: the exit was at its desired revision, and *Sync* only polled it. Now the panel re-renders every node's state when it starts as a new version, and *Sync* pushes. Verified: the dev.248 deploy applied the UDP rule on the exit without any other action.
 
