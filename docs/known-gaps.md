@@ -18,41 +18,11 @@
     both directions. Browsers and apps are not affected; other protocols
     keep half-close. Affects every Xray-based client, not only Vaslid VPN.
 
-60. **Node Xray stays on v26.3.27** (with patched dependencies: gRPC,
-    compress, brotli, websocket, golang.org/x/net/crypto/text — govulncheck
-    of the node binaries clean except GO-2026-6651). GO-2026-6651 (TLS
-    client accepts any certificate of a *pinned CA* when no server name is
-    set) is fixed only in newer Xray releases, which also change server
-    defaults (private targets blocked, deprecated settings) and need a full
-    protocol regression first. Impact on nodes: only admin-added outbound
-    links that pin a CA certificate without SNI; the panel's own pins are
-    leaf hashes of self-signed certificates (not affected). The app ships
-    Xray v26.11.9 (fixed).
-61. **Unencrypted VLESS/Trojan** (no TLS/REALITY/VLESS encryption) to a
-    public address is refused by Xray ≥ 26.11 clients (the app, and
-    third-party clients once they update). The app lists such endpoints as
-    unsupported with the reason; subscription links are unchanged. Use
-    REALITY or TLS inbounds for VLESS/Trojan.
-62. A first connection right after an IP is re-enabled can fail while the
-    node applies the change (seen once: 1 of 12 probes on AWS ip3, then
-    3/3 OK).
-63. **Kernel quota backstop (plan D3) not implemented**: quota is enforced
-    by the byte lease alone (engine counters, agent hold at the lease end,
-    panel top-ups). Measured overshoot stays within the bounds in
-    docs/test-evidence.md; a kernel (nftables quota) bound per user is
-    deferred to a later version.
-64. **In-app IKEv2** works only for cert-mode cores whose server identity
-    is the host's own address and whose certificate is RSA (Android's
-    built-in client; real test on the emulator, not a real phone). Other
-    IKEv2 endpoints are listed with the reason. Self-signed IKEv2
-    certificates made before v1.3.0 and the panel's own certificate
-    (source `panel`) are ECDSA: regenerate (then reinstall the OS
-    profiles) or use the `acme` source. The app shows no traffic counters
-    for IKEv2 (Android reports none to apps); the panel counts as usual.
-65. **Finding 106 for L2TP/PPP** — closed in v1.4.0: tunnel-tested on the
-    real Hetzner node (dev.268). From the L2TP pool the node's main IP and
-    PPP gateway refuse TCP; ICMP and DNS pass; the reject counter matches
-    (test-evidence session 16).
+60. **Node Xray stays on v26.3.27** — closed in v1.4.0: nodes install
+    Xray v26.11.9 (GO-2026-6651 fixed). Its new default refuses private
+    targets; the agent already blocks them, and the freedom outbound moved
+    to `sockopt.domainStrategy`. Real regression on the Hetzner node: 24/24
+    app-engine variants PASS (W-23); both online test nodes report 26.11.9.
 
 ## v1.2.0 (measured on v1.2.0-rc.2 … rc.4 and dev builds, docs/test-evidence.md session 11)
 
