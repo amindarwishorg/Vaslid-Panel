@@ -43,11 +43,15 @@ cp android/app/build/outputs/apk/direct/release/app-direct-release.apk "$OUT/Vas
 cp android/app/build/outputs/bundle/playRelease/app-play-release.aab "$OUT/Vaslid-VPN-$V-play.aab"
 # the helper must be in every release (an APK without it would silently
 # offer fewer protocols)
+# (the listings are read whole first: under pipefail, `unzip | grep -q`
+# fails when grep exits at the first match and unzip gets SIGPIPE)
+apk_list=$(unzip -Z1 "$OUT/Vaslid-VPN-$V.apk")
+aab_list=$(unzip -Z1 "$OUT/Vaslid-VPN-$V-play.aab")
 for abi in arm64-v8a armeabi-v7a; do
-  unzip -l "$OUT/Vaslid-VPN-$V.apk" | grep -q "lib/$abi/libvaslidcharon.so" || { echo "APK without the IPsec helper ($abi)" >&2; exit 1; }
+  grep -qx "lib/$abi/libvaslidcharon.so" <<<"$apk_list" || { echo "APK without the IPsec helper ($abi)" >&2; exit 1; }
 done
 for abi in arm64-v8a armeabi-v7a x86_64; do
-  unzip -l "$OUT/Vaslid-VPN-$V-play.aab" | grep -q "base/lib/$abi/libvaslidcharon.so" || { echo "AAB without the IPsec helper ($abi)" >&2; exit 1; }
+  grep -qx "base/lib/$abi/libvaslidcharon.so" <<<"$aab_list" || { echo "AAB without the IPsec helper ($abi)" >&2; exit 1; }
 done
 # GPL: the complete corresponding source of the helper binaries (bridge,
 # build script, pinned upstream archives) next to the APK

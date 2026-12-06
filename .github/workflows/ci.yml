@@ -137,4 +137,4 @@ jobs:
             sleep 30
             g
           fi
-          unzip -l app/build/outputs/apk/direct/debug/app-direct-debug.apk | grep -q lib/arm64-v8a/libvaslidcharon.so
+          unzip -Z1 app/build/outputs/apk/direct/debug/app-direct-debug.apk > /tmp/apk.lst && grep -qx lib/arm64-v8a/libvaslidcharon.so /tmp/apk.lst
