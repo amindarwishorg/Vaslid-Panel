@@ -74,13 +74,16 @@ type AppIKEv2 struct {
 
 // AppCharon: one connection of the app's strongSwan helper.
 type AppCharon struct {
-	Mode     string `json:"mode"` // ikev2-psk-eap | ikev1-xauth-psk
+	Mode     string `json:"mode"` // ikev2-psk-eap | ikev2-cert-eap | ikev1-xauth-psk
 	Server   string `json:"server"`
 	Port     int    `json:"port"`
 	RemoteID string `json:"remote_id,omitempty"` // empty: any (IKEv1) / the address (IKEv2)
 	Username string `json:"username"`
 	Password string `json:"password"`
 	PSK      string `json:"psk"`
+	// CACert (ikev2-cert-eap): PEM of the core's self-signed or own CA
+	// certificate; empty = a publicly trusted certificate (system CAs)
+	CACert string `json:"ca_cert,omitempty"`
 }
 
 // AppConfig is the answer of GET /api/app/v1/config.
@@ -219,6 +222,18 @@ func (c *Context) AppConfig(meta map[int64]HostMeta) AppConfig {
 				e.Charon = &AppCharon{Mode: "ikev2-psk-eap", Server: h.Address, Port: 500, RemoteID: remoteID,
 					Username: contract.UserEmail(c.User.ID), Password: c.User.Secret, PSK: core.Secrets["psk"]}
 			}
+			// v1.4.0: a certificate core that Android's built-in client
+			// cannot use (server identity ≠ address dialed, e.g. through a
+			// relay; ECDSA certificate) and that has no PSK: the helper
+			// verifies the certificate for the server's identity itself
+			certEAP := func() {
+				e.Engine, e.Reason, e.Variant, e.SecurityClass = "charon", "", "ikev2 · eap-mschapv2", "ipsec"
+				e.Charon = &AppCharon{Mode: "ikev2-cert-eap", Server: h.Address, Port: 500, RemoteID: strings.TrimSuffix(strings.TrimSpace(ic.ServerAddress), "."),
+					Username: contract.UserEmail(c.User.ID), Password: c.User.Secret}
+				if ic.CertSource != "panel" && ic.CertSource != "acme" {
+					e.Charon.CACert = core.Secrets["cert_pem"]
+				}
+			}
 			if ic.AuthMode == "psk" {
 				pskEAP(ic.ServerAddress)
 				break
@@ -232,6 +247,8 @@ func (c *Context) AppConfig(meta map[int64]HostMeta) AppConfig {
 					// the cert core's optional PSK + EAP connection
 					// (agent: id "psk.<server address>")
 					pskEAP("psk." + ic.ServerAddress)
+				} else {
+					certEAP()
 				}
 				break
 			}
@@ -243,6 +260,8 @@ func (c *Context) AppConfig(meta map[int64]HostMeta) AppConfig {
 				e.Engine, e.Reason = "none", "ikev2_cert_ecdsa"
 				if core.Secrets["psk"] != "" {
 					pskEAP("psk." + ic.ServerAddress)
+				} else {
+					certEAP()
 				}
 				break
 			}

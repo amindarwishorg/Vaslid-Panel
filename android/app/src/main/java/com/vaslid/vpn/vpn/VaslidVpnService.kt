@@ -138,7 +138,7 @@ class VaslidVpnService : VpnService(), Platform {
         charonDns = dns
         val h = charon ?: CharonHelper(this).also { charon = it }
         h.start(CharonHelper.Config(o.optString("mode"), addr, o.optInt("port", 500), o.optString("remote_id"),
-            o.optString("username"), o.optString("password"), o.optString("psk")))
+            o.optString("username"), o.optString("password"), o.optString("psk"), o.optString("ca_cert")))
         val deadline = System.currentTimeMillis() + 30_000
         while (true) {
             when (val st = h.status.value) {

@@ -43,8 +43,9 @@ class CharonHelper(private val svc: VaslidVpnService) {
     @Volatile private var pid = 0
     @Volatile private var stopped = false
 
+    /** caCert: ikev2-cert-eap only, PEM of the core's own CA (empty = system CAs). */
     data class Config(val mode: String, val server: String, val port: Int, val remoteId: String,
-                      val username: String, val password: String, val psk: String)
+                      val username: String, val password: String, val psk: String, val caCert: String = "")
 
     /** Starts the helper; the state arrives in [status]. Blocking (off the main thread). */
     fun start(cfg: Config) {
@@ -87,7 +88,7 @@ class CharonHelper(private val svc: VaslidVpnService) {
         writeFrame(c, listOf(
             "mode" to cfg.mode, "server" to cfg.server, "port" to cfg.port.toString(),
             "remote_id" to cfg.remoteId, "username" to cfg.username,
-            "password" to cfg.password, "psk" to cfg.psk,
+            "password" to cfg.password, "psk" to cfg.psk, "ca_cert" to cfg.caCert,
         ), null)
         Thread({ serve(c, input) }, "charon-ipc").apply { isDaemon = true }.start()
     }

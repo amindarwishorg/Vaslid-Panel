@@ -379,3 +379,42 @@ func TestAppSecurityClass(t *testing.T) {
 		}
 	}
 }
+
+// A certificate core without a PSK whose server identity is not the address
+// dialed (a relay's ingress; real test: the exit IP's IKEv2 behind
+// tun.vaslid.com was "not selectable"): the app's helper authenticates the
+// server's certificate for its identity (v1.4.0, ikev2-cert-eap).
+func TestAppConfigIKEv2CertThroughHelper(t *testing.T) {
+	f, _ := appFixture(t)
+	ctx := context.Background()
+	nodes, _ := f.s.ListNodes(ctx)
+	a, _ := protocols.Adapter("ikev2")
+	for _, tc := range []struct{ name, src string }{{"ikev2-relay-self", "self"}, {"ikev2-relay-acme", "acme"}} {
+		c, sec, err := a.Normalize(protocols.CoreInput{Config: json.RawMessage(`{"auth_mode":"cert","server_address":"ip1.exit.example.com","cert_source":"` + tc.src + `"}`)}, nil, protocols.Env{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		core, _ := f.s.SaveCore(ctx, &store.Core{Name: tc.name, Protocol: "ikev2", Config: c, Secrets: sec})
+		f.s.SetCoreNodes(ctx, core.ID, []int64{nodes[0].ID})
+		f.s.SaveHost(ctx, &store.Host{Remark: tc.name, Address: "tun.example.com", Protocol: "ikev2", CoreID: core.ID, NodeID: &nodes[0].ID, Public: true})
+	}
+	sc, err := Load(ctx, f.s, f.user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]AppEndpoint{}
+	for _, e := range sc.AppConfig(nil).Endpoints {
+		got[e.Remark] = e
+	}
+	for _, name := range []string{"ikev2-relay-self", "ikev2-relay-acme"} {
+		e := got[name]
+		ch := e.Charon
+		if e.Engine != "charon" || e.Reason != "" || ch == nil || ch.Mode != "ikev2-cert-eap" || ch.RemoteID != "ip1.exit.example.com" ||
+			ch.Server != "tun.example.com" || ch.PSK != "" || ch.Password != f.user.Secret || e.IKEv2 != nil || e.SecurityClass != "ipsec" {
+			t.Fatalf("%s: %+v %+v", name, e, ch)
+		}
+		if self := name == "ikev2-relay-self"; self != (ch.CACert != "") {
+			t.Fatalf("%s: CA certificate present=%v (self-signed: its own; acme: system CAs)", name, ch.CACert != "")
+		}
+	}
+}

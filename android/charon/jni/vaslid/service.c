@@ -25,6 +25,7 @@
 
 #include "vaslid.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <string.h>
 #include <unistd.h>
@@ -443,11 +444,69 @@ static void add_password(service_t *this, const char *user, const char *pw)
 							NULL);
 }
 
+/**
+ * Trust anchors for a server that authenticates with a certificate: the
+ * system's CA certificates (the same set Android trusts for TLS; Let's
+ * Encrypt for "acme" cores) and, if given, the core's own CA or self-signed
+ * certificate (PEM). User-installed CAs are not trusted here.
+ */
+static int add_cas(service_t *this, const char *pem)
+{
+	static const char *dirs[] = {
+		"/apex/com.android.conscrypt/cacerts",	/* Android 14+ (updatable) */
+		"/system/etc/security/cacerts",
+	};
+	int i, n = 0;
+
+	for (i = 0; i < countof(dirs) && n == 0; i++)
+	{
+		DIR *d = opendir(dirs[i]);
+		struct dirent *e;
+		char path[512];
+
+		if (!d)
+		{
+			continue;
+		}
+		while ((e = readdir(d)))
+		{
+			certificate_t *cert;
+
+			if (e->d_name[0] == '.')
+			{
+				continue;
+			}
+			snprintf(path, sizeof(path), "%s/%s", dirs[i], e->d_name);
+			cert = lib->creds->create(lib->creds, CRED_CERTIFICATE, CERT_X509,
+									  BUILD_FROM_FILE, path, BUILD_END);
+			if (cert)
+			{
+				this->creds->add_cert(this->creds, TRUE, cert);
+				n++;
+			}
+		}
+		closedir(d);
+	}
+	if (pem && *pem)
+	{
+		certificate_t *cert = lib->creds->create(lib->creds, CRED_CERTIFICATE,
+							CERT_X509, BUILD_BLOB_PEM,
+							chunk_create((u_char*)pem, strlen(pem)), BUILD_END);
+		if (cert)
+		{
+			this->creds->add_cert(this->creds, TRUE, cert);
+			n++;
+		}
+	}
+	DBG1(DBG_CFG, "%d trust anchors loaded", n);
+	return n;
+}
+
 static job_requeue_t initiate(service_t *this)
 {
 	ipc_msg_t *cfg = this->cfg;
 	char *mode, *server, *port, *remote_id, *user, *pw, *psk;
-	bool ikev1;
+	bool ikev1, cert;
 	identification_t *gateway;
 	ike_cfg_t *ike_cfg;
 	peer_cfg_t *peer_cfg;
@@ -464,6 +523,9 @@ static job_requeue_t initiate(service_t *this)
 	pw = ipc_msg_get(cfg, "password");
 	psk = ipc_msg_get(cfg, "psk");
 	ikev1 = streq(mode, "ikev1-xauth-psk");
+	/* IKEv2, the server authenticates with its certificate (identity =
+	 * remote_id, which may differ from the address dialed, e.g. a relay) */
+	cert = streq(mode, "ikev2-cert-eap");
 
 	ike_cfg_create_t ike = {
 		.version = ikev1 ? IKEV1 : IKEV2,
@@ -471,7 +533,7 @@ static job_requeue_t initiate(service_t *this)
 		.local_port = charon->socket->get_port(charon->socket, FALSE),
 		.remote = server,
 		.remote_port = port ? atoi(port) : IKEV2_UDP_PORT,
-		.no_certreq = TRUE,
+		.no_certreq = !cert,	/* ask for the server's certificate */
 		.force_encap = TRUE,
 		.fragmentation = FRAGMENTATION_YES,
 	};
@@ -537,8 +599,23 @@ static job_requeue_t initiate(service_t *this)
 				  identification_create_from_string(user));
 		peer_cfg->add_auth_cfg(peer_cfg, auth, TRUE);
 	}
-	add_psk(this, psk);
 	add_password(this, user, pw);
+	if (cert)
+	{
+		if (add_cas(this, ipc_msg_get(cfg, "ca_cert")) == 0)
+		{
+			vaslid_status("error");
+			return JOB_REQUEUE_NONE;
+		}
+		/* the server authenticates with a certificate for remote_id */
+		auth = auth_cfg_create();
+		auth->add(auth, AUTH_RULE_AUTH_CLASS, AUTH_CLASS_PUBKEY);
+		auth->add(auth, AUTH_RULE_IDENTITY,
+				  identification_create_from_string(remote_id));
+		peer_cfg->add_auth_cfg(peer_cfg, auth, FALSE);
+		goto child;
+	}
+	add_psk(this, psk);
 
 	/* the server authenticates with the pre-shared key */
 	auth = auth_cfg_create();
@@ -556,6 +633,7 @@ static job_requeue_t initiate(service_t *this)
 	auth->add(auth, AUTH_RULE_IDENTITY, gateway);
 	peer_cfg->add_auth_cfg(peer_cfg, auth, FALSE);
 
+child:
 	child_cfg = child_cfg_create("vaslid", &child);
 	if (ikev1)
 	{	/* no PFS: one key exchange group for all proposals in IKEv1 */
@@ -607,7 +685,10 @@ static bool valid(ipc_msg_t *cfg)
 	char *mode = ipc_msg_get(cfg, "mode"), *server = ipc_msg_get(cfg, "server");
 	host_t *host;
 
-	if (!mode || (!streq(mode, "ikev2-psk-eap") && !streq(mode, "ikev1-xauth-psk")))
+	char *remote_id = ipc_msg_get(cfg, "remote_id");
+
+	if (!mode || (!streq(mode, "ikev2-psk-eap") && !streq(mode, "ikev1-xauth-psk") &&
+				  !streq(mode, "ikev2-cert-eap")))
 	{
 		return FALSE;
 	}
@@ -616,6 +697,11 @@ static bool valid(ipc_msg_t *cfg)
 		return FALSE;
 	}
 	host->destroy(host);
+	if (streq(mode, "ikev2-cert-eap"))
+	{	/* the server's identity is required: it is what the certificate proves */
+		return ipc_msg_get(cfg, "username") && ipc_msg_get(cfg, "password") &&
+			   remote_id && *remote_id;
+	}
 	return ipc_msg_get(cfg, "username") && ipc_msg_get(cfg, "password") &&
 		   ipc_msg_get(cfg, "psk");
 }
