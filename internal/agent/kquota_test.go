@@ -217,8 +217,8 @@ func TestKQuotaHysteriaMargin(t *testing.T) {
 	if KQInitial(-5, kqRatioInit) != kqSlack {
 		t.Fatal("a spent lease must leave only the slack")
 	}
-	if kqRatioOf(0.5, kqRatioInit) != 1 || kqRatioOf(9, kqRatioInit) != kqRatioMax {
-		t.Fatal("measured ratio not bounded to [1, max]")
+	if kqRatioOf(0.5, kqRatioInit) != kqRatioMin || kqRatioOf(9, kqRatioInit) != kqRatioMax || kqRatioOf(0.98, kqRatioInit) != 0.98 {
+		t.Fatal("measured ratio not bounded to [min, max]")
 	}
 }
 
@@ -400,5 +400,28 @@ func TestKQuotaMoveWithoutEngineProgressKeepsAnchor(t *testing.T) {
 	kq.Arm(map[int64]KQAllow{7: {Allowed: 96 << 20, Engine: engine + 80<<20}}, map[int64]bool{7: true})
 	if got, bound := k.q["u7"][0], uint64(80<<20)+uint64(96<<20)*102/100+kqSlack; got > bound {
 		t.Fatalf("threshold %d MiB mid-burst with a ratio baseline, bound %d MiB (ratio %.2f)", got>>20, bound>>20, kq.armed[7].ratio)
+	}
+}
+
+// Real node (dev.261): XAuth measured a kernel/engine ratio of 0.98; with
+// the ratio floored at 1 a burst over a 96 MiB lease passed it by 5 MiB of
+// engine bytes (+2.72 MiB over the quota). A measured ratio below 1 is
+// used: the engine's overshoot stays within 2 % of the allowance + slack.
+func TestKQuotaRatioBelowOneBoundsEngineOvershoot(t *testing.T) {
+	k := &fakeKQ{q: map[string][2]uint64{}}
+	kq := &KQuota{Runner: &kqRunner{k: k}, TmpDir: t.TempDir(), K: k}
+	m := KQMap{Users: map[int64]bool{7: true}, Kernel: map[int64]bool{7: true}}
+	kq.Sync(context.Background(), m, map[int64]uint64{7: KQInitial(200<<20, kqRatioInitKern)})
+	k.q["u7"] = [2]uint64{KQInitial(200<<20, kqRatioInitKern), 0}
+	const e0 = 3 << 30
+	kq.Arm(map[int64]KQAllow{7: {Allowed: 200 << 20, Engine: e0}}, map[int64]bool{7: true})
+	// a collection: engine +100 MiB, kernel +98 MiB; 96 MiB left
+	k.q["u7"] = [2]uint64{k.q["u7"][0], 98 << 20}
+	kq.Arm(map[int64]KQAllow{7: {Allowed: 96 << 20, Engine: e0 + 100<<20}}, map[int64]bool{7: true})
+	// one burst without a collection: the kernel stops at the threshold
+	room := float64(k.q["u7"][0] - k.q["u7"][1])
+	over := room/0.98 - float64(96<<20)
+	if bound := float64(96<<20)*kqMargin + float64(kqSlack)/0.98 + 1; over > bound {
+		t.Fatalf("engine passes the lease by %.2f MiB, bound %.2f MiB", over/(1<<20), bound/(1<<20))
 	}
 }

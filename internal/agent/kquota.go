@@ -65,6 +65,14 @@ const (
 	kqRatioInitHy   = 1.15
 	kqRatioInitKern = 1.0
 	kqRatioMax      = 1.5
+	// kqRatioMin: a measured ratio below 1 is used down to this. XAuth
+	// measured 0.98 (ESP also carries the client's packets to the node,
+	// which the forward chain does not see), WireGuard ~0.92 (encrypted
+	// bytes): at a floor of 1 the threshold let the engine pass the lease
+	// by up to the difference (real node, dev.261: XAuth +2.72 MiB on
+	// 100 MiB). A kernel stall before the engine's ceiling is not a cut:
+	// the next collection re-arms from the exact engine total.
+	kqRatioMin = 0.8
 	// kqRatioMinBytes: engine bytes between two moves needed to measure
 	kqRatioMinBytes = 4 << 20
 	// kqRefresh: thresholds older than this are recomputed (drift between
@@ -407,7 +415,7 @@ func (k *KQuota) initRatios() map[int64]float64 {
 
 func kqRatioOf(measured, init float64) float64 {
 	if measured > 0 {
-		return min(max(measured, 1), kqRatioMax)
+		return min(max(measured, kqRatioMin), kqRatioMax)
 	}
 	return init
 }

@@ -306,14 +306,21 @@ Off (and the engine lease alone enforces, as before) when `nft` is missing.
 **Threshold.** `used(kernel) + allowed × ratio × 1.02 + 256 KiB`, where
 `allowed` = lease ceiling − engine counter (collected + pending, read
 consistently under the collection lock) and `ratio` the user's measured
-kernel/engine bytes since its first move (bounded to [1, 1.5]; 1.05, or 1.15
+kernel/engine bytes since its first move (bounded to [0.8, 1.5]: XAuth
+measures ~0.98 and WireGuard ~0.92, and a floor of 1 let the engine pass
+the lease by the difference; 1.05, or 1.15
 for Hysteria2, before a measurement; 1.0 for a user only on IKEv2, XAuth,
 L2TP or PPTP on the node, whose engine counters count the same inner packets
 as the kernel — those planes are not peeked by the lease watch, so a burst
 inside one collection interval meets the first threshold alone). With the ratio at least 1 and the 2 %
 margin plus slack the kernel never passes the threshold before the engine's
 ceiling: **the lease alone decides when a user is cut; the kernel only
-bounds the overshoot.** Thresholds are moved after each collection, on every
+bounds the overshoot.** (With a measured ratio below 1 the kernel may stall a
+user just before the ceiling: a pause until the next collection re-arms the
+threshold from the exact engine total, never a cut. Moves keep the kernel
+counter that goes with the engine total they use — the anchor — so a move
+between two collections of an IPsec/PPP user cannot hand a running burst out
+again.) Thresholds are moved after each collection, on every
 watch read once the allowance fell below 3/4 of the last move, on lease
 changes and every 30 s. A spent allowance never moves a threshold up.
 
