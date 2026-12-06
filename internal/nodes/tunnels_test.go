@@ -61,6 +61,20 @@ func TestEvaluateTunnel(t *testing.T) {
 	if u := EvaluateTunnel(act, tunNode(6, relayOK), tunNode(5, exitOK), ip, now); u.Status != store.TunRecovering || u.Activated {
 		t.Fatalf("recovery: %+v", u)
 	}
+	// a relay that does not report the tunnel (not rendered for it): waits,
+	// then fails after 5 minutes so the automatic recovery applies it again
+	applied := now - 60
+	fresh := &store.Tunnel{ID: 1, Enabled: true, ConfigVersion: 3, Status: store.TunProvisioning, ActivatedAt: &at, UpdatedAt: applied}
+	if u := EvaluateTunnel(fresh, tunNode(6), tunNode(5, exitOK), ip, now); u.Status != store.TunProvisioning {
+		t.Fatalf("relay without the tunnel, just applied: %+v", u)
+	}
+	fresh.UpdatedAt = now - 400
+	if u := EvaluateTunnel(fresh, tunNode(6), tunNode(5, exitOK), ip, now); u.Status != store.TunFailed || u.Error != "سرور ورودی پیکربندی تانل را اعمال نکرد" {
+		t.Fatalf("relay without the tunnel for long: %+v", u)
+	}
+	if u := EvaluateTunnel(fresh, tunNode(6, relayOK), tunNode(5), ip, now); u.Status != store.TunFailed || u.Error != "نود خروجی پیکربندی تانل را اعمال نکرد" {
+		t.Fatalf("exit without the tunnel for long: %+v", u)
+	}
 	// an agent without the tunnel feature (older version)
 	plain := &store.Node{ID: 5, Status: "online", Health: []byte(`{}`)}
 	if u := EvaluateTunnel(tn, tunNode(6, relayOK), plain, ip, now); u.Status != store.TunFailed {

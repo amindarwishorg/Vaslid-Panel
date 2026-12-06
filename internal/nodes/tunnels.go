@@ -155,6 +155,15 @@ func EvaluateTunnel(t *store.Tunnel, relay, exit *store.Node, ip *store.NodeIP, 
 			u.Status, u.Error = store.TunFailed, "سرور ورودی: "+rs.Error
 		} else if es != nil && es.Error != "" {
 			u.Status, u.Error = store.TunFailed, "نود خروجی: "+es.Error
+		} else if u.Status == store.TunProvisioning && t.UpdatedAt > 0 && now-t.UpdatedAt > int64(tunReconnectFor/time.Second) {
+			// a side that never reports this configuration: failed, so the
+			// automatic recovery applies it again (found on a real relay that
+			// was not re-rendered after its exit node's agent came back)
+			side := "نود خروجی"
+			if rs == nil || rs.Version != t.ConfigVersion {
+				side = "سرور ورودی"
+			}
+			u.Status, u.Error = store.TunFailed, side+" پیکربندی تانل را اعمال نکرد"
 		}
 		return u
 	case !rs.Up || !es.Up:
@@ -204,6 +213,24 @@ func EvaluateTunnel(t *store.Tunnel, relay, exit *store.Node, ip *store.NodeIP, 
 		}
 	}
 	return u
+}
+
+// tunnelPeers returns the nodes on the other side of every tunnel of nodeID.
+func (m *Manager) tunnelPeers(ctx context.Context, nodeID int64) []int64 {
+	ts, err := m.S.ListTunnels(ctx)
+	if err != nil {
+		return nil
+	}
+	var out []int64
+	for _, t := range ts {
+		switch nodeID {
+		case t.RelayNodeID:
+			out = append(out, t.ExitNodeID)
+		case t.ExitNodeID:
+			out = append(out, t.RelayNodeID)
+		}
+	}
+	return out
 }
 
 // tunnelHealth evaluates every tunnel after the node syncs.

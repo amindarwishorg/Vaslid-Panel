@@ -398,7 +398,11 @@ func (m *Manager) SyncNode(ctx context.Context, n *store.Node) *SyncResult {
 		// stayed held off because the state was not re-rendered.
 		m.S.UpdateNodeHealth(ctx, n.ID, store.NodeHealthUpdate{Status: n.Status, Error: n.LastError, AgentVersion: st.AgentVersion, XrayVersion: st.XrayVersion,
 			PublicIP: st.PublicIP, AppliedRevision: st.AppliedRevision, Health: st, Seen: true})
-		m.S.BumpRevisions(ctx, []int64{n.ID})
+		// the other side of a tunnel renders it only while both agents have
+		// the tunnel feature: render the tunnel peers again too (found on a
+		// real relay: after its exit node was rolled back and upgraded again,
+		// the relay never got the tunnel back)
+		m.S.BumpRevisions(ctx, append([]int64{n.ID}, m.tunnelPeers(ctx, n.ID)...))
 		if fresh, err := m.S.GetNode(ctx, n.ID); err == nil {
 			n = fresh
 		}
