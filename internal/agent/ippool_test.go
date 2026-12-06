@@ -741,3 +741,47 @@ func TestRenderXrayFreedomStrategyInSockopt(t *testing.T) {
 		t.Fatalf("only %d freedom outbounds", n)
 	}
 }
+
+// F-140-03 (real exit, v1.4.0 session): a device-limit kick of a user on a
+// core bound to a pool address came after that address's egress rule, so
+// the kicked device's new connections were still routed. Kicks precede
+// every route; an admin's rules keep their place.
+func TestXrayKickBeforePoolEgress(t *testing.T) {
+	spec := &contract.XraySpec{
+		Inbounds: []contract.XrayInbound{
+			{Tag: "ip1", Protocol: "vless", Port: 443, Transport: "tcp", Security: "none", Listen: "172.31.0.11", Users: []contract.XrayUser{{UserID: 4, UUID: "u4"}}},
+		},
+		InboundEgress: map[string]string{"ip1": "172.31.0.11"},
+		Outbounds:     []json.RawMessage{json.RawMessage(`{"tag":"direct","protocol":"freedom"}`), json.RawMessage(`{"tag":"block","protocol":"blackhole"}`)},
+	}
+	kick, _ := json.Marshal(map[string]any{"type": "field", "ruleTag": XrayKickTag(4, "167.233.177.86"), "user": []string{"u4.vless"}, "source": []string{"167.233.177.86"}, "outboundTag": "block"})
+	admin, _ := json.Marshal(map[string]any{"type": "field", "ruleTag": "admin-ads", "domain": []string{"geosite:category-ads"}, "outboundTag": "block"})
+	spec.Rules = []json.RawMessage{admin, kick}
+	b, err := RenderXray(spec, nil, func(contract.XrayInbound) (string, string) { return "", "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Routing struct {
+			Rules []map[string]any `json:"rules"`
+		} `json:"routing"`
+	}
+	json.Unmarshal(b, &cfg)
+	at := map[string]int{}
+	for i, r := range cfg.Routing.Rules {
+		if tag, _ := r["ruleTag"].(string); tag != "" {
+			at[tag] = i
+		} else if o, _ := r["outboundTag"].(string); o == XrayIPOutTag("172.31.0.11") {
+			at["ipout"] = i
+		}
+	}
+	k, ok1 := at[XrayKickTag(4, "167.233.177.86")]
+	e, ok2 := at["ipout"]
+	if !ok1 || !ok2 || k > e {
+		t.Fatalf("kick %d must precede the pool egress rule %d: %v", k, e, cfg.Routing.Rules)
+	}
+	// an admin rule keeps its place after the pool routes (unchanged)
+	if a := at["admin-ads"]; a < e {
+		t.Fatalf("admin rule moved before the pool egress: %d < %d", a, e)
+	}
+}

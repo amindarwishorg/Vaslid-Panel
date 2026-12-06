@@ -155,7 +155,15 @@ func RenderXray(spec *contract.XraySpec, limits map[int64]int, certFor func(ib c
 		if _, ok := m["type"]; !ok {
 			m["type"] = "field"
 		}
-		if tag, _ := m["outboundTag"].(string); len(egressUIDs) > 0 && blackholes[tag] {
+		tag, _ := m["outboundTag"].(string)
+		rt, _ := m["ruleTag"].(string)
+		// device-limit kicks precede every route, the pool addresses' egress
+		// rules included: routing is first match, and after those rules a
+		// kicked device of a per-IP core still had its new connections
+		// routed (F-140-03, real exit: a second device over the limit kept
+		// 21 of 23 requests). Pool blocks keep their place: on a per-IP core
+		// the traffic leaves from that core's own address.
+		if blackholes[tag] && (len(egressUIDs) > 0 || strings.HasPrefix(rt, "vaslid-kick-")) {
 			blocking = append(blocking, m) // kicks and admin blocks still apply to owners
 			continue
 		}
