@@ -250,6 +250,10 @@ type kqArm struct {
 	used    uint64  // kernel counter at the ratio baseline
 	engine  int64   // engine total (journal + pending) at the baseline (-1: none)
 	ratio   float64 // measured kernel/engine ratio (0: none yet)
+	// the threshold's anchor: the kernel counter that goes with the engine
+	// total atEngine (the allowance is measured from that total)
+	atUsed   uint64
+	atEngine int64
 }
 
 // KQuota keeps the kernel quota table in step with the leases.
@@ -510,7 +514,19 @@ func (k *KQuota) Arm(allow map[int64]KQAllow, force map[int64]bool) error {
 				ratio = float64(cur[1]-prev.used) / float64(al.Engine-prev.engine)
 			}
 		}
-		over := kqThreshold(cur[1], al.Allowed, kqRatioOf(ratio, kqInitRatio(k.hy[uid], k.kern[uid])))
+		// The allowance is ceiling − engine total. When that total did not
+		// move since the last move — a plane the lease watch does not read
+		// (IKEv2/XAuth/L2TP/PPTP) between two collections, or no traffic —
+		// what the kernel counted since is not in it yet: the threshold
+		// stays anchored at the kernel counter of that total. Anchored at
+		// the counter now, a move in the middle of a burst (re-arm, lease
+		// change, 30 s refresh) handed the burst's bytes out again (real
+		// node, dev.259: IKEv2, +38.6 MiB).
+		anchor := cur[1]
+		if armed && al.Engine == prev.atEngine && cur[1] >= prev.atUsed {
+			anchor = prev.atUsed
+		}
+		over := kqThreshold(anchor, al.Allowed, kqRatioOf(ratio, kqInitRatio(k.hy[uid], k.kern[uid])))
 		if al.Allowed <= 0 {
 			// spent: never move up (the kernel stops counting at the
 			// threshold, so used+slack on every move let 256 KiB through
@@ -529,7 +545,7 @@ func (k *KQuota) Arm(allow map[int64]KQAllow, force map[int64]bool) error {
 		if over != cur[0] {
 			set[name] = over
 		}
-		k.armed[uid] = kqArm{over: over, allowed: al.Allowed, at: now, used: baseUsed, engine: baseEngine, ratio: ratio}
+		k.armed[uid] = kqArm{over: over, allowed: al.Allowed, at: now, used: baseUsed, engine: baseEngine, ratio: ratio, atUsed: anchor, atEngine: al.Engine}
 		k.have[name] = over
 	}
 	if len(set) == 0 {

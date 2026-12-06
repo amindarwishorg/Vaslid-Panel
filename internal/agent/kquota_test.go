@@ -362,3 +362,32 @@ func TestKQuotaRearmsWhenKernelPlaneSessionComesUp(t *testing.T) {
 		t.Fatal("no change: no re-arm")
 	}
 }
+
+// Real node (dev.259): an IKEv2 user was re-armed 40 MiB into a burst. Its
+// engine total is read only by collections, so the allowance still was the
+// whole lease, and anchored at the kernel counter of that moment the new
+// threshold handed the 40 MiB out again (+38.6 MiB). A move while the
+// engine total stands still keeps the anchor of the last move.
+func TestKQuotaMoveWithoutEngineProgressKeepsAnchor(t *testing.T) {
+	k := &fakeKQ{q: map[string][2]uint64{}}
+	kq := &KQuota{Runner: &kqRunner{k: k}, TmpDir: t.TempDir(), K: k}
+	m := KQMap{Users: map[int64]bool{7: true}, Kernel: map[int64]bool{7: true}}
+	kq.Sync(context.Background(), m, map[int64]uint64{7: KQInitial(96<<20, kqRatioInitKern)})
+	k.q["u7"] = [2]uint64{KQInitial(96<<20, kqRatioInitKern), 0}
+	const engine = 5 << 30
+	kq.Arm(map[int64]KQAllow{7: {Allowed: 96 << 20, Engine: engine}}, map[int64]bool{7: true})
+	first := k.q["u7"][0]
+	// 40 MiB pass the kernel; no collection yet: re-arm and 30 s refresh
+	k.q["u7"] = [2]uint64{first, 40 << 20}
+	kq.Arm(map[int64]KQAllow{7: {Allowed: 96 << 20, Engine: engine}}, map[int64]bool{7: true})
+	kq.now = func() time.Time { return time.Now().Add(kqRefresh + time.Second) }
+	kq.Arm(map[int64]KQAllow{7: {Allowed: 96 << 20, Engine: engine}}, nil)
+	if got, bound := k.q["u7"][0], uint64(96<<20)*102/100+kqSlack; got > bound {
+		t.Fatalf("threshold %d MiB after moves without engine progress, bound %d MiB", got>>20, bound>>20)
+	}
+	// the collection: engine +40 MiB, allowance 56 MiB, anchored at 40 MiB
+	kq.Arm(map[int64]KQAllow{7: {Allowed: 56 << 20, Engine: engine + 40<<20}}, map[int64]bool{7: true})
+	if got, bound := k.q["u7"][0], uint64(40<<20)+uint64(56<<20)*102/100+kqSlack; got > bound || got < 96<<20 {
+		t.Fatalf("threshold %d after the collection, want ≤ %d and ≥ the lease", got, bound)
+	}
+}
