@@ -239,8 +239,25 @@ dev.223 … dev.237. These are datacentre paths, not Iranian networks.
   - Hysteria2 (QUIC, congestion control in user space) is the one protocol that escapes the client's cubic: about 100× under loss.
   - WireGuard carries the client's own inner TCP and suffers like it.
   - No server tuning was applied, because none measured better. The only measured profile is "prefer Hysteria2 on lossy or mobile uplinks".
-  - Not covered by this matrix:
-    - IKEv2/XAuth/L2TP (kernel IPsec; separate run needed);
+  - **IKEv2 / XAuth / L2TP (kernel IPsec)**, same conditions, a separate run (`tests/real/client/ipsecstudy.sh`, user own1, the panel host's strongSwan/xl2tpd test clients, IKEv2 and L2TP on the Floating IP, XAuth on the main IP). Each cell is one 60 MB download and one 12 MB upload acknowledged by the observer's sink, with a baseline without VPN in the same run. The transfers are short, so slow start weighs more than in the table above: compare only within this table.
+
+    | Condition | CC | No VPN (down / up) | XAuth | L2TP | IKEv2 |
+    |---|---|---|---|---|---|
+    | RTT 100 ms | cubic | 164 / 59 | 80 / 33 | 97 / 42 | 76 / 35 |
+    | RTT 100 ms | bbr | 162 / 67 | 71 / 38 | 94 / 57 | 76 / 38 |
+    | 3 % loss, RTT 100 ms | cubic | 98 / 1.1 | 32 / 0.41 | 57 / 0.57 | 14 / 0.39 |
+    | 3 % loss, RTT 100 ms | bbr | 94 / 41 | 40 / 25 | 53 / 15 | 41 / 18 |
+    | mobile | cubic | 31 / 1.2 | 15 / 0.53 | 26 / 0.68 | 14 / 0.47 |
+    | mobile | bbr | 30 / 6.4 | 14 / 5.7 | 25 / 6.1 | 11 / 5.9 |
+    | uplink 5 Mbit/s | cubic | 44 / 3.6 | 21 / 1.8 | 41 / 2.5 | 22 / 2.0 |
+    | uplink 5 Mbit/s | bbr | 44 / 4.7 | 22 / 4.3 | 41 / 4.3 | 22 / 4.4 |
+
+    - Same root cause: with the client on cubic, the upload collapses without a VPN too. With bbr, the IPsec-family uploads reach 37–93 % of the direct figure (5.7–6.1 of 6.4 Mbit/s on the mobile profile).
+    - Under cubic and loss, IPsec loses more than the direct path (0.4–0.6 vs 1.1 Mbit/s). A plausible cause is the smaller inner MSS (ESP/UDP/L2TP headers), since cubic's rate scales with the segment size. This was not isolated.
+    - The node drops nothing: on the node, `XfrmInStateSeqError` (ESP replay window) and every other xfrm error counter were 0 after the run. So the ESP replay window is not a factor and was left as it is.
+    - The built-in IKEv2/L2TP clients of phones use the phone's TCP stack, and no server-side setting changes it. No profile was added; the guidance stays "Hysteria2 on lossy or mobile uplinks".
+    - XAuth and IKEv2 downloads are lower than L2TP's in every condition. All are single short runs and the cause is not isolated (L2TP here is on a different address of the same node).
+  - Not covered by these matrices:
     - MTU variation;
     - many parallel flows.
 
