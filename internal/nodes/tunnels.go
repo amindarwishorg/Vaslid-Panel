@@ -263,5 +263,7 @@ func (m *Manager) CheckTunnels(ctx context.Context) {
 
 // TunnelBench sends one benchmark step to a node's agent.
 func (m *Manager) TunnelBench(ctx context.Context, n *store.Node, req contract.TunnelBenchRequest, out any) error {
-	return m.call(ctx, n, "POST", "/v1/tunnel/bench", req, out, time.Duration(req.Seconds*6+60)*time.Second)
+	// a run: daemon start (≤ 10 s), handshake (≤ 20 s), probes, MTU search
+	// (≤ 15 s), three throughput phases of `seconds` (+ up to 15 s each)
+	return m.call(ctx, n, "POST", "/v1/tunnel/bench", req, out, time.Duration(req.Seconds*3+150)*time.Second)
 }

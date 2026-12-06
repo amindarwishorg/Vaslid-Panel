@@ -829,7 +829,12 @@ func (a *Agent) tunStatus() []contract.TunnelStatus {
 // tunProbe sends n UDP packets to the peer's echo responder through the
 // tunnel and returns the mean RTT and jitter (ms) and the loss (0..1).
 func tunProbe(local, peer string, n int, gap time.Duration) (rtt, jitter, loss float64) {
-	c, err := net.DialUDP("udp4", &net.UDPAddr{IP: net.ParseIP(local)}, &net.UDPAddr{IP: net.ParseIP(peer), Port: tunProbePort})
+	return tunProbePortN(local, peer, tunProbePort, n, gap)
+}
+
+// tunProbePortN probes the echo responder on the given port.
+func tunProbePortN(local, peer string, port, n int, gap time.Duration) (rtt, jitter, loss float64) {
+	c, err := net.DialUDP("udp4", &net.UDPAddr{IP: net.ParseIP(local)}, &net.UDPAddr{IP: net.ParseIP(peer), Port: port})
 	if err != nil {
 		return 0, 0, 1
 	}

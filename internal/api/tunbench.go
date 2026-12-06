@@ -92,9 +92,10 @@ func (s *Server) benchmarkTunnel(w http.ResponseWriter, r *http.Request) {
 func (s *Server) benchEngine(ctx context.Context, j *jobs.Job, relay, exit *store.Node, engine string, slot int, exitAddr, relayAddr string, secs int) contract.TunnelBenchResult {
 	res := contract.TunnelBenchResult{Engine: engine}
 	if engine == "direct" {
-		listen := benchSpec(contract.TunnelWireGuard, 16099, "exit", relayAddr)
+		listen := contract.TunnelSpec{Engine: "direct", Slot: 16099}
 		if err := s.Nodes.TunnelBench(ctx, exit, contract.TunnelBenchRequest{Action: "listen", Spec: listen, Seconds: secs}, nil); err != nil {
 			res.Error = "exit: " + err.Error()
+			j.Logf(benchLine(res))
 			return res
 		}
 		err := s.Nodes.TunnelBench(ctx, relay, contract.TunnelBenchRequest{Action: "run", Spec: contract.TunnelSpec{Engine: "direct"}, Seconds: secs, DirectAddr: exitAddr}, &res)

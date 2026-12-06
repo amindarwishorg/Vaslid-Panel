@@ -48,7 +48,6 @@ func portList(ps []store.TunnelPort) string {
 	return strings.Join(out, ",")
 }
 
-
 func TestTunnelExitPortsPerEngine(t *testing.T) {
 	f, _, tn := tunFixture(t, contract.TunnelWireGuard)
 	cores, ipv, hosts := f.views(t)

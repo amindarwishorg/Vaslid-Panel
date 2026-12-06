@@ -25,7 +25,7 @@ import (
 
 const (
 	benchDataPort   = 51898 // TCP throughput responder (inner address; direct: every address)
-	benchDirectPort = 51897
+	benchDirectPort = 51897 // TCP throughput and UDP echo of the direct path (every address)
 	benchStreams    = 4
 )
 
@@ -140,9 +140,12 @@ func (a *Agent) benchListen(ctx context.Context, req contract.TunnelBenchRequest
 	defer b.mu.Unlock()
 	a.benchStopLocked(ctx)
 	t := req.Spec
-	if err := a.benchUp(ctx, t); err != nil {
-		a.benchDown(ctx, t)
-		return err
+	direct := t.Engine == "direct" // the underlay alone: responders only
+	if !direct {
+		if err := a.benchUp(ctx, t); err != nil {
+			a.benchDown(ctx, t)
+			return err
+		}
 	}
 	b.spec = &t
 	serve := func(addr string) {
@@ -153,10 +156,13 @@ func (a *Agent) benchListen(ctx context.Context, req contract.TunnelBenchRequest
 		b.ln = append(b.ln, ln)
 		go benchServe(ln, time.Duration(req.Seconds)*time.Second)
 	}
-	serve(net.JoinHostPort(t.InnerLocal, strconv.Itoa(benchDataPort)))
+	if !direct {
+		serve(net.JoinHostPort(t.InnerLocal, strconv.Itoa(benchDataPort)))
+	}
 	serve(":" + strconv.Itoa(benchDirectPort))
-	if c, err := net.ListenUDP("udp4", &net.UDPAddr{Port: tunProbePort}); err == nil {
-		// direct probes (the inner responder runs on the inner address)
+	// direct probes: their own port (51899 is bound per tunnel on the
+	// inner addresses, a wildcard bind there would fail)
+	if c, err := net.ListenUDP("udp4", &net.UDPAddr{Port: benchDirectPort}); err == nil {
 		b.probe = c
 		go func() {
 			buf := make([]byte, 2048)
@@ -215,7 +221,9 @@ func (a *Agent) benchStopLocked(ctx context.Context) float64 {
 	}
 	t := *b.spec
 	b.spec = nil
-	a.benchDown(ctx, t)
+	if t.Engine != "direct" {
+		a.benchDown(ctx, t)
+	}
 	a.tun.mu.Lock()
 	a.tunProbeResponders(a.tun.applied)
 	a.tun.mu.Unlock()
@@ -322,7 +330,7 @@ func (a *Agent) benchRun(ctx context.Context, req contract.TunnelBenchRequest) c
 			r.Error = "direct address"
 			return r
 		}
-		r.RTTms, r.JitterMs, r.Loss = tunProbe("", host, 50, 20*time.Millisecond)
+		r.RTTms, r.JitterMs, r.Loss = tunProbePortN("", host, benchDirectPort, 50, 20*time.Millisecond)
 		addr := net.JoinHostPort(host, strconv.Itoa(benchDirectPort))
 		c0 := readCPU()
 		r.UpMbps = benchTCP("", addr, 'U', benchStreams, d)
@@ -331,7 +339,7 @@ func (a *Agent) benchRun(ctx context.Context, req contract.TunnelBenchRequest) c
 		r.CPURelay = cpuSince(c0)
 		r.MTU, r.OK = 1500, r.Loss < 1 && (r.UpMbps > 0 || r.DownMbps > 0)
 		if !r.OK {
-			r.Error = "exit unreachable directly (UDP 51899 / TCP 51897)"
+			r.Error = "exit unreachable directly (UDP/TCP 51897)"
 		}
 		return r
 	}
