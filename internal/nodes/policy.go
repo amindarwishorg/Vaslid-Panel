@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -497,6 +499,9 @@ func (m *Manager) pushPolicies(ctx context.Context) {
 			rows[polKey{list[i].NodeID, list[i].UserID}] = &list[i]
 		}
 		plan := computePolicy(nodes, users, rows, active, raise)
+		if m.Log.Enabled(ctx, slog.LevelDebug) {
+			m.debugAsked(nodes, users, rows, active, plan, raise)
+		}
 		var wg sync.WaitGroup
 		for id, p := range plan {
 			n := byID[id]
@@ -735,4 +740,41 @@ func (m *Manager) topUp(ctx context.Context, nodeID int64, want []int64) {
 	t1 := time.Now()
 	m.pushPolicies(ctx)
 	m.Log.Debug("lease top-up steps", "node", nodeID, "users", want, "lock_ms", lockMs, "collect_ms", collectMs, "policy_ms", time.Since(t1).Milliseconds())
+}
+
+// debugAsked logs, for every user a node asked a top-up for, what the pass
+// saw on each node and what it planned (VASLID_LOG_LEVEL=debug).
+func (m *Manager) debugAsked(nodes []polNode, users []store.QuotaUser, rows map[polKey]*store.PolicyRow, active map[int64]map[int64]bool, plan policyPlan, raise bool) {
+	asked := map[int64]bool{}
+	for _, n := range nodes {
+		for uid := range n.Asked {
+			asked[uid] = true
+		}
+	}
+	for _, u := range users {
+		if !asked[u.ID] {
+			continue
+		}
+		var b strings.Builder
+		for _, n := range nodes {
+			r := rows[polKey{n.ID, u.ID}]
+			if r == nil {
+				fmt.Fprintf(&b, " n%d:-", n.ID)
+				continue
+			}
+			planned := "="
+			if p := plan[n.ID]; p != nil {
+				if v, ok := p.ByteLimits[u.ID]; ok {
+					planned = strconv.FormatInt((v-r.Cum)>>10, 10) + "K"
+				}
+			}
+			ago := int64(-1)
+			if r.ActiveAt > 0 {
+				ago = policyNow() - r.ActiveAt
+			}
+			fmt.Fprintf(&b, " n%d:online=%v asked=%v lease=%dK rate=%d held=%v active_ago=%ds sess=%v plan=%s",
+				n.ID, n.Online, n.Asked[u.ID], (r.ByteLimit-r.Cum)>>10, r.Rate, r.Held, ago, active[u.ID][n.ID], planned)
+		}
+		m.Log.Debug("policy for asked user", "user", u.ID, "raise", raise, "remaining_k", (u.DataLimit-u.UsedBytes)>>10, "nodes", b.String())
+	}
 }
