@@ -76,6 +76,9 @@ type NodeState struct {
 	// IPPool: the node's dedicated IPs (v1.0.1, agent feature "ippool").
 	// Absent on nodes without a pool: behaviour is exactly v1.0.0's.
 	IPPool *IPPoolSpec `json:"ip_pool,omitempty"`
+	// Tunnels (v1.4.0, agent feature "tunnel"): this node's sides of the
+	// relay tunnels (tunnel.go). Absent: no tunnel rules on the node.
+	Tunnels []TunnelSpec `json:"tunnels,omitempty"`
 }
 
 // ---- Xray ----
@@ -377,6 +380,8 @@ type Status struct {
 	Features []string `json:"features,omitempty"`
 	// IPs: the node's view of its pool addresses (feature "ippool").
 	IPs []IPObservation `json:"ips,omitempty"`
+	// Tunnels: one entry per TunnelSpec of the applied state (v1.4.0).
+	Tunnels []TunnelStatus `json:"tunnels,omitempty"`
 }
 
 // ServiceStatus describes a data-plane daemon.

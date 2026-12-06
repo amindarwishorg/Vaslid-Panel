@@ -366,6 +366,9 @@ func (c *Context) Build() []Item {
 		case contract.ProtoHysteria2:
 			var hc protocols.HysteriaConfig
 			json.Unmarshal(core.Config, &hc)
+			if h.TunnelPort > 0 { // relay tunnel: the relay's port
+				hc.Port = h.TunnelPort
+			}
 			it.Port = hc.Port
 			q := url.Values{}
 			if o := core.Secrets["obfs_password"]; o != "" {
@@ -392,6 +395,9 @@ func (c *Context) Build() []Item {
 		case contract.ProtoWireGuard:
 			var wc protocols.WireGuardConfig
 			json.Unmarshal(core.Config, &wc)
+			if h.TunnelPort > 0 {
+				wc.Port = h.TunnelPort
+			}
 			ip, err := protocols.WireGuardPeerIP(wc.Subnet, u.ID)
 			if err != nil {
 				continue

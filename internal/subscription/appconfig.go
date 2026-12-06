@@ -172,6 +172,9 @@ func (c *Context) AppConfig(meta map[int64]HostMeta) AppConfig {
 		case contract.ProtoHysteria2:
 			var hc protocols.HysteriaConfig
 			json.Unmarshal(core.Config, &hc)
+			if h.TunnelPort > 0 { // relay tunnel: the relay's port
+				hc.Port = h.TunnelPort
+			}
 			tls := map[string]any{"alpn": []string{"h3"}}
 			if d := protocols.HysteriaTLSDomain(h); hc.TLSMode == "acme" && d != "" {
 				tls["serverName"] = d
@@ -191,6 +194,9 @@ func (c *Context) AppConfig(meta map[int64]HostMeta) AppConfig {
 		case contract.ProtoWireGuard:
 			var wc protocols.WireGuardConfig
 			json.Unmarshal(core.Config, &wc)
+			if h.TunnelPort > 0 {
+				wc.Port = h.TunnelPort
+			}
 			ip, err := protocols.WireGuardPeerIP(wc.Subnet, c.User.ID)
 			if err != nil {
 				continue

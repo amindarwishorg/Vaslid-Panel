@@ -113,6 +113,8 @@ type Snapshot struct {
 	Env         Env
 	// IPs: dedicated IPs (nil = no pool anywhere: v1.0.0 behaviour)
 	IPs *IPView
+	// Tun: relay tunnels (v1.4.0)
+	Tun *TunnelView
 }
 
 // LoadSnapshot reads everything required to render node states.
@@ -140,6 +142,9 @@ func LoadSnapshot(ctx context.Context, s *store.Store, env Env) (*Snapshot, erro
 		return nil, err
 	}
 	sn := &Snapshot{Users: users, Hosts: hosts, Cores: cores, DNS: dns, Env: env, ProxyHeader: s.Setting(ctx, store.SetXrayProxyHeader), IPs: ipv}
+	if sn.Tun, err = LoadTunnels(ctx, s, PanelEchoURL(ctx, s)); err != nil {
+		return nil, err
+	}
 	// v1.4.0: the scope is per user (users.speed_scope)
 	if sn.SharedSpeed, err = s.SharedSpeedUsers(ctx); err != nil {
 		return nil, err
@@ -367,6 +372,7 @@ func (sn *Snapshot) BuildNodeState(nodeID, revision int64) *contract.NodeState {
 		st.Xray = xs
 	}
 	st.IPPool = sn.poolSpec(nodeID)
+	st.Tunnels = sn.tunnelSpecs(nodeID)
 	// Speed limits cover every user with access to this node, enabled or
 	// not: cutting off a speed-limited user then only removes its clients
 	// (live xray update) instead of changing the shaped outbounds/rules,

@@ -69,6 +69,10 @@ type NetPlan struct {
 	// it leaves from (default MainIface).
 	NICs        []NICRoute
 	EgressIface map[string]string
+	// TunIfaces: exit sides of relay tunnels (v1.4.0). Their traffic to
+	// clients leaves through these interfaces, so they are shaped like the
+	// main one (a user's download through a relay keeps its speed limit).
+	TunIfaces []string
 }
 
 // egressIface is the interface traffic from local leaves through.
@@ -110,6 +114,7 @@ func (p NetPlan) clone() *NetPlan {
 	}
 	c.Pools = append([]string(nil), p.Pools...)
 	c.NICs = append([]NICRoute(nil), p.NICs...)
+	c.TunIfaces = append([]string(nil), p.TunIfaces...)
 	c.EgressIface = map[string]string{}
 	for k, v := range p.EgressIface {
 		c.EgressIface[k] = v
@@ -657,6 +662,12 @@ func (p NetPlan) shapeIfaces() []string {
 		if r.Iface != "" && !seen[r.Iface] && validIface(r.Iface) {
 			seen[r.Iface] = true
 			extra = append(extra, r.Iface)
+		}
+	}
+	for _, i := range p.TunIfaces {
+		if i != "" && !seen[i] && validIface(i) {
+			seen[i] = true
+			extra = append(extra, i)
 		}
 	}
 	sort.Strings(extra)

@@ -72,6 +72,8 @@ type Agent struct {
 	journal *Journal
 	sampler *telemetry.Sampler
 	net     *Netfilter
+	tun     *tunnelMgr
+	bench   *benchState
 	certs   *CertManager
 	hy      *HysteriaClient
 
@@ -172,6 +174,8 @@ func New(cfg Config, r Runner, log *slog.Logger) (*Agent, error) {
 	base := j.Baseline()
 	a := &Agent{Cfg: cfg, Runner: r, Log: log, journal: j, sampler: telemetry.New(), Resolve: defaultResolve,
 		net:      &Netfilter{Runner: r, TmpDir: cfg.DataDir},
+		tun:      newTunnelMgr(),
+		bench:    &benchState{},
 		certs:    &CertManager{Dir: filepath.Join(cfg.EtcDir, "certs"), CacheDir: filepath.Join(cfg.DataDir, "acme"), Log: log, Sync: cfg.DryRun},
 		hy:       &HysteriaClient{HTTP: &http.Client{Timeout: 5 * time.Second}, Secret: secret},
 		services: map[string]*contract.ServiceStatus{}, reshapeCh: make(chan struct{}, 1), kickedUsers: map[int64]kick{}, kickedXray: map[string]kick{}, kickedHy: map[string]kick{},
@@ -366,6 +370,7 @@ func (a *Agent) applyLocked(ctx context.Context, orig *contract.NodeState) error
 	note("hysteria2", a.applyHysteria(ctx, st, blockedUsers, &plan))
 	note("strongswan", a.applyStrongSwan(ctx, st, blockedUsers, &plan))
 	note("ppp", a.applyPPP(ctx, st, blockedUsers, &plan))
+	note("tunnels", a.applyTunnels(ctx, st, &plan))
 	a.writeGuard(ctx, plan, poolLocals(st))
 	a.mu.Lock()
 	a.basePlan = plan.clone()
@@ -1577,6 +1582,9 @@ func (a *Agent) Status() *contract.Status {
 	st := &contract.Status{AgentVersion: version.Version, ContractVersion: version.ContractVersion, AppliedRevision: a.applied, ApplyError: joinErr(a.applyErr, a.collectErr),
 		XrayVersion: a.xrayVersion, PublicIP: a.publicIP, System: a.sampler.Last(), Services: []contract.ServiceStatus{}, Warnings: append(append([]string(nil), a.warnings...), a.poolWarn...),
 		Features: Features(), IPs: append([]contract.IPObservation(nil), a.poolObs...)}
+	if a.tun != nil {
+		st.Tunnels = a.tunStatus() // own lock (a.mu is never taken under it)
+	}
 	names := make([]string, 0, len(a.services))
 	for n := range a.services {
 		names = append(names, n)
@@ -1715,6 +1723,7 @@ func (a *Agent) Loop(ctx context.Context) {
 	if !a.Cfg.DryRun {
 		a.xconn.path = a.Cfg.sys(XrayAccessLog)
 		go a.runXrayConnTracker(ctx)
+		go a.tunLoop(ctx)
 		go a.swan.Monitor(ctx, func() bool {
 			a.mu.Lock()
 			defer a.mu.Unlock()

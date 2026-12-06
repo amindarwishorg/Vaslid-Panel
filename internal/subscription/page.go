@@ -41,6 +41,10 @@ func Load(ctx context.Context, s *store.Store, u *store.User) (*Context, error) 
 		byID[co.ID] = co
 	}
 	hosts = ipv.FilterHosts(u, hosts, byID)
+	// relay tunnels: endpoints of tunnelled IPs become the relay's
+	if tv, err := protocols.LoadTunnels(ctx, s, ""); err == nil {
+		hosts = tv.ApplyToHosts(hosts, byID, ipv)
+	}
 	var dedicated []string
 	if s.Setting(ctx, store.SetSubShowIP) != "0" {
 		if ips, err := s.UserNodeIPs(ctx, u.ID); err == nil {

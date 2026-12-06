@@ -58,9 +58,12 @@ type Manager struct {
 	// abandoned by the panel while the agent still ran them.
 	syncMu  map[int64]*sync.Mutex
 	devSent map[int64]string // device leases last confirmed per node (JSON)
-	kick    chan struct{}
-	geoDone map[int64]string
-	geoFail map[string]time.Time // address -> last failed lookup (v1.4.0)
+	// relay tunnels (tunnels.go): ports the relay cannot carry, last auto recovery
+	tunSkipped map[int64]string
+	tunRecover map[int64]time.Time
+	kick       chan struct{}
+	geoDone    map[int64]string
+	geoFail    map[string]time.Time // address -> last failed lookup (v1.4.0)
 	// instance is this panel's fencing identity (store.PanelInstance),
 	// sent on every agent request
 	instance atomic.Value
@@ -266,6 +269,7 @@ func (m *Manager) Run(ctx context.Context) {
 const syncWait = 2 * PollInterval
 
 func (m *Manager) cycle(ctx context.Context) {
+	m.tunnelPorts(ctx) // before the states are rendered
 	ns, err := m.S.ListNodes(ctx)
 	if err != nil {
 		m.Log.Error("list nodes", "err", err)
@@ -306,6 +310,7 @@ func (m *Manager) cycle(ctx context.Context) {
 	m.pushPolicies(ctx)
 	m.enforceDevices(ctx)
 	m.startLeaseWaiters(ctx, ns)
+	m.tunnelHealth(ctx)
 }
 
 // SyncResult is shown after pressing "همگام سازی".

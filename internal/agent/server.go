@@ -170,6 +170,19 @@ func (a *Agent) Handler() http.Handler {
 		}
 		write(w, 200, map[string]bool{"ok": true})
 	})
+	mux.HandleFunc("POST /v1/tunnel/bench", func(w http.ResponseWriter, r *http.Request) {
+		var req contract.TunnelBenchRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+			write(w, 400, map[string]string{"error": "bad request"})
+			return
+		}
+		out, err := a.TunnelBench(r.Context(), req)
+		if err != nil {
+			write(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		write(w, 200, out)
+	})
 	mux.HandleFunc("GET /v1/ping", func(w http.ResponseWriter, r *http.Request) {
 		t := r.URL.Query().Get("target")
 		if _, _, err := net.SplitHostPort(t); err != nil {
