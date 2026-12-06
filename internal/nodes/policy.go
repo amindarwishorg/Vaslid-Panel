@@ -69,6 +69,14 @@ const (
 	// leaseEndGame: below this rest the seeds go to the node in use
 	// (computePolicy): 2 s at 1 Gbit/s, enough for one last top-up.
 	leaseEndGame = 2 * leaseIdleCap
+	// leaseEndSeed: in the last leaseEndGame an idle node still holds this
+	// much (at most remaining / 2·online). With no seed at all the agent
+	// holds the user there — out of every data plane — so a connection to
+	// that node is refused, no session is reported, nothing asks the panel
+	// and the user can only use the node it used last (real test panel,
+	// v1.4.0-dev.250: IKEv2 with 100 MiB left refused on an idle node).
+	// The seed lets the connection in; its session then is demand.
+	leaseEndSeed = 2 << 20
 )
 
 // policyNow is the clock of the lease computation (tests replace it).
@@ -124,7 +132,7 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 			// user has just moved to holds no traffic while its lease is
 			// exhausted (the kernel quota drops the packets, the session
 			// stays), so with "traffic now or recently" alone it never
-			// became active: in the last leaseEndGame (no seeds) it stayed
+			// became active: in the last leaseEndGame (no seeds then) it stayed
 			// at zero while the node the user had left kept the rest — a cut
 			// with up to 256 MiB left (lease simulation). With sessions
 			// known, a node is in use when the user has a session or
@@ -216,9 +224,10 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 			// top-up left the node in use with ¾ of the rest, each top-up
 			// took longer than that lasted, and the connection was cut 113
 			// MiB before the quota (2 of 2 runs). A node switch inside the
-			// last leaseEndGame starts without a seed (it asks at once).
+			// last leaseEndGame starts with a small connection seed only:
+			// the session it lets in is demand, and the panel raises then.
 			if remaining < leaseEndGame {
-				idleCap = 0
+				idleCap = math.Min(idleCap, leaseEndSeed)
 			}
 			if anyActive && remaining > 0 && sumW > 0 {
 				for _, n := range nodes {

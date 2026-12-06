@@ -99,6 +99,7 @@ func simulateLeases(t *testing.T, quota, rate int64, pat simPattern) {
 
 	shift := 0                           // devices are on nodes (shift+k) % 3
 	heldFor := make([]int, pat.devices)  // per device
+	conn := make([]int64, pat.devices)   // node each device is connected to (0: none)
 	devRate := rate / int64(pat.devices) // the user's rate shared by its devices
 	maxTicks := int(quota/rate)*4 + 400
 	if pat.pause > 0 {
@@ -123,14 +124,34 @@ func simulateLeases(t *testing.T, quota, rate int64, pat simPattern) {
 			if !ok {
 				continue
 			}
-			if !paused || pat.keep {
-				sessions[n.ID] = true
+			r := rows[polKey{n.ID, uid}]
+			if paused && !pat.keep {
+				conn[k] = 0 // disconnected during the pause
+				heldFor[k] = 0
+				continue
 			}
+			// a new connection (moved, or back after a pause): the agent
+			// takes a user whose lease is used up out of every data plane,
+			// so the connection is refused and no session is reported —
+			// the node must hold a seed for the user to get in at all
+			if conn[k] != n.ID {
+				if r.ByteLimit >= 0 && r.ByteLimit <= r.Cum {
+					if left := quota - used(); left > mb {
+						heldFor[k]++
+						if heldFor[k] > simMaxHeldTicks {
+							t.Fatalf("tick %d: device %d refused %d s on node %d with %d of %d MiB left (lease %d, cum %d): cannot connect",
+								tick, k, heldFor[k], n.ID, left/mb, quota/mb, r.ByteLimit/mb, r.Cum/mb)
+						}
+					}
+					continue
+				}
+				conn[k] = n.ID
+			}
+			sessions[n.ID] = true
 			if paused {
 				heldFor[k] = 0
 				continue
 			}
-			r := rows[polKey{n.ID, uid}]
 			got := int64(0)
 			if r.ByteLimit >= 0 {
 				got = min(devRate, max(r.ByteLimit-r.Cum, 0))

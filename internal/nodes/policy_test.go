@@ -54,7 +54,8 @@ func TestLeasesNeverExceedRemaining(t *testing.T) {
 			b = v - 400*mb
 		}
 	}
-	// 100 MiB left is below leaseEndGame: the idle node holds no seed
+	// 100 MiB left is below leaseEndGame: the idle node holds only a
+	// connection seed
 	if a+b > 100*mb || a < 90*mb || b < 0 {
 		t.Fatalf("leases busy=%d idle=%d of 100 MiB", a/mb, b/mb)
 	}
@@ -392,7 +393,9 @@ func TestIdleNodeSliceCappedWhileActiveElsewhere(t *testing.T) {
 // rc.5 (real nodes, 500 Mbit/s): near the end of a quota the idle node's
 // seed (remaining / 2·online) made the node in use top up again and again,
 // and the connection was cut 113 MiB before the quota. Below leaseEndGame
-// the idle node gives its seed back and the node in use gets all the rest.
+// the idle node gives its seed back except a connection seed (≤
+// leaseEndSeed, so a switch can connect: dev.250) and the node in use gets
+// all the rest.
 func TestEndOfQuotaGoesToTheNodeInUse(t *testing.T) {
 	defer func(f func() int64) { policyNow = f }(policyNow)
 	policyNow = func() int64 { return 10000 }
@@ -413,8 +416,8 @@ func TestEndOfQuotaGoesToTheNodeInUse(t *testing.T) {
 				seed = v - 10*mb
 			}
 		}
-		if !c.wantSeed && seed != 0 {
-			t.Fatalf("%d MiB left: the idle node must give its seed back, got %d", c.left/mb, seed)
+		if !c.wantSeed && (seed <= 0 || seed > leaseEndSeed) {
+			t.Fatalf("%d MiB left: the idle node must give its seed back but a connection seed (0 < seed ≤ %d), got %d", c.left/mb, leaseEndSeed, seed)
 		}
 		if c.wantSeed && seed == 0 {
 			t.Fatalf("%d MiB left: the idle node keeps a seed", c.left/mb)
@@ -425,7 +428,7 @@ func TestEndOfQuotaGoesToTheNodeInUse(t *testing.T) {
 		raise := computePolicy(nodes, []store.QuotaUser{u}, rows, nil, true)
 		got := raise[1].ByteLimits[7] - (used - 10*mb)
 		idle := rows[polKey{2, 7}].ByteLimit - 10*mb
-		if !c.wantSeed && got < c.left-mb {
+		if !c.wantSeed && got < c.left-leaseEndSeed-mb {
 			t.Fatalf("%d MiB left: the node in use must get all of it, got %d MiB", c.left/mb, got/mb)
 		}
 		if got+idle > c.left {
