@@ -5,6 +5,58 @@ All notable changes of Vaslid Panel. Versions follow [semver](https://semver.org
 [docs/release-readiness.md](docs/release-readiness.md)). Every release on GitHub
 carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
 
+## [1.4.0] — unreleased
+
+Upgrade from v1.0.0 … v1.3.0: update the panel first, then the nodes.
+Database schema 15; new agent feature `tunnel`. Guide:
+[docs/upgrade-1.4.0.md](docs/upgrade-1.4.0.md). Companion: **Vaslid VPN
+for Android 1.1.0**.
+
+### Relay tunnels (new, optional — docs/tunnel.md)
+- **Path:** a client connects to a relay server; its traffic reaches the selected exit IP through an encrypted tunnel and leaves the internet from exactly that IP.
+- **Engines:**
+  - WireGuard: carries every protocol.
+  - IKEv2/IPsec (AES-GCM): carries Xray, Hysteria2 and WireGuard. IKEv2/XAuth/L2TP clients of the exit IP stay direct, a Linux limitation shown in the panel.
+  - GRE/IPIP are not offered.
+- **Fail-closed by default:**
+  - clients move to the relay only after a healthy check (handshake, probes, egress = the selected IP);
+  - strict mode refuses direct connections to the exit IP;
+  - a fallback mode is available.
+  - Statuses: pending … recovering. Self-repair every 10 s, automatic re-apply.
+- **Relay hygiene:** the relay is never an open proxy and never carries management traffic. The exit sees the real client address, so accounting, speed limits and device limits are unchanged.
+- **Panel:** Tunnels page, with these actions:
+  - add relay; create, edit, enable, disable, delete;
+  - test, reconnect, rotate keys;
+  - benchmark with an engine recommendation and admin override;
+  - events, health, connections and the client → relay → exit path.
+- **Other panel views:** relay badge on Nodes, tunnel badge in the IP pool. API: `/api/tunnels…`, public rate-limited `/api/echo-ip`.
+- **Rollback:** an agent rolled back to v1.3.0 or older removes every tunnel rule at start (rollback guard).
+
+### Accounting and limits
+- Kernel quota backstop: per leased user, an nftables quota over every plane, with the threshold taken from the measured kernel/engine ratio, and a soft hold before the lease hold. The aim is minimal overshoot and no early cut.
+- Byte lease v2 follow-up: sessions count as demand; no cut after a node switch near the end of a quota.
+- Speed limit scope per user. New users default to `total`, a limit shared across nodes; existing users keep the scope they had.
+- **Fixed (released versions affected):**
+  - WireGuard bytes of peers removed between two collections were not charged (F-140-01).
+  - The Xray device limit did not refuse new connections of a device over the limit on cores bound to a pool IP, because the kick rule came after the IP's egress rule (F-140-03).
+- One device limit for the app and every other client.
+
+### Panel
+- Automatic location of every node IP (GeoIP with cache and fallback; a manual entry always wins); Nodes map.
+- Design system: one icon set, a page title, light/dark/auto theme, a focus ring, list + detail layout, and no horizontal overflow from 320 px.
+- Subscription page: server locations with flags; a pin for the dedicated IP.
+
+### Nodes and dependencies
+- Xray-core v26.11.9 on nodes. Go and web dependency updates: x/crypto, x/net, sqlite, Vite 8, Vue 3.5, Playwright.
+
+### Vaslid VPN for Android 1.1.0
+- IKEv2 PSK + EAP and IPsec XAuth through strongSwan's charon. L2TP stays a panel-only protocol.
+- An "Allow insecure Xray configurations" setting, off by default.
+- Wrong-clock detection before Shadowsocks 2022 / VMess.
+- Servers grouped by node, with flag, place and security badges.
+- Vazirmatn typeface; About and legal section with the licences.
+- Mock location follows the exit IP during the session and stops at once when switched off.
+
 ## [1.3.0] — 2026-12-05
 
 Upgrade from v1.0.0 … v1.2.0: update the panel first, then the nodes.
