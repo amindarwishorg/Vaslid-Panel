@@ -72,6 +72,8 @@ for Android 1.1.0**.
 - Servers grouped by node, with flag, place and security badges.
 - Vazirmatn typeface; About and legal section with the licences.
 - Mock location follows the exit IP during the session and stops at once when switched off.
+- A device revoked in the panel is signed out at its next check (within about 5 minutes) with a translated message, and the message no longer stays on the connection tab after signing in again. To cut a lost phone's VPN at once, also reset the user's links (docs/known-gaps.md item 66).
+- Updates between pre-releases: a device on a release candidate is offered the next candidate and the final release, which share its version code (from 1.1.0-rc.2; a device on 1.1.0-rc.1 installs the next build once by hand).
 
 ## [1.3.0] — 2026-12-05
 
