@@ -1,6 +1,7 @@
 <script setup>
 import Icon from '../components/Icon.vue'
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { useRoute } from 'vue-router'
 import { get, post, put, del, act, confirmBox, session, streamJob, toast } from '../lib/api.js'
 import { t, lang } from '../lib/i18n.js'
 import { formatBytes, toFa, ago, duration, pct } from '../lib/format.js'
@@ -10,8 +11,10 @@ import Copy from '../components/Copy.vue'
 import BarChart from '../components/BarChart.vue'
 import IPPool from '../components/IPPool.vue'
 
+const route = useRoute()
 const nodes = ref([])
-const selId = ref(0)
+// ?id= opens a node directly (e.g. "manage server" from the Tunnels page)
+const selId = ref(Number(route.query.id) || 0)
 const detail = ref(null)
 const form = ref(null), formErr = ref('')
 const install = ref(null)
@@ -135,7 +138,7 @@ async function runJob(kind) {
       <div v-if="!nodes.length" class="empty">{{ t('هنوز نودی اضافه نشده است') }}</div>
       <div class="stack" style="gap:4px">
         <button v-for="x in nodes" :key="x.id" class="ghost list-item" data-testid="node-item" :class="{ sel: x.id === selId }" :aria-current="x.id === selId ? 'true' : null" @click="select(x.id)">
-          <span class="row" style="gap:8px;flex-wrap:nowrap;min-width:0"><span class="dot" data-testid="node-dot" :class="dotClass(x.status)"></span><b class="ellipsis" data-testid="node-name">{{ x.name }}</b></span>
+          <span class="row" style="gap:8px;flex-wrap:nowrap;min-width:0"><span class="dot" data-testid="node-dot" :class="dotClass(x.status)"></span><b class="ellipsis" data-testid="node-name">{{ x.name }}</b><span v-if="x.role === 'relay'" class="badge" data-testid="node-relay">{{ t('سرور ورودی') }}</span></span>
           <span class="small ltr ellipsis muted" data-testid="node-addr" :title="x.address">{{ x.country_code || '' }} {{ x.address }}</span>
         </button>
       </div>

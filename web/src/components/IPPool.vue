@@ -91,8 +91,17 @@ let timer = null, loading = false
 async function load() {
   if (loading) return
   loading = true
-  try { data.value = await get(`/nodes/${props.nodeId}/ips`) } catch { /* next tick retries */ } finally { loading = false; schedule() }
+  try {
+    data.value = await get(`/nodes/${props.nodeId}/ips`)
+    // v1.4.0: tunnels ending at these IPs (exit through a relay)
+    const tv = await get('/tunnels', { silent: true }).catch(() => null)
+    const m = {}
+    for (const x of tv?.tunnels || []) (m[x.exit_ip_id] ||= []).push(x)
+    tunnelsByIP.value = m
+  } catch { /* next tick retries */ } finally { loading = false; schedule() }
 }
+const tunnelsByIP = ref({})
+const tunState = (x) => (!x.enabled ? t('غیرفعال') : x.routes ? (x.mode === 'strict' ? t('فقط از تانل') : t('از تانل')) : t('در حال راه‌اندازی'))
 const pending = computed(() => data.value.ips.some((ip) => ip.status === 'releasing' || ip.status === 'provisioning'))
 function schedule() {
   clearTimeout(timer)
@@ -243,7 +252,8 @@ async function doAssign(u) {
         <tbody>
           <tr v-for="ip in shown" :key="ip.id" data-testid="ippool-row">
             <td><input type="checkbox" v-if="independent(ip)" :checked="picked.includes(ip.id)" @change="togglePick(ip.id)" data-testid="ippool-pick"></td>
-            <td class="ltr"><b>{{ ip.public_ip }}</b> <span v-if="ip.kind === 'primary'" class="badge" data-testid="ippool-main">{{ t('اصلی') }}</span><div class="small muted">{{ ip.provider }}{{ ip.region ? ' · ' + ip.region : '' }} · {{ ip.kind }}{{ ip.iface ? ' · ' + ip.iface : '' }}{{ ip.source === 'sync' ? ' · sync' : '' }}</div>
+            <td class="ltr"><b>{{ ip.public_ip }}</b> <span v-if="ip.kind === 'primary'" class="badge" data-testid="ippool-main">{{ t('اصلی') }}</span>
+              <span v-for="x in tunnelsByIP[ip.id] || []" :key="'tun' + x.id" class="badge" :class="x.routes ? 'b-active' : ''" data-testid="ippool-tunnel" :title="t('تانل') + ': ' + x.name + ' — ' + x.relay_name">⇄ {{ x.relay_name }} · {{ tunState(x) }}</span><div class="small muted">{{ ip.provider }}{{ ip.region ? ' · ' + ip.region : '' }} · {{ ip.kind }}{{ ip.iface ? ' · ' + ip.iface : '' }}{{ ip.source === 'sync' ? ' · sync' : '' }}</div>
               <div class="small muted" v-if="ip.geo" data-testid="ippool-geo"><span class="flag" aria-hidden="true">{{ flag(ip.geo.country_code) || '📍' }}</span> {{ [ip.geo.city, ip.geo.country].filter(Boolean).join('، ') || (ip.geo.lat.toFixed(2) + ', ' + ip.geo.lon.toFixed(2)) }} · <span data-testid="ippool-geo-source">{{ geoSource(ip.geo) }}</span></div>
               <div class="small muted" v-else data-testid="ippool-geo-none"><Icon name="pin" />{{ t('موقعیت هنوز پیدا نشده') }}</div>
               <div class="small muted" v-if="ip.aws_allocation_id">{{ ip.aws_allocation_id }}</div></td>

@@ -27,6 +27,7 @@ const nav = computed(() => [
   { to: '/hosts', label: 'هاست‌ها', icon: 'hosts', show: can('hosts') },
   { to: '/groups', label: 'گروه‌ها', icon: 'groups', show: can('groups') },
   { to: '/nodes', label: 'نودها', icon: 'nodes', show: can('nodes') },
+  { to: '/tunnels', label: 'تانل‌ها', icon: 'link', show: can('nodes') },
   { to: '/cores', label: 'هسته‌ها', icon: 'cores', show: can('cores') },
   { to: '/app', label: 'اپلیکیشن', icon: 'app', show: can('users') || can('settings') },
   { to: '/settings', label: 'تنظیمات', icon: 'settings', show: true },

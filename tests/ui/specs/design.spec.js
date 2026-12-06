@@ -7,7 +7,7 @@ import { test, expect, useLang } from '../helpers.js'
 const pages = [
   ['', 'داشبورد', 'Dashboard'], ['users', 'کاربران', 'Users'], ['hosts', 'هاست‌ها', 'Hosts'],
   ['groups', 'گروه‌ها', 'Groups'], ['nodes', 'نودها', 'Nodes'], ['cores', 'هسته‌ها', 'Cores'],
-  ['app', 'اپلیکیشن', 'App'], ['settings', 'تنظیمات', 'Settings'],
+  ['app', 'اپلیکیشن', 'App'], ['settings', 'تنظیمات', 'Settings'], ['tunnels', 'تانل‌ها', 'Tunnels'],
 ]
 const widths = [320, 390, 768, 1400]
 // emoji / pictographs that were used as icons before v1.4.0
