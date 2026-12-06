@@ -120,6 +120,18 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 	for _, u := range users {
 		// ---- byte leases ----
 		if u.DataLimit > 0 {
+			// v1.4.0 (W-09): demand from the user's sessions. A node the
+			// user has just moved to holds no traffic while its lease is
+			// exhausted (the kernel quota drops the packets, the session
+			// stays), so with "traffic now or recently" alone it never
+			// became active: in the last leaseEndGame (no seeds) it stayed
+			// at zero while the node the user had left kept the rest — a cut
+			// with up to 256 MiB left (lease simulation). With sessions
+			// known, a node is in use when the user has a session or
+			// traffic there; "recently" counts only when no session of the
+			// user is known (old agents, protocols without sessions).
+			sess := active[u.ID]
+			recentOK := func(n int64) bool { return len(sess) == 0 || sess[n] }
 			remaining := float64(u.DataLimit - u.UsedBytes)
 			if !u.Allowed || remaining < 0 {
 				remaining = 0
@@ -139,7 +151,7 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 				// each new download on the node in use was cut at 1/N of
 				// what was left (real node, v1.0.2: five reconnects for the
 				// last 200 MiB with two nodes)
-				if r.ActiveAt > 0 && policyNow()-r.ActiveAt < leaseRecent {
+				if (r.ActiveAt > 0 && policyNow()-r.ActiveAt < leaseRecent && recentOK(n.ID)) || sess[n.ID] {
 					wn = math.Max(wn, leaseRecentRate)
 				}
 				w[n.ID] = wn
@@ -151,7 +163,7 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 				// lowered to nothing reports the user as held as well, and
 				// boosting it took half of the rest back every pass (real
 				// node, v1.0.2)
-				if r := row(n.ID, u.ID); r.Held && w[n.ID] > 0 && (r.Rate > 0 || (r.ActiveAt > 0 && policyNow()-r.ActiveAt < leaseRecent)) {
+				if r := row(n.ID, u.ID); r.Held && w[n.ID] > 0 && (r.Rate > 0 || sess[n.ID] || (r.ActiveAt > 0 && policyNow()-r.ActiveAt < leaseRecent && recentOK(n.ID))) {
 					w[n.ID] = math.Max(w[n.ID], math.Max(maxW, 1<<20))
 				}
 				if n.Online {
@@ -161,7 +173,7 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 			// idle nodes while the user is active elsewhere: capped slice
 			isActive := func(n polNode) bool {
 				r := row(n.ID, u.ID)
-				return r.Rate > 0 || (r.ActiveAt > 0 && policyNow()-r.ActiveAt < leaseRecent)
+				return r.Rate > 0 || sess[n.ID] || (r.ActiveAt > 0 && policyNow()-r.ActiveAt < leaseRecent && recentOK(n.ID))
 			}
 			idleCapped := map[int64]bool{}
 			var activeW, idleTaken float64
@@ -456,7 +468,7 @@ func (m *Manager) pushPolicies(ctx context.Context) {
 	}
 	active := map[int64]map[int64]bool{}
 	for _, u := range users {
-		if u.SharedSpeed && u.SpeedLimit > 0 {
+		if (u.SharedSpeed && u.SpeedLimit > 0) || u.DataLimit > 0 { // byte leases use sessions too (v1.4.0)
 			active, _ = activeNodesByUser(ctx, m.S)
 			break
 		}
