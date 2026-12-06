@@ -27,8 +27,10 @@ end of session 15 (2026-12-05):
   - `/root/tundev-remote.sh`, `/root/.hy2link`;
   - the vt-echo / vt-dl units and `/root/vtdl`.
 - Requirements matrix reconciliation (session 16): 46 rows were OPEN or IN PROGRESS. Order of work:
-  1. W-09: a real switch near the end of the quota (lease_switch.sh, last 256 MiB).
-  2. W-05/W-08/W-12: IKEv2/L2TP kernel quota real test; restart, crash and multi-node quota runs.
+  1. (done) W-09 and W-05 real, session 16.
+  2. W-08/W-12: restart, crash and multi-node quota runs.
+  - Test-host state to clean up: panel.env `VASLID_LOG_LEVEL=debug`; AWS node drop-in vt-kqdebug.conf. AWS agent dev.268 was installed by hand (cross-compiled; `vaslid-agent.devprev` kept).
+  - Flaky test: `TestWizardAndBulkRBAC`, temp-dir cleanup race (seen once).
   3. W-11: aggregate speed across 2 nodes (Hetzner + AWS).
   4. W-18…W-22: upload study with baselines and netem.
   5. W-43/W-45/W-46: security pass and regressions.

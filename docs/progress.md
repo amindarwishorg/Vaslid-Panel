@@ -28,6 +28,11 @@ Later in session 16:
   - The app's strongSwan helper has an IKEv2 certificate + EAP mode for identity ≠ address (0717a3e).
 - **T-17:** a real backup and restore with a tunnel passes (`tests/real/backupcheck`).
 - **IPsec data in the app through the relay:** NOT TESTED. The test Mac's VPN drops zero-checksum ESP-in-UDP.
+- **W-09 real:** switch in the last 256 MiB verified on dev.268 (5/5). Two defects fixed on the way: zero end-game seed (v1.3.0 affected); ask before collect.
+- **W-05 real:** IKEv2, XAuth and L2TP within the 2 % + 256 KiB bound. Five kernel quota defects fixed on the way: initial ratio, re-arm, anchor, stale-ratio, ratio floor.
+- **Deleted users' leases** are now removed from the nodes.
+- **Panel debug:** `VASLID_LOG_LEVEL=debug`.
+- **CI:** guarded Gradle retry.
 
 CI fixes: dashboard select width, an ACME test race. Evidence:
 ~/.vaslid-test/evidence/tunnel-session.md (to be merged into
