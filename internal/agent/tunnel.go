@@ -306,6 +306,9 @@ func (a *Agent) applyTunnels(ctx context.Context, st *contract.NodeState, plan *
 	}
 	a.tunProbeResponders(want)
 	for id, s := range status {
+		if old := tm.status[id]; old != nil {
+			s.Repairs = old.Repairs
+		}
 		if old := tm.status[id]; old != nil && s.Up {
 			// keep the measurements until the next probe
 			s.RTTms, s.JitterMs, s.Loss, s.ProbeAt, s.Egress, s.EgressAt, s.HandshakeAge = old.RTTms, old.JitterMs, old.Loss, old.ProbeAt, old.Egress, old.EgressAt, old.HandshakeAge
@@ -651,7 +654,47 @@ func (a *Agent) tunLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			a.tunHeal(ctx)
 			a.tunCollect(ctx)
+		}
+	}
+}
+
+// tunHeal repairs, every 10 s, an applied tunnel whose interface was
+// removed or set down between two state applies (by hand, another tool, a
+// network restart): the interface, its address and its routing table come
+// back at once instead of at the panel's next recovery. Until then its
+// traffic hits the unreachable rule (fail-closed), never another path.
+func (a *Agent) tunHeal(ctx context.Context) {
+	if a.Cfg.DryRun {
+		return
+	}
+	tm := a.tun
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	for _, t := range tm.applied {
+		dev := tunIface(t.Slot)
+		b, err := os.ReadFile(a.Cfg.sys("/sys/class/net/" + dev + "/flags"))
+		if err == nil {
+			if f, perr := strconv.ParseUint(strings.TrimSpace(string(b)), 0, 64); perr == nil && f&1 == 1 {
+				continue // IFF_UP
+			}
+		}
+		var herr error
+		switch t.Engine {
+		case contract.TunnelWireGuard:
+			herr = a.tunWireGuard(ctx, t)
+		case contract.TunnelIPsec:
+			herr = a.tunXFRM(ctx, t, DetectMainIface(ctx, a.Runner))
+		}
+		if herr == nil {
+			herr = a.tunRouting(ctx, t)
+		}
+		if a.Log != nil {
+			a.Log.Warn("tunnel interface was missing or down: repaired", "tunnel", t.ID, "iface", dev, "err", herr)
+		}
+		if s := tm.status[t.ID]; s != nil {
+			s.Repairs++
 		}
 	}
 }

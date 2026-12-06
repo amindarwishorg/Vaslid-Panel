@@ -106,6 +106,9 @@ type TunnelStatus struct {
 	EgressAt int64  `json:"egress_at,omitempty"`
 	// Connections currently forwarded (relay: conntrack entries to the exit).
 	Conns int `json:"conns"`
+	// Repairs: times the agent found the interface missing or down and
+	// brought it back since it started (v1.4.0).
+	Repairs int `json:"repairs,omitempty"`
 }
 
 // Tunnel daemon ports (IPsec engine): a separate charon instance, so the

@@ -211,3 +211,33 @@ func TestTunSrcRules(t *testing.T) {
 		t.Errorf("relay got source rules:\n%s", g)
 	}
 }
+
+// TestTunHeal: an applied tunnel whose interface is down is rebuilt by the
+// 10 s loop (found on the real relay: `ip link set vt1 down` stayed down).
+func TestTunHeal(t *testing.T) {
+	r, _ := tunPair()
+	sys := t.TempDir()
+	os.MkdirAll(filepath.Join(sys, "sys/class/net/vt7"), 0o755)
+	os.WriteFile(filepath.Join(sys, "sys/class/net/vt7/flags"), []byte("0x1090\n"), 0o644) // down
+	fr := &FakeRunner{}
+	a := &Agent{Runner: fr, Cfg: Config{SysRoot: sys, DataDir: t.TempDir()}, tun: newTunnelMgr()}
+	a.tun.applied[7] = r
+	a.tun.status[r.ID] = &contract.TunnelStatus{ID: r.ID}
+	a.tunHeal(context.Background())
+	got := strings.Join(fr.Calls, "\n")
+	for _, want := range []string{"wg syncconf vt7", "ip link set vt7 mtu 1420 up", "ip -4 route replace default dev vt7 table 3007"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("heal misses %q:\n%s", want, got)
+		}
+	}
+	if a.tun.status[r.ID].Repairs != 1 {
+		t.Errorf("repairs = %d", a.tun.status[r.ID].Repairs)
+	}
+	// up: nothing to do
+	os.WriteFile(filepath.Join(sys, "sys/class/net/vt7/flags"), []byte("0x1091\n"), 0o644)
+	fr.Calls = nil
+	a.tunHeal(context.Background())
+	if len(fr.Calls) != 0 {
+		t.Errorf("healthy tunnel touched: %v", fr.Calls)
+	}
+}
