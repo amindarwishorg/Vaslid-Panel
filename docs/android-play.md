@@ -19,8 +19,9 @@ here was submitted to Google. Facts below are taken from the code
 | Flavor | `play` (no self-update, no `REQUEST_INSTALL_PACKAGES`, no stamped panel address) |
 | Format | Android App Bundle, release-signed with the upload key (`docs/app.md` §signing; enrol in Play App Signing) |
 | minSdk / targetSdk | 26 / 37 |
-| In-app IKEv2 | Android 11+ (`Ikev2VpnProfile`) |
-| Third-party SDKs | none for analytics, ads, crash reporting or tracking. Engine: Xray-core (MPL-2.0) and Go modules, notices in the app (Account → Licences) |
+| In-app IKEv2 / IPsec XAuth | IKEv2 with a server certificate: Android's own client (`Ikev2VpnProfile`, Android 11+). IKEv2 PSK/PSK+EAP/EAP and IPsec XAuth: the app's own strongSwan charon helper (since 1.1.0; `libvaslidcharon.so`, GPL-2.0+, every ABI of the AAB). The complete corresponding source is a release asset (`Vaslid-VPN-<v>-ipsec-helper-source.tar.gz`); keep it available as long as the AAB is distributed |
+| Third-party SDKs | none for analytics, ads, crash reporting or tracking. Engine: Xray-core (MPL-2.0), Go modules, strongSwan (GPL-2.0+), OpenSSL (Apache-2.0); notices in the app (About → Legal → Licences) |
+| Checked for 1.1.0-rc.1 | AAB manifest: no `REQUEST_INSTALL_PACKAGES`; permissions INTERNET, ACCESS_NETWORK_STATE, FOREGROUND_SERVICE(+SPECIAL_USE), POST_NOTIFICATIONS, ACCESS_MOCK_LOCATION (§5), BIND_VPN_SERVICE/BIND_QUICK_SETTINGS_TILE (service protection); targetSdk 37; signer = the 1.0.0 release key |
 
 ## 2. Permissions and why
 
