@@ -1,5 +1,29 @@
 # Progress log
 
+## Session 16 (2026-12-06): v1.4.0 relay tunnels (branch dev/v1.4.0)
+
+New AWS account (profile ebrahim-test, us-east-1); the Stockholm account is
+retired (historical evidence only). Relay tunnels (docs/tunnel.md, RTM
+T-01…T-19 in docs/v1.4.0-plan.md):
+- **Panel:** tunnels, ports, status machine, subscription rewrite, `/api/echo-ip`, benchmark job and recommendation, Tunnels page, IP pool / Nodes badges.
+- **Agent:** WireGuard and IKEv2/IPsec engines (own charon via VICI), fail-closed policy routing, self-repair, rollback guard.
+
+Tested on the real Hetzner relay (tun.vaslid.com) → AWS us-east-1 exit IP
+3.225.79.57:
+- every protocol;
+- both engines and both failure modes;
+- outages, rotation and limits;
+- a tc netem simulation (labelled).
+
+Findings:
+- F-140-03: device-limit kicks after the pool egress rule; released versions are affected; fixed.
+- F-140-04 and F-140-05: development builds only; fixed.
+- The IPsec engine cannot carry the node's own IPsec clients (kernel limitation). Those stay direct and WireGuard is recommended.
+
+CI fixes: dashboard select width, an ACME test race. Evidence:
+~/.vaslid-test/evidence/tunnel-session.md (to be merged into
+docs/test-evidence.md).
+
 ## Session 13 (2026-12-05): v1.4.0 (branch dev/v1.4.0)
 
 Done: per-user speed scope with migration 0014 (existing users keep their

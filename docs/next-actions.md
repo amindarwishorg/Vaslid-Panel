@@ -13,12 +13,20 @@ end of session 15 (2026-12-05):
   `/etc/systemd/system/vaslid-agent.service.d/90-vt-kqdebug.conf` and the
   relay unit `vt-ikerelay` on the panel host are test-only: remove before
   the RC (list: `~/.vaslid-test/cleanup-todo.log`).
-- AWS: the owner stopped all operations on the previous AWS account and
-  eu-north-1 (2026-12-06; the account is being changed, new instructions
-  follow): no AWS calls, AWS clean-up on hold.
-- External blockers: AWS session expired (`aws login --profile
-  vaslid-test`, owner) — AWS rows of W-08/W-23/W-49/W-52 and the removal of
-  the vt-observer-v140 SG rules wait for it; real phones (owner).
+- AWS: the previous account (382433417724, eu-north-1) is retired and never
+  used again. New test account: profile `ebrahim-test`, us-east-1, via
+  `~/.vaslid-test/awsva`. One EC2 (aws-virginia, node 5) with EIPs
+  3.225.79.57 and 32.196.104.242.
+- Relay tunnels (session 16): done and verified on real servers (T-01…T-15,
+  T-17). Open:
+  - T-18/T-19: relay install/update through a published RC; upgrade from v1.3.0 with tunnels.
+  - T-14: app through the relay.
+  - Many tunnels per relay: unit tests only.
+  - Live tunnel 1 (relay-tun → aws-virginia IP 3.225.79.57, WireGuard engine, strict) stays for the RC tests.
+- Test-only items to remove before the RC: `~/.vaslid-test/cleanup-todo.log`, and on the node:
+  - `/root/tundev-remote.sh`, `/root/.hy2link`;
+  - the vt-echo / vt-dl units and `/root/vtdl`.
+- External blockers: real phones (owner); an external penetration test.
 - Next: W-08 rest (agent restart/crash mid-transfer, IKEv2/L2TP real),
   W-09 lease review, W-11/W-12, W-14/W-16/W-17 devices, W-18…W-22 upload,
   W-42 dependencies, W-43…W-46 security, W-47…W-57 regressions/upgrades/CI,
