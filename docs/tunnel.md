@@ -167,8 +167,10 @@ impaired rows are a tc netem simulation, single runs.
 | Fallback mode, 3 min underlay cut | subscriptions direct within 14 s, back after recovery |
 | Return-path leak counters (IPsec engine) | 0 packets |
 | Device limit 1 through the relay | exit sees the real client addresses; second device blocked, first unaffected (after fix F-140-03) |
-| **Simulated** client link (tc netem client↔relay, both ways): +40 ms/1 % loss | Xray 15–22, WireGuard 11.6, Hysteria2 27.3 Mbit/s, egress correct |
-| **Simulated** +75 ms/3 % loss | Xray 4.5–37.9, WireGuard 4.4, Hysteria2 13.9 Mbit/s, egress correct |
-| **Simulated** +40 ms/8 % loss | egress correct; 20 MB downloads did not finish in 40 s (< 4 Mbit/s) |
+| Exit agent restart | tunnel, rules and status unchanged |
+| **Simulated** client link (tc netem client↔relay, both ways, self-hosted 20 MB, single runs) | none: Xray 61–82, WireGuard 15, Hysteria2 83 Mbit/s |
+| **Simulated** +40 ms each way, 1 % loss | Xray 12–25, WireGuard 8.8, Hysteria2 28 Mbit/s |
+| **Simulated** +75 ms each way, 3 % loss | Xray 9–32, WireGuard 5.6, Hysteria2 13 Mbit/s |
+| **Simulated** +40 ms each way, 8 % loss | Xray 4.5–39, WireGuard 5.8, Hysteria2 23 Mbit/s; egress correct in every case |
 
 Detailed evidence: docs/test-evidence.md (session 13, tunnels).
