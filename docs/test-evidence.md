@@ -129,11 +129,42 @@ dev.223 … dev.237. These are datacentre paths, not Iranian networks.
     - Agent self-update: GitHub release URL pattern + SHA-256 pin.
     - Node ping and tunnel echo: set by the panel only.
 
+- **Accounting failure matrix (W-12, W-06), dev.268, Hetzner node, VLESS REALITY, user fm1, client = panel host, observer = relay:**
+  `tests/real/client/fm.sh`: a paced 150 MB download (5 MB/s); the fault hits about 14 s into the transfer; the charge is read 40 s after it ends.
+
+  | Fault | Unlimited: client / charged (charged − client) | 100 MiB quota: client / charged, overshoot, status |
+  |---|---|---|
+  | none (baseline) | 143.05 / 144.84 MiB (+1.78, +1.25 %) | 98.44 / 100.22 MiB, +0.22 MiB, limited |
+  | agent `kill -9` (systemd restart after 2 s) | 143.05 / 144.83 (+1.78) | 98.11 / 99.88, −0.12 MiB (stream stopped 0.12 MiB early), active |
+  | agent restart | 143.05 / 144.82 (+1.77) | 98.42 / 100.20, +0.20 MiB, limited |
+  | panel restart | 143.05 / 144.83 (+1.78) | (below) |
+  | partition panel→agent 30 s (iptables DROP on the agent port) | 143.05 / 144.83 (+1.77) | 98.72 / 100.50, +0.50 MiB, limited |
+
+  - The difference to the client's payload is the same +1.77/+1.78 MiB in every case: the protocol and TLS overhead that the engine counts. No fault lost or double-counted a byte.
+  - Under quota, every overshoot stays within the 2 % + 256 KiB bound.
+  - The transfer itself survives an agent crash and restart (Xray keeps running).
+  - Not injectable on a real node, so covered by tests: duplicate batches and epoch reset (`TestIdempotentBatchesNoDoubleCount`); concurrent duplicate deliveries (`TestConcurrentIngest`); out-of-order and overlapping pulls (`TestOutOfOrderAndOverlappingPulls`, new); journal exactly-once (`TestJournalExactlyOnceAndMerge`); journal not writable (`TestLeaseEnforcedWhenTheJournalCannotBeWritten`); kernel count across an agent restart (`TestKQuotaKeepsKernelCountAcrossAgentRestart`); restore gap (`TestReconcileUsageGap`, `TestJournalRestoreGap`).
+  - Disk full and reboot: real in v1.2.0 rc.3–rc.5 (session 7); unchanged code paths.
+  - Invalid runs (discarded): three 100 MiB runs while a second hiddify client ran on the same host (fixed control port: the client never connected).
+
+- **Play Protect, protections on (W-38, W-40).** AVD `vaslid-test`, a Google Play image (Android 15, emulator, not a real phone).
+  - Setup: package verification at its default (on); nothing was changed. App 1.0.0 (release-signed) signed in as lease2; the test panel's active release is 1.1.0-rc.1 (same signer f9d8b662…).
+  - Flow:
+    1. The app offers the update; Android asks once for "Install unknown apps" (granted as a user would).
+    2. Download, SHA-256 and signer check: 24 s.
+    3. System dialog "Do you want to update this app?" → Update.
+    4. Finsky: verdict 9 (unknown app), then the dialog "App scan recommended: Play Protect hasn't seen this app before".
+    5. **Scan app**: stripped APK bundle uploaded; JIT scan 40 s → `{"verdict":"SAFE"}`, "This app looks safe" → Install.
+    6. Finsky `result=ALLOW`; installed 1.1.0-rc.1 (code 1001000; installer com.vaslid.vpn).
+  - After the update: session kept (panel shows device 6 on 1.1.0-rc.1), connect → "متصل" in 3 s, traffic flowed.
+  - Compare v1.3.0 (session 12): verdict REJECT for the same flow. That session switched package verification off for about 30 s to finish its update test, and restored the default right after (setting deleted; it reads `null` = on today).
+
 Incidents during the session:
 - The IPsec tunnel daemon with every plugin (`farp`) made the exit lose its addresses (F-140-04). Recovered by an EC2 reboot; fixed.
 - `speed.cloudflare.com` rate-limited the exit IP (HTTP 429). Those runs were discarded and re-measured with a self-hosted file.
 - The echo observer reached its 2 h limit. The affected runs were discarded.
 - Secret exposure (session 16, 2026-12-06 00:23 UTC): a `grep` on the local handover file printed the subscription links of six test-panel users (lease2, scA, scB, scC, shared1, own1) into the session output. Within a minute all six were rotated with `POST /users/{id}/reset-links`, which rotates the token and every protocol credential; the old links return 404. Test panel only, no customer data. The local handover still lists the old (dead) links until it is rewritten at the end of the session (W-60).
+- Secret exposure (session 16, 2026-12-06 ~14:00 UTC): a UI dump of the release app's Account tab printed own1's subscription link (the tab shows it as plain text; the dump tool masked only input fields). own1 rotated at once (`reset-links`). The tool now masks every URL and token-like text in all output.
 - Secret exposure (session 15, 2026-12-05 19:54 UTC): an emulator UI dump printed the app login code of test user app140. A new code was issued at once (one code per user, so the old one is invalid; checked). The UI-dump driver now masks editable fields.
 
 ## Session 15 — v1.4.0 / Android v1.1.0 development (2026-12-05): IPsec in the app, app matrix

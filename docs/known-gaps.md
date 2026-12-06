@@ -12,6 +12,11 @@
     key (SHA-256 in `dist/android/Vaslid-VPN-SIGNER.txt`, also attached to the release) under a verified Android
     developer account; until then users may see a Play Protect warning or a
     block and need the "install anyway" path where Android offers it.
+    **v1.4.0 re-test (emulator, Play Protect on):** the verdict for an
+    unseen APK is now "App scan recommended"; *Scan app* sent it to Google,
+    the scan answered SAFE and the in-app update 1.0.0 → 1.1.0-rc.1
+    installed (`result=ALLOW`). No setting was changed. Every new APK hash
+    needs that scan until the developer is verified (still External).
 59. **Shadowsocks 2022 and TCP half-close** (External Limitation,
     Xray-core): a client that half-closes its side (e.g. `printf | nc`)
     loses the answer, because Xray's SS-2022 outbound (sing bridge) closes
