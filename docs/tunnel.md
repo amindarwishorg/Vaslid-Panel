@@ -173,4 +173,4 @@ impaired rows are a tc netem simulation, single runs.
 | **Simulated** +75 ms each way, 3 % loss | Xray 9–32, WireGuard 5.6, Hysteria2 13 Mbit/s |
 | **Simulated** +40 ms each way, 8 % loss | Xray 4.5–39, WireGuard 5.8, Hysteria2 23 Mbit/s; egress correct in every case |
 
-Detailed evidence: docs/test-evidence.md (session 13, tunnels).
+Detailed evidence: docs/test-evidence.md (session 16, tunnels).

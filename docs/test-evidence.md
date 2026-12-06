@@ -1,5 +1,46 @@
 # Test evidence
 
+## Session 16 — v1.4.0 relay tunnels (2026-12-06)
+
+Environment: relay = Hetzner test server 91.107.246.197 (`tun.vaslid.com`,
+role relay); exit = AWS **us-east-1** test EC2 (new account; the
+eu-north-1 account is retired), exit IP 3.225.79.57 (EIP, pool IP 11,
+private 172.31.15.132); tunnel 1, slot 1, UDP 40001. Clients:
+- Hetzner test node 91.107.244.174: Xray, Hysteria2, WireGuard in a netns;
+- test panel host 91.107.244.251: strongSwan IKEv2/XAuth/L2TP via tests/real/ippool, echo routes only.
+
+Egress is measured by an echo observer on the node. Development builds
+dev.223 … dev.237. These are datacentre paths, not Iranian networks.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Health (WireGuard engine) | active; RTT 102.8 ms, jitter 0.17 ms, loss 0; exit egress check (`/api/echo-ip` from the exit IP's private address) = 3.225.79.57 |
+| 2 | Xray via relay (trojan-tcp-tls, vless-grpc-reality, vless-tcp-reality, vless-ws-tls, vmess-ws, ss2022) | egress 3.225.79.57 for all; 72–86 Mbit/s |
+| 3 | Ingress / SNI / REALITY separation | link address tun.vaslid.com; TLS SNI ip1.virginiatest.vaslid.com; REALITY www.apple.com |
+| 4 | Accounting | 6 × 20 MB → +120 MB, counted once (exit only) |
+| 5 | Strict mode | direct NEW to 3.225.79.57 dropped; relay exposes no other port; exit sees the real client IP (no SNAT) |
+| 6 | WireGuard (netns) / Hysteria2 via relay | egress 3.225.79.57; IPv6 none |
+| 7 | IKEv2 PSK+EAP, XAuth, L2TP via relay (WireGuard engine) | tunnel up, TCP+UDP egress 3.225.79.57, 20 MB / 10 MB transfers complete |
+| 8 | Disable under traffic | subscription direct at once; rules removed on both nodes; a stale relay client fails and never leaves from another IP |
+| 9 | Re-enable | active in 23 s; clients direct until active |
+| 10 | Interface down on relay | fail-closed; self-repair in 9 s (fix f2273b0) |
+| 11 | Underlay cut 72 s | fail-closed, no leak; recovery on restore |
+| 12 | Relay reboot | clients back after 29 s |
+| 13 | Key rotation under traffic | 4 s outage |
+| 14 | IPsec engine | AES-GCM; Xray × 6, WireGuard, Hysteria2 via relay, egress 3.225.79.57; return-path leak counters 0/0 (after fix 9e9e8c5) |
+| 15 | IPsec engine + node IPsec clients | IKE up, data dropped by the kernel (`XfrmInNoPols`) → design limitation: not carried, stay direct (1efa3f9); verified direct IKEv2 under strict |
+| 16 | Benchmark job | direct 788/735, WireGuard 756/545 (MTU 1420), IPsec 772/581 (MTU 1400) Mbit/s; WireGuard recommended (IPsec-family cores) |
+| 17 | Speed limit 20 Mbit/s via relay | 15.8–16.5 Mbit/s goodput (Xray, WireGuard, Hysteria2) |
+| 18 | Fallback mode, 3 min underlay cut | subscription direct within 14 s; back to the relay after recovery |
+| 19 | Exit agent restart | tunnel, rules, status unchanged |
+| 20 | Device limit 1 via relay | finding F-140-03 (also direct) → fixed 8ec1b1b; second device blocked, first unaffected |
+| 21 | **Simulation** (tc netem client↔relay) | see docs/tunnel.md; egress correct under 1–8 % loss |
+
+Incidents during the session:
+- The IPsec tunnel daemon with every plugin (`farp`) made the exit lose its addresses (F-140-04). Recovered by an EC2 reboot; fixed.
+- `speed.cloudflare.com` rate-limited the exit IP (HTTP 429). Those runs were discarded and re-measured with a self-hosted file.
+- The echo observer reached its 2 h limit. The affected runs were discarded.
+
 ## Session 15 — v1.4.0 / Android v1.1.0 development (2026-12-05): IPsec in the app, app matrix
 
 Emulator only: AVD `vaslid-test` (Android 15, arm64-v8a, not a real phone),
