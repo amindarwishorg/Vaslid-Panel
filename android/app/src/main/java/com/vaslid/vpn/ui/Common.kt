@@ -52,6 +52,7 @@ fun errorText(code: String, detail: String = ""): String = when (code) {
     "consent_denied" -> stringResource(R.string.err_consent_denied)
     "connection_lost" -> stringResource(R.string.err_connection_lost)
     "revoked" -> stringResource(R.string.err_revoked)
+    "device_revoked" -> stringResource(R.string.signed_out_revoked)
     "timeout" -> stringResource(R.string.err_timeout)
     "app_disabled" -> stringResource(R.string.err_app_disabled)
     "ikev2_android11" -> stringResource(R.string.reason_ikev2_android11)

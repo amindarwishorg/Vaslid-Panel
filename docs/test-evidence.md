@@ -159,6 +159,91 @@ dev.223 … dev.237. These are datacentre paths, not Iranian networks.
   - After the update: session kept (panel shows device 6 on 1.1.0-rc.1), connect → "متصل" in 3 s, traffic flowed.
   - Compare v1.3.0 (session 12): verdict REJECT for the same flow. That session switched package verification off for about 30 s to finish its update test, and restored the default right after (setting deleted; it reads `null` = on today).
 
+- **Upgrade paths to v1.4.0-rc.1 (W-56)**, temporary Hetzner CX23 `Vaslid-Mig-Test` (mig1.migtest.vaslid.com, Ubuntu 24.04).
+  - Method:
+    - Published installers/updaters only, each checked against the sha256 pinned in its own release notes. They ran as transient systemd units, so an SSH drop could not interrupt them (one did drop).
+    - Target: the rc.1 bundle from `scripts/release/build.sh` at ba2b558 (`update-panel.sh --bundle`, pin enforced).
+    - Data seeded on v1.0.0: 5 users (limits, groups, device limit), 2 groups, a node, one core per protocol including PPTP, and 8 hosts. Groups were set the v1.0.0 way (`PUT /groups` with `host_ids`); one host was left without a group.
+    - Data added on v1.3.0: an IP pool (main + 2 secondary) with IKEv2/L2TP hosts per IP, and the published APK 1.0.0 as the active app release (sha256 = GitHub's asset digest).
+    - A snapshot was compared after every step: users with limits, groups and token hashes; groups; cores; hosts with core and groups; IPs; app releases.
+  - Chain v1.0.0 → v1.0.1 → v1.0.2 → v1.1.0 → v1.2.0 → v1.3.0 → rc.1: every step healthy, with the schema going 6 → 7 → 9 → 11 → 12 → 13 → 15. The data was unchanged except:
+    - the host without a group became Public at v1.0.1 (audit `migration_hosts_public`);
+    - PPTP was removed at v1.2.0: 1 core, 1 host (audit `migration_pptp_removed`).
+  - At rc.1, the users, groups, cores, hosts, IPs and app release were identical to v1.3.0.
+  - Direct jumps to rc.1 from v1.0.0, v1.0.1, v1.0.2, v1.1.0 and v1.2.0: each version was restored first with its own binary and its pre-update backup. All were healthy at schema 15, with only the same two documented changes; from v1.2.0, none.
+  - Rollback:
+    - The v1.3.0 binary on the rc.1 database refused to run: "database schema v15 is newer than this binary (v13)". Users, hosts and schema were unchanged (5/22/15).
+    - `setup --restore` of the automatic pre-update backup with v1.3.0 gave data identical to the v1.3.0 snapshot, and the APK file came back with the same sha256.
+    - Earlier in the run, a rollback v1.0.1 → v1.0.0 the same way was also identical.
+  - Not covered on this server: a user-owned IP. Assignment needs an enrolled agent, and the node here is not enrolled; ownership is covered on the real nodes.
+
+- **Agent rollback and re-upgrade on a tunnel's exit node (W-56, real nodes).**
+  - Setup: tunnel 1 (WireGuard, strict) from relay `relay-tun` (Hetzner, tun.vaslid.com) to exit 3.225.79.57 on `aws-virginia` (AWS us-east-1). Both commands are the published update-node.sh, sha256-pinned from their own release notes.
+  - Before: the exit carries `vt1` and 60 tunnel rules; in strict mode all 6 proxy ports of the exit IP are closed to direct connections.
+  - Rollback to v1.3.0 (`update-node.sh` of v1.3.0):
+    - The rollback guard removed `vt1`, every tunnel rule and the extra routing rules. The exit IP's ports were directly reachable again, as documented.
+    - The panel: tunnel `active → failed` with the reason "the relay's or exit's agent does not support tunnels; update the agent". Node online on v1.3.0.
+    - Subscriptions kept the relay links (no silent switch to direct).
+    - Nothing passed the relay: 0/6 ports completed, the last tunnel handshake was stale, and the relay made no connections to the exit over the internet (fail-closed).
+  - **Bug found and fixed (87cbd75).** After the re-upgrade to rc.1 only the exit was rendered again.
+    - The relay (it renders a tunnel only while both agents have the feature) never got the tunnel back, and the tunnel sat in `provisioning` with no automatic recovery.
+    - It came back 11 minutes later only because an unrelated user change re-rendered every node.
+    - Fix: an agent version change renders the tunnel peers too, and a side that does not apply the configuration for 5 minutes makes the tunnel `failed` (automatic recovery). Both are covered by tests (`TestAgentVersionChangeRerendersTunnelPeers`, `TestEvaluateTunnel`), and each test fails without its fix.
+  - Repeated on the panel with the fix:
+    - The rollback re-rendered the relay at once (tunnel removed, revision 180).
+    - After `update-node.sh` of rc.1, the tunnel went `reconnecting → recovering → active` in **15 s**, and the relay got the tunnel back (revision 181).
+    - Strict mode again: direct 0/6, via the relay 6/6.
+- **Revocation and reconnect latency, app 1.1.0-rc.1 (W-48).** Emulator AVD `vaslid-test` (not a real phone), signed in as lease2, VLESS REALITY on hetzner-node.
+  - Method: data plane = an on-device probe every ~0.5 s through the VPN to a public what-is-my-IP service, which answers the source address. Node = the agent's `kick` log entry. UI = the connection state from the UI dump. One clock for all three.
+  - **Account disabled** while connected:
+
+    | Time | Event |
+    |---|---|
+    | +2.3 s | Node kick |
+    | ≤ +3.9 s | Data plane cut; every probe fails, none leaves outside the VPN |
+    | +34.8 s | UI "reconnecting" |
+    | +42.7 s | UI "disconnected: this account is disabled"; VPN ended |
+
+    - After the VPN ended, the device's traffic went direct, as Android does without Always-on/Kill Switch (not configured on this AVD). This is not a leak inside a VPN session.
+    - Comparison: v1.3.0 took 53 s to the message.
+    - Enabled again: the app does not reconnect by itself (the server ended the session); a manual connect worked in 12 s, through the node.
+  - **Network loss** (airplane mode for 10 s): traffic through the VPN again at +13.6 s (3.6 s after the network came back), UI "connected" at +20.2 s, no leak.
+  - **Device revoked by the admin:**
+    - The VPN kept working until the app's next heartbeat (every 5 min). The app then signed out at **+244 s** with "the panel signed this device out", and the VPN ended.
+    - By design, the VPN uses the user's credentials, not per-device ones (W-16). To cut a lost phone at once, reset the user's links as well; the subscription link is visible in the app.
+    - **Bug found and fixed in the app:** after signing in again, the connection tab still showed the previous session's error as a raw code (`خطا: device_revoked`). The code is now translated and cleared at a new sign-in (to be checked in app rc.2).
+- **Upload root cause, emulated networks (W-18…W-22). SIMULATION, not Iran networks.**
+  - Setup:
+    - Client: the panel host (Hetzner nbg1) running hiddify-core per link.
+    - Node: hetzner-node. Observer: the relay host's echo.
+    - Impairment: netem/tbf applied only between the client and the test servers. Each condition checked by ping before its runs.
+    - Client TCP congestion control: cubic (what most phones use) or bbr.
+  - **Method correction:**
+    - The first runs counted uploads with curl `size_upload` and a 15 s cut-off. That counts bytes handed to the local proxy and socket buffers, not bytes received, and inflated proxied uploads on slow links (VPN "faster than no VPN").
+    - Every upload is now a fixed size for ~12 s that the observer must acknowledge in full. All figures below are from the corrected runs; the earlier ones are marked invalid in the raw log.
+  - Upload in Mbit/s (download held up in every row):
+
+    | Condition | CC | No VPN | VLESS/Trojan/SS (TCP) | Hysteria2 | WireGuard |
+    |---|---|---|---|---|---|
+    | RTT 100 ms | cubic | 81 | 58–81 (gRPC 165) | 177 | 68 |
+    | RTT 100 ms | bbr | 100 | 76–99 | 199 | 71 |
+    | 3 % loss, RTT 100 ms | cubic | 1.2 | 0.9–1.3 | 114 | 7.3 |
+    | 3 % loss, RTT 100 ms | bbr | 54 | 36–57 | 124 | 3.0 |
+    | mobile: RTT 160 ± 20 ms, 1 % loss, 8/40 Mbit/s | cubic | 1.8 | 0.8–3.0 | 6.8 | 2.6 |
+    | mobile | bbr | 6.3 | 5.6–6.5 | 7.1 | 3.6 |
+    | uplink 5 Mbit/s, RTT 60 ms, 0.5 % loss | cubic | 3.4 | 2.9–4.5 | 4.6 | 4.4 |
+    | uplink 5 Mbit/s | bbr | 4.6 | 4.5–4.6 | 4.6 | 4.4 |
+
+  - **Root cause:** upload is sent by the client, so the client's TCP congestion control on the impaired path sets the rate. The same collapse happens without a VPN. The TCP-based protocols add little on top of it, and no server-side setting changes the client's sender.
+  - Downloads are sent by the node (bbr, 16 MiB buffers) and keep 100+ Mbit/s at 3 % loss.
+  - Hysteria2 (QUIC, congestion control in user space) is the one protocol that escapes the client's cubic: about 100× under loss.
+  - WireGuard carries the client's own inner TCP and suffers like it.
+  - No server tuning was applied, because none measured better. The only measured profile is "prefer Hysteria2 on lossy or mobile uplinks".
+  - Not covered by this matrix:
+    - IKEv2/XAuth/L2TP (kernel IPsec; separate run needed);
+    - MTU variation;
+    - many parallel flows.
+
 Incidents during the session:
 - The IPsec tunnel daemon with every plugin (`farp`) made the exit lose its addresses (F-140-04). Recovered by an EC2 reboot; fixed.
 - `speed.cloudflare.com` rate-limited the exit IP (HTTP 429). Those runs were discarded and re-measured with a self-hosted file.

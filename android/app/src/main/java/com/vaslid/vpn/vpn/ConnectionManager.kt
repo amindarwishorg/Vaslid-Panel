@@ -87,6 +87,12 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
         VpnTileService.refresh(ctx)
     }
 
+    /** After a new sign-in: an error of the previous session (e.g. "signed out by the panel") no longer applies. */
+    fun clearError() {
+        val s = _state.value
+        if (s is VpnState.Disconnected && s.error != null) set(VpnState.Disconnected())
+    }
+
     /** Endpoint of the stored selection from the cached config. */
     fun selectedEndpoint(): Endpoint? {
         val c = session.cachedConfig() ?: return null

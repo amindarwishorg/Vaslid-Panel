@@ -32,6 +32,7 @@ for Android 1.1.0**.
 - **Other panel views:** relay badge on Nodes, tunnel badge in the IP pool. API: `/api/tunnels…`, public rate-limited `/api/echo-ip`.
 - **WireGuard through a relay:** clients get an MTU that fits through the tunnel (1360 with the WireGuard engine, 1340 with IPsec). With the core's 1420, full-size packets were fragmented on the relay and lost on the client network, as measured in the app.
 - **Rollback:** an agent rolled back to v1.3.0 or older removes every tunnel rule at start (rollback guard).
+- **Fixed (new in 1.4.0):** after an exit node's agent was rolled back and upgraded again, its tunnel stayed "provisioning": the relay was not rendered again and never got the tunnel back. An agent version change now renders the node's tunnel peers too, and a tunnel whose side does not apply its configuration for 5 minutes fails, so the automatic recovery applies it again.
 
 ### Accounting and limits
 - Kernel quota backstop: per leased user, an nftables quota over every plane, with the threshold taken from the measured kernel/engine ratio, and a soft hold before the lease hold. The aim is minimal overshoot and no early cut.

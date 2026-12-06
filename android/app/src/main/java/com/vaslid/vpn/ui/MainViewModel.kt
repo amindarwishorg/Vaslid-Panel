@@ -71,6 +71,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 session.login(p, c)
+                connection.clearError()
                 refresh()
             } catch (e: ApiException) {
                 loginError.value = e.message(fa)
