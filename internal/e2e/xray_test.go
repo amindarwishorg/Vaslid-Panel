@@ -104,7 +104,12 @@ func setup(t *testing.T) *env {
 	return &env{s: s, node: n, user: u, dir: dir, bin: bin, certs: &agent.CertManager{Dir: filepath.Join(dir, "certs"), CacheDir: filepath.Join(dir, "acme")}}
 }
 
-func (e *env) renderServer(t *testing.T) string {
+// renderServer renders the node's Xray config as the agent does. allow
+// lists the test's own target addresses (CIDR): Xray ≥ 26.11 refuses
+// private and loopback targets on proxy inbounds by default, and the local
+// test servers can only listen on loopback; the allow is added to the
+// freedom outbounds of the test copy only (never in the agent).
+func (e *env) renderServer(t *testing.T, allow ...string) string {
 	ctx := context.Background()
 	sn, err := protocols.LoadSnapshot(ctx, e.s, protocols.Env{})
 	if err != nil {
@@ -121,6 +126,9 @@ func (e *env) renderServer(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(allow) > 0 {
+		cfg = allowTargets(t, cfg, allow)
+	}
 	p := filepath.Join(e.dir, "server.json")
 	os.WriteFile(p, cfg, 0o600)
 	out, err := exec.Command(e.bin, "run", "-test", "-c", p).CombinedOutput()
@@ -128,6 +136,31 @@ func (e *env) renderServer(t *testing.T) string {
 		t.Fatalf("xray rejected rendered server config: %v\n%s\n%s", err, out, cfg)
 	}
 	return p
+}
+
+func allowTargets(t *testing.T, cfg []byte, allow []string) []byte {
+	var m map[string]any
+	if err := json.Unmarshal(cfg, &m); err != nil {
+		t.Fatal(err)
+	}
+	obs, _ := m["outbounds"].([]any)
+	for _, o := range obs {
+		ob := o.(map[string]any)
+		if ob["protocol"] != "freedom" {
+			continue
+		}
+		st, _ := ob["settings"].(map[string]any)
+		if st == nil {
+			st = map[string]any{}
+			ob["settings"] = st
+		}
+		st["finalRules"] = []any{map[string]any{"action": "allow", "ip": allow}}
+	}
+	out, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 const forgedXFF = "203.0.113.77"
@@ -208,7 +241,7 @@ func TestXrayEndToEndAllInboundsAccountingAndQuota(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	serverCfg := e.renderServer(t)
+	serverCfg := e.renderServer(t, "127.0.0.1/32")
 	startXray(t, e.bin, serverCfg, agent.XrayAPIPort)
 	for _, in := range inputs {
 		waitPort(in.Port, 5*time.Second)
@@ -295,4 +328,44 @@ func TestXrayEndToEndAllInboundsAccountingAndQuota(t *testing.T) {
 	}
 	t.Log("quota enforcement: limited user removed from every inbound")
 	_ = slog.Default()
+}
+
+// Xray ≥ 26.11 on the nodes (v1.4.0): a user cannot reach the node's
+// loopback or private addresses through a proxy inbound, even before the
+// kernel rules (VASLID-OUT) apply: the config the agent renders, without
+// the test-only allow, refuses the loopback target the other test reaches.
+func TestXrayRefusesPrivateTargets(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("private")) }))
+	defer origin.Close()
+	core, _ := e.s.SaveCore(ctx, &store.Core{Name: "xray-private", Protocol: "xray"})
+	e.s.SetCoreNodes(ctx, core.ID, []int64{e.node.ID})
+	in := protocols.InboundInput{Tag: "vless-ws", Protocol: "vless", Transport: "ws", Security: "none", Port: freePort(t), Path: "/ws"}
+	ib, err := protocols.NormalizeInbound(core.ID, in, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib, err = e.s.SaveInbound(ctx, ib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := ib.ID
+	if _, err := e.s.SaveHost(ctx, &store.Host{Remark: "{USERNAME}-p", Address: "127.0.0.1", Protocol: "vless", CoreID: core.ID, InboundID: &id, NodeID: &e.node.ID, Public: true}); err != nil {
+		t.Fatal(err)
+	}
+	startXray(t, e.bin, e.renderServer(t), agent.XrayAPIPort)
+	waitPort(in.Port, 5*time.Second)
+	sc, _ := subscription.Load(ctx, e.s, e.user)
+	items := sc.Build()
+	if len(items) != 1 {
+		t.Fatalf("expected 1 link, got %d", len(items))
+	}
+	port := freePort(t)
+	cp := filepath.Join(e.dir, "client-private.json")
+	os.WriteFile(cp, clientConfig(t, items[0].Link, port), 0o600)
+	startXray(t, e.bin, cp, port)
+	if n, err := fetchVia(port, origin.URL); err == nil && n > 0 {
+		t.Fatalf("loopback target reached through the tunnel (%d bytes)", n)
+	}
 }

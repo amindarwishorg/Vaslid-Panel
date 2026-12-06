@@ -220,7 +220,7 @@ func TestRenderXrayDedicatedEgress(t *testing.T) {
 			// fine to exist (unused), but the user's rule must be the egress one
 		}
 	}
-	if eg == nil || eg["sendThrough"] != "172.31.0.10" || eg["settings"].(map[string]any)["domainStrategy"] != "UseIPv4" {
+	if eg == nil || eg["sendThrough"] != "172.31.0.10" || eg["streamSettings"].(map[string]any)["sockopt"].(map[string]any)["domainStrategy"] != "UseIPv4" {
 		t.Fatalf("egress outbound: %v", eg)
 	}
 	if mark := eg["streamSettings"].(map[string]any)["sockopt"].(map[string]any)["mark"].(float64); uint32(mark) != ShapedMark(7) {
@@ -697,5 +697,47 @@ func TestSharedListenerMovesToMainAddress(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(Features(), " "), FeatureSharedMainListen) {
 		t.Fatal("feature not announced")
+	}
+}
+
+// v1.4.0 (Xray 26.11 on nodes): no freedom outbound uses the deprecated
+// freedom.domainStrategy; every one carries its strategy in sockopt
+// (IPv4 only when bound to an address, else IPv4 and IPv6) next to its mark.
+func TestRenderXrayFreedomStrategyInSockopt(t *testing.T) {
+	spec := &contract.XraySpec{
+		Inbounds: []contract.XrayInbound{{Tag: "s", Protocol: "vless", Port: 8443, Transport: "tcp", Security: "none",
+			Users: []contract.XrayUser{{UserID: 7, UUID: "11111111-1111-1111-1111-111111111111"}, {UserID: 8, UUID: "22222222-2222-2222-2222-222222222222"}}}},
+		Egress: map[int64]string{7: "172.31.0.10"},
+	}
+	b, err := RenderXray(spec, map[int64]int{7: 10, 8: 5}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Outbounds []map[string]any `json:"outbounds"`
+	}
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, o := range cfg.Outbounds {
+		if o["protocol"] != "freedom" {
+			continue
+		}
+		n++
+		if st, _ := o["settings"].(map[string]any); st != nil && st["domainStrategy"] != nil {
+			t.Fatalf("%v: deprecated freedom.domainStrategy", o["tag"])
+		}
+		so := o["streamSettings"].(map[string]any)["sockopt"].(map[string]any)
+		want := "UseIPv4v6"
+		if o["sendThrough"] != nil {
+			want = "UseIPv4"
+		}
+		if so["domainStrategy"] != want || so["mark"] == nil {
+			t.Fatalf("%v: sockopt %v, want strategy %s and a mark", o["tag"], so, want)
+		}
+	}
+	if n < 3 { // direct, two shaped users, the egress outbound
+		t.Fatalf("only %d freedom outbounds", n)
 	}
 }

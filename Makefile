@@ -3,7 +3,7 @@ VERSION ?= v0.0.0-dev
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 PKG     := github.com/amindarwishorg/vaslid-panel/internal/version
 LDFLAGS := -s -w -X $(PKG).Version=$(VERSION) -X $(PKG).Commit=$(COMMIT)
-XRAY_VERSION ?= v1.260327.0
+XRAY_VERSION ?= v1.260327.1-0.20261109052709-676eaf66f8f0 # Xray-core v26.11.9 (nodes, release build.sh)
 TOOLS ?= $(CURDIR)/.tools
 
 .PHONY: all web build test e2e xray vet clean

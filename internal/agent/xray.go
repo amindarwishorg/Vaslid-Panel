@@ -110,12 +110,7 @@ func RenderXray(spec *contract.XraySpec, limits map[int64]int, certFor func(ib c
 	shaped := []int64{}
 	for _, uid := range uids {
 		tag := "shaped-" + contract.UserEmail(uid)
-		o := map[string]any{"tag": tag, "protocol": "freedom", "settings": map[string]any{"domainStrategy": "UseIPv4v6"},
-			"streamSettings": map[string]any{"sockopt": map[string]any{"mark": ShapedMark(uid)}}}
-		if net.ParseIP(spec.SharedSource) != nil {
-			o["sendThrough"], o["settings"] = spec.SharedSource, map[string]any{"domainStrategy": "UseIPv4"}
-		}
-		outbounds = append(outbounds, o)
+		outbounds = append(outbounds, freedomOut(tag, spec.SharedSource, ShapedMark(uid)))
 		shaped = append(shaped, uid)
 	}
 	// Dedicated IPs: the owner's traffic leaves through an outbound bound to
@@ -139,8 +134,7 @@ func RenderXray(spec *contract.XraySpec, limits map[int64]int, certFor func(ib c
 		if isShaped[uid] {
 			mark = ShapedMark(uid)
 		}
-		outbounds = append(outbounds, map[string]any{"tag": XrayEgressTag(uid, spec.Egress[uid]), "protocol": "freedom", "sendThrough": spec.Egress[uid],
-			"settings": map[string]any{"domainStrategy": "UseIPv4"}, "streamSettings": map[string]any{"sockopt": map[string]any{"mark": mark}}})
+		outbounds = append(outbounds, freedomOut(XrayEgressTag(uid, spec.Egress[uid]), spec.Egress[uid], mark))
 	}
 	blackholes := map[string]bool{"block": true}
 	for _, o := range spec.Outbounds {
@@ -214,12 +208,10 @@ func RenderXray(spec *contract.XraySpec, limits map[int64]int, certFor func(ib c
 			}
 			emails = uniqStr(emails)
 			t := XrayIPOutTag(l) + "-" + contract.UserEmail(uid)
-			outbounds = append(outbounds, map[string]any{"tag": t, "protocol": "freedom", "sendThrough": l,
-				"settings": map[string]any{"domainStrategy": "UseIPv4"}, "streamSettings": map[string]any{"sockopt": map[string]any{"mark": ShapedMark(uid)}}})
+			outbounds = append(outbounds, freedomOut(t, l, ShapedMark(uid)))
 			rules = append(rules, map[string]any{"type": "field", "inboundTag": tags, "user": emails, "outboundTag": t})
 		}
-		outbounds = append(outbounds, map[string]any{"tag": XrayIPOutTag(l), "protocol": "freedom", "sendThrough": l,
-			"settings": map[string]any{"domainStrategy": "UseIPv4"}, "streamSettings": map[string]any{"sockopt": map[string]any{"mark": XrayProxyMark}}})
+		outbounds = append(outbounds, freedomOut(XrayIPOutTag(l), l, XrayProxyMark))
 		rules = append(rules, map[string]any{"type": "field", "inboundTag": tags, "outboundTag": XrayIPOutTag(l)})
 	}
 	// owners before the admin's other rules: a route to WARP or another
@@ -243,11 +235,20 @@ func RenderXray(spec *contract.XraySpec, limits map[int64]int, certFor func(ib c
 // directOutbound is the shared freedom outbound; on a node with an IP pool
 // it is bound to the node's main address (never a dedicated one).
 func directOutbound(shared string) map[string]any {
-	o := map[string]any{"tag": "direct", "protocol": "freedom", "settings": map[string]any{"domainStrategy": "UseIPv4v6"},
-		"streamSettings": map[string]any{"sockopt": map[string]any{"mark": XrayProxyMark}}}
-	if net.ParseIP(shared) != nil {
-		o["sendThrough"] = shared
-		o["settings"] = map[string]any{"domainStrategy": "UseIPv4"} // the bound address is IPv4
+	return freedomOut("direct", shared, XrayProxyMark)
+}
+
+// freedomOut is a freedom outbound with a socket mark; bound to an address
+// (sendThrough, IPv4 only: no dedicated IPv6) it resolves to IPv4 only.
+// The strategy is in sockopt (v1.4.0): Xray 26.11 deprecates
+// freedom.domainStrategy and older releases accept sockopt.domainStrategy.
+func freedomOut(tag, source string, mark any) map[string]any {
+	sockopt := map[string]any{"mark": mark, "domainStrategy": "UseIPv4v6"}
+	o := map[string]any{"tag": tag, "protocol": "freedom", "settings": map[string]any{},
+		"streamSettings": map[string]any{"sockopt": sockopt}}
+	if net.ParseIP(source) != nil {
+		o["sendThrough"] = source
+		sockopt["domainStrategy"] = "UseIPv4"
 	}
 	return o
 }
