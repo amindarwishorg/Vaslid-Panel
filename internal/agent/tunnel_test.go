@@ -116,6 +116,23 @@ func TestRenderTunnelIPTables(t *testing.T) {
 	if strings.Index(ex4, "-A VASLID-TUN-FWD -i vt7 -m policy") > strings.Index(ex4, "-A VASLID-TUN-FWD -i vt7 -j DROP") {
 		t.Error("ipsec exception after the drop")
 	}
+	// IPsec engine: the relay's traffic is what exactly the tunnel SA
+	// decrypted; clients' inner traffic is a client SA inside it
+	e5 := e4
+	e5.Engine = contract.TunnelIPsec
+	ex5 := RenderTunnelIPTables([]contract.TunnelSpec{e5})
+	for _, want := range []string{
+		"-A VASLID-TUN-PRE -i vt7 -m policy --dir in --pol ipsec --strict --reqid 20007 -j CONNMARK --set-xmark 0x40000007/0xf000ffff",
+		"-A VASLID-TUN-IN -i vt7 -d 172.31.15.132/32 -m policy --dir in --pol ipsec --strict --proto esp --next --reqid 20007 -j RETURN",
+		"-A VASLID-TUN-FWD -i vt7 -m policy --dir in --pol ipsec --strict --proto esp --next --reqid 20007 -j RETURN",
+	} {
+		if !strings.Contains(ex5, want+"\n") {
+			t.Errorf("ipsec-engine exit misses %q:\n%s", want, ex5)
+		}
+	}
+	if strings.Contains(ex5, "--pol none") || strings.Contains(ex5, "--pol ipsec -j") {
+		t.Errorf("ipsec-engine exit uses a match that cannot tell the tunnel SA from a client SA:\n%s", ex5)
+	}
 	e.Strict = false
 	if strings.Contains(RenderTunnelIPTables([]contract.TunnelSpec{e}), "! -i vt7") {
 		t.Error("non-strict exit must accept direct clients")
@@ -164,8 +181,10 @@ func TestRealTunnelRulesAccepted(t *testing.T) {
 	r2 := r
 	r2.Slot, r2.Engine = 8, contract.TunnelIPsec
 	e.Ports = append(e.Ports, contract.TunnelPort{Proto: "udp", Ingress: 4500, Exit: 4500})
+	e2 := e
+	e2.Slot, e2.Engine = 9, contract.TunnelIPsec
 	f := filepath.Join(t.TempDir(), "rules")
-	doc := RenderTunnelIPTables([]contract.TunnelSpec{r, r2, e})
+	doc := RenderTunnelIPTables([]contract.TunnelSpec{r, r2, e, e2})
 	os.WriteFile(f, []byte(doc), 0o600)
 	if out, err := exec.Command(bin, "--test", "--noflush", f).CombinedOutput(); err != nil {
 		t.Fatalf("iptables-restore rejected the tunnel rules: %v\n%s\n%s", err, out, doc)

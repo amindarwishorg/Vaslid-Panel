@@ -123,7 +123,7 @@ func RenderTunnelIPTables(specs []contract.TunnelSpec) string {
 			// only what the relay forwarded, not what the node's own IPsec
 			// decrypted from it (a client's inner traffic never goes back
 			// into the tunnel in clear)
-			fmt.Fprintf(&b, "-A VASLID-TUN-PRE -i %s -m policy --dir in --pol none -j CONNMARK --set-xmark %s\n", dev, mark)
+			fmt.Fprintf(&b, "-A VASLID-TUN-PRE -i %s %s -j CONNMARK --set-xmark %s\n", dev, tunFromRelay(t), mark)
 			fmt.Fprintf(&b, "-A VASLID-TUN-OUT -m connmark --mark %s -j MARK --set-xmark %s\n", mark, mark)
 		}
 		// the tunnel's MTU for TCP (both ways through vtS)
@@ -175,8 +175,8 @@ func RenderTunnelIPTables(specs []contract.TunnelSpec) string {
 				// (L2TP to the node, a client's internet traffic) shows up
 				// "from the tunnel". Only that passes: the relay has no
 				// client keys and cannot inject plain traffic.
-				fmt.Fprintf(&b, "-A VASLID-TUN-IN -i %s -d %s/32 -m policy --dir in --pol ipsec -j RETURN\n", dev, t.ExitLocal)
-				fmt.Fprintf(&b, "-A VASLID-TUN-FWD -i %s -m policy --dir in --pol ipsec -j RETURN\n", dev)
+				fmt.Fprintf(&b, "-A VASLID-TUN-IN -i %s -d %s/32 %s -j RETURN\n", dev, t.ExitLocal, tunFromClientSA(t))
+				fmt.Fprintf(&b, "-A VASLID-TUN-FWD -i %s %s -j RETURN\n", dev, tunFromClientSA(t))
 			}
 			fmt.Fprintf(&b, "-A VASLID-TUN-IN -i %s -j DROP\n", dev)
 			if t.Strict {
@@ -492,6 +492,30 @@ func ruleKey(f []string) string {
 		}
 	}
 	return pref + "|" + strings.Join(sel, " ") + "|" + action
+}
+
+// tunFromRelay matches, on the exit, what came out of the tunnel as the
+// relay sent it: with WireGuard nothing was decrypted by IPsec; with the
+// IPsec engine exactly the tunnel's own SA (reqid) decrypted it. Inner
+// traffic of the node's IPsec clients (decrypted again by a client SA) is
+// not the relay's and never gets the tunnel connmark (found on the real
+// exit: with "--pol none" the IPsec engine's own traffic went unmarked and
+// the exit answered clients directly).
+func tunFromRelay(t contract.TunnelSpec) string {
+	if t.Engine == contract.TunnelIPsec {
+		return fmt.Sprintf("-m policy --dir in --pol ipsec --strict --reqid %d", tunReqBase+t.Slot)
+	}
+	return "-m policy --dir in --pol none"
+}
+
+// tunFromClientSA matches what the node's own IPsec decrypted for a client
+// from the tunnel's traffic (elements innermost first: the client's ESP SA,
+// then, with the IPsec engine, the tunnel's SA).
+func tunFromClientSA(t contract.TunnelSpec) string {
+	if t.Engine == contract.TunnelIPsec {
+		return fmt.Sprintf("-m policy --dir in --pol ipsec --strict --proto esp --next --reqid %d", tunReqBase+t.Slot)
+	}
+	return "-m policy --dir in --pol ipsec"
 }
 
 // tunCarriesIPsec: the tunnel forwards the exit address's IKE/NAT-T ports.
