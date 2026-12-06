@@ -50,7 +50,7 @@ func (a *Agent) xrayMarks(st *contract.NodeState) map[int64]int {
 // kqMapFor builds the kernel quota mapping for the state st.
 func (a *Agent) kqMapFor(ctx context.Context, st *contract.NodeState) (KQMap, map[int64]int64) {
 	_, cum, lim := a.journal.CumSnapshot()
-	m := KQMap{Users: map[int64]bool{}, Xray: map[int64]bool{}, Tunnel: map[string]int64{}, PPP: map[string]int64{}, Hy: map[string]int64{}}
+	m := KQMap{Users: map[int64]bool{}, Xray: map[int64]bool{}, Tunnel: map[string]int64{}, PPP: map[string]int64{}, Hy: map[string]int64{}, Kernel: map[int64]bool{}}
 	if st == nil {
 		return m, nil
 	}
@@ -79,6 +79,7 @@ func (a *Agent) kqMapFor(ctx context.Context, st *contract.NodeState) (KQMap, ma
 			for _, sa := range sas {
 				if uid, ok := contract.ParseUserEmail(sa.Identity); ok && sa.VirtualIP != "" && m.Users[uid] {
 					m.Tunnel[sa.VirtualIP] = uid
+					m.Kernel[uid] = true
 				}
 			}
 		}
@@ -86,6 +87,7 @@ func (a *Agent) kqMapFor(ctx context.Context, st *contract.NodeState) (KQMap, ma
 	for _, s := range a.ppp.Live() {
 		if uid, ok := contract.ParseUserEmail(s.User); ok && m.Users[uid] {
 			m.PPP[s.Iface] = uid
+			m.Kernel[uid] = true
 		}
 	}
 	a.mu.Lock()
@@ -98,6 +100,19 @@ func (a *Agent) kqMapFor(ctx context.Context, st *contract.NodeState) (KQMap, ma
 		}
 	}
 	a.mu.Unlock()
+	// kernel-forwarded planes only: not with a live xray connection or a
+	// Hysteria2 client of the same user (their kernel bytes exceed the
+	// engine's)
+	if len(m.Kernel) > 0 {
+		for uid := range m.Kernel {
+			if len(a.xconn.of(map[int64]bool{uid: true}, "")) > 0 {
+				delete(m.Kernel, uid)
+			}
+		}
+		for _, uid := range m.Hy {
+			delete(m.Kernel, uid)
+		}
+	}
 	for _, h := range st.Hysteria2 {
 		if h.Port > 0 {
 			m.HyPorts = append(m.HyPorts, h.Port)
@@ -121,7 +136,7 @@ func (a *Agent) kqSync(ctx context.Context, st *contract.NodeState) error {
 	hy := m.hyUsers()
 	initial := make(map[int64]uint64, len(allowed))
 	for uid, v := range allowed {
-		initial[uid] = KQInitial(v, hy[uid])
+		initial[uid] = KQInitial(v, kqInitRatio(hy[uid], m.Kernel[uid]))
 	}
 	err := a.kq.Sync(ctx, m, initial)
 	a.setService("kquota", nil, err == nil, err, nil)

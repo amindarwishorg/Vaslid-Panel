@@ -2,6 +2,9 @@ package agent
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -98,7 +101,7 @@ func TestKQuotaThresholdsMoveNeverReset(t *testing.T) {
 	now := time.Unix(1000, 0)
 	kq := &KQuota{Runner: r, TmpDir: t.TempDir(), K: k, now: func() time.Time { return now }}
 	m := KQMap{Users: map[int64]bool{7: true}, Xray: map[int64]bool{7: true}}
-	init := KQInitial(100<<20, false)
+	init := KQInitial(100<<20, kqRatioInit)
 	if err := kq.Sync(context.Background(), m, map[int64]uint64{7: init}); err != nil {
 		t.Fatal(err)
 	}
@@ -162,8 +165,8 @@ func TestKQuotaNoEarlyCut(t *testing.T) {
 	kq := &KQuota{Runner: &kqRunner{k: k}, TmpDir: t.TempDir(), K: k}
 	m := KQMap{Users: map[int64]bool{7: true}, Xray: map[int64]bool{7: true}}
 	const ceiling = 500 << 20
-	kq.Sync(context.Background(), m, map[int64]uint64{7: KQInitial(ceiling, false)})
-	k.q["u7"] = [2]uint64{KQInitial(ceiling, false), 0}
+	kq.Sync(context.Background(), m, map[int64]uint64{7: KQInitial(ceiling, kqRatioInit)})
+	k.q["u7"] = [2]uint64{KQInitial(ceiling, kqRatioInit), 0}
 	var engine int64
 	for engine < ceiling {
 		step := int64(3 << 20)
@@ -191,7 +194,7 @@ func TestKQuotaKeepsKernelCountAcrossAgentRestart(t *testing.T) {
 	k := &fakeKQ{q: map[string][2]uint64{"u7": {100 << 20, 90 << 20}}}
 	kq := &KQuota{Runner: &kqRunner{k: k}, TmpDir: t.TempDir(), K: k}
 	m := KQMap{Users: map[int64]bool{7: true}, Xray: map[int64]bool{7: true}}
-	kq.Sync(context.Background(), m, map[int64]uint64{7: KQInitial(50<<20, false)})
+	kq.Sync(context.Background(), m, map[int64]uint64{7: KQInitial(50<<20, kqRatioInit)})
 	kq.Arm(al(50<<20, 50<<20), nil)
 	if got := k.q["u7"][0]; got != 100<<20 {
 		t.Fatalf("threshold after restart %d, want the old 100 MiB (lower than 90 + 50 MiB)", got)
@@ -208,13 +211,13 @@ func TestKQuotaHysteriaMargin(t *testing.T) {
 	if got, want := kqThreshold(5000, 1000, 1.0), uint64(5000+1020+kqSlack); got != want {
 		t.Fatalf("threshold %d, want %d", got, want)
 	}
-	if KQInitial(10<<20, true) <= KQInitial(10<<20, false) {
+	if KQInitial(10<<20, kqRatioInitHy) <= KQInitial(10<<20, kqRatioInit) {
 		t.Fatal("Hysteria2 flows need the larger initial ratio")
 	}
-	if KQInitial(-5, false) != kqSlack {
+	if KQInitial(-5, kqRatioInit) != kqSlack {
 		t.Fatal("a spent lease must leave only the slack")
 	}
-	if kqRatioOf(0.5, false) != 1 || kqRatioOf(9, false) != kqRatioMax {
+	if kqRatioOf(0.5, kqRatioInit) != 1 || kqRatioOf(9, kqRatioInit) != kqRatioMax {
 		t.Fatal("measured ratio not bounded to [1, max]")
 	}
 }
@@ -260,8 +263,8 @@ func TestKQuotaInexactMoveKeepsRatioBaseline(t *testing.T) {
 	k := &fakeKQ{q: map[string][2]uint64{}}
 	kq := &KQuota{Runner: &kqRunner{k: k}, TmpDir: t.TempDir(), K: k}
 	m := KQMap{Users: map[int64]bool{7: true}, Xray: map[int64]bool{7: true}}
-	kq.Sync(context.Background(), m, map[int64]uint64{7: KQInitial(200<<20, false)})
-	k.q["u7"] = [2]uint64{KQInitial(200<<20, false), 0}
+	kq.Sync(context.Background(), m, map[int64]uint64{7: KQInitial(200<<20, kqRatioInit)})
+	k.q["u7"] = [2]uint64{KQInitial(200<<20, kqRatioInit), 0}
 	kq.Arm(al(200<<20, 0), nil)
 	// lease raised while 50 MiB were uncollected: engine seen 10, real 60
 	k.q["u7"] = [2]uint64{k.q["u7"][0], 62 << 20}
@@ -280,13 +283,48 @@ func TestKQuotaNewObjectHasNoEngineBaseline(t *testing.T) {
 	k := &fakeKQ{q: map[string][2]uint64{}}
 	kq := &KQuota{Runner: &kqRunner{k: k}, TmpDir: t.TempDir(), K: k}
 	m := KQMap{Users: map[int64]bool{7: true}, Xray: map[int64]bool{7: true}}
-	kq.Sync(context.Background(), m, map[int64]uint64{7: KQInitial(1<<30, false)})
-	k.q["u7"] = [2]uint64{KQInitial(1<<30, false), 0}
+	kq.Sync(context.Background(), m, map[int64]uint64{7: KQInitial(1<<30, kqRatioInit)})
+	k.q["u7"] = [2]uint64{KQInitial(1<<30, kqRatioInit), 0}
 	const total = 42 << 30 // the journal's total before this lease
 	kq.Arm(map[int64]KQAllow{7: {Allowed: 1 << 30, Engine: total}}, map[int64]bool{7: true})
 	k.q["u7"] = [2]uint64{k.q["u7"][0], 505 << 20}
 	kq.Arm(map[int64]KQAllow{7: {Allowed: 524 << 20, Engine: total + 500<<20}}, nil)
 	if r := kq.armed[7].ratio; r < 1.009 || r > 1.011 {
 		t.Fatalf("ratio %.4f, want 1.01", r)
+	}
+}
+
+// IKEv2/XAuth/L2TP/PPTP are not peeked by the lease watch: a burst inside
+// one collection interval is stopped by the kernel threshold alone. Their
+// engine counters count the same inner packets as the kernel (measured
+// 0.993), so a user only on those planes starts at ratio 1 (bound 2 % +
+// slack); real node, dev.257: IKEv2, 96 MiB lease, +3.77 MiB with 1.05.
+// A live xray connection or a Hysteria2 client of the same user keeps the
+// larger ratio.
+func TestKQuotaKernelPlanesStartAtRatioOne(t *testing.T) {
+	a, _ := testAgent(t)
+	epoch, _, _ := a.journal.CumSnapshot()
+	if _, _, err := a.journal.ApplyPolicy(contract.Policy{Epoch: epoch, ByteLimits: map[int64]int64{7: 96 << 20, 8: 96 << 20, 9: 96 << 20}}); err != nil {
+		t.Fatal(err)
+	}
+	live := a.Cfg.sys(PPPLiveDir)
+	os.MkdirAll(live, 0o755)
+	for i, u := range []string{"u7", "u8", "u9"} {
+		ifc := fmt.Sprintf("ppp%d", i)
+		os.WriteFile(filepath.Join(live, ifc+".json"), []byte(`{"iface":"`+ifc+`","user":"`+u+`","param":"vaslid-l2tp","start":5,"pid":"7`+fmt.Sprint(i)+`"}`), 0o644)
+		os.MkdirAll(filepath.Join(a.ppp.SysNet, ifc), 0o755)
+	}
+	a.xconn.conns["203.0.113.8|40000"] = xrayConn{uid: 8, seen: time.Now()}
+	a.hyClients[9] = map[string]hyClient{"203.0.113.9:4000": {}}
+	m, allowed := a.kqMapFor(context.Background(), &contract.NodeState{})
+	if !m.Kernel[7] || m.Kernel[8] || m.Kernel[9] {
+		t.Fatalf("kernel-plane users %v, want only 7 (8 has an xray connection, 9 a Hysteria2 client)", m.Kernel)
+	}
+	got := KQInitial(allowed[7], kqInitRatio(false, m.Kernel[7]))
+	if bound := uint64(96<<20)*102/100 + kqSlack; got > bound {
+		t.Fatalf("threshold %d above 2 %% + slack (%d)", got, bound)
+	}
+	if KQInitial(allowed[8], kqInitRatio(false, m.Kernel[8])) <= got || kqInitRatio(true, true) != kqRatioInitHy {
+		t.Fatal("xray and Hysteria2 users keep their larger initial ratio")
 	}
 }

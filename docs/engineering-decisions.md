@@ -307,7 +307,10 @@ Off (and the engine lease alone enforces, as before) when `nft` is missing.
 `allowed` = lease ceiling − engine counter (collected + pending, read
 consistently under the collection lock) and `ratio` the user's measured
 kernel/engine bytes since its first move (bounded to [1, 1.5]; 1.05, or 1.15
-for Hysteria2, before a measurement). With the ratio at least 1 and the 2 %
+for Hysteria2, before a measurement; 1.0 for a user only on IKEv2, XAuth,
+L2TP or PPTP on the node, whose engine counters count the same inner packets
+as the kernel — those planes are not peeked by the lease watch, so a burst
+inside one collection interval meets the first threshold alone). With the ratio at least 1 and the 2 %
 margin plus slack the kernel never passes the threshold before the engine's
 ceiling: **the lease alone decides when a user is cut; the kernel only
 bounds the overshoot.** Thresholds are moved after each collection, on every

@@ -58,11 +58,13 @@ const (
 	kqSlack = 256 << 10
 	// kqMargin: on top of the measured kernel/engine ratio of the user
 	kqMargin = 0.02
-	// ratio before one was measured: Xray (destination leg) and tunnels;
-	// Hysteria2 (QUIC framing, ACKs, Brutal's retransmissions)
-	kqRatioInit   = 1.05
-	kqRatioInitHy = 1.15
-	kqRatioMax    = 1.5
+	// ratio before one was measured: Xray (destination leg) and WireGuard;
+	// Hysteria2 (QUIC framing, ACKs, Brutal's retransmissions); IPsec and
+	// PPP only (KQMap.Kernel: the same packets on both sides)
+	kqRatioInit     = 1.05
+	kqRatioInitHy   = 1.15
+	kqRatioInitKern = 1.0
+	kqRatioMax      = 1.5
 	// kqRatioMinBytes: engine bytes between two moves needed to measure
 	kqRatioMinBytes = 4 << 20
 	// kqRefresh: thresholds older than this are recomputed (drift between
@@ -78,6 +80,14 @@ type KQMap struct {
 	PPP     map[string]int64 // ppp interface (L2TP) -> user
 	Hy      map[string]int64 // Hysteria2 client "ip:port" -> user
 	HyPorts []int            // Hysteria2 listen ports
+	// Kernel: users whose flows here are IKEv2/XAuth/L2TP/PPTP only (an SA
+	// or a ppp session, no live xray connection, no Hysteria2 client). The
+	// engine counters of those planes count the same inner packets as the
+	// kernel (measured 0.993), so before a measurement the ratio is 1 and
+	// not kqRatioInit: those planes are not peeked by the lease watch, so a
+	// burst inside one collection interval is stopped by the threshold
+	// alone (real node, dev.257: IKEv2, 96 MiB lease, +3.77 MiB with 1.05).
+	Kernel map[int64]bool
 }
 
 // KQName is the quota object of a user.
@@ -257,6 +267,7 @@ type KQuota struct {
 	mapping string            // rendered elements last applied
 	armed   map[int64]kqArm   // last threshold per user
 	hy      map[int64]bool    // users mapped through Hysteria2
+	kern    map[int64]bool    // users on kernel-forwarded planes only (KQMap.Kernel)
 	err     string
 	now     func() time.Time
 }
@@ -315,6 +326,7 @@ func (k *KQuota) Sync(ctx context.Context, m KQMap, initial map[int64]uint64) er
 		}
 	}
 	k.hy = m.hyUsers()
+	k.kern = m.Kernel
 	if !newUsers && !gone && elems == k.mapping && k.err == "" {
 		return nil
 	}
@@ -357,19 +369,29 @@ func kqAllowedOf(over uint64) int64 {
 	return int64(float64(over-kqSlack) / (kqRatioInit * (1 + kqMargin)))
 }
 
-// KQInitial is the threshold of a new object for an allowance.
-func KQInitial(allowed int64, hy bool) uint64 {
-	return kqThreshold(0, allowed, kqRatioOf(0, hy))
+// KQInitial is the threshold of a new object for an allowance; init is the
+// ratio before a measurement (kqInitRatio).
+func KQInitial(allowed int64, init float64) uint64 {
+	return kqThreshold(0, allowed, kqRatioOf(0, init))
 }
 
-func kqRatioOf(measured float64, hy bool) float64 {
+// kqInitRatio is a user's ratio before a measurement: Hysteria2 first (its
+// overhead is the largest), then kernel-forwarded planes only.
+func kqInitRatio(hy, kern bool) float64 {
+	switch {
+	case hy:
+		return kqRatioInitHy
+	case kern:
+		return kqRatioInitKern
+	}
+	return kqRatioInit
+}
+
+func kqRatioOf(measured, init float64) float64 {
 	if measured > 0 {
 		return min(max(measured, 1), kqRatioMax)
 	}
-	if hy {
-		return kqRatioInitHy
-	}
-	return kqRatioInit
+	return init
 }
 
 func kqThreshold(used uint64, allowed int64, ratio float64) uint64 {
@@ -474,7 +496,7 @@ func (k *KQuota) Arm(allow map[int64]KQAllow, force map[int64]bool) error {
 				ratio = float64(cur[1]-prev.used) / float64(al.Engine-prev.engine)
 			}
 		}
-		over := kqThreshold(cur[1], al.Allowed, kqRatioOf(ratio, k.hy[uid]))
+		over := kqThreshold(cur[1], al.Allowed, kqRatioOf(ratio, kqInitRatio(k.hy[uid], k.kern[uid])))
 		if al.Allowed <= 0 {
 			// spent: never move up (the kernel stops counting at the
 			// threshold, so used+slack on every move let 256 KiB through

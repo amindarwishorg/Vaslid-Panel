@@ -37,6 +37,7 @@ for Android 1.1.0**.
 - Kernel quota backstop: per leased user, an nftables quota over every plane, with the threshold taken from the measured kernel/engine ratio, and a soft hold before the lease hold. The aim is minimal overshoot and no early cut.
 - Byte lease v2 follow-up: sessions count as demand; no cut after a node switch near the end of a quota.
 - **Fixed (v1.3.0 affected):** in the last 256 MiB of a quota, an idle node held a zero lease, so the user was taken out of it and could connect only to the node it used last (other nodes refused the login: no session, so nothing asked for a lease). Idle nodes now keep a 2 MiB connection seed; the session it lets in is demand. Found on the test panel: IKEv2 with 100 MiB left. The lease simulation now models refused connections (23 of 72 scenarios failed before the fix).
+- Kernel quota: a user only on IKEv2, XAuth, L2TP or PPTP on a node (no live Xray connection, no Hysteria2 client) starts at a kernel/engine ratio of 1.0 instead of 1.05. These planes count the same inner packets on both sides, and the lease watch does not read them, so a fast first burst was stopped by the threshold alone. Real node: IKEv2, 96 MiB lease, +3.77 MiB before the fix.
 - Speed limit scope per user. New users default to `total`, a limit shared across nodes; existing users keep the scope they had.
 - **Fixed (released versions affected):**
   - WireGuard bytes of peers removed between two collections were not charged (F-140-01).
