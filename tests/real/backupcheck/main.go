@@ -105,7 +105,7 @@ func main() {
 		"node_ips (addresses)":    `SELECT id,node_id,public_ip,local_ip,kind,access FROM node_ips ORDER BY id`,
 		"cores (configuration)":   `SELECT id,name,protocol,config FROM cores ORDER BY id`,
 		"inbounds":                `SELECT * FROM inbounds ORDER BY id`,
-		"hosts":                   `SELECT * FROM hosts ORDER BY id`,
+		"hosts (configuration)":   `SELECT id,remark,address,protocol,core_id,inbound_id,node_id,port,sni,ip_id,public,disabled FROM hosts ORDER BY id`,
 		"users (identity)":        `SELECT id,username,status,sub_token,uuid FROM users ORDER BY id`,
 	}
 	for name, q := range exact {
