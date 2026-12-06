@@ -495,7 +495,21 @@ func (k *KQuota) Arm(allow map[int64]KQAllow, force map[int64]bool) error {
 		// the ratio is measured from the first exact move on (cumulative):
 		// over short windows the bytes in socket buffers (counted by the
 		// kernel, not yet by the engine) make it swing ±25 % (real node)
-		baseUsed, baseEngine := cur[1], al.Engine
+		// The allowance is ceiling − engine total. When that total did not
+		// move since the last move — a plane the lease watch does not read
+		// (IKEv2/XAuth/L2TP/PPTP) between two collections, or no traffic —
+		// what the kernel counted since is not in it yet: the threshold
+		// stays anchored at the kernel counter of that total. Anchored at
+		// the counter now, a move in the middle of a burst (re-arm, lease
+		// change, 30 s refresh) handed the burst's bytes out again (real
+		// node, dev.259: IKEv2, +38.6 MiB). The ratio is measured from the
+		// same pair: the kernel counter now over a stale engine total came
+		// out 1.40 (dev.260, +40.1 MiB).
+		anchor := cur[1]
+		if armed && al.Engine == prev.atEngine && cur[1] >= prev.atUsed {
+			anchor = prev.atUsed
+		}
+		baseUsed, baseEngine := anchor, al.Engine
 		switch {
 		case !armed || cur[1] < prev.used || al.Engine < prev.engine:
 			// first move, or the object / journal started over: new baseline
@@ -511,20 +525,8 @@ func (k *KQuota) Arm(allow map[int64]KQAllow, force map[int64]bool) error {
 		default:
 			baseUsed, baseEngine = prev.used, prev.engine
 			if !al.Inexact && al.Engine-prev.engine >= kqRatioMinBytes {
-				ratio = float64(cur[1]-prev.used) / float64(al.Engine-prev.engine)
+				ratio = float64(anchor-prev.used) / float64(al.Engine-prev.engine)
 			}
-		}
-		// The allowance is ceiling − engine total. When that total did not
-		// move since the last move — a plane the lease watch does not read
-		// (IKEv2/XAuth/L2TP/PPTP) between two collections, or no traffic —
-		// what the kernel counted since is not in it yet: the threshold
-		// stays anchored at the kernel counter of that total. Anchored at
-		// the counter now, a move in the middle of a burst (re-arm, lease
-		// change, 30 s refresh) handed the burst's bytes out again (real
-		// node, dev.259: IKEv2, +38.6 MiB).
-		anchor := cur[1]
-		if armed && al.Engine == prev.atEngine && cur[1] >= prev.atUsed {
-			anchor = prev.atUsed
 		}
 		over := kqThreshold(anchor, al.Allowed, kqRatioOf(ratio, kqInitRatio(k.hy[uid], k.kern[uid])))
 		if al.Allowed <= 0 {

@@ -390,4 +390,15 @@ func TestKQuotaMoveWithoutEngineProgressKeepsAnchor(t *testing.T) {
 	if got, bound := k.q["u7"][0], uint64(40<<20)+uint64(56<<20)*102/100+kqSlack; got > bound || got < 96<<20 {
 		t.Fatalf("threshold %d after the collection, want ≤ %d and ≥ the lease", got, bound)
 	}
+	// with a ratio baseline (dev.260): the next burst passes 40 MiB before
+	// a collection; a move then must neither re-anchor nor measure the
+	// ratio from the kernel counter now (it came out 1.40)
+	k.q["u7"] = [2]uint64{k.q["u7"][0], 80 << 20}
+	kq.Arm(map[int64]KQAllow{7: {Allowed: 16 << 20, Engine: engine + 80<<20}}, map[int64]bool{7: true})
+	kq.Arm(map[int64]KQAllow{7: {Allowed: 96 << 20, Engine: engine + 80<<20}}, map[int64]bool{7: true}) // raised
+	k.q["u7"] = [2]uint64{k.q["u7"][0], 120 << 20}
+	kq.Arm(map[int64]KQAllow{7: {Allowed: 96 << 20, Engine: engine + 80<<20}}, map[int64]bool{7: true})
+	if got, bound := k.q["u7"][0], uint64(80<<20)+uint64(96<<20)*102/100+kqSlack; got > bound {
+		t.Fatalf("threshold %d MiB mid-burst with a ratio baseline, bound %d MiB (ratio %.2f)", got>>20, bound>>20, kq.armed[7].ratio)
+	}
 }
