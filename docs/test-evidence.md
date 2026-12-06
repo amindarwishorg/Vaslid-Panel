@@ -64,6 +64,10 @@ dev.223 … dev.237. These are datacentre paths, not Iranian networks.
   - The restored panel equals the live one: tunnel, 11 ports, relay role, IPs, cores, inbounds, hosts, users, events and benchmarks.
   - Tunnel 1's keys decrypt, equal the live ones, and are not in the archive in plain text.
   - The archive was deleted afterwards.
+- **Byte lease v2 near the end of a quota (W-09), real nodes:**
+  - Setup: `lease_switch.sh` on the test panel host, test user with 307.2 MiB, echo observer on the relay host (not on node A or B).
+  - Hetzner REALITY 60 MiB, then AWS a11-vless-tcp-reality (through the relay) 220 MiB, 1.0 s later: B completed (curl 0, no cut). One 1.5 s pause at 55 MiB for the top-up. Charged 285.3 MiB.
+  - Then 5 MiB on A and 100 MiB requested on B with about 22 MiB left: B cut at the quota. Final 307.28 / 307.20 MiB (+0.08 MiB), status `limited`.
 - **Final app run through the relay:** PASS for trojan-tcp-tls, vless-grpc-reality, vless-tcp-reality, vless-ws-tls, vmess-ws, Shadowsocks 2022, Hysteria2 and WireGuard (8/8, exit 3.225.x.x).
 - **Panel update did not reach the node (8103812).** The fix above stayed unapplied: the exit was at its desired revision, and *Sync* only polled it. Now the panel re-renders every node's state when it starts as a new version, and *Sync* pushes. Verified: the dev.248 deploy applied the UDP rule on the exit without any other action.
 
