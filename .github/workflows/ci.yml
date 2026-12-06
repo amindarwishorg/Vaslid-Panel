@@ -127,14 +127,22 @@ jobs:
           mkdir -p android/app/src/main/assets
           bash scripts/android/notices.sh android/app/src/main/assets/third_party_notices.txt
           cd android
-          # One retry, only when Gradle could not reach a plugin/dependency
-          # repository (seen 3 times in session 16: "could not resolve
-          # plugin artifact"); a failing build or test fails at once.
-          g() { ./gradlew --no-daemon :app:testDirectDebugUnitTest :app:assembleDirectDebug :app:assemblePlayDebug -Pvaslid.version=1.0.0 2>&1 | tee "$RUNNER_TEMP/gradle.log"; return "${PIPESTATUS[0]}"; }
-          if ! g; then
-            grep -q -E "could not resolve plugin artifact|Could not resolve|Could not GET|Read timed out|Connection reset" "$RUNNER_TEMP/gradle.log" || exit 1
-            echo "::warning::Gradle could not reach a repository; retrying once in 30 s"
-            sleep 30
-            g
-          fi
+          # Retries (two, 30 s then 90 s) only when Gradle could not reach a
+          # plugin/dependency repository (seen 4 times in session 16: "could
+          # not resolve plugin artifact"); a failing build or test fails at
+          # once. A retry refreshes dependencies: Gradle otherwise answers
+          # from its cached "not found" result without asking again.
+          g() { ./gradlew --no-daemon "$@" :app:testDirectDebugUnitTest :app:assembleDirectDebug :app:assemblePlayDebug -Pvaslid.version=1.0.0 2>&1 | tee "$RUNNER_TEMP/gradle.log"; return "${PIPESTATUS[0]}"; }
+          ok=0
+          for wait in 0 30 90; do
+            if [ "$wait" -gt 0 ]; then
+              grep -q -E "could not resolve plugin artifact|Could not resolve|Could not GET|Read timed out|Connection reset" "$RUNNER_TEMP/gradle.log" || exit 1
+              echo "::warning::Gradle could not reach a repository; retrying in $wait s with refreshed dependencies"
+              sleep "$wait"
+              g --refresh-dependencies --stacktrace && { ok=1; break; }
+            else
+              g && { ok=1; break; }
+            fi
+          done
+          [ "$ok" = 1 ] || exit 1
           unzip -Z1 app/build/outputs/apk/direct/debug/app-direct-debug.apk > /tmp/apk.lst && grep -qx lib/arm64-v8a/libvaslidcharon.so /tmp/apk.lst
