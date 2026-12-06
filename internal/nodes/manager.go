@@ -559,6 +559,18 @@ func (m *Manager) collectUsage(ctx context.Context, n *store.Node) {
 		if err := m.S.SaveCounters(ctx, n.ID, u.Epoch, u.Counters); err != nil {
 			m.Log.Error("counters", "node", n.Name, "err", err)
 		}
+		// leases of deleted users: their policy rows went with them, so no
+		// pass removes the lease — the node kept it (journal, kernel quota
+		// object, top-up requests) for good (real node, session 16)
+		ids := make([]int64, 0, len(u.Counters))
+		for uid := range u.Counters {
+			ids = append(ids, uid)
+		}
+		if gone, err := m.S.MissingUsers(ctx, ids); err == nil && len(gone) > 0 {
+			sort.Slice(gone, func(i, j int) bool { return gone[i] < gone[j] })
+			m.Log.Info("removing leases of deleted users", "node", n.Name, "users", gone)
+			m.sendPolicy(ctx, n, &contract.Policy{Epoch: u.Epoch, Remove: gone, SpeedRemove: gone})
+		}
 	}
 	if len(u.Batches) > 0 || u.Epoch != fresh.UsageEpoch {
 		res, err := m.S.IngestUsageCum(ctx, n.ID, u.Epoch, u.Batches, u.BatchCum)
