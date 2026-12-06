@@ -91,7 +91,7 @@ dev.223 … dev.237. These are datacentre paths, not Iranian networks.
 
     Every run ended with status `limited`.
   - One L2TP run did not run (SSH from the test Mac dropped). It is not counted.
-  - PPTP: not tested (no PPTP core on the test node).
+  - PPTP: not applicable (removed in v1.2.0; a PPTP core cannot be created).
 - **Node switch in the last 256 MiB (W-09 follow-up), real nodes, 100 MiB user:**
   - Setup: Hetzner REALITY 30 MiB, then AWS a11 (through the relay) 100 MiB requested. Echo observer on the relay host.
   - dev.264–266: A was cut after its 2 MiB connection seed in 4 of 7 runs. The soft hold asked the panel before the agent had collected the bytes just spent, so the panel saw an idle node and kept the rest on the node used last. Found with the new panel debug log (`VASLID_LOG_LEVEL=debug`: what a pass sees per node for an asked user).
