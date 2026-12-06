@@ -23,6 +23,29 @@
     targets; the agent already blocks them, and the freedom outbound moved
     to `sockopt.domainStrategy`. Real regression on the Hetzner node: 24/24
     app-engine variants PASS (W-23); both online test nodes report 26.11.9.
+61. **Unencrypted VLESS/Trojan** (no TLS/REALITY/VLESS encryption) to a
+    public address is refused by Xray ≥ 26.11 clients (the app, and
+    third-party clients once they update). The app lists such endpoints as
+    unsupported with the reason (v1.4.0: unless the admin enables "Allow
+    insecure Xray configurations", default off); subscription links are
+    unchanged. Use REALITY or TLS inbounds for VLESS/Trojan.
+62. A first connection right after an IP is re-enabled can fail while the
+    node applies the change (seen once: 1 of 12 probes on AWS ip3, then
+    3/3 OK).
+63. **Kernel quota backstop (plan D3)** — implemented in v1.4.0: a per-user
+    kernel byte bound backs the byte lease on every plane (Xray, Hysteria2,
+    WireGuard, IKEv2, XAuth, L2TP). Real overshoot within 2 % + 256 KiB of
+    the lease (test-evidence session 16, W-05).
+64. **In-app IKEv2** (v1.3.0: Android's built-in client, cert mode, RSA,
+    server identity = host address only) — extended in v1.4.0: the app
+    runs IKEv2 (cert, EAP, PSK, PSK+EAP, RSA/ECDSA) and IPsec XAuth through
+    its own strongSwan charon (W-25/W-26; emulator only, a real phone was
+    not tested). L2TP stays panel-only. The app shows no traffic counters
+    for IPsec; the panel counts as usual.
+65. **Finding 106 for L2TP/PPP** — closed in v1.4.0: tunnel-tested on the
+    real Hetzner node (dev.268). From the L2TP pool the node's main IP and
+    PPP gateway refuse TCP; ICMP and DNS pass; the reject counter matches
+    (test-evidence session 16).
 
 ## v1.2.0 (measured on v1.2.0-rc.2 … rc.4 and dev builds, docs/test-evidence.md session 11)
 
