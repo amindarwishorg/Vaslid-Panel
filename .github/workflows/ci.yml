@@ -126,5 +126,15 @@ jobs:
         run: |
           mkdir -p android/app/src/main/assets
           bash scripts/android/notices.sh android/app/src/main/assets/third_party_notices.txt
-          cd android && ./gradlew --no-daemon :app:testDirectDebugUnitTest :app:assembleDirectDebug :app:assemblePlayDebug -Pvaslid.version=1.0.0
+          cd android
+          # One retry, only when Gradle could not reach a plugin/dependency
+          # repository (seen 3 times in session 16: "could not resolve
+          # plugin artifact"); a failing build or test fails at once.
+          g() { ./gradlew --no-daemon :app:testDirectDebugUnitTest :app:assembleDirectDebug :app:assemblePlayDebug -Pvaslid.version=1.0.0 2>&1 | tee "$RUNNER_TEMP/gradle.log"; return "${PIPESTATUS[0]}"; }
+          if ! g; then
+            grep -q -E "could not resolve plugin artifact|Could not resolve|Could not GET|Read timed out|Connection reset" "$RUNNER_TEMP/gradle.log" || exit 1
+            echo "::warning::Gradle could not reach a repository; retrying once in 30 s"
+            sleep 30
+            g
+          fi
           unzip -l app/build/outputs/apk/direct/debug/app-direct-debug.apk | grep -q lib/arm64-v8a/libvaslidcharon.so
