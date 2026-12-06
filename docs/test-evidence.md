@@ -47,6 +47,19 @@ dev.223 … dev.237. These are datacentre paths, not Iranian networks.
   - Hetzner main IP directly: UDP 6/6 for all four Shadowsocks ciphers.
   - Cause: the exit's `VASLID-IPIN` (input filter of a pool address) allowed only `8880/tcp`, then dropped everything else to 172.31.15.132. The Xray adapter listed TCP ports only, so Shadowsocks UDP was dropped on every pool IP, directly too.
   - After the fix: UDP 8/8 through the relay.
+- **IKEv2 certificate core: gap found and closed (0717a3e).**
+  - Problem: behind the relay, the exit's certificate IKEv2 (identity `ip1.virginiatest.vaslid.com`, dialed `tun.vaslid.com`, no PSK) was "not selectable". Android's built-in client needs identity = address.
+  - Change: the app's strongSwan helper got an `ikev2-cert-eap` mode, with the system CAs as trust anchors (145 loaded on the emulator).
+  - Through the relay:
+    - the server authenticated by certificate: chain Let's Encrypt YR1 → Root YR → ISRG Root X1, RSA;
+    - EAP-MSCHAPv2 succeeded;
+    - the IKE SA and the ESP child SA (AES-GCM-256) were established, with a virtual IP.
+  - Data then did not arrive, same as XAuth.
+- **IPsec data in the app (XAuth, IKEv2): NOT TESTED on this path.**
+  - The exit sends ESP-in-UDP with UDP checksum 0, as Linux does. Counted on the relay: ESP 34/34 zero, IKE 6/6 set.
+  - The test Mac's commercial VPN drops such datagrams (session 15 path note). Direct connections are affected the same way, so this is not a relay defect.
+  - XAuth, IKEv2 and L2TP through the relay passed from the Linux client (rows 7 and 15 above).
+- **Final app run through the relay:** PASS for trojan-tcp-tls, vless-grpc-reality, vless-tcp-reality, vless-ws-tls, vmess-ws, Shadowsocks 2022, Hysteria2 and WireGuard (8/8, exit 3.225.x.x).
 - **Panel update did not reach the node (8103812).** The fix above stayed unapplied: the exit was at its desired revision, and *Sync* only polled it. Now the panel re-renders every node's state when it starts as a new version, and *Sync* pushes. Verified: the dev.248 deploy applied the UDP rule on the exit without any other action.
 
 Incidents during the session:
