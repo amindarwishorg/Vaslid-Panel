@@ -62,7 +62,7 @@ pre.term { background: #0b0f17; color: #d1fadf; border-color: #0b0f17; min-heigh
 .g2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .g3 { grid-template-columns: repeat(3, minmax(0, 1fr)); } .g4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .auto { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
 @media (max-width: 1100px) { .g4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .g3 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 640px) { .g2 { grid-template-columns: 1fr; } .g3, .g4 { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; } .card { padding: 12px; } .stat .value { font-size: 18px; } }
+@media (max-width: 640px) { .g2 { grid-template-columns: minmax(0, 1fr); } .g3, .g4 { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; } .card { padding: 12px; } .stat .value { font-size: 18px; } }
 .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .between { justify-content: space-between; }
 .stack { display: flex; flex-direction: column; gap: 10px; }
@@ -112,8 +112,8 @@ table.t tr.click { cursor: pointer; } table.t tr.click:hover td { background: va
 .table-wrap { overflow-x: auto; }
 @media (max-width: 720px) {
   table.t.resp thead { display: none; }
-  table.t.resp tr { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
-  table.t.resp td { border: 0; padding: 2px 4px; }
+  table.t.resp tr { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  table.t.resp td { border: 0; padding: 2px 4px; overflow-wrap: anywhere; min-width: 0; }
   table.t.resp td.wide { grid-column: 1 / -1; }
 }
 

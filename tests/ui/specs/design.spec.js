@@ -27,7 +27,18 @@ for (const lang of ['fa', 'en']) {
           await page.waitForLoadState('networkidle')
           await expect(page.locator('html')).toHaveAttribute('dir', lang === 'fa' ? 'rtl' : 'ltr')
           const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
-          expect(over, `horizontal overflow on ${route || 'dashboard'} at ${w}px (${lang}, ${scheme})`).toBeLessThanOrEqual(0)
+          // on failure: the outermost elements that stick out (not inside a
+          // scrolling strip, not the off-screen menu)
+          const culprits = over > 0 ? await page.evaluate(() => {
+            const W = document.documentElement.clientWidth, out = []
+            const scrolls = (el) => { for (let p = el.parentElement; p; p = p.parentElement) { const o = getComputedStyle(p).overflowX; if (o === 'auto' || o === 'scroll' || o === 'hidden' || o === 'clip') return true } return false }
+            for (const el of document.querySelectorAll('.main *')) {
+              const r = el.getBoundingClientRect()
+              if (r.width && (r.right > W + 0.5 || r.left < -0.5) && !scrolls(el) && !out.some((o) => o.el.contains(el))) out.push({ el, d: `${el.tagName.toLowerCase()}.${[...el.classList].join('.')} [${Math.round(r.left)},${Math.round(r.right)}] ${(el.textContent || '').trim().slice(0, 30)}` })
+            }
+            return out.slice(0, 5).map((o) => o.d)
+          }) : []
+          expect(over, `horizontal overflow on ${route || 'dashboard'} at ${w}px (${lang}, ${scheme}): ${culprits.join(' | ')}`).toBeLessThanOrEqual(0)
           const btns = await page.locator('button:visible').allTextContents()
           const bad = btns.filter((s) => glyphs.test(s))
           expect(bad, `emoji used as icon on ${route || 'dashboard'}`).toEqual([])
