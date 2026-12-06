@@ -26,6 +26,15 @@ end of session 15 (2026-12-05):
 - Test-only items to remove before the RC: `~/.vaslid-test/cleanup-todo.log`, and on the node:
   - `/root/tundev-remote.sh`, `/root/.hy2link`;
   - the vt-echo / vt-dl units and `/root/vtdl`.
+- Requirements matrix reconciliation (session 16): 46 rows were OPEN or IN PROGRESS. Order of work:
+  1. W-09: a real switch near the end of the quota (lease_switch.sh, last 256 MiB).
+  2. W-05/W-08/W-12: IKEv2/L2TP kernel quota real test; restart, crash and multi-node quota runs.
+  3. W-11: aggregate speed across 2 nodes (Hetzner + AWS).
+  4. W-18…W-22: upload study with baselines and netem.
+  5. W-43/W-45/W-46: security pass and regressions.
+  6. W-38…W-41: Play Protect and Play readiness.
+  7. W-47…W-57: matrices, backup, upgrade from every version, CI.
+  8. RC (W-58/W-59), T-18/T-19 on the RC, stable, then W-60/W-61/W-63.
 - External blockers: real phones (owner); an external penetration test.
 - Next: W-08 rest (agent restart/crash mid-transfer, IKEv2/L2TP real),
   W-09 lease review, W-11/W-12, W-14/W-16/W-17 devices, W-18…W-22 upload,

@@ -20,6 +20,15 @@ Findings:
 - F-140-04 and F-140-05: development builds only; fixed.
 - The IPsec engine cannot carry the node's own IPsec clients (kernel limitation). Those stay direct and WireGuard is recommended.
 
+Later in session 16:
+- **Found through the app-through-relay test (T-14) and fixed:**
+  - WireGuard behind a relay gets a tunnel-sized MTU (bd8745e).
+  - Shadowsocks UDP on pool IPs was dropped by `VASLID-IPIN`; released versions are affected (9e60619).
+  - A panel update now re-renders every node's state, and Sync pushes it (8103812).
+  - The app's strongSwan helper has an IKEv2 certificate + EAP mode for identity ≠ address (0717a3e).
+- **T-17:** a real backup and restore with a tunnel passes (`tests/real/backupcheck`).
+- **IPsec data in the app through the relay:** NOT TESTED. The test Mac's VPN drops zero-checksum ESP-in-UDP.
+
 CI fixes: dashboard select width, an ACME test race. Evidence:
 ~/.vaslid-test/evidence/tunnel-session.md (to be merged into
 docs/test-evidence.md).
