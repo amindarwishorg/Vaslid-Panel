@@ -81,6 +81,25 @@ unguard() {
   drop_chain filter FORWARD VASLID-GUARDFWD
 }
 
+# v1.4.0 relay tunnels: an agent without them would leave a relay
+# forwarding, or an exit with fail-closed rules, that nobody manages any
+# more: everything of the tunnels goes (the panel sees the missing feature
+# and sends the clients to the exit IPs directly).
+drop_tunnels() {
+  for c in "mangle PREROUTING VASLID-TUN-PRE" "mangle OUTPUT VASLID-TUN-OUT" "mangle FORWARD VASLID-TUN-MSS" \
+           "mangle POSTROUTING VASLID-TUN-MSS" "nat PREROUTING VASLID-TUN-NAT" "filter INPUT VASLID-TUN-IN" "filter FORWARD VASLID-TUN-FWD"; do
+    set -- $c; while iptables -t "$1" -D "$2" -j "$3" 2>/dev/null; do :; done
+  done
+  for c in "mangle VASLID-TUN-PRE" "mangle VASLID-TUN-OUT" "mangle VASLID-TUN-MSS" "nat VASLID-TUN-NAT" "filter VASLID-TUN-IN" "filter VASLID-TUN-FWD"; do
+    set -- $c; iptables -t "$1" -F "$2" 2>/dev/null; iptables -t "$1" -X "$2" 2>/dev/null
+  done
+  for p in 1298 1299 1300 1301; do while ip -4 rule del pref "$p" 2>/dev/null; do :; done; done
+  for l in $(ls /sys/class/net 2>/dev/null | grep -Ex 'vt[0-9]+'); do ip link del "$l" 2>/dev/null; done
+  systemctl disable --now vaslid-tunswan.service >/dev/null 2>&1
+  return 0
+}
+"$AGENT" features 2>/dev/null | grep -qx 'tunnel' || drop_tunnels
+
 if "$AGENT" features 2>/dev/null | grep -qx 'agent-guard-1'; then
   unguard
   exit 0

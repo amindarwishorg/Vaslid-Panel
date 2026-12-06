@@ -319,4 +319,33 @@ func TestRealRollbackGuard(t *testing.T) {
 	if all := run("iptables", "-S") + run("iptables", "-t", "nat", "-S"); strings.Contains(all, "VASLID-GUARD") {
 		t.Fatalf("guard left with a current agent:\n%s", all)
 	}
+	// v1.4.0 tunnels: an agent without them (v1.3.0 has the guard feature
+	// but not "tunnel") must not inherit a relay or an exit's tunnel rules
+	tunLeft := func() {
+		run("ip", "link", "add", "vt5", "type", "dummy")
+		run("ip", "-4", "rule", "add", "pref", "1300", "fwmark", "0x40000005/0xf000ffff", "lookup", "3005")
+		run("ip", "-4", "rule", "add", "pref", "1298", "from", "192.0.2.18", "ipproto", "udp", "sport", "51820", "lookup", "3005")
+		run("iptables", "-t", "nat", "-N", "VASLID-TUN-NAT")
+		run("iptables", "-t", "nat", "-I", "PREROUTING", "1", "-j", "VASLID-TUN-NAT")
+		run("iptables", "-t", "mangle", "-N", "VASLID-TUN-MSS")
+		run("iptables", "-t", "mangle", "-A", "FORWARD", "-j", "VASLID-TUN-MSS")
+		run("iptables", "-t", "mangle", "-A", "POSTROUTING", "-j", "VASLID-TUN-MSS")
+	}
+	tunLeft()
+	guard("#!/bin/sh\n[ \"$1\" = features ] && printf 'ippool\\n" + FeatureAgentGuard + "\\nip-cores\\n' && exit 0\necho 'vaslid-agent v1.3.0 (x) contract v1'\n")
+	all := run("iptables", "-t", "nat", "-S") + run("iptables", "-t", "mangle", "-S") + run("ip", "-4", "rule", "show") + run("ip", "-o", "link")
+	for _, bad := range []string{"VASLID-TUN", "lookup 3005", " vt5:"} {
+		if strings.Contains(all, bad) {
+			t.Fatalf("tunnel leftover %q kept for an agent without tunnels:\n%s", bad, all)
+		}
+	}
+	// a tunnel-capable agent keeps them
+	tunLeft()
+	guard("#!/bin/sh\n[ \"$1\" = features ] && printf '" + FeatureAgentGuard + "\\ntunnel\\n' && exit 0\necho 'vaslid-agent v1.4.0 (x) contract v1'\n")
+	all = run("iptables", "-t", "nat", "-S") + run("ip", "-4", "rule", "show") + run("ip", "-o", "link")
+	for _, want := range []string{"VASLID-TUN-NAT", "lookup 3005", " vt5:"} {
+		if !strings.Contains(all, want) {
+			t.Fatalf("tunnel state %q removed for a tunnel-capable agent:\n%s", want, all)
+		}
+	}
 }

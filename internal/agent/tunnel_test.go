@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -144,5 +145,50 @@ func TestRealTunnelRulesAccepted(t *testing.T) {
 	os.WriteFile(f, []byte(doc), 0o600)
 	if out, err := exec.Command(bin, "--test", "--noflush", f).CombinedOutput(); err != nil {
 		t.Fatalf("iptables-restore rejected the tunnel rules: %v\n%s\n%s", err, out, doc)
+	}
+}
+
+// TestTunSrcRules: the exit routes WireGuard replies by source port into
+// the tunnel (found on the first real tunnel: kernel WireGuard answered a
+// handshake that came through the relay from the primary address, out of
+// the main interface); strict adds the unreachable rule; stale ones go.
+func TestTunSrcRules(t *testing.T) {
+	_, e := tunPair()
+	e.Ports[2].Kernel = true // udp 51820
+	r := &FakeRunner{Outputs: map[string][]byte{"ip -4 rule show": []byte("0:\tfrom all lookup local\n" +
+		"1298:\tfrom 172.31.15.132 ipproto udp sport 51820 lookup 3007\n" + // wanted, kept
+		"1298:\tfrom 172.31.9.9 ipproto udp sport 51821 lookup 3009\n" + // stale
+		"1300:\tfrom all fwmark 0x40000007/0xf000ffff lookup 3007\n32766:\tfrom all lookup main\n")}}
+	a := &Agent{Runner: r}
+	if err := a.tunSrcRules(context.Background(), map[int]contract.TunnelSpec{7: e}); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(r.Calls, "\n")
+	for _, want := range []string{
+		"ip -4 rule del pref 1298 from 172.31.9.9 ipproto udp sport 51821 lookup 3009",
+		"ip -4 rule add pref 1299 from 172.31.15.132 ipproto udp sport 51820 unreachable",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in\n%s", want, got)
+		}
+	}
+	for _, bad := range []string{"rule add pref 1298", "sport 443", "sport 500", "del pref 1300"} {
+		if strings.Contains(got, bad) {
+			t.Errorf("unexpected %q in\n%s", bad, got)
+		}
+	}
+	// not strict: no unreachable rule; relay side: no source rules at all
+	e.Strict = false
+	r2 := &FakeRunner{}
+	(&Agent{Runner: r2}).tunSrcRules(context.Background(), map[int]contract.TunnelSpec{7: e})
+	if g := strings.Join(r2.Calls, "\n"); strings.Contains(g, "unreachable") || !strings.Contains(g, "rule add pref 1298 from 172.31.15.132 ipproto udp sport 51820 lookup 3007") {
+		t.Errorf("non-strict exit:\n%s", g)
+	}
+	rel, _ := tunPair()
+	rel.Ports[2].Kernel = true
+	r3 := &FakeRunner{}
+	(&Agent{Runner: r3}).tunSrcRules(context.Background(), map[int]contract.TunnelSpec{7: rel})
+	if g := strings.Join(r3.Calls, "\n"); strings.Contains(g, "rule add") {
+		t.Errorf("relay got source rules:\n%s", g)
 	}
 }

@@ -74,6 +74,9 @@ type TunnelPort struct {
 	Proto   string `json:"proto"` // tcp | udp
 	Ingress int    `json:"ingress"`
 	Exit    int    `json:"exit"`
+	// Kernel: the exit's server answers from the kernel with a source the
+	// route chooses (WireGuard); the exit routes its replies by source port.
+	Kernel bool `json:"kernel,omitempty"`
 }
 
 // TunnelStatus is what an agent reports for one side (Status.Tunnels).

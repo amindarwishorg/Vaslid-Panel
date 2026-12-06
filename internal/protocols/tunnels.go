@@ -241,7 +241,7 @@ func (sn *Snapshot) tunnelSpecs(nodeID int64) []contract.TunnelSpec {
 		rin, ein := tunnelInner(t.Slot)
 		spec := contract.TunnelSpec{ID: t.ID, Slot: t.Slot, Version: t.ConfigVersion, Engine: t.Engine, Port: t.Port, ExitLocal: local}
 		for _, p := range t.Ports {
-			spec.Ports = append(spec.Ports, contract.TunnelPort{Proto: p.Proto, Ingress: p.IngressPort, Exit: p.ExitPort})
+			spec.Ports = append(spec.Ports, contract.TunnelPort{Proto: p.Proto, Ingress: p.IngressPort, Exit: p.ExitPort, Kernel: p.Kind == "wireguard"})
 		}
 		ids := [2]string{fmt.Sprintf("relay-%d.tunnel.vaslid", t.Slot), fmt.Sprintf("exit-%d.tunnel.vaslid", t.Slot)}
 		if t.Engine == contract.TunnelIPsec {

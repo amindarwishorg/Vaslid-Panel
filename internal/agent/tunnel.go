@@ -35,6 +35,8 @@ const (
 	tunMarkBase  = 0x40000000
 	tunMarkMask  = "0xf000ffff"
 	tunTableBase = 3000
+	tunSrcPref   = 1298 // exit: replies of kernel servers (WireGuard) by source port
+	tunSrcDrop   = 1299 // ... unreachable without the tunnel (strict)
 	tunRulePref  = 1300 // lookup the tunnel table
 	tunDropPref  = 1301 // unreachable when the table has no route (fail-closed)
 	tunProbePort = 51899
@@ -240,6 +242,9 @@ func (a *Agent) applyTunnels(ctx context.Context, st *contract.NodeState, plan *
 		}
 	}
 	a.tunSweep(ctx, want) // leftovers of an earlier agent run (crash, restore)
+	if err := a.tunSrcRules(ctx, want); err != nil {
+		errs = append(errs, "tunnel source rules: "+err.Error())
+	}
 	os.MkdirAll(a.tunDir(), 0o700)
 	var swanSpecs []contract.TunnelSpec
 	for slot, t := range want {
@@ -391,6 +396,87 @@ func (a *Agent) tunRouting(ctx context.Context, t contract.TunnelSpec) error {
 		}
 	}
 	return nil
+}
+
+// tunSrcRules: kernel WireGuard picks the source of a reply by route: a
+// handshake that came in through the tunnel would be answered from the
+// node's primary address, out of the main interface, as a new untracked
+// flow (no connmark), so never back through the relay. On the exit, a
+// rule sends what leaves the exit IP's WireGuard port to the tunnel table,
+// so WireGuard's own route lookup finds the tunnel and keeps the exit
+// address; in strict mode an unreachable rule follows (fail-closed: no
+// reply from another address when the tunnel is down).
+func (a *Agent) tunSrcRules(ctx context.Context, want map[int]contract.TunnelSpec) error {
+	desired := map[string][]string{} // "pref|selector" -> ip rule args
+	for _, t := range want {
+		if t.Role != "exit" {
+			continue
+		}
+		table := strconv.Itoa(tunTable(t.Slot))
+		for _, p := range t.Ports {
+			if !p.Kernel || p.Proto != "udp" {
+				continue
+			}
+			sel := []string{"from", t.ExitLocal, "ipproto", "udp", "sport", strconv.Itoa(p.Exit)}
+			desired[fmt.Sprintf("%d|%s|lookup %s", tunSrcPref, strings.Join(sel, " "), table)] = append(append([]string{"pref", strconv.Itoa(tunSrcPref)}, sel...), "lookup", table)
+			if t.Strict {
+				desired[fmt.Sprintf("%d|%s|unreachable", tunSrcDrop, strings.Join(sel, " "))] = append(append([]string{"pref", strconv.Itoa(tunSrcDrop)}, sel...), "unreachable")
+			}
+		}
+	}
+	out, err := a.Runner.Run(ctx, "ip", "-4", "rule", "show")
+	if err != nil {
+		return err
+	}
+	have := map[string]bool{}
+	for _, l := range strings.Split(string(out), "\n") {
+		f := strings.Fields(l)
+		if len(f) < 2 || (f[0] != strconv.Itoa(tunSrcPref)+":" && f[0] != strconv.Itoa(tunSrcDrop)+":") {
+			continue
+		}
+		key := ruleKey(f)
+		if _, ok := desired[key]; ok {
+			have[key] = true
+			continue
+		}
+		args := append([]string{"-4", "rule", "del", "pref", strings.TrimSuffix(f[0], ":")}, f[1:]...)
+		a.Runner.Run(ctx, "ip", args...)
+	}
+	var errs []string
+	for key, args := range desired {
+		if have[key] {
+			continue
+		}
+		if out, err := a.Runner.Run(ctx, "ip", append([]string{"-4", "rule", "add"}, args...)...); err != nil {
+			errs = append(errs, fmt.Sprintf("%v %s", err, out))
+		}
+	}
+	if len(errs) > 0 {
+		return errors.New(strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+// ruleKey normalises one line of `ip rule show` at the source-rule prefs
+// ("1298:	from 172.31.15.132 ipproto udp sport 51820 lookup 3001").
+func ruleKey(f []string) string {
+	pref := strings.TrimSuffix(f[0], ":")
+	var sel []string
+	action := ""
+	for i := 1; i < len(f); i++ {
+		switch f[i] {
+		case "lookup":
+			if i+1 < len(f) {
+				action = "lookup " + f[i+1]
+			}
+			i++
+		case "unreachable":
+			action = "unreachable"
+		default:
+			sel = append(sel, f[i])
+		}
+	}
+	return pref + "|" + strings.Join(sel, " ") + "|" + action
 }
 
 // tunFirewall applies the VASLID-TUN-* chains and their hooks.
