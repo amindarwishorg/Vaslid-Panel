@@ -697,6 +697,23 @@ func (a *Agent) tunHeal(ctx context.Context) {
 			s.Repairs++
 		}
 	}
+	// the IPsec engine's daemon holds its connections in memory: after a
+	// restart (crash, upgrade of strongSwan) they are loaded again
+	var swanSpecs []contract.TunnelSpec
+	for _, t := range tm.applied {
+		if t.Engine == contract.TunnelIPsec {
+			swanSpecs = append(swanSpecs, t)
+		}
+	}
+	if tm.bench != nil {
+		swanSpecs = append(swanSpecs, *tm.bench)
+	}
+	if len(swanSpecs) > 0 && !a.tunSwanComplete(swanSpecs) {
+		err := a.tunSwan(ctx, swanSpecs)
+		if a.Log != nil {
+			a.Log.Warn("tunnel IKE daemon had lost its tunnels: loaded again", "err", err)
+		}
+	}
 }
 
 // tunCollect refreshes the tunnels' measurements (every 10 s from Loop).

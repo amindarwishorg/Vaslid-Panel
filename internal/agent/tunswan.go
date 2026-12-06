@@ -2,7 +2,10 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
+	"time"
 	"os"
 	"path/filepath"
 	"sort"
@@ -21,11 +24,18 @@ import (
 // 256-bit PSK, AES-256-GCM, X25519 (PFS on every rekey), forced UDP
 // encapsulation (NAT on cloud addresses), DPD every 10 s; the relay
 // initiates and restarts the SA whenever it drops.
+//
+// The agent configures the daemon over its VICI socket (connections and
+// the PSK in memory, no secret on disk), not with swanctl: Ubuntu's
+// AppArmor profile of swanctl allows only the standard configuration
+// paths and /run/charon.vici (found on the real relay: "abort
+// initialization due to invalid configuration"). After a daemon restart
+// the agent loads them again within 10 s (tunHeal).
 
 const (
 	tunSwanDir  = "/etc/vaslid/tunswan"
 	tunSwanUnit = "vaslid-tunswan.service"
-	tunSwanVICI = "unix:///run/vaslid-tunswan.vici"
+	tunSwanVICI = "/run/vaslid-tunswan.vici"
 	tunReqBase  = 20000 // reqids far from the node daemon's (1, 2, …)
 )
 
@@ -55,9 +65,6 @@ charon-systemd {
     }
   }
 }
-swanctl {
-  socket = unix:///run/vaslid-tunswan.vici
-}
 `
 
 const tunSwanService = `# Managed by vaslid-agent. Do not edit.
@@ -70,7 +77,6 @@ Wants=network-online.target
 Type=notify
 Environment=STRONGSWAN_CONF=/etc/vaslid/tunswan/strongswan.conf
 ExecStart=/usr/sbin/charon-systemd
-ExecStartPost=/usr/sbin/swanctl --load-all --noprompt --file /etc/vaslid/tunswan/swanctl.conf
 Restart=on-failure
 RestartSec=3
 
@@ -78,34 +84,75 @@ RestartSec=3
 WantedBy=multi-user.target
 `
 
-// RenderTunSwan renders the swanctl.conf of the IPsec tunnels.
+// tunSwanConn is the VICI load-conn message of one tunnel (IKEv2, PSK,
+// route-based with if_id = slot).
+func tunSwanConn(t contract.TunnelSpec) map[string]any {
+	name := "tun" + strconv.Itoa(t.Slot)
+	local, remote := []string{"0.0.0.0/0"}, []string{t.ExitLocal + "/32", t.InnerPeer + "/32"}
+	start, dpd := "start", "restart"
+	if t.Role == "exit" {
+		local, remote = []string{t.ExitLocal + "/32", t.InnerLocal + "/32"}, []string{"0.0.0.0/0"}
+		start, dpd = "none", "clear"
+	}
+	slot := strconv.Itoa(t.Slot)
+	return map[string]any{name: map[string]any{
+		"version":      "2",
+		"remote_addrs": []string{t.PeerAddr},
+		"remote_port":  strconv.Itoa(contract.TunnelNATTPort),
+		"encap":        "yes",
+		"proposals":    []string{"aes256gcm16-prfsha256-x25519", "chacha20poly1305-prfsha256-x25519"},
+		"dpd_delay":    "10s",
+		"keyingtries":  "0",
+		"rekey_time":   "4h",
+		"over_time":    "10m",
+		"if_id_in":     slot,
+		"if_id_out":    slot,
+		"local":        map[string]any{"auth": "psk", "id": t.LocalID},
+		"remote":       map[string]any{"auth": "psk", "id": t.PeerID},
+		"children": map[string]any{name: map[string]any{
+			"local_ts":      local,
+			"remote_ts":     remote,
+			"esp_proposals": []string{"aes256gcm16-x25519", "chacha20poly1305-x25519"},
+			"reqid":         strconv.Itoa(tunReqBase + t.Slot),
+			"if_id_in":      slot,
+			"if_id_out":     slot,
+			"start_action":  start,
+			"dpd_action":    dpd,
+			"close_action":  start,
+			"rekey_time":    "1h",
+			"replay_window": "1024",
+		}},
+	}}
+}
+
+// RenderTunSwan describes the tunnels' daemon configuration as text (tests
+// and diagnostics; the PSK is never part of it).
 func RenderTunSwan(specs []contract.TunnelSpec) string {
 	sort.Slice(specs, func(i, j int) bool { return specs[i].Slot < specs[j].Slot })
 	var b strings.Builder
-	b.WriteString("# Managed by vaslid-agent. Do not edit.\nconnections {\n")
-	for _, t := range specs {
-		name := "tun" + strconv.Itoa(t.Slot)
-		local, remote := "0.0.0.0/0", t.ExitLocal+"/32,"+t.InnerPeer+"/32"
-		start, dpd := "start", "restart"
-		if t.Role == "exit" {
-			local, remote = t.ExitLocal+"/32,"+t.InnerLocal+"/32", "0.0.0.0/0"
-			start, dpd = "none", "clear"
+	var walk func(m map[string]any, ind string)
+	walk = func(m map[string]any, ind string) {
+		keys := make([]string, 0, len(m))
+		for k := range m {
+			keys = append(keys, k)
 		}
-		fmt.Fprintf(&b, "  %s {\n    version = 2\n    remote_addrs = %s\n    remote_port = %d\n    encap = yes\n", name, t.PeerAddr, contract.TunnelNATTPort)
-		b.WriteString("    proposals = aes256gcm16-prfsha256-x25519,chacha20poly1305-prfsha256-x25519\n")
-		b.WriteString("    dpd_delay = 10s\n    keyingtries = 0\n    rekey_time = 4h\n    over_time = 10m\n")
-		fmt.Fprintf(&b, "    if_id_in = %d\n    if_id_out = %d\n", t.Slot, t.Slot)
-		fmt.Fprintf(&b, "    local {\n      auth = psk\n      id = %s\n    }\n    remote {\n      auth = psk\n      id = %s\n    }\n", t.LocalID, t.PeerID)
-		fmt.Fprintf(&b, "    children {\n      %s {\n        local_ts = %s\n        remote_ts = %s\n", name, local, remote)
-		b.WriteString("        esp_proposals = aes256gcm16-x25519,chacha20poly1305-x25519\n")
-		fmt.Fprintf(&b, "        reqid = %d\n        if_id_in = %d\n        if_id_out = %d\n", tunReqBase+t.Slot, t.Slot, t.Slot)
-		fmt.Fprintf(&b, "        start_action = %s\n        dpd_action = %s\n        close_action = %s\n        rekey_time = 1h\n        replay_window = 1024\n      }\n    }\n  }\n", start, dpd, start)
+		sort.Strings(keys)
+		for _, k := range keys {
+			switch v := m[k].(type) {
+			case string:
+				fmt.Fprintf(&b, "%s%s = %s\n", ind, k, v)
+			case []string:
+				fmt.Fprintf(&b, "%s%s = %s\n", ind, k, strings.Join(v, ","))
+			case map[string]any:
+				fmt.Fprintf(&b, "%s%s {\n", ind, k)
+				walk(v, ind+"  ")
+				fmt.Fprintf(&b, "%s}\n", ind)
+			}
+		}
 	}
-	b.WriteString("}\nsecrets {\n")
 	for _, t := range specs {
-		fmt.Fprintf(&b, "  ike-tun%d {\n    id-a = %s\n    id-b = %s\n    secret = \"%s\"\n  }\n", t.Slot, t.LocalID, t.PeerID, t.PSK)
+		walk(tunSwanConn(t), "")
 	}
-	b.WriteString("}\n")
 	return b.String()
 }
 
@@ -124,58 +171,150 @@ func (a *Agent) tunSwan(ctx context.Context, specs []contract.TunnelSpec) error 
 		a.tun.swan, a.tun.swanKeys = "", nil
 		return nil
 	}
-	if _, err := os.Stat("/usr/sbin/charon-systemd"); err != nil && !a.Cfg.DryRun {
+	if a.Cfg.DryRun {
+		return nil
+	}
+	if _, err := os.Stat("/usr/sbin/charon-systemd"); err != nil {
 		return fmt.Errorf("strongSwan (charon-systemd) is not installed")
 	}
 	os.MkdirAll(dir, 0o700)
+	os.Remove(filepath.Join(dir, "swanctl.conf")) // dev builds wrote the PSK there
 	writeFileAtomic(filepath.Join(dir, "strongswan.conf"), []byte(tunSwanConf), 0o600)
-	unitChanged := false
 	if b, _ := os.ReadFile(unit); string(b) != tunSwanService {
 		writeFileAtomic(unit, []byte(tunSwanService), 0o644)
 		a.systemctl(ctx, "daemon-reload")
-		unitChanged = true
-	}
-	conf := RenderTunSwan(specs)
-	changed := conf != a.tun.swan
-	if changed {
-		if _, err := writeFileAtomic(filepath.Join(dir, "swanctl.conf"), []byte(conf), 0o600); err != nil {
-			return err
-		}
-	}
-	if unitChanged || !a.active(ctx, tunSwanUnit) {
+		a.systemctl(ctx, "enable", tunSwanUnit)
+		a.systemctl(ctx, "restart", tunSwanUnit)
+	} else if !a.active(ctx, tunSwanUnit) {
 		if err := a.systemctl(ctx, "enable", "--now", tunSwanUnit); err != nil {
 			return err
 		}
-		if unitChanged {
-			a.systemctl(ctx, "restart", tunSwanUnit)
-		}
-		a.tun.swan = conf
-		a.tun.swanKeys = tunSwanKeys(specs)
-		return nil
 	}
-	if changed {
-		if out, err := a.swanctlTun(ctx, "--load-all", "--noprompt", "--file", filepath.Join(tunSwanDir, "swanctl.conf")); err != nil {
-			return fmt.Errorf("swanctl: %v %s", err, out)
+	return a.tunSwanLoad(specs)
+}
+
+// tunSwanDial connects to the tunnel daemon's VICI socket (it may still be
+// starting: up to 10 s).
+func tunSwanDial() (net.Conn, error) {
+	var err error
+	for i := 0; i < 20; i++ {
+		var c net.Conn
+		if c, err = net.DialTimeout("unix", tunSwanVICI, 2*time.Second); err == nil {
+			return c, nil
 		}
-		// new keys or peers: renegotiate (the relay starts again by itself)
-		for _, t := range specs {
-			if prev, ok := a.tun.swanKeys[t.Slot]; ok && prev != tunSwanKey(t) {
-				a.swanctlTun(ctx, "--terminate", "--ike", "tun"+strconv.Itoa(t.Slot), "--force", "--timeout", "3")
-				if t.Role == "relay" {
-					a.swanctlTun(ctx, "--initiate", "--child", "tun"+strconv.Itoa(t.Slot), "--timeout", "-1")
-				}
+		time.Sleep(500 * time.Millisecond)
+	}
+	return nil, fmt.Errorf("tunnel IKE daemon: %v", err)
+}
+
+// tunSwanLoad brings the daemon's connections and PSKs to the wanted
+// tunnels: loads missing or changed ones, removes the others, and
+// renegotiates a tunnel whose keys or peer changed.
+func (a *Agent) tunSwanLoad(specs []contract.TunnelSpec) error {
+	conn, err := tunSwanDial()
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	m, err := viciCommandAny(conn, "get-conns", nil)
+	if err != nil {
+		return err
+	}
+	loaded := map[string]bool{}
+	if l, ok := m["conns"].([]string); ok {
+		for _, n := range l {
+			loaded[n] = true
+		}
+	}
+	m, err = viciCommandAny(conn, "get-shared", nil)
+	if err != nil {
+		return err
+	}
+	secrets := map[string]bool{}
+	if l, ok := m["keys"].([]string); ok {
+		for _, n := range l {
+			secrets[n] = true
+		}
+	}
+	want := map[string]bool{}
+	conf := RenderTunSwan(append([]contract.TunnelSpec(nil), specs...))
+	var errs []string
+	for _, t := range specs {
+		name := "tun" + strconv.Itoa(t.Slot)
+		want[name] = true
+		prev, known := a.tun.swanKeys[t.Slot]
+		stale := known && prev != tunSwanKey(t)
+		if stale && loaded[name] {
+			// new keys or peer: drop the SA (and the relay's connection, so
+			// loading it again starts a new one)
+			viciCommandAny(conn, "terminate", map[string]any{"ike": name, "force": "yes", "timeout": "3000"})
+			viciCommandAny(conn, "unload-conn", map[string]any{"name": name})
+			loaded[name] = false
+		}
+		if stale || !secrets["ike-"+name] {
+			r, err := viciCommandAny(conn, "load-shared", map[string]any{"id": "ike-" + name, "type": "IKE", "data": t.PSK, "owners": []string{t.LocalID, t.PeerID}})
+			if err != nil {
+				return err
+			}
+			if r.str("success") != "yes" {
+				errs = append(errs, name+" psk: "+r.str("errmsg"))
+				continue
 			}
 		}
-		a.tun.swan = conf
-		a.tun.swanKeys = tunSwanKeys(specs)
+		if !loaded[name] || a.tun.swan != conf {
+			// unchanged connections are left alone by charon
+			r, err := viciCommandAny(conn, "load-conn", tunSwanConn(t))
+			if err != nil {
+				return err
+			}
+			if r.str("success") != "yes" {
+				errs = append(errs, name+": "+r.str("errmsg"))
+			}
+		}
 	}
+	for n := range loaded {
+		if strings.HasPrefix(n, "tun") && !want[n] {
+			viciCommandAny(conn, "terminate", map[string]any{"ike": n, "force": "yes", "timeout": "3000"})
+			viciCommandAny(conn, "unload-conn", map[string]any{"name": n})
+		}
+	}
+	for id := range secrets {
+		if strings.HasPrefix(id, "ike-tun") && !want[strings.TrimPrefix(id, "ike-")] {
+			viciCommandAny(conn, "unload-shared", map[string]any{"id": id})
+		}
+	}
+	if len(errs) > 0 {
+		return errors.New(strings.Join(errs, "; "))
+	}
+	a.tun.swan = conf
+	a.tun.swanKeys = tunSwanKeys(specs)
 	return nil
 }
 
-func (a *Agent) swanctlTun(ctx context.Context, args ...string) ([]byte, error) {
-	// swanctl reads the socket from STRONGSWAN_CONF's swanctl section;
-	// --uri is given too for older builds
-	return a.Runner.Run(ctx, "env", append([]string{"STRONGSWAN_CONF=" + tunSwanDir + "/strongswan.conf", "swanctl"}, append(args, "--uri", tunSwanVICI)...)...)
+// tunSwanComplete reports whether the daemon runs and has every tunnel's
+// connection loaded (one VICI call).
+func (a *Agent) tunSwanComplete(specs []contract.TunnelSpec) bool {
+	conn, err := net.DialTimeout("unix", tunSwanVICI, 2*time.Second)
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	m, err := viciCommandAny(conn, "get-conns", nil)
+	if err != nil {
+		return false
+	}
+	have := map[string]bool{}
+	if l, ok := m["conns"].([]string); ok {
+		for _, n := range l {
+			have[n] = true
+		}
+	}
+	for _, t := range specs {
+		if !have["tun"+strconv.Itoa(t.Slot)] {
+			return false
+		}
+	}
+	return true
 }
 
 // tunSwanKey identifies what makes a tunnel's SA stale.
@@ -194,12 +333,25 @@ func tunSwanKeys(specs []contract.TunnelSpec) map[int]string {
 // tunSwanAge: 0 when the tunnel's CHILD_SA is installed, -1 otherwise
 // (DPD removes a dead SA within ~40 s).
 func (a *Agent) tunSwanAge(ctx context.Context, t contract.TunnelSpec) int64 {
-	out, err := a.swanctlTun(ctx, "--list-sas", "--ike", "tun"+strconv.Itoa(t.Slot))
+	conn, err := net.DialTimeout("unix", tunSwanVICI, 2*time.Second)
 	if err != nil {
 		return -1
 	}
-	if strings.Contains(string(out), "INSTALLED") {
-		return 0
+	defer conn.Close()
+	sas, err := viciListSAs(conn)
+	if err != nil {
+		return -1
+	}
+	name := "tun" + strconv.Itoa(t.Slot)
+	for _, sa := range sas {
+		if sa.Conn != name {
+			continue
+		}
+		for _, c := range sa.Children {
+			if c.State == "INSTALLED" {
+				return 0
+			}
+		}
 	}
 	return -1
 }

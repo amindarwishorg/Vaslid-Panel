@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"encoding/binary"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -137,6 +139,9 @@ func TestRenderTunSwan(t *testing.T) {
 			t.Errorf("relay swanctl misses %q:\n%s", want, rc)
 		}
 	}
+	if strings.Contains(rc, strings.Repeat("k", 43)) {
+		t.Error("the PSK must never be part of the rendered configuration")
+	}
 	ec := RenderTunSwan([]contract.TunnelSpec{e})
 	for _, want := range []string{"local_ts = 172.31.15.132/32,100.100.0.30/32", "remote_ts = 0.0.0.0/0", "start_action = none"} {
 		if !strings.Contains(ec, want) {
@@ -239,5 +244,46 @@ func TestTunHeal(t *testing.T) {
 	a.tunHeal(context.Background())
 	if len(fr.Calls) != 0 {
 		t.Errorf("healthy tunnel touched: %v", fr.Calls)
+	}
+}
+
+// TestViciLoadConnEncoding: a load-conn message with nested sections
+// decodes back to the same structure (the tunnel daemon is configured over
+// VICI because AppArmor confines swanctl to the standard paths).
+func TestViciLoadConnEncoding(t *testing.T) {
+	r, _ := tunPair()
+	r.Engine, r.LocalID, r.PeerID = contract.TunnelIPsec, "relay-7.tunnel.vaslid", "exit-7.tunnel.vaslid"
+	cli, srv := net.Pipe()
+	defer cli.Close()
+	got := make(chan viciMsg, 1)
+	go func() {
+		defer srv.Close()
+		typ, name, body, err := viciRead(srv)
+		if err != nil || typ != viciCmdRequest || name != "load-conn" {
+			got <- nil
+			return
+		}
+		m, _ := viciDecode(body)
+		got <- m
+		resp := viciEncode([]byte{viciCmdResponse}, map[string]any{"success": "yes"})
+		var hdr [4]byte
+		binary.BigEndian.PutUint32(hdr[:], uint32(len(resp)))
+		srv.Write(append(hdr[:], resp...))
+	}()
+	resp, err := viciCommandAny(cli, "load-conn", tunSwanConn(r))
+	if err != nil || resp.str("success") != "yes" {
+		t.Fatalf("response %v %v", resp, err)
+	}
+	m := <-got
+	c := m.sec("tun7")
+	if c == nil || c.str("remote_port") != "51501" || c.sec("local").str("id") != "relay-7.tunnel.vaslid" {
+		t.Fatalf("decoded %v", m)
+	}
+	ch := c.sec("children").sec("tun7")
+	if ch.str("if_id_in") != "7" || ch.str("reqid") != "20007" || ch.str("start_action") != "start" {
+		t.Fatalf("child %v", ch)
+	}
+	if ts, _ := ch["remote_ts"].([]string); len(ts) != 2 || ts[0] != "172.31.15.132/32" {
+		t.Fatalf("remote_ts %v", ch["remote_ts"])
 	}
 }
