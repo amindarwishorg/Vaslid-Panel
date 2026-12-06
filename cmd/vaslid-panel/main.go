@@ -140,7 +140,11 @@ func usage() {
 }
 
 func run() error {
-	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	level := slog.LevelInfo
+	if os.Getenv("VASLID_LOG_LEVEL") == "debug" { // panel.env: timings of lease top-ups etc.
+		level = slog.LevelDebug
+	}
+	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 	slog.SetDefault(log)
 	d := defaultDirs()
 	s, err := openStore(d)

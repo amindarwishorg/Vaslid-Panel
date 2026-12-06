@@ -446,8 +446,13 @@ func waterfill(total int, demand map[int64]int, ids []int64) map[int64]int {
 
 // pushPolicies runs after every poll cycle: lowers first, then raises.
 func (m *Manager) pushPolicies(ctx context.Context) {
+	tw := time.Now()
 	m.policyMu.Lock()
 	defer m.policyMu.Unlock()
+	waitMs := time.Since(tw).Milliseconds()
+	defer func(t time.Time) {
+		m.Log.Debug("policy pass", "wait_ms", waitMs, "ms", time.Since(t).Milliseconds())
+	}(time.Now())
 	ns, err := m.S.ListNodes(ctx)
 	if err != nil {
 		return
@@ -716,12 +721,18 @@ func (m *Manager) topUp(ctx context.Context, nodeID int64, want []int64) {
 	}
 	l := m.syncMu[nodeID]
 	m.mu.Unlock()
+	t0 := time.Now()
+	var lockMs, collectMs int64
 	if l != nil {
 		l.Lock()
+		lockMs = time.Since(t0).Milliseconds()
 		if n, err := m.S.GetNode(ctx, nodeID); err == nil {
 			m.collectUsage(ctx, n)
 		}
 		l.Unlock()
+		collectMs = time.Since(t0).Milliseconds() - lockMs
 	}
+	t1 := time.Now()
 	m.pushPolicies(ctx)
+	m.Log.Debug("lease top-up steps", "node", nodeID, "users", want, "lock_ms", lockMs, "collect_ms", collectMs, "policy_ms", time.Since(t1).Milliseconds())
 }
