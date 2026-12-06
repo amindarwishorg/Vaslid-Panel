@@ -92,6 +92,14 @@ are transactional with the node's confirmation before an address can change
 owner; selected/public IPs are inactive on agents without `ip-access`
 (fail-closed, `TestIPAccessFailClosedOnOldAgent`).
 
+## v1.4.0 findings (2026-12-06, internal; not an external penetration test)
+
+| ID | Finding | Affected | Fix | Verification |
+|---|---|---|---|---|
+| F-140-03 | Xray device limit did not refuse new connections of a kicked device on a core bound to a pool IP: Xray routing is first match, and the pool address's egress rule came before the kick rule (user + source IP → block), which was moved first only when owner egress rules existed. Only the sockets seen at the kick were closed; a second device over the limit kept 21 of 23 one-second requests (relay) and 22 of 23 (direct). | per-IP cores (IP model since v1.2.0), every path | kick rules precede every route (8ec1b1b); admin rules and pool blocks keep their place | `TestXrayKickBeforePoolEgress` (fails without the fix); real exit dev.237: device A 31/31, device B blocked from +13 s (relay) and 0/26 (direct) |
+| F-140-04 | The IPsec tunnel daemon loaded every plugin of the build; `farp` answered ARP for the tunnel's remote selector 0.0.0.0/0, including the VPC gateway, and the exit lost all its addresses until rebooted. | v1.4.0 development builds only (never released) | explicit plugin list (5840e5f) | `TestTunSwanConfPlugins`; real: gateway MAC stable, tunnel active |
+| F-140-05 | Relay tunnel traffic decrypted by the IPsec engine matched the exit's "IPsec client" exception (`--pol ipsec`), was not connection-marked, and its replies left the exit directly instead of through the relay. | v1.4.0 development builds only | `xt_policy --strict --reqid` per tunnel (9e9e8c5) | `TestRenderTunnelIPTables`, `TestRealTunnelRulesAccepted`; real: return-path leak counters 0/0 |
+
 ## v1.0.2 round (2026-12-02)
 
 Three independent review passes, each by a reviewer agent that did not write
