@@ -113,8 +113,12 @@ func TunnelExitPorts(t *store.Tunnel, cores []*store.Core, ipv *IPView, hosts []
 			json.Unmarshal(c.Config, &wc)
 			add("udp", wc.Port, "wireguard")
 		case ipsecFamily(c.Protocol):
-			// the daemon is shared; the session's address picks the IP
-			if mine || ipsecHost[c.ID] {
+			// the daemon is shared; the session's address picks the IP.
+			// Not through the IPsec engine: what its XFRM interface
+			// decrypts is checked against policies of that interface only,
+			// so the node's client SAs would be refused (XfrmInNoPols, found
+			// on the real exit); those clients stay direct.
+			if (mine || ipsecHost[c.ID]) && t.Engine != contract.TunnelIPsec {
 				add("udp", 500, "ipsec")
 				add("udp", 4500, "ipsec")
 			}
@@ -126,6 +130,40 @@ func TunnelExitPorts(t *store.Tunnel, cores []*store.Core, ipv *IPView, hosts []
 		}
 		return out[i].Proto < out[j].Proto
 	})
+	return out
+}
+
+// TunnelNotCarried lists the protocols of the exit IP's cores that the
+// tunnel does not carry (their hosts stay direct): IKEv2/XAuth/L2TP with
+// the IPsec engine.
+func TunnelNotCarried(t *store.Tunnel, cores []*store.Core, ipv *IPView, hosts []*store.Host) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, c := range cores {
+		on := false
+		for _, cn := range c.Nodes {
+			if cn.NodeID == t.ExitNodeID {
+				on = true
+			}
+		}
+		ip := ipv.EffectiveIP(c.ID, t.ExitNodeID)
+		mine := on && ip != nil && ip.ID == t.ExitIPID
+		if !mine {
+			for _, h := range hosts {
+				if h.IPID != nil && *h.IPID == t.ExitIPID && h.CoreID == c.ID && !h.Disabled {
+					mine = on
+				}
+			}
+		}
+		if !mine || seen[c.Protocol] {
+			continue
+		}
+		if ipsecFamily(c.Protocol) && t.Engine == contract.TunnelIPsec {
+			seen[c.Protocol] = true
+			out = append(out, c.Protocol)
+		}
+	}
+	sort.Strings(out)
 	return out
 }
 

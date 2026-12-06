@@ -68,6 +68,8 @@ func (s *Server) benchmarkTunnel(w http.ResponseWriter, r *http.Request) {
 	if net.ParseIP(relay.Address) != nil {
 		relayAddr = relay.Address
 	}
+	// IKEv2/XAuth/L2TP on this IP are carried only by the WireGuard engine
+	ipsecClients := len(protocols.TunnelNotCarried(&store.Tunnel{ExitNodeID: exit.ID, ExitIPID: ip.ID, Engine: contract.TunnelIPsec}, cores, mustIPView(ctx, s, cores), hostsOf(ctx, s))) > 0
 	s.audit(r, "tunnel_benchmark", relay.Name+" → "+ip.PublicIP, "")
 	job := s.Jobs.Start("tunnel-benchmark", relay.Name+" → "+ip.PublicIP, principal(r).AdminID, func(ctx context.Context, j *jobs.Job) error {
 		var results []contract.TunnelBenchResult
@@ -77,7 +79,7 @@ func (s *Server) benchmarkTunnel(w http.ResponseWriter, r *http.Request) {
 			j.Logf("تانل " + eng + " ...")
 			results = append(results, s.benchEngine(ctx, j, relay, exit, eng, 16001+i, exitAddr, relayAddr, in.Seconds))
 		}
-		rec := recommendEngine(results)
+		rec := recommendEngine(results, ipsecClients)
 		if _, err := s.S.SaveTunnelBenchmark(context.Background(), relay.ID, ip.ID, results, rec); err != nil {
 			return err
 		}
@@ -157,7 +159,16 @@ func benchLine(r contract.TunnelBenchResult) string {
 // recommendEngine picks the tunnel engine with the best measured balance:
 // the lower of upload and download (what a user notices first), less for
 // loss, then latency and CPU as tie-breakers. Only engines that worked.
-func recommendEngine(rs []contract.TunnelBenchResult) string {
+// When the exit IP serves IKEv2/XAuth/L2TP clients, WireGuard wins if it
+// worked at all: the IPsec engine cannot carry them.
+func recommendEngine(rs []contract.TunnelBenchResult, ipsecClients bool) string {
+	if ipsecClients {
+		for _, r := range rs {
+			if r.Engine == contract.TunnelWireGuard && r.OK {
+				return contract.TunnelWireGuard
+			}
+		}
+	}
 	best, score := "", -1.0
 	for _, r := range rs {
 		if r.Engine == "direct" || !r.OK {
@@ -183,4 +194,14 @@ func (s *Server) lastBenchmark(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"benchmark": b})
+}
+
+func mustIPView(ctx context.Context, s *Server, cores []*store.Core) *protocols.IPView {
+	v, _ := protocols.LoadIPView(ctx, s.S, cores)
+	return v
+}
+
+func hostsOf(ctx context.Context, s *Server) []*store.Host {
+	h, _ := s.S.ListHosts(ctx, "")
+	return h
 }

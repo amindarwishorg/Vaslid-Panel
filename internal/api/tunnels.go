@@ -66,6 +66,9 @@ type tunnelView struct {
 	Routes     bool   `json:"routes"` // clients are sent to the relay now
 	Cores      int    `json:"cores"`
 	Hosts      int    `json:"hosts"`
+	// NotCarried: protocols of the exit IP the engine cannot carry (their
+	// hosts stay direct), e.g. IKEv2/XAuth/L2TP with the IPsec engine
+	NotCarried []string `json:"not_carried"`
 }
 
 type relayView struct {
@@ -130,6 +133,10 @@ func (s *Server) listTunnels(w http.ResponseWriter, r *http.Request) {
 			v.ExitIP, v.ExitDomain, v.ExitKind = ip.PublicIP, ip.Domain, ip.Kind
 		}
 		v.Routes = protocols.TunnelRoutes(t)
+		v.NotCarried = protocols.TunnelNotCarried(t, cores, ipv, hosts)
+		if v.NotCarried == nil {
+			v.NotCarried = []string{}
+		}
 		seen := map[int64]bool{}
 		for _, c := range cores {
 			for _, cn := range c.Nodes {
