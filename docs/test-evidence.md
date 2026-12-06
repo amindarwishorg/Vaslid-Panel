@@ -244,6 +244,21 @@ dev.223 … dev.237. These are datacentre paths, not Iranian networks.
     - MTU variation;
     - many parallel flows.
 
+- **Internal black-box check of the test hosts (W-44).** This is NOT an independent penetration test: it was run by the same team, from the AWS test node as an outside observer, against the Hetzner test hosts only (production excluded by address).
+  - TCP, all ports:
+    - panel: 22, 80 (redirects to https), 443;
+    - node: 22, 443, the proxy ports, and 26 ports 20001–20026 = the `m-*` protocol-matrix test cores (deliberate test configuration);
+    - FIP: 443, 2083;
+    - relay: 22, its tunnel ingress ports, and 18080 (the test echo, to be removed at cleanup).
+  - The agent API (62050) is closed from outside on every node.
+  - The UDP scan could not tell open from filtered, so it is not conclusive.
+  - Panel:
+    - TLS 1.2 and 1.3 only (nmap grade A);
+    - root path 404 (the panel path is secret), `/api/*` 401 without a session, a random subscription token 404;
+    - HSTS, nosniff, X-Frame-Options DENY, Referrer-Policy, Permissions-Policy and COOP present;
+    - 10 wrong logins from one address, then 429.
+  - Observation: SSH to the node from the test Mac was refused for under a minute during the full port scan from AWS, then normal again.
+
 Incidents during the session:
 - The IPsec tunnel daemon with every plugin (`farp`) made the exit lose its addresses (F-140-04). Recovered by an EC2 reboot; fixed.
 - `speed.cloudflare.com` rate-limited the exit IP (HTTP 429). Those runs were discarded and re-measured with a self-hosted file.

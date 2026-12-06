@@ -51,6 +51,14 @@
     real Hetzner node (dev.268). From the L2TP pool the node's main IP and
     PPP gateway refuse TCP; ICMP and DNS pass; the reject counter matches
     (test-evidence session 16).
+66. **Revoking one app device** (Supported with Limitation, v1.4.0
+    measurement W-48, emulator): it ends the app session, and the app
+    signs out at its next heartbeat (every 5 minutes; measured +244 s) and
+    ends the VPN. Until then the VPN keeps working: VPN credentials are per
+    user, not per device (W-16), and the subscription link is visible in
+    the app. To cut a lost phone at once, also **reset the user's links**
+    (the nodes drop the old credentials within seconds). Disabling the
+    account cuts the data plane in about 4 s (node kick +2.3 s).
 
 ## v1.2.0 (measured on v1.2.0-rc.2 … rc.4 and dev builds, docs/test-evidence.md session 11)
 
