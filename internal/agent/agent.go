@@ -1755,7 +1755,9 @@ func (a *Agent) Loop(ctx context.Context) {
 			if fastN%int(leaseWatchEvery/leaseLandEvery) != 0 {
 				// between the 100 ms ticks: only users whose lease is ending
 				if a.leaseLand(ctx) {
-					a.evalHolds(ctx)
+					if !a.kq.Active() {
+						a.evalHolds(ctx) // cut first (see below)
+					}
 					if err := a.CollectOnce(ctx); err != nil {
 						a.Log.Error("collect", "err", err)
 					}
@@ -1774,11 +1776,18 @@ func (a *Agent) Loop(ctx context.Context) {
 			}
 			near := a.nearLimit()
 			hit := !near && a.leaseWatch(ctx)
-			if hit {
+			if hit && !a.kq.Active() {
 				// cut first, collect after: the collection (every data
 				// plane, journal fsync) took ~100-200 ms at line rate in
 				// which the user kept transferring (real test, dev.101:
-				// +17..20 MB before and +14..27 MB after the hold per node)
+				// +17..20 MB before and +14..27 MB after the hold per node).
+				// With the kernel quota the kernel stops the user at its
+				// threshold anyway, so the hold (a soft hold that asks the
+				// panel) comes from the collection: the panel's top-up
+				// then reads the bytes just spent and their rate. Held
+				// first, it read the counters of the last collection and
+				// saw an idle node (real nodes, dev.266: a switch in the
+				// last 256 MiB cut after the 2 MiB seed in 2 of 4 runs).
 				a.evalHolds(ctx)
 			}
 			if near || hit {
