@@ -115,6 +115,20 @@ dev.223 … dev.237. These are datacentre paths, not Iranian networks.
   - Node counters across one probe: `VASLID-IN -s 10.71.0.0/16 -j REJECT` +6 packets; ICMP accept +4; DNS accept +2.
   - Result: PASS. Only ICMP and DNS reach the node from the L2TP pool, as for WireGuard and IKEv2.
 
+- **Security regression on dev.268 (W-43): findings 103/106, Hysteria2 ACL, cloud metadata.** User own1; client = panel host; `selfaddr.sh`: raw TCP through each proxy link, with a control.
+  - Hetzner node, 27 links: VLESS/Trojan over tcp/ws/gRPC with TLS/REALITY/none, 4× Shadowsocks, 2× Hysteria2, WireGuard; main IP and FIP.
+    - BLOCKED on every link: node main IP :22, FIP :22, 127.0.0.1:22, 127.0.0.1:62050 (agent), 169.254.169.254:80 (metadata).
+    - Control (a third host's SSH) reachable on every link.
+  - Relay links, 7 (exit AWS node; Trojan, VLESS gRPC/tcp REALITY, VLESS ws TLS, SS 2022, Hysteria2, WireGuard):
+    - BLOCKED: the exit's own address :22, loopback :22 and :62050, metadata.
+    - Hosts open to the whole internet stay reachable, as from any other source.
+  - Finding 106 over L2TP: above.
+  - SSRF: the host check refuses private targets for non-owner admins (new test `TestHostCheckNonOwnerCannotReachPrivateTargets`, fails without the guard).
+  - Other outbound surfaces reviewed:
+    - GeoIP URLs: operator config.
+    - Agent self-update: GitHub release URL pattern + SHA-256 pin.
+    - Node ping and tunnel echo: set by the panel only.
+
 Incidents during the session:
 - The IPsec tunnel daemon with every plugin (`farp`) made the exit lose its addresses (F-140-04). Recovered by an EC2 reboot; fixed.
 - `speed.cloudflare.com` rate-limited the exit IP (HTTP 429). Those runs were discarded and re-measured with a self-hosted file.
