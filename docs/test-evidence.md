@@ -105,6 +105,8 @@ Incidents during the session:
 - The IPsec tunnel daemon with every plugin (`farp`) made the exit lose its addresses (F-140-04). Recovered by an EC2 reboot; fixed.
 - `speed.cloudflare.com` rate-limited the exit IP (HTTP 429). Those runs were discarded and re-measured with a self-hosted file.
 - The echo observer reached its 2 h limit. The affected runs were discarded.
+- Secret exposure (session 16, 2026-12-06 00:23 UTC): a `grep` on the local handover file printed the subscription links of six test-panel users (lease2, scA, scB, scC, shared1, own1) into the session output. Within a minute all six were rotated with `POST /users/{id}/reset-links`, which rotates the token and every protocol credential; the old links return 404. Test panel only, no customer data. The handover was regenerated afterwards.
+- Secret exposure (session 15, 2026-12-05 19:54 UTC): an emulator UI dump printed the app login code of test user app140. A new code was issued at once (one code per user, so the old one is invalid; checked). The UI-dump driver now masks editable fields.
 
 ## Session 15 — v1.4.0 / Android v1.1.0 development (2026-12-05): IPsec in the app, app matrix
 
