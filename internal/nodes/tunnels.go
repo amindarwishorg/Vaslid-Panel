@@ -263,7 +263,6 @@ func (m *Manager) CheckTunnels(ctx context.Context) {
 
 // TunnelBench sends one benchmark step to a node's agent.
 func (m *Manager) TunnelBench(ctx context.Context, n *store.Node, req contract.TunnelBenchRequest, out any) error {
-	// a run: daemon start (≤ 10 s), handshake (≤ 20 s), probes, MTU search
-	// (≤ 15 s), three throughput phases of `seconds` (+ up to 15 s each)
-	return m.call(ctx, n, "POST", "/v1/tunnel/bench", req, out, time.Duration(req.Seconds*3+150)*time.Second)
+	// "listen" may start the IPsec daemon (≤ 10 s); runs are asynchronous
+	return m.call(ctx, n, "POST", "/v1/tunnel/bench", req, out, 60*time.Second)
 }

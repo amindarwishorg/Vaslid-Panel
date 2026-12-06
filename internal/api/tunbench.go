@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"time"
 	"net"
 	"net/http"
 	"strconv"
@@ -98,7 +99,7 @@ func (s *Server) benchEngine(ctx context.Context, j *jobs.Job, relay, exit *stor
 			j.Logf(benchLine(res))
 			return res
 		}
-		err := s.Nodes.TunnelBench(ctx, relay, contract.TunnelBenchRequest{Action: "run", Spec: contract.TunnelSpec{Engine: "direct"}, Seconds: secs, DirectAddr: exitAddr}, &res)
+		err := s.benchRunOn(ctx, relay, contract.TunnelBenchRequest{Action: "run", Spec: contract.TunnelSpec{Engine: "direct"}, Seconds: secs, DirectAddr: exitAddr}, &res)
 		var stop map[string]float64
 		s.Nodes.TunnelBench(context.Background(), exit, contract.TunnelBenchRequest{Action: "stop", Seconds: secs}, &stop)
 		res.CPUExit = stop["cpu"]
@@ -122,7 +123,7 @@ func (s *Server) benchEngine(ctx context.Context, j *jobs.Job, relay, exit *stor
 		j.Logf(benchLine(res))
 		return res
 	}
-	err := s.Nodes.TunnelBench(ctx, relay, contract.TunnelBenchRequest{Action: "run", Spec: rs, Seconds: secs}, &res)
+	err := s.benchRunOn(ctx, relay, contract.TunnelBenchRequest{Action: "run", Spec: rs, Seconds: secs}, &res)
 	var stop map[string]float64
 	s.Nodes.TunnelBench(context.Background(), exit, contract.TunnelBenchRequest{Action: "stop", Seconds: secs}, &stop)
 	res.CPUExit = stop["cpu"]
@@ -132,6 +133,34 @@ func (s *Server) benchEngine(ctx context.Context, j *jobs.Job, relay, exit *stor
 	}
 	j.Logf(benchLine(res))
 	return res
+}
+
+// benchRunOn starts a run on the relay's agent and waits for its result
+// (polled: a run takes longer than one agent request may).
+func (s *Server) benchRunOn(ctx context.Context, relay *store.Node, req contract.TunnelBenchRequest, res *contract.TunnelBenchResult) error {
+	if err := s.Nodes.TunnelBench(ctx, relay, req, nil); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(time.Duration(req.Seconds*3+150) * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+		var out struct {
+			Done   bool                        `json:"done"`
+			Result *contract.TunnelBenchResult `json:"result"`
+		}
+		if err := s.Nodes.TunnelBench(ctx, relay, contract.TunnelBenchRequest{Action: "result", Seconds: req.Seconds}, &out); err != nil {
+			continue // one lost poll is not a failed run
+		}
+		if out.Done && out.Result != nil {
+			*res = *out.Result
+			return nil
+		}
+	}
+	return fmt.Errorf("benchmark did not finish in time")
 }
 
 func benchSpec(engine string, slot int, role, peer string) contract.TunnelSpec {

@@ -253,7 +253,7 @@ another node's certificate is refused.
 | POST | /v1/cert/csr | new node key (kept on the node, 0600) → `{csr}` |
 | POST | /v1/cert/install | `{cert_pem}` — must be issued by the panel CA for this node and match the pending key; served at once |
 | GET | /v1/ping | `?target=host:port` TCP latency from the node |
-| POST | /v1/tunnel/bench | v1.4.0: `contract.TunnelBenchRequest` `{action: listen\|run\|stop, spec, seconds, direct_addr?}` — temporary benchmark tunnel (slots 16001+) |
+| POST | /v1/tunnel/bench | v1.4.0: `contract.TunnelBenchRequest` `{action: listen\|run\|result\|stop, spec, seconds, direct_addr?}` — temporary benchmark tunnel (slots 16001+); `run` starts the measurement on the relay and returns at once, `result` → `{done, result}` |
 
 Types: `internal/contract/contract.go`. A breaking change bumps
 `version.ContractVersion`; agents report it and the panel refuses mismatches.

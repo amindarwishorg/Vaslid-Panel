@@ -182,6 +182,12 @@ func (m *Manager) call(ctx context.Context, n *store.Node, method, path string, 
 	if v, ok := ctx.Value(clientKey{}).(*http.Client); ok {
 		c = v
 	}
+	if c.Timeout > 0 && timeout > c.Timeout {
+		// the client's default limit would end a longer call first
+		cc := *c
+		cc.Timeout = timeout
+		c = &cc
+	}
 	resp, err := c.Do(req)
 	if err != nil {
 		return humanNetErr(err)

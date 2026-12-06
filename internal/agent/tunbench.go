@@ -30,6 +30,12 @@ const (
 )
 
 type benchState struct {
+	// a run is asynchronous (it may take longer than one HTTP request):
+	// "run" starts it, "result" returns it when done
+	rmu     sync.Mutex
+	running bool
+	result  *contract.TunnelBenchResult
+
 	mu      sync.Mutex
 	spec    *contract.TunnelSpec // exit side: the temporary tunnel
 	ln      []net.Listener
@@ -78,7 +84,25 @@ func (a *Agent) TunnelBench(ctx context.Context, req contract.TunnelBenchRequest
 	case "stop":
 		return map[string]float64{"cpu": a.benchStop(ctx)}, nil
 	case "run":
-		return a.benchRun(ctx, req), nil
+		b := a.bench
+		b.rmu.Lock()
+		defer b.rmu.Unlock()
+		if b.running {
+			return nil, errors.New("a benchmark is running")
+		}
+		b.running, b.result = true, nil
+		go func() {
+			r := a.benchRun(context.Background(), req)
+			b.rmu.Lock()
+			b.running, b.result = false, &r
+			b.rmu.Unlock()
+		}()
+		return map[string]bool{"started": true}, nil
+	case "result":
+		b := a.bench
+		b.rmu.Lock()
+		defer b.rmu.Unlock()
+		return map[string]any{"done": !b.running && b.result != nil, "result": b.result}, nil
 	}
 	return nil, errors.New("action")
 }
@@ -180,7 +204,7 @@ func (a *Agent) benchListen(ctx context.Context, req contract.TunnelBenchRequest
 	a.tun.mu.Unlock()
 	b.cpu0, b.started = readCPU(), time.Now()
 	// never left running: the panel's stop or this timer
-	b.timer = time.AfterFunc(time.Duration(req.Seconds*8+60)*time.Second, func() { a.benchStop(context.Background()) })
+	b.timer = time.AfterFunc(time.Duration(req.Seconds*3+180)*time.Second, func() { a.benchStop(context.Background()) })
 	return nil
 }
 
