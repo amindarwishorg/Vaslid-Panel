@@ -3,10 +3,10 @@ package api
 import (
 	"context"
 	"fmt"
-	"time"
 	"net"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/amindarwishorg/vaslid-panel/internal/contract"
 	"github.com/amindarwishorg/vaslid-panel/internal/jobs"
@@ -85,6 +85,13 @@ func (s *Server) benchmarkTunnel(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		j.Logf("پیشنهاد: " + rec)
+		if ipsecClients && rec == contract.TunnelWireGuard {
+			for _, r := range results {
+				if r.Engine == contract.TunnelIPsec && r.OK {
+					j.Logf("دلیل: این IP هسته IKEv2/XAuth/L2TP دارد و فقط موتور WireGuard آن‌ها را از تانل عبور می‌دهد (با موتور IPsec این پروتکل‌ها مستقیم می‌مانند). مدیر می‌تواند موتور را دستی تغییر دهد.")
+				}
+			}
+		}
 		return nil
 	})
 	writeJSON(w, 200, map[string]string{"job_id": job.ID})
