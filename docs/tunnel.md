@@ -147,7 +147,8 @@ the exit sees the real client address. Measured: a 20 Mbit/s user limit gave
 ## Measured (test environment, December 2026)
 
 Relay: Hetzner (Nuremberg). Exit: AWS us-east-1, exit IP 3.225.79.57. These
-are datacentre-to-datacentre numbers, not Iranian network performance.
+are datacentre-to-datacentre numbers, not Iranian network performance; the
+impaired rows are a tc netem simulation, single runs.
 
 | Check | Result |
 |---|---|
@@ -158,5 +159,9 @@ are datacentre-to-datacentre numbers, not Iranian network performance.
 | Link down / underlay cut / relay reboot | fail-closed; self-repair 9 s; recovery on restore; relay back in 29 s |
 | Fallback mode, 3 min underlay cut | subscriptions direct within 14 s, back after recovery |
 | Return-path leak counters (IPsec engine) | 0 packets |
+| Device limit 1 through the relay | exit sees the real client addresses; second device blocked, first unaffected (after fix F-140-03) |
+| **Simulated** client link (tc netem client↔relay, both ways): +40 ms/1 % loss | Xray 15–22, WireGuard 11.6, Hysteria2 27.3 Mbit/s, egress correct |
+| **Simulated** +75 ms/3 % loss | Xray 4.5–37.9, WireGuard 4.4, Hysteria2 13.9 Mbit/s, egress correct |
+| **Simulated** +40 ms/8 % loss | egress correct; 20 MB downloads did not finish in 40 s (< 4 Mbit/s) |
 
 Detailed evidence: docs/test-evidence.md (session 13, tunnels).
