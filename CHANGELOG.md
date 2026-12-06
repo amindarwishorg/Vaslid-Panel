@@ -30,6 +30,7 @@ for Android 1.1.0**.
   - benchmark with an engine recommendation and admin override;
   - events, health, connections and the client → relay → exit path.
 - **Other panel views:** relay badge on Nodes, tunnel badge in the IP pool. API: `/api/tunnels…`, public rate-limited `/api/echo-ip`.
+- **WireGuard through a relay:** clients get an MTU that fits through the tunnel (1360 with the WireGuard engine, 1340 with IPsec). With the core's 1420, full-size packets were fragmented on the relay and lost on the client network, as measured in the app.
 - **Rollback:** an agent rolled back to v1.3.0 or older removes every tunnel rule at start (rollback guard).
 
 ### Accounting and limits
@@ -40,6 +41,11 @@ for Android 1.1.0**.
   - WireGuard bytes of peers removed between two collections were not charged (F-140-01).
   - The Xray device limit did not refuse new connections of a device over the limit on cores bound to a pool IP, because the kick rule came after the IP's egress rule (F-140-03).
 - One device limit for the app and every other client.
+- **Fixed (released versions affected):** Shadowsocks UDP (DNS, QUIC, games) on a dedicated or pool IP was dropped by the IP's input filter, which opened only the TCP port of Xray inbounds; Shadowsocks TCP worked. Found through the relay tests.
+
+### Node state delivery
+- After a panel update, every node receives a state rendered by the new version. Fixes in how the panel renders node state now apply without waiting for a configuration change.
+- **Sync** on the Nodes page pushes the state again; before, it only polled a node that was already at its revision.
 
 ### Panel
 - Automatic location of every node IP (GeoIP with cache and fallback; a manual entry always wins); Nodes map.

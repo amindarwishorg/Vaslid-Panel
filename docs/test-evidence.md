@@ -36,6 +36,19 @@ dev.223 … dev.237. These are datacentre paths, not Iranian networks.
 | 20 | Device limit 1 via relay | finding F-140-03 (also direct) → fixed 8ec1b1b; second device blocked, first unaffected |
 | 21 | **Simulation** (tc netem client↔relay) | see docs/tunnel.md; egress correct under 1–8 % loss |
 
+**App through the relay (T-14), emulator AVD vaslid-test (not a phone):**
+
+- The app's endpoints of exit IP 3.225.79.57 point to tun.vaslid.com, and strict mode drops direct connections to the exit IP. A PASS is therefore a connection through the relay.
+- **WireGuard: bug found and fixed (bd8745e).** The app's WireGuard through the relay completed its handshake: the exit saw the handshake, and one DNS answer came back. Every HTTPS check then timed out.
+  - Cause: on the relay, packets of UDP payload 1452 (client MTU 1420 + 60) exceed vt1 (MTU 1420) and are fragmented. The fragments did not arrive over the client's network.
+  - Fix: a relayed WireGuard client gets MTU 1360 (WireGuard engine) or 1340 (IPsec). Afterwards: PASS, exit 3.225.x.x.
+- **Shadowsocks 2022: bug found and fixed (9e60619, released versions affected).** In the app, Shadowsocks 2022 connected, but DNS through it failed. Reproduced on Linux (Xray client on the test panel host, dokodemo DNS through the outbound):
+  - via relay: UDP 0/8, TCP egress 3.225.79.57 OK;
+  - Hetzner main IP directly: UDP 6/6 for all four Shadowsocks ciphers.
+  - Cause: the exit's `VASLID-IPIN` (input filter of a pool address) allowed only `8880/tcp`, then dropped everything else to 172.31.15.132. The Xray adapter listed TCP ports only, so Shadowsocks UDP was dropped on every pool IP, directly too.
+  - After the fix: UDP 8/8 through the relay.
+- **Panel update did not reach the node (8103812).** The fix above stayed unapplied: the exit was at its desired revision, and *Sync* only polled it. Now the panel re-renders every node's state when it starts as a new version, and *Sync* pushes. Verified: the dev.248 deploy applied the UDP rule on the exit without any other action.
+
 Incidents during the session:
 - The IPsec tunnel daemon with every plugin (`farp`) made the exit lose its addresses (F-140-04). Recovered by an EC2 reboot; fixed.
 - `speed.cloudflare.com` rate-limited the exit IP (HTTP 429). Those runs were discarded and re-measured with a self-hosted file.
