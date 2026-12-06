@@ -13,6 +13,7 @@ Database schema 15; new agent feature `tunnel`. Guide:
 for Android 1.1.0**.
 
 ### Relay tunnels (new, optional — docs/tunnel.md)
+- **Fixed (security, restore):** restoring an older backup revived app sessions: a device revoked after the backup was valid again with the backup's tokens, and "allow insecure configurations" switched off after it was on again. A restore now ends every app session (devices stay registered; users sign in again with their login code) and resets the insecure setting to off.
 - **Path:** a client connects to a relay server; its traffic reaches the selected exit IP through an encrypted tunnel and leaves the internet from exactly that IP.
 - **Engines:**
   - WireGuard: carries every protocol.

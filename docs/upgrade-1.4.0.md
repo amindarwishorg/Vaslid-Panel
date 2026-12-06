@@ -58,6 +58,15 @@ port assignments, events and benchmarks. Tunnel keys are sealed like every
 other secret, and the master key travels with the backup
 (`TestBackupRestoreTunnels`: everything restored, no key in plain text).
 
+**New in 1.4.0: a restore ends every app session.** A backup cannot know
+what changed after it was made: an app device revoked later would be valid
+again with the tokens in the backup. After a restore every Vaslid VPN
+session has ended. Devices stay registered and count against the device
+limit as before; users sign in again with the login code from their
+subscription page. "Allow insecure Xray configurations" is set back to its
+default (off); switch it on again if you need it
+(`TestRestoreEndsAppSessionsAndInsecureMode`).
+
 A v1.3.0 or older backup restored into v1.4.0 runs migrations 0014 and 0015,
 like an upgrade (`TestMigrationV140SpeedScopePerUser`,
 `TestMigrationV140TunnelsAdditive`).

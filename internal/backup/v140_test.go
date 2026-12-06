@@ -100,3 +100,82 @@ func TestBackupRestoreTunnels(t *testing.T) {
 		t.Fatalf("benchmark not restored: %+v %v", b, err)
 	}
 }
+
+// W-55: a stale backup never revives what changed after it. An app device
+// revoked after the backup must not come back with the tokens the backup
+// holds, and "allow insecure configurations" switched off after it must not
+// be on again. After the restore every app session has ended (the device
+// stays registered), and the insecure setting is back to its default.
+func TestRestoreEndsAppSessionsAndInsecureMode(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	p := Paths{DBPath: filepath.Join(dir, "a", "vaslid.db"), MasterKey: filepath.Join(dir, "a", "master.key"), PKIDir: filepath.Join(dir, "a", "pki")}
+	os.MkdirAll(p.PKIDir, 0o700)
+	key, _ := secretbox.LoadOrCreateKey(p.MasterKey)
+	box, _ := secretbox.New(key)
+	d, err := db.Open(p.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := store.New(d, box)
+	u, err := s.CreateUser(ctx, store.UserInput{Username: "phone"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := d.ExecContext(ctx, `INSERT INTO app_devices(user_id,key_id,public_key,created_at) VALUES(?,?,?,?)`, u.ID, "k1", "pk", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	devID, _ := res.LastInsertId()
+	tok, err := s.IssueAppTokens(ctx, devID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dev, err := s.AppAuth(ctx, tok.Access); err != nil || dev.ID != devID {
+		t.Fatalf("token must work before the backup: %v", err)
+	}
+	s.SetSetting(ctx, store.SetAppAllowInsecure, "1")
+	var buf bytes.Buffer
+	if err := Create(ctx, d, p, &buf); err != nil {
+		t.Fatal(err)
+	}
+	// after the backup: the device is revoked (stolen phone), insecure off
+	if err := s.RevokeAppDevice(ctx, devID, "stolen"); err != nil {
+		t.Fatal(err)
+	}
+	s.SetSetting(ctx, store.SetAppAllowInsecure, "0")
+	d.Close()
+
+	q := Paths{DBPath: filepath.Join(dir, "b", "vaslid.db"), MasterKey: filepath.Join(dir, "b", "master.key"), PKIDir: filepath.Join(dir, "b", "pki")}
+	st, err := Stage(bytes.NewReader(buf.Bytes()), 1<<30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Install(q); err != nil {
+		t.Fatal(err)
+	}
+	k2, _ := secretbox.LoadOrCreateKey(q.MasterKey)
+	box2, _ := secretbox.New(k2)
+	d2, err := db.Open(q.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d2.Close()
+	s2 := store.New(d2, box2)
+	if _, err := s2.AppAuth(ctx, tok.Access); err == nil {
+		t.Fatal("an access token from the backup still works after the restore")
+	}
+	if _, err := s2.RefreshAppTokens(ctx, devID, tok.Refresh); err == nil {
+		t.Fatal("a refresh token from the backup still works after the restore")
+	}
+	dev, err := s2.GetAppDevice(ctx, devID)
+	if err != nil {
+		t.Fatalf("the device registration must stay: %v", err)
+	}
+	if dev.RevokedAt != nil {
+		t.Fatal("restore must not invent a revocation")
+	}
+	if v := s2.Setting(ctx, store.SetAppAllowInsecure); v == "1" {
+		t.Fatalf("insecure mode revived by the restore: %q", v)
+	}
+}
