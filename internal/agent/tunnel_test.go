@@ -66,7 +66,7 @@ func TestRenderTunnelIPTables(t *testing.T) {
 		"-A VASLID-TUN-NAT -d 91.107.246.197/32 -p udp --dport 20000 -j DNAT --to-destination 172.31.15.132:51820",
 		// only DNATed traffic to the exit address goes in; only its replies come out
 		"-A VASLID-TUN-FWD -o vt7 -d 172.31.15.132/32 -m mark --mark 0x40000007/0xf000ffff -m conntrack --ctstate DNAT -j ACCEPT",
-		"-A VASLID-TUN-FWD -i vt7 -s 172.31.15.132/32 -m conntrack --ctstate RELATED,ESTABLISHED --ctstatus DNAT -j ACCEPT",
+		"-A VASLID-TUN-FWD -i vt7 -s 172.31.15.132/32 -m conntrack --ctstate RELATED,ESTABLISHED -m conntrack --ctstate DNAT -j ACCEPT",
 		"-A VASLID-TUN-FWD -i vt7 -j DROP", "-A VASLID-TUN-FWD -o vt7 -j DROP",
 		"-A VASLID-TUN-IN -i vt7 -j DROP",
 		"-A VASLID-TUN-MSS -o vt7 -p tcp -m tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu",

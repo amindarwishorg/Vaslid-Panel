@@ -151,7 +151,7 @@ func RenderTunnelIPTables(specs []contract.TunnelSpec) string {
 		if t.Role == "relay" {
 			// forward only what was DNATed to the exit address, and its replies
 			fmt.Fprintf(&b, "-A VASLID-TUN-FWD -o %s -d %s/32 -m mark --mark %s -m conntrack --ctstate DNAT -j ACCEPT\n", dev, t.ExitLocal, mark)
-			fmt.Fprintf(&b, "-A VASLID-TUN-FWD -i %s -s %s/32 -m conntrack --ctstate RELATED,ESTABLISHED --ctstatus DNAT -j ACCEPT\n", dev, t.ExitLocal)
+			fmt.Fprintf(&b, "-A VASLID-TUN-FWD -i %s -s %s/32 -m conntrack --ctstate RELATED,ESTABLISHED -m conntrack --ctstate DNAT -j ACCEPT\n", dev, t.ExitLocal)
 			// nothing from the tunnel to the relay itself but the probes
 			fmt.Fprintf(&b, "-A VASLID-TUN-IN -i %s -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\n", dev)
 			fmt.Fprintf(&b, "-A VASLID-TUN-IN -i %s -j DROP\n", dev)
