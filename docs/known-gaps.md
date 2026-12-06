@@ -49,9 +49,10 @@
     (source `panel`) are ECDSA: regenerate (then reinstall the OS
     profiles) or use the `acme` source. The app shows no traffic counters
     for IKEv2 (Android reports none to apps); the panel counts as usual.
-65. **Finding 106 for L2TP/PPP** is covered by the rendered rules (the L2TP
-    pool is in the rule set, TestReal case) but was not tunnel-tested on
-    a real node; WireGuard and IKEv2 were.
+65. **Finding 106 for L2TP/PPP** — closed in v1.4.0: tunnel-tested on the
+    real Hetzner node (dev.268). From the L2TP pool the node's main IP and
+    PPP gateway refuse TCP; ICMP and DNS pass; the reject counter matches
+    (test-evidence session 16).
 
 ## v1.2.0 (measured on v1.2.0-rc.2 … rc.4 and dev builds, docs/test-evidence.md session 11)
 

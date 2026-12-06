@@ -101,6 +101,20 @@ dev.223 … dev.237. These are datacentre paths, not Iranian networks.
 - **Final app run through the relay:** PASS for trojan-tcp-tls, vless-grpc-reality, vless-tcp-reality, vless-ws-tls, vmess-ws, Shadowsocks 2022, Hysteria2 and WireGuard (8/8, exit 3.225.x.x).
 - **Panel update did not reach the node (8103812).** The fix above stayed unapplied: the exit was at its desired revision, and *Sync* only polled it. Now the panel re-renders every node's state when it starts as a new version, and *Sync* pushes. Verified: the dev.248 deploy applied the UDP rule on the exit without any other action.
 
+- **Finding 106 over L2TP (W-46, gap 65), dev.268, Hetzner node, host 102 (L2TP on the FIP), user own1, client = panel host:**
+  `ppp_test.sh` with `SELF` + `tests/real/client/selfprobe.py`, all probes sourced from the PPP address 10.71.4.2 (policy table, /32 routes; panel→agent and SSH paths untouched).
+
+  | Target (through the L2TP tunnel) | TCP 22 | TCP 18080 | UDP 18054 | ICMP |
+  |---|---|---|---|---|
+  | relay 91.107.246.197 (control) | SSH banner | HTTP 200 | answer | reply |
+  | node main IP 91.107.244.174 | refused | refused | no answer | reply |
+  | node PPP gateway 10.71.4.1 | refused | refused | no answer | reply |
+  | node FIP 167.233.177.86 | timeout | timeout | no answer | reply (also timeout from outside: no evidence either way) |
+
+  - From outside the tunnel the node's SSH answers (banner), so the refusal comes from the rule.
+  - Node counters across one probe: `VASLID-IN -s 10.71.0.0/16 -j REJECT` +6 packets; ICMP accept +4; DNS accept +2.
+  - Result: PASS. Only ICMP and DNS reach the node from the L2TP pool, as for WireGuard and IKEv2.
+
 Incidents during the session:
 - The IPsec tunnel daemon with every plugin (`farp`) made the exit lose its addresses (F-140-04). Recovered by an EC2 reboot; fixed.
 - `speed.cloudflare.com` rate-limited the exit IP (HTTP 429). Those runs were discarded and re-measured with a self-hosted file.
