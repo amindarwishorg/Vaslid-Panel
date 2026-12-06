@@ -120,7 +120,10 @@ func RenderTunnelIPTables(specs []contract.TunnelSpec) string {
 			}
 		} else {
 			// connections that came in through the tunnel: their replies go back in
-			fmt.Fprintf(&b, "-A VASLID-TUN-PRE -i %s -j CONNMARK --set-xmark %s\n", dev, mark)
+			// only what the relay forwarded, not what the node's own IPsec
+			// decrypted from it (a client's inner traffic never goes back
+			// into the tunnel in clear)
+			fmt.Fprintf(&b, "-A VASLID-TUN-PRE -i %s -m policy --dir in --pol none -j CONNMARK --set-xmark %s\n", dev, mark)
 			fmt.Fprintf(&b, "-A VASLID-TUN-OUT -m connmark --mark %s -j MARK --set-xmark %s\n", mark, mark)
 		}
 		// the tunnel's MTU for TCP (both ways through vtS)
@@ -166,6 +169,15 @@ func RenderTunnelIPTables(specs []contract.TunnelSpec) string {
 				fmt.Fprintf(&b, "-A VASLID-TUN-IN -i %s -d %s/32 -p %s --dport %d -j RETURN\n", dev, t.ExitLocal, p.Proto, p.Exit)
 			}
 			fmt.Fprintf(&b, "-A VASLID-TUN-IN -i %s -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN\n", dev)
+			if tunCarriesIPsec(t) {
+				// IPsec clients: kernel decryption keeps the device the
+				// packet came in on, so what the node's own IPsec decrypted
+				// (L2TP to the node, a client's internet traffic) shows up
+				// "from the tunnel". Only that passes: the relay has no
+				// client keys and cannot inject plain traffic.
+				fmt.Fprintf(&b, "-A VASLID-TUN-IN -i %s -d %s/32 -m policy --dir in --pol ipsec -j RETURN\n", dev, t.ExitLocal)
+				fmt.Fprintf(&b, "-A VASLID-TUN-FWD -i %s -m policy --dir in --pol ipsec -j RETURN\n", dev)
+			}
 			fmt.Fprintf(&b, "-A VASLID-TUN-IN -i %s -j DROP\n", dev)
 			if t.Strict {
 				// the forwarded ports of the exit address: only through the tunnel
@@ -477,6 +489,16 @@ func ruleKey(f []string) string {
 		}
 	}
 	return pref + "|" + strings.Join(sel, " ") + "|" + action
+}
+
+// tunCarriesIPsec: the tunnel forwards the exit address's IKE/NAT-T ports.
+func tunCarriesIPsec(t contract.TunnelSpec) bool {
+	for _, p := range t.Ports {
+		if p.Proto == "udp" && p.Exit == 4500 {
+			return true
+		}
+	}
+	return false
 }
 
 // tunFirewall applies the VASLID-TUN-* chains and their hooks.

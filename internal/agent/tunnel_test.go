@@ -81,7 +81,7 @@ func TestRenderTunnelIPTables(t *testing.T) {
 	}
 	ex := RenderTunnelIPTables([]contract.TunnelSpec{e})
 	for _, want := range []string{
-		"-A VASLID-TUN-PRE -i vt7 -j CONNMARK --set-xmark 0x40000007/0xf000ffff",
+		"-A VASLID-TUN-PRE -i vt7 -m policy --dir in --pol none -j CONNMARK --set-xmark 0x40000007/0xf000ffff",
 		"-A VASLID-TUN-OUT -m connmark --mark 0x40000007/0xf000ffff -j MARK --set-xmark 0x40000007/0xf000ffff",
 		"-A VASLID-TUN-IN -i vt7 -d 172.31.15.132/32 -p udp --dport 51820 -j RETURN",
 		"-A VASLID-TUN-IN -i vt7 -j DROP",
@@ -95,6 +95,24 @@ func TestRenderTunnelIPTables(t *testing.T) {
 	}
 	if strings.Contains(ex, "DNAT") {
 		t.Error("the exit side has no DNAT")
+	}
+	// IPsec clients through the tunnel: only decrypted traffic passes, and
+	// only when the tunnel carries NAT-T (found on the real exit: the
+	// decrypted inner packets of an IKEv2 client were dropped as "from vt7")
+	if strings.Contains(ex, "--pol ipsec") {
+		t.Error("ipsec exception without NAT-T ports")
+	}
+	e4 := e
+	e4.Ports = append(append([]contract.TunnelPort{}, e.Ports...), contract.TunnelPort{Proto: "udp", Ingress: 4500, Exit: 4500})
+	ex4 := RenderTunnelIPTables([]contract.TunnelSpec{e4})
+	for _, want := range []string{"-A VASLID-TUN-IN -i vt7 -d 172.31.15.132/32 -m policy --dir in --pol ipsec -j RETURN",
+		"-A VASLID-TUN-FWD -i vt7 -m policy --dir in --pol ipsec -j RETURN"} {
+		if !strings.Contains(ex4, want+"\n") {
+			t.Errorf("exit with NAT-T misses %q:\n%s", want, ex4)
+		}
+	}
+	if strings.Index(ex4, "-A VASLID-TUN-FWD -i vt7 -m policy") > strings.Index(ex4, "-A VASLID-TUN-FWD -i vt7 -j DROP") {
+		t.Error("ipsec exception after the drop")
 	}
 	e.Strict = false
 	if strings.Contains(RenderTunnelIPTables([]contract.TunnelSpec{e}), "! -i vt7") {
@@ -140,6 +158,7 @@ func TestRealTunnelRulesAccepted(t *testing.T) {
 	r, e := tunPair()
 	r2 := r
 	r2.Slot, r2.Engine = 8, contract.TunnelIPsec
+	e.Ports = append(e.Ports, contract.TunnelPort{Proto: "udp", Ingress: 4500, Exit: 4500})
 	f := filepath.Join(t.TempDir(), "rules")
 	doc := RenderTunnelIPTables([]contract.TunnelSpec{r, r2, e})
 	os.WriteFile(f, []byte(doc), 0o600)
