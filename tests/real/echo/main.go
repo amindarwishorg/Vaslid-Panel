@@ -44,17 +44,24 @@ func main() {
 				step, tick = max(rate/50, 1), 20*time.Millisecond
 			}
 			fl, _ := w.(http.Flusher)
+			// each tick sends its whole step (in buffer-sized writes): the
+			// first version wrote one 64 KiB buffer per tick, so every rate
+			// above 3.2 MB/s was capped there; ticks follow a fixed schedule
+			next := time.Now()
 			for n > 0 {
-				k := min(step, int64(len(buf)), n)
-				if _, err := w.Write(buf[:k]); err != nil {
-					return
+				for left := min(step, n); left > 0; {
+					k := min(left, int64(len(buf)))
+					if _, err := w.Write(buf[:k]); err != nil {
+						return
+					}
+					n, left = n-k, left-k
 				}
-				n -= k
 				if tick > 0 {
 					if fl != nil {
 						fl.Flush()
 					}
-					time.Sleep(tick)
+					next = next.Add(tick)
+					time.Sleep(time.Until(next))
 				}
 			}
 		})

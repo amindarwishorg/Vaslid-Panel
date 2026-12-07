@@ -131,13 +131,18 @@ dev.223 … dev.237. These are datacentre paths, not Iranian networks.
 
 - **Accounting failure matrix (W-12, W-06), dev.268, Hetzner node, VLESS REALITY, user fm1, client = panel host, observer = relay:**
   `tests/real/client/fm.sh`: a paced 150 MB download (5 MB/s); the fault hits about 14 s into the transfer; the charge is read 40 s after it ends.
+  - **Correction:** the echo observer capped every paced rate at 3.2 MB/s (one 64 KiB write per 20 ms tick; harness bug fixed in tests/real/echo). The runs in this table ran at about 26 Mbit/s, not 5 MB/s. Their accounting results stand.
+  - **Re-run at real high rates after the fix (1000 MiB quota):**
+    - About 870 Mbit/s, no fault: overshoot +9.65 and +1.37 MiB.
+    - About 320 Mbit/s with a fault mid-transfer: agent kill -9 +0.24, agent restart +3.38, partition +2.06, panel restart +1.47 MiB.
+    - Every run ended limited. The charge minus the client's payload was +1.77/+1.78 MiB in every run. All within the bound (2 % + 256 KiB = 20.25 MiB).
 
   | Fault | Unlimited: client / charged (charged − client) | 100 MiB quota: client / charged, overshoot, status |
   |---|---|---|
   | none (baseline) | 143.05 / 144.84 MiB (+1.78, +1.25 %) | 98.44 / 100.22 MiB, +0.22 MiB, limited |
   | agent `kill -9` (systemd restart after 2 s) | 143.05 / 144.83 (+1.78) | 98.11 / 99.88, −0.12 MiB (stream stopped 0.12 MiB early), active |
   | agent restart | 143.05 / 144.82 (+1.77) | 98.42 / 100.20, +0.20 MiB, limited |
-  | panel restart | 143.05 / 144.83 (+1.78) | (below) |
+  | panel restart | 143.05 / 144.83 (+1.78) | 98.83 / 100.60, +0.60 MiB, limited |
   | partition panel→agent 30 s (iptables DROP on the agent port) | 143.05 / 144.83 (+1.77) | 98.72 / 100.50, +0.50 MiB, limited |
 
   - The difference to the client's payload is the same +1.77/+1.78 MiB in every case: the protocol and TLS overhead that the engine counts. No fault lost or double-counted a byte.
@@ -211,7 +216,20 @@ dev.223 … dev.237. These are datacentre paths, not Iranian networks.
   - **Device revoked by the admin:**
     - The VPN kept working until the app's next heartbeat (every 5 min). The app then signed out at **+244 s** with "the panel signed this device out", and the VPN ended.
     - By design, the VPN uses the user's credentials, not per-device ones (W-16). To cut a lost phone at once, reset the user's links as well; the subscription link is visible in the app.
-    - **Bug found and fixed in the app:** after signing in again, the connection tab still showed the previous session's error as a raw code (`خطا: device_revoked`). The code is now translated and cleared at a new sign-in (to be checked in app rc.2).
+    - **Bug found and fixed in the app:** after signing in again, the connection tab still showed the previous session's error as a raw code (`خطا: device_revoked`). The code is now translated and cleared at a new sign-in (checked in app rc.2, below).
+- **App 1.1.0-rc.2 (release build, same signer), emulator AVD `vaslid-test`, not a real phone.**
+  - Installed over rc.1 (`adb install -r`; rc.1 cannot offer rc.2 in the app because both have version code 1001000, the bug fixed in rc.2: `VersionsTest`).
+  - **Device revoke (W-48):** revoked while connected → signed out at +379 s (one heartbeat after connecting plus check time) with "دسترسی این دستگاه از طرف پنل لغو شد. دوباره وارد شوید."; the VPN ended. After a new login code and sign-in, the connection tab showed "قطع" with no previous error. Fix verified.
+  - **Endpoint matrix (W-23)**, user lease2, `app_matrix.py` (connect each endpoint, verified exit IP; IPsec rows skipped: the test Mac's VPN drops ESP-in-UDP; retired Stockholm skipped):
+    - 31 PASS: all encrypted VLESS/VMess/Trojan/Shadowsocks variants, REALITY, Hysteria2 and WireGuard on hetzner-node (exit 91.107.x.x), and VLESS/Trojan/VMess/SS through the relay tunnel to AWS (exit 3.225.x.x).
+    - 6 N/A: unencrypted VLESS/Trojan (`*-none`), not selectable while "allow insecure configurations" is off (the default, W-24).
+    - 1 FAIL then PASS: `m-ss-2022-256` stayed "reconnecting" once (130 s); re-run alone 2/2 PASS (64 s, 55 s). No node log entry; cause not found, recorded as a transient failure.
+- **Accounting with two users at once (W-06), dev.268:** fm1 (client: the panel host, VLESS REALITY, 150 MB) and fm2 (client: the AWS test node, Trojan TLS, 90 MB) download at the same time through hetzner-node; fm3 idle (`two_user.sh`).
+  - fm1: client 143.05 MiB, charged 144.83 MiB (+1.78, +1.25 %).
+  - fm2: client 85.83 MiB, charged 87.61 MiB (+1.78, +2.07 %).
+  - fm3: 0.00 MiB.
+  - Each user is charged only its own traffic, with the same per-connection overhead as alone. No byte went to the wrong user.
+- **Failure matrix, panel restart under a 100 MiB quota (W-12):** client 98.83 MiB, charged 100.60 MiB, overshoot +0.60 MiB (bound 2 % + 256 KiB), status limited.
 - **Upload root cause, emulated networks (W-18…W-22). SIMULATION, not Iran networks.**
   - Setup:
     - Client: the panel host (Hetzner nbg1) running hiddify-core per link.
