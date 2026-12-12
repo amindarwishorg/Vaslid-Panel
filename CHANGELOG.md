@@ -35,6 +35,11 @@ for Android 1.1.0**.
 - **Fixed (new in 1.4.0):** after an exit node's agent was rolled back and upgraded again, its tunnel stayed "provisioning": the relay was not rendered again and never got the tunnel back. An agent version change now renders the node's tunnel peers too, and a tunnel whose side does not apply its configuration for 5 minutes fails, so the automatic recovery applies it again.
 
 ### Accounting and limits
+
+- **Per-device VPN credentials for the app** (W-16): every app device gets its own credentials (Xray, Hysteria2, WireGuard, IKEv2/XAuth), counted as its user everywhere. Revoking or signing out one device ends that device's sessions within seconds, without resetting the user's links; the user's other devices and external clients stay connected. App devices are counted by their credential for the device limit (two phones behind one NAT address are two devices). A link reset also rotates device credentials. Agent feature `device-creds`; older agents keep the user's credentials.
+- **Shared upload limit** (W-11): one upload bucket per user on a node for every protocol (before: Xray, Hysteria2 and tunnels could each use the full rate at the same time).
+- Fixed: Hysteria2 traffic of two client ids of one user overwrote instead of adding up (only reachable with device credentials).
+- Security: built with Go 1.27.5 and golang.org/x/net v0.64.0 (advisories GO-2026-7037, -7038, -7039, -7049, -7051, -7052 in net/http, HTTP/2, encoding/json, mime/multipart).
 - Kernel quota backstop: per leased user, an nftables quota over every plane, with the threshold taken from the measured kernel/engine ratio, and a soft hold before the lease hold. The aim is minimal overshoot and no early cut.
 - Byte lease v2 follow-up: sessions count as demand; no cut after a node switch near the end of a quota.
 - **Fixed (v1.3.0 affected):** in the last 256 MiB of a quota, an idle node held a zero lease, so the user was taken out of it and could connect only to the node it used last (other nodes refused the login: no session, so nothing asked for a lease). Idle nodes now keep a 2 MiB connection seed; the session it lets in is demand. Found on the test panel: IKEv2 with 100 MiB left. The lease simulation now models refused connections (23 of 72 scenarios failed before the fix).
