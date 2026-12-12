@@ -29,9 +29,10 @@ Persian summary: ابتدا از پنل بکاپ بگیرید و یک نسخه �
    aes-128-gcm را صریحاً اعلام می‌کنند (لینک‌های قبلی همچنان کار می‌کنند).
 6. **بازگشت (در صورت نیاز):** آپدیت‌کننده در خطا خودش برمی‌گرداند. برای بازگشت دستی،
    install.sh نسخه v1.3.0 را با `--restore` و فایل بکاپ قبل از آپدیت اجرا کنید
-   (`/var/lib/vaslid/backups/pre-update-v1.3.0-*.tar.gz`)؛ نودهای v1.4.0 با پنل v1.3.0
-   به شکل امن (fail-closed) کار می‌کنند و بعد از بازگشت پنل، نودها را هم به v1.3.0
-   برگردانید.
+   (`/var/lib/vaslid/backups/pre-update-v1.3.0-*.tar.gz`) و سپس نودها را هم با
+   update-node.sh نسخه v1.3.0 برگردانید (بازگرداندن بکاپ قبل از آپدیت و Agent نسخه
+   v1.3.0 در نسخه‌های آزمایشی قبلی آزمایش شده است؛ ترکیب پنل v1.3.0 با نود v1.4.0
+   آزمایش نشده است، پس نودها را هم برگردانید).
 
 ## Owner's checklist: upgrading the production panel from v1.3.0
 
@@ -53,7 +54,9 @@ connected throughout (docs/test-evidence.md, session 17).
    aes-128-gcm at the next subscription refresh (old links keep working).
 6. Rollback if ever needed: the updater rolls back by itself on failure; by
    hand, run v1.3.0's install.sh with `--restore` and the pre-update backup,
-   then put the nodes back on v1.3.0.
+   then put the nodes back on v1.3.0 (restore of the pre-update backup and the
+   v1.3.0 agent rollback were tested on the RCs; a v1.3.0 panel with v1.4.0
+   nodes was not tested, so roll the nodes back too).
 
 ## 1. Upgrade (from v1.0.0 … v1.3.0)
 
