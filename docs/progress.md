@@ -1,5 +1,23 @@
 # Progress log
 
+## Session 18 (2026-12-12): v1.5.0 + Vaslid VPN 1.2.0 (branch dev/v1.5.0)
+
+Owner's phone results recorded (OWNER REPORTED: IKEv2 failed, everything else worked). Plan and
+traceability: docs/v1.5.0-plan.md (U-01…U-27); evidence: test-evidence session 18.
+- **IKEv2 root causes, each reproduced on the real path and fixed:** ACME profiles pinned the
+  placeholder certificate; decrypted IPsec inherited the tunnel mark behind a WireGuard relay;
+  ESP-in-UDP larger than the tunnel MTU; the IPsec tunnel engine never carried client IPsec
+  (`if_id_in`); MSS 1360 too large for paths < 1464 bytes without ICMP (now 1320, helper TUN
+  1360). Verified: built-in and helper, direct and via both tunnel engines, Hetzner and AWS,
+  `.sswan` in the official strongSwan client, XAuth via the IPsec engine.
+- **App 1.2.0:** server/protocol tabs, real ping (setup vs RTT; IKE RTT), group test, refresh
+  with reconcile, About from the panel, IPsec counters; official 1.0.0 → 1.2.0 upgrade kept login.
+- **External devices** (schema 17) with a real 3-device test; found and fixed: an address kick cut
+  the external device too (F-150-01).
+- Measured: shared upload limit ≤ +2 % over 40 s at 20/40/100; quota overshoot; relay reboot;
+  panel upgrade chain 1.3.0 → 1.4.0 → 1.4.2 → 1.5.0 identical (local, built from the tags).
+- Not done: battery, Iranian upload, external penetration test, many-flow test.
+
 ## Session 17 (2026-12-12): rebuilt test environment, v1.4.0 + Vaslid VPN 1.1.0 released
 
 AWS us-east-1 (Virginia, incl. the former test node) became the owner's production and was not

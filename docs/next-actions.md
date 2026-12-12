@@ -1,22 +1,25 @@
 # Next actions (resume point, session 18, branch dev/v1.5.0)
 
-Target: Panel/Agent/Relay **v1.5.0**, Vaslid VPN **1.2.0**. Owner's real-phone results (OWNER
-REPORTED): APK install with Play Protect OK, V2Box OK, every protocol tried OK except IKEv2,
-XAuth OK; IKEv2 via the relay doubtful (app and downloaded profiles); upload could be better.
+Target: Panel/Agent/Relay **v1.5.0**, Vaslid VPN **1.2.0**. State: docs/v1.5.0-plan.md
+(traceability U-01…U-27), docs/test-evidence.md session 18, CHANGELOG [1.5.0],
+docs/upgrade-1.5.0.md.
 
-Done (commit 12ed2a6):
-- Test path: the Mac's VPN (NordVPN) drops zero-checksum UDP (proven with a raw-socket probe),
-  so ESP-in-UDP never reached the emulator. Clean path = user-space UDP forwarder on the test
-  panel host (`vt-udpfwd`, ports 500/4500, re-sends with checksums) + Mac DNS override
-  (`dnsov.py`, emulator `-dns-server 127.0.0.1`). Panel host's test strongSwan is stopped while it runs.
-- IKEv2 root causes fixed: (1) .sswan/.mobileconfig pinned the ACME placeholder cert;
-  (2) decrypted tunnel packets inherited the tunnel mark (shaper ingress connmark) → no data
-  through a WireGuard relay; (3) relay MTU/MSS for IPsec clients.
-- Real (emulator, clean path): built-in IKEv2 direct CA main 20 MB up/down + UDP + DNS from
-  18.145.66.11; lockdown on → still connects; helper IKEv2 via relay (mark fix hot-applied on the
-  CA node: `iptables -t mangle -I PREROUTING 1 -i vt+ -m policy --dir in --pol ipsec -j MARK --set-mark 0`,
-  remove after the v1.5.0 agent is installed) 1 MB up/down + UDP from 50.18.100.223.
+Done: every IKEv2 root cause fixed and verified on the real path; app 1.2.0 UI (tabs, ping,
+refresh, About); external devices (schema 17); speed/quota/upgrade/relay-reboot measurements;
+security review round F-150; app 1.2.0 built and signed (dist/android, same signer f9d8b662…).
+The temporary PREROUTING mark rule on the CA node is gone (the v1.5.0 agent renders the rule).
 
-Next: IPsec engine T-07 (hypothesis: xfrmi if_id S vs client policies if_id 0 → XfrmInNoPols);
-app UI (server/protocol tabs, ping UI with ProbeDetail/ProbeIKE, refresh states, About from
-panel); then speed/quota/devices/SS2022/battery/MTU; release.
+Release steps (in order):
+1. CI green on dev/v1.5.0 → PR to main → merge.
+2. Tag `v1.5.0-rc.1` on main → release workflow → install the official rc assets on the test
+   panel/nodes (`update-panel.sh` / `update-node.sh` with the pinned sha256) → smoke: login, a
+   subscription, IKEv2 + one Xray endpoint in the app, tunnels active.
+3. Tag `v1.5.0` → release workflow → attach `dist/android/*` (APK, AAB, SBOM, notices, signer,
+   SHA256SUMS, IPsec helper source) → install the official assets on the test environment.
+4. `~/.vaslid-test/mk_handover_v150.sh v1.5.0 1.2.0` (HANDOVER.md, mode 600, admin URL with
+   the secret path).
+
+Test-path notes: emulator DNS → Mac `dnsov.py` (tun.vaslid.com → test panel host) → `vt-udpfwd`
+(500/4500 → relay). Retarget both to test a node directly. The relay's echo/sink units are
+transient (restart after a reboot). Always-on is off on the AVD; strongSwan 2.7.0 installed there.
+Not done: battery (§21), Iranian upload (§23), many-flow test, external penetration test.
