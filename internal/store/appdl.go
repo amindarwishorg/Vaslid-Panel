@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -50,6 +51,26 @@ func (s *Store) AddAppRelease(ctx context.Context, r *AppRelease) error {
 		r.ReleasedAt = now
 	}
 	r.NotesFa, r.NotesEn = clipText(r.NotesFa, 2000), clipText(r.NotesEn, 2000)
+	// Pre-releases share the version code of the version they lead to
+	// (1.1.0-rc.3 = 1.1.0 = 1001000; the app orders equal codes by name).
+	// The final release then replaces its own pre-release in place (same
+	// row: an active pre-release becomes the active final release); any
+	// other upload of a code already present is refused.
+	var oldID int64
+	var oldName string
+	var oldActive int
+	err := s.DB.QueryRowContext(ctx, `SELECT id, version_name, active FROM app_releases WHERE flavor=? AND version_code=?`, r.Flavor, r.VersionCode).Scan(&oldID, &oldName, &oldActive)
+	if err == nil {
+		if !isPrereleaseOf(oldName, r.VersionName) {
+			return ErrConflict
+		}
+		if _, err := s.DB.ExecContext(ctx, `UPDATE app_releases SET version_name=?, sha256=?, size=?, signer_sha256=?, min_sdk=?, notes_fa=?, notes_en=?, file_name=?, mandatory=?, released_at=?, created_at=? WHERE id=?`,
+			r.VersionName, r.SHA256, r.Size, r.SignerSHA256, r.MinSDK, r.NotesFa, r.NotesEn, r.FileName, b2i(r.Mandatory), r.ReleasedAt, now, oldID); err != nil {
+			return mapErr(err)
+		}
+		r.ID, r.CreatedAt, r.Active = oldID, now, oldActive == 1
+		return nil
+	}
 	res, err := s.DB.ExecContext(ctx, `INSERT INTO app_releases(version_name, version_code, flavor, sha256, size, signer_sha256, min_sdk, notes_fa, notes_en, file_name, active, mandatory, released_at, created_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,0,?,?,?)`, r.VersionName, r.VersionCode, r.Flavor, r.SHA256, r.Size, r.SignerSHA256, r.MinSDK, r.NotesFa, r.NotesEn, r.FileName, b2i(r.Mandatory), r.ReleasedAt, now)
 	if err != nil {
@@ -306,4 +327,10 @@ func (s *Store) UserDownloadHistory(ctx context.Context, uid int64, days int) (m
 		out[d] = n
 	}
 	return out, rows.Err()
+}
+
+// isPrereleaseOf: pre is a pre-release ("1.1.0-rc.3") of final ("1.1.0").
+func isPrereleaseOf(pre, final string) bool {
+	base, suffix, ok := strings.Cut(pre, "-")
+	return ok && suffix != "" && base == final && !strings.Contains(final, "-")
 }
