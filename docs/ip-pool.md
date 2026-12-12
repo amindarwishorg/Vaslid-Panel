@@ -142,7 +142,10 @@ IPs, stop, start (a new auto IP is assigned), associate the Elastic IPs with
 their secondary private IPs again, **update** (do not delete: resolvers then
 cache the missing name for up to the zone's negative TTL, 30 min here) the
 DNS record of the node and the main IP's hosts, wait until the node is
-online and run *Detect node IPs*.
+online and run *Detect node IPs*. Since v1.4.1 *Detect node IPs* follows the node's
+new main address in the pool (before, it only reported a mismatch and kept
+the released one); an automatic location is looked up again, a manual one
+kept, and a main IP with an owner or selected users gets a visible note.
 
 **Capacity** is not fixed in the code. It depends on: the account's Elastic
 IP quota (`aws service-quotas get-service-quota --service-code ec2 --quota-code L-0263D0A3`),

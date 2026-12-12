@@ -190,7 +190,25 @@ func (s *Store) refreshSynced(ctx context.Context, ip *NodeIP, a SyncAddr, actor
 		fill("region", ip.Region, a.Region, regionRe.MatchString(a.Region))
 		if a.PublicIP != "" && a.PublicIP != ip.PublicIP {
 			unused := ip.Source == "sync" && (ip.Status == IPAvailable || ip.Status == IPReserved) && len(ip.CoreIDs) == 0 && len(ip.HostIDs) == 0 && !ip.IsMain()
-			if unused {
+			if ip.IsMain() {
+				// the node's own (provider-assigned) address changed, e.g.
+				// an AWS stop/start: it is what the node sends from now, so
+				// the pool follows it (location looked up again unless set
+				// by hand); with an owner or selected users the change is
+				// also flagged, as their address is now another one
+				set = append(set, "public_ip=?", "geo=CASE WHEN geo<>'' AND json_extract(geo,'$.manual') IS 1 THEN geo ELSE '' END")
+				args = append(args, a.PublicIP)
+				changed = true
+				if ip.OwnerUserID != nil || len(ip.UserIDs) > 0 {
+					set = append(set, "last_error=?")
+					args = append(args, fmt.Sprintf("the node's main public address changed from %s to %s (provider); its users now use the new address", ip.PublicIP, a.PublicIP))
+				} else if strings.Contains(ip.LastError, "reports public address") {
+					set = append(set, "last_error=''")
+				}
+				if err := ipEvent(ctx, tx, now, ip.ID, ip.NodeID, actor, "sync_public", ip.PublicIP+" -> "+a.PublicIP+" (main address)"); err != nil {
+					return err
+				}
+			} else if unused {
 				set = append(set, "public_ip=?")
 				args = append(args, a.PublicIP)
 				changed = true
