@@ -710,6 +710,9 @@ func (s *Store) ResetUserCredentials(ctx context.Context, id int64) (*User, erro
 	if err := s.RotateUserDeviceCreds(ctx, id); err != nil {
 		return nil, err
 	}
+	if err := s.rotateExternalTokens(ctx, id); err != nil {
+		return nil, err
+	}
 	return s.GetUser(ctx, id)
 }
 

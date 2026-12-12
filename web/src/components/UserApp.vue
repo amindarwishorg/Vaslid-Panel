@@ -63,6 +63,22 @@ async function device(dv, action) {
   }
   load()
 }
+// v1.5.0 external devices: an own link (own credentials, one device)
+const extName = ref('')
+const extLink = ref(null) // { id, url } shown once on demand
+const appDevs = () => d.value.devices.filter((x) => x.kind !== 'external')
+const extDevs = () => d.value.devices.filter((x) => x.kind === 'external')
+async function addExternal() {
+  const r = await act(() => post(`/users/${props.id}/external-devices`, { name: extName.value.trim() }), t('دستگاه خارجی ساخته شد'))
+  extLink.value = { id: r.device.id, url: r.url }; extName.value = ''; load()
+}
+async function showLink(dv) { const r = await get(`/app/devices/${dv.id}/link`); extLink.value = { id: dv.id, url: r.url } }
+async function revokeExternal(dv) {
+  if (!(await confirmBox(t('لینک این دستگاه از کار بیفتد؟ اتصال‌های آن قطع می‌شود و لینک کاربر و دستگاه‌های دیگر تغییری نمی‌کنند.'), true))) return
+  await act(() => post(`/app/devices/${dv.id}/revoke`), t('انجام شد'))
+  if (extLink.value && extLink.value.id === dv.id) extLink.value = null
+  load()
+}
 const limitHint = t('-۱ = پیش‌فرض پنل، ۰ = نامحدود')
 const eff = (v) => (v === 0 ? t('نامحدود') : toFa(v))
 const confLabel = (c) => ({ strongbox: 'StrongBox', tee: 'TEE', software: t('نرم‌افزاری') }[c] || c)
@@ -104,14 +120,14 @@ const confLabel = (c) => ({ strongbox: 'StrongBox', tee: 'TEE', software: t('ن�
         <div class="row" style="margin-top:10px"><button class="primary" data-testid="app-save" @click="save">{{ t('ذخیره') }}</button><button @click="resetDownloads">{{ t('صفر کردن دانلودهای امروز') }}</button></div>
       </div>
       <div class="card">
-        <div class="card-h"><h3>{{ t('دستگاه‌های اپ') }} ({{ toFa(d.devices.filter((x) => !x.revoked_at).length) }} / {{ eff(d.access.effective_max_devices) }})</h3>
-          <button class="sm danger" :disabled="!d.devices.length" @click="revokeAll">{{ t('حذف همه') }}</button></div>
-        <div v-if="!d.devices.length" class="empty">{{ t('هنوز دستگاهی وارد نشده است') }}</div>
+        <div class="card-h"><h3>{{ t('دستگاه‌های اپ') }} ({{ toFa(appDevs().filter((x) => !x.revoked_at).length) }} / {{ eff(d.access.effective_max_devices) }})</h3>
+          <button class="sm danger" :disabled="!appDevs().length" @click="revokeAll">{{ t('حذف همه') }}</button></div>
+        <div v-if="!appDevs().length" class="empty">{{ t('هنوز دستگاهی وارد نشده است') }}</div>
         <div class="table-wrap" v-else>
           <table class="t small resp">
             <thead><tr><th>{{ t('دستگاه') }}</th><th>{{ t('اعتبار کلید') }}</th><th>{{ t('نسخه') }}</th><th>{{ t('وضعیت VPN') }}</th><th>{{ t('آخرین فعالیت') }}</th><th></th></tr></thead>
             <tbody>
-              <tr v-for="dv in d.devices" :key="dv.id" :style="dv.revoked_at ? 'opacity:.55' : ''">
+              <tr v-for="dv in appDevs()" :key="dv.id" :style="dv.revoked_at ? 'opacity:.55' : ''">
                 <td><b>{{ dv.name || '—' }}</b><div class="muted">Android {{ dv.os_version }}</div></td>
                 <td><span class="badge" :class="dv.confidence === 'software' ? 'b-pending' : 'b-active'">{{ confLabel(dv.confidence) }}</span></td>
                 <td class="ltr">{{ dv.app_version }} <span class="muted">{{ dv.flavor }}</span></td>
@@ -123,6 +139,37 @@ const confLabel = (c) => ({ strongbox: 'StrongBox', tee: 'TEE', software: t('ن�
                     <button class="sm" @click="device(dv, 'rename')" :aria-label="t('ویرایش')"><Icon name="edit" /></button>
                     <button class="sm" @click="device(dv, 'logout')">{{ t('خروج') }}</button>
                     <button class="sm danger" @click="device(dv, 'revoke')">{{ t('حذف') }}</button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card" data-testid="external-devices">
+        <div class="card-h"><h3>{{ t('دستگاه‌های خارجی (لینک اختصاصی)') }} ({{ toFa(extDevs().filter((x) => !x.revoked_at).length) }})</h3></div>
+        <p class="muted small">{{ t('برای هر برنامه دیگر (V2Box، v2rayN، strongSwan و …) یک لینک جدا بسازید: آن دستگاه اعتبارنامه خودش را دارد، روی سرورها یک دستگاه شمرده می‌شود (هر IP که داشته باشد) و با حذف آن فقط همان دستگاه قطع می‌شود. حجم، سرعت و انقضا همان کاربر است. تعداد آن‌ها حداکثر برابر محدودیت دستگاه کاربر است.') }}</p>
+        <div class="row">
+          <input v-model="extName" maxlength="60" :placeholder="t('نام دستگاه، مثلاً V2Box لپ‌تاپ')" data-testid="external-name">
+          <button class="primary" :disabled="!extName.trim()" data-testid="external-add" @click="addExternal">{{ t('ساخت لینک') }}</button>
+        </div>
+        <div v-if="extLink" class="alert" style="margin-top:8px" data-testid="external-link">
+          {{ t('لینک اختصاصی این دستگاه (فقط به همان دستگاه بدهید):') }}
+          <div class="row"><code class="ltr" style="word-break:break-all">{{ extLink.url }}</code><Copy :text="extLink.url" /></div>
+        </div>
+        <div class="table-wrap" v-if="extDevs().length">
+          <table class="t small resp">
+            <thead><tr><th>{{ t('دستگاه') }}</th><th>{{ t('ساخته‌شده') }}</th><th></th></tr></thead>
+            <tbody>
+              <tr v-for="dv in extDevs()" :key="dv.id" :style="dv.revoked_at ? 'opacity:.55' : ''">
+                <td><b>{{ dv.name }}</b></td>
+                <td>{{ ago(dv.created_at) }}</td>
+                <td class="wide">
+                  <span v-if="dv.revoked_at" class="badge b-error">{{ t('حذف شده') }}</span>
+                  <div v-else class="row" style="gap:4px">
+                    <button class="sm" @click="showLink(dv)">{{ t('نمایش لینک') }}</button>
+                    <button class="sm" @click="device(dv, 'rename')" :aria-label="t('ویرایش')"><Icon name="edit" /></button>
+                    <button class="sm danger" @click="revokeExternal(dv)">{{ t('حذف') }}</button>
                   </div>
                 </td>
               </tr>

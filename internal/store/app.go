@@ -355,7 +355,7 @@ func (s *Store) GetAppAccess(ctx context.Context, uid int64, withCode bool) (*Ap
 		a.EffVisible = a.CodeVisible == 1
 	}
 	a.Expired = a.CodeExpiresAt != nil && s.now() >= *a.CodeExpiresAt
-	s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_devices WHERE user_id=? AND revoked_at IS NULL`, uid).Scan(&a.Devices)
+	s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_devices WHERE user_id=? AND revoked_at IS NULL AND kind='app'`, uid).Scan(&a.Devices)
 	return a, nil
 }
 
@@ -541,6 +541,9 @@ type AppDevice struct {
 	VPNAt          *int64 `json:"vpn_at"`
 	RevokedAt      *int64 `json:"revoked_at"`
 	RevokeReason   string `json:"revoke_reason"`
+	// Kind (v1.5.0): "app" (Vaslid VPN) or "external" (a client with its
+	// own subscription link, CreateExternalDevice)
+	Kind string `json:"kind"`
 }
 
 // EnrollInput is what the app sends with a login code.
@@ -627,7 +630,7 @@ func (s *Store) Enroll(ctx context.Context, in EnrollInput) (*AppDevice, error) 
 			return ErrLoginLimit
 		}
 		var active int
-		tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_devices WHERE user_id=? AND revoked_at IS NULL`, uid).Scan(&active)
+		tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_devices WHERE user_id=? AND revoked_at IS NULL AND kind='app'`, uid).Scan(&active)
 		if m := eff(maxDev, set.MaxDevices); m > 0 && active >= m {
 			return ErrDeviceLimit
 		}
@@ -665,11 +668,11 @@ func (s *Store) Enroll(ctx context.Context, in EnrollInput) (*AppDevice, error) 
 	return dev, nil
 }
 
-const appDeviceCols = `d.id, d.user_id, u.username, d.key_id, d.public_key, d.name, d.os_version, d.app_version, d.app_build, d.flavor, d.confidence, d.attestation, d.session_version, d.created_at, d.last_seen_at, d.last_ip, d.vpn_state, d.vpn_protocol, d.vpn_host_id, d.vpn_at, d.revoked_at, d.revoke_reason`
+const appDeviceCols = `d.id, d.user_id, u.username, d.key_id, d.public_key, d.name, d.os_version, d.app_version, d.app_build, d.flavor, d.confidence, d.attestation, d.session_version, d.created_at, d.last_seen_at, d.last_ip, d.vpn_state, d.vpn_protocol, d.vpn_host_id, d.vpn_at, d.revoked_at, d.revoke_reason, d.kind`
 
 func scanAppDevice(sc interface{ Scan(...any) error }) (*AppDevice, error) {
 	d := &AppDevice{}
-	err := sc.Scan(&d.ID, &d.UserID, &d.Username, &d.KeyID, &d.PublicKey, &d.Name, &d.OSVersion, &d.AppVersion, &d.AppBuild, &d.Flavor, &d.Confidence, &d.Attestation, &d.SessionVersion, &d.CreatedAt, &d.LastSeenAt, &d.LastIP, &d.VPNState, &d.VPNProtocol, &d.VPNHostID, &d.VPNAt, &d.RevokedAt, &d.RevokeReason)
+	err := sc.Scan(&d.ID, &d.UserID, &d.Username, &d.KeyID, &d.PublicKey, &d.Name, &d.OSVersion, &d.AppVersion, &d.AppBuild, &d.Flavor, &d.Confidence, &d.Attestation, &d.SessionVersion, &d.CreatedAt, &d.LastSeenAt, &d.LastIP, &d.VPNState, &d.VPNProtocol, &d.VPNHostID, &d.VPNAt, &d.RevokedAt, &d.RevokeReason, &d.Kind)
 	return d, err
 }
 
@@ -733,7 +736,7 @@ func (s *Store) RevokeUserAppDevices(ctx context.Context, uid int64, reason stri
 	defer s.BumpRevisions(ctx, nil) // W-16, see RevokeAppDevice
 	var n int64
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE app_devices SET revoked_at=?, revoke_reason=?, session_version=session_version+1 WHERE user_id=? AND revoked_at IS NULL`, s.now(), clipText(reason, 120), uid)
+		res, err := tx.ExecContext(ctx, `UPDATE app_devices SET revoked_at=?, revoke_reason=?, session_version=session_version+1 WHERE user_id=? AND revoked_at IS NULL AND kind='app'`, s.now(), clipText(reason, 120), uid)
 		if err != nil {
 			return err
 		}
@@ -1025,7 +1028,7 @@ type AppStats struct {
 func (s *Store) GetAppStats(ctx context.Context, day string) AppStats {
 	var st AppStats
 	now := s.now()
-	s.DB.QueryRowContext(ctx, `SELECT COUNT(DISTINCT user_id), COUNT(*) FROM app_devices WHERE revoked_at IS NULL`).Scan(&st.Users, &st.Devices)
+	s.DB.QueryRowContext(ctx, `SELECT COUNT(DISTINCT user_id), COUNT(*) FROM app_devices WHERE revoked_at IS NULL AND kind='app'`).Scan(&st.Users, &st.Devices)
 	s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_devices WHERE revoked_at IS NOT NULL`).Scan(&st.Revoked)
 	s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_devices WHERE revoked_at IS NULL AND vpn_state='connected' AND vpn_at>=?`, now-600).Scan(&st.Connected)
 	s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_devices WHERE revoked_at IS NULL AND last_seen_at>=?`, now-86400).Scan(&st.SeenToday)

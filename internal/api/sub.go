@@ -112,15 +112,26 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request, prefix str
 	}
 	ctx := r.Context()
 	u, err := s.S.GetUserBySubToken(ctx, tok)
+	// v1.5.0: an external device's own link (its credentials, one device)
+	external := false
 	if err != nil {
-		http.NotFound(w, r)
-		return
+		if u, _, err = s.S.GetUserByDeviceToken(ctx, tok); err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		external = true
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Robots-Tag", "noindex")
 	sc, err := subscription.Load(ctx, s.S, u)
 	if err != nil {
 		http.Error(w, "error", 500)
+		return
+	}
+	if external && len(parts) >= 2 && (parts[1] == "app" || parts[1] == "reset") {
+		// no app section and no self reset on a device link (the user's own
+		// link manages the account)
+		http.NotFound(w, r)
 		return
 	}
 	if len(parts) >= 2 && parts[1] == "app" {
@@ -195,7 +206,9 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request, prefix str
 	// device; when the limit is full, new devices are rejected.
 	client, platform := clientInfo(r.UserAgent())
 	browser := isBrowser(r)
-	if !browser {
+	// an external device is already one registered device: no fetch-based
+	// registration (that would count it twice)
+	if !browser && !external {
 		hwid := r.Header.Get("X-Hwid")
 		if hwid == "" {
 			hwid = r.Header.Get("X-Device-Id")
@@ -226,8 +239,8 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request, prefix str
 		page, err := sc.RenderPage(subURL, n, s.subCSRF(tok), subscription.PageOptions{
 			Lang: pageLang(r.Header.Get("Accept-Language")), Platform: platform,
 			AssetBase: prefix + "/" + subscription.BrandAssetsDir + "/" + subscription.BrandVersion(),
-			App:       s.pageAppSection(w, r, prefix, u),
-			Meta:      s.hostMeta(ctx, sc)})
+			App:       pageApp(external, func() *subscription.AppSection { return s.pageAppSection(w, r, prefix, u) }),
+			Meta:      s.hostMeta(ctx, sc), Device: external})
 		if err != nil {
 			http.Error(w, "error", 500)
 			return
@@ -266,3 +279,11 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request, prefix str
 }
 
 func b64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+
+// pageApp: no app section (login code) on an external device's page.
+func pageApp(external bool, f func() *subscription.AppSection) *subscription.AppSection {
+	if external {
+		return nil
+	}
+	return f()
+}
