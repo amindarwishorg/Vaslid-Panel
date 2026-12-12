@@ -1,0 +1,39 @@
+package store
+
+import (
+	"context"
+	"testing"
+)
+
+// v1.5.0 About customization: settings saved by an older panel (no
+// "about") load with every item shown; links and texts are validated; a
+// saved customization round-trips with a new settings version.
+func TestAppAboutSettings(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	old := `{"version":7,"enabled":true,"app_name":"Vaslid VPN","download_enabled":true,"download_per_day":2,"download_concurrent":8,"reset_tz":"UTC","login_limit":5,"max_devices":3,"code_visible":true,"auto_code":true,"mock_location":true,"auto_reconnect_default":true,"primary_color":"#0E9F6E","accent_color":"#2563EB"}`
+	if err := s.SetSetting(ctx, SetAppSettings, old); err != nil {
+		t.Fatal(err)
+	}
+	a := s.AppSettings(ctx)
+	if a.Version != 7 || a.About != (AppAbout{}) {
+		t.Fatalf("v1.4 settings: %+v", a)
+	}
+	for _, bad := range []AppAbout{{WebsiteURL: "http://x.example"}, {SourceURL: "javascript:alert(1)"}, {SupportURL: "ftp://x"},
+		{TitleFa: "a<b"}, {TitleEn: "two\nlines"}, {SupportURL: "https://x.example/\"q"}, {BrandFa: string(make([]rune, 501))}} {
+		b := a
+		b.About = bad
+		if err := b.Validate(); err == nil {
+			t.Fatalf("accepted %+v", bad)
+		}
+	}
+	a.About = AppAbout{HideVersion: true, HideSource: true, TitleFa: " درباره ما ", WebsiteURL: "https://vaslid.example", SupportURL: "tg://resolve?domain=x", SupportFa: "تلگرام"}
+	saved, err := s.SaveAppSettings(ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := s.AppSettings(ctx)
+	if got.Version != 8 || saved.Version != 8 || got.About.TitleFa != "درباره ما" || !got.About.HideSource || got.About.SupportURL != "tg://resolve?domain=x" {
+		t.Fatalf("round trip: %+v", got.About)
+	}
+}

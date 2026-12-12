@@ -64,6 +64,16 @@ func swanLocalAddrs(local, mainOnly string) string {
 	return ""
 }
 
+// swanIfID: the children line binding a core's inbound SAs and policies to
+// the XFRM interface of the strict IPsec-engine tunnel that carries its
+// address ("" when none).
+func swanIfID(s *contract.StrongSwanSpec, local string) string {
+	if id, ok := s.TunnelIfIDs[local]; ok && local != "" && id > 0 {
+		return fmt.Sprintf("        if_id_in = %d\n", id)
+	}
+	return ""
+}
+
 // RenderSwanctl renders /etc/swanctl/conf.d/vaslid.conf for every IPsec
 // based core (s normalized: lists only).
 //
@@ -117,10 +127,10 @@ func RenderSwanctl(s *contract.StrongSwanSpec, blocked map[int64]bool, mainOnly 
         esp_proposals = aes256gcm16,aes128gcm16,aes256-sha256,aes128-sha256,aes256-sha1,default
         dpd_action = clear
         rekey_time = 0s
-      }
+%s      }
     }
   }
-`, name, swanLocalAddrs(k.Local, mainOnly), local, name)
+`, name, swanLocalAddrs(k.Local, mainOnly), local, name, swanIfID(s, k.Local))
 		if k.Mode == "cert" && k.PSK != "" {
 			// Optional second connection for clients that only support PSK + EAP.
 			pname := swanConnName("ikev2psk", k.CoreID)
@@ -145,10 +155,10 @@ func RenderSwanctl(s *contract.StrongSwanSpec, blocked map[int64]bool, mainOnly 
         local_ts = 0.0.0.0/0
         esp_proposals = aes256gcm16,aes256-sha256,aes128-sha256,default
         dpd_action = clear
-      }
+%s      }
     }
   }
-`, pname, swanLocalAddrs(k.Local, mainOnly), swanStr("psk."+k.ServerID), pname)
+`, pname, swanLocalAddrs(k.Local, mainOnly), swanStr("psk."+k.ServerID), pname, swanIfID(s, k.Local))
 		}
 	}
 	if len(ikev2) > 0 {
@@ -182,10 +192,10 @@ func RenderSwanctl(s *contract.StrongSwanSpec, blocked map[int64]bool, mainOnly 
         local_ts = 0.0.0.0/0
         esp_proposals = aes256-sha256,aes256-sha1,aes128-sha1,3des-sha1,default
         dpd_action = clear
-      }
+%s      }
     }
   }
-`, name, swanLocalAddrs(x.Local, mainOnly), v1local(x.Local), name)
+`, name, swanLocalAddrs(x.Local, mainOnly), v1local(x.Local), name, swanIfID(s, x.Local))
 	}
 	if len(xauth) > 0 {
 		x := xauth[0]
@@ -209,10 +219,10 @@ func RenderSwanctl(s *contract.StrongSwanSpec, blocked map[int64]bool, mainOnly 
         remote_ts = dynamic[udp]
         esp_proposals = aes256-sha1,aes128-sha1,3des-sha1,default
         dpd_action = clear
-      }
+%s      }
     }
   }
-`, name, swanLocalAddrs(l.Local, mainOnly), v1local(l.Local), name)
+`, name, swanLocalAddrs(l.Local, mainOnly), v1local(l.Local), name, swanIfID(s, l.Local))
 	}
 	b.WriteString("}\n\npools {\n")
 	for _, p := range pools {

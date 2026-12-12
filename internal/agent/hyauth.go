@@ -104,7 +104,9 @@ func (a *Agent) hyAuthenticate(coreID int64, req hyAuthReq) hyAuthResp {
 			if k, ok := a.kickedUsers[uid]; ok && time.Now().Before(k.until) {
 				return hyAuthResp{}
 			}
-			if k, ok := a.kickedHy[strconv.FormatInt(uid, 10)+"|"+ip]; ok && time.Now().Before(k.until) {
+			// an address kick is for the user's own credential; a device
+			// credential behind that address is another device (v1.5.0)
+			if k, ok := a.kickedHy[strconv.FormatInt(uid, 10)+"|"+ip]; ok && u.Device == 0 && time.Now().Before(k.until) {
 				return hyAuthResp{}
 			}
 			devKey := contract.DeviceIdentity(contract.ProtoHysteria2, "hy2ip:"+ip, ip)

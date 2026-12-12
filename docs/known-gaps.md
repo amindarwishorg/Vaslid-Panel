@@ -17,11 +17,19 @@
     the scan answered SAFE and the in-app update 1.0.0 → 1.1.0-rc.1
     installed (`result=ALLOW`). No setting was changed. Every new APK hash
     needs that scan until the developer is verified (still External).
-59. **Shadowsocks 2022 and TCP half-close** (External Limitation,
-    Xray-core): a client that half-closes its side (e.g. `printf | nc`)
-    loses the answer, because Xray's SS-2022 outbound (sing bridge) closes
-    both directions. Browsers and apps are not affected; other protocols
-    keep half-close. Affects every Xray-based client, not only Vaslid VPN.
+59. **TCP half-close through Xray** (External Limitation, Xray-core;
+    re-measured v1.5.0): a client that half-closes its side (e.g.
+    `printf | nc` to a server that answers after EOF) loses the answer.
+    v1.4 recorded it for Shadowsocks 2022 on the app's TUN path; the
+    v1.5.0 harness (`TestXrayHalfClose`, real Xray 26.11.9 server and
+    client, SOCKS and HTTP client inbounds) shows it for every protocol
+    measured: VLESS-WS, VMess-WS, SS-2022 and SS classic — Xray's relay ends
+    the connection at the first EOF. A normal request/answer exchange works
+    on all of them (control case in the same test). Browsers and apps do
+    not half-close and are not affected. Fixing it means patching
+    Xray-core on nodes and in the app (not done: no divergence from
+    upstream); the test logs the result, so an Xray update that keeps
+    half-close shows up at once.
 
 60. **Node Xray stays on v26.3.27** — closed in v1.4.0: nodes install
     Xray v26.11.9 (GO-2026-6651 fixed). Its new default refuses private

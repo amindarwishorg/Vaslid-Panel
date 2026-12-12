@@ -57,6 +57,7 @@ func (m *Manager) tunnelPorts(ctx context.Context) {
 		}
 	}
 	for _, t := range ts {
+		protocols.MarkTunnelIPsecClients(t, nodes[t.ExitNodeID])
 		if !t.Enabled {
 			continue
 		}

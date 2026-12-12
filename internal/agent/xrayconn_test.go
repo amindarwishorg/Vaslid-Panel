@@ -189,3 +189,47 @@ func TestKillXrayUsersVerifiesAfterThePreciseCut(t *testing.T) {
 		}
 	}
 }
+
+// v1.5.0: an address kick (the user's own credential beyond the device
+// limit) spares a device credential of the same user behind that address
+// (an external device or the app on the same host): real finding, the main
+// link's refusal also cut the external device. The routing block names
+// only the user's own emails.
+func TestIPKickSparesDeviceCredentialsBehindTheAddress(t *testing.T) {
+	a, r := testAgent(t)
+	ctx := context.Background()
+	st := sampleState()
+	if err := a.Apply(ctx, st); err != nil && !strings.Contains(err.Error(), "certificate") {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	a.xconn.conns = map[string]xrayConn{
+		"192.0.2.9|50000": {uid: 7, seen: now},          // the user's own link
+		"192.0.2.9|50001": {uid: 7, did: 12, seen: now}, // device 12 on the same host
+	}
+	n := len(r.Calls)
+	a.killXrayUsers(ctx, st.Xray, []int64{7}, "192.0.2.9", []string{"192.0.2.9"})
+	var kills []string
+	for _, c := range r.Calls[n:] {
+		if strings.HasPrefix(c, "ss -K") {
+			kills = append(kills, c)
+		}
+	}
+	if len(kills) != 1 || !strings.Contains(kills[0], "dport = :50000") || strings.Contains(kills[0], ":50001") {
+		t.Fatalf("address kick: %v", kills)
+	}
+	// only the device is known from the address: no address-wide fallback
+	delete(a.xconn.conns, "192.0.2.9|50000")
+	n = len(r.Calls)
+	a.killXrayUsers(ctx, st.Xray, []int64{7}, "192.0.2.9", []string{"192.0.2.9"})
+	for _, c := range r.Calls[n:] {
+		if strings.HasPrefix(c, "ss -K") {
+			t.Fatalf("address-wide kill with a device credential there: %s", c)
+		}
+	}
+	for _, e := range xrayOwnEmails(st.Xray, 7) {
+		if strings.Contains(e, ".d") {
+			t.Fatalf("device email in the address block: %s", e)
+		}
+	}
+}

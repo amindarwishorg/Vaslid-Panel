@@ -60,8 +60,13 @@ type Tunnel struct {
 	HealthyAt     *int64          `json:"healthy_at"`
 	CreatedAt     int64           `json:"created_at"`
 	UpdatedAt     int64           `json:"updated_at"`
-	Ports         []TunnelPort    `json:"ports"`
-	Keys          TunnelKeys      `json:"-"`
+	// ExitIPsecClients (computed, not stored): an IPsec-engine tunnel
+	// carries the exit address's IPsec clients (strict mode and an exit
+	// agent with contract.FeatureTunIPsecClients; v1.5.0). Set by
+	// protocols.MarkTunnelIPsecClients.
+	ExitIPsecClients bool         `json:"-"`
+	Ports            []TunnelPort `json:"ports"`
+	Keys             TunnelKeys   `json:"-"`
 }
 
 // TunnelKeys are the tunnel's secrets (sealed column).

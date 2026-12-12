@@ -142,9 +142,9 @@
     <string name="about_legal">درباره و مجوزها</string>
     <string name="version">نسخه</string>
     <string name="source_code">کد منبع برنامه</string>
-    <string name="about_legal_note">Vaslid VPN متن‌باز است. موتور اتصال از Xray-core (مجوز MPL 2.0) و کتابخانه‌های متن‌باز دیگر استفاده می‌کند؛ فهرست کامل و متن مجوزها در «مجوزهای متن‌باز» است. فونت: وزیرمتن (SIL OFL 1.1).</string>
+    <string name="about_legal_note">Vaslid VPN متن‌باز است. موتور اتصال از Xray-core (مجوز MPL 2.0)، strongSwan (مجوز GPLv2؛ کد منبع کامل در «کد منبع رسمی») و کتابخانه‌های متن‌باز دیگر استفاده می‌کند؛ فهرست کامل و متن مجوزها در «مجوزهای متن‌باز» است. فونت: وزیرمتن (SIL OFL 1.1).</string>
     <string name="close">بستن</string>
-    <string name="stats_ipsec_overhead">برای IPsec، حجم با سربار رمزنگاری شمرده می‌شود.</string>
+    <string name="stats_session_only">حجم این بخش فقط برای همین اتصال است؛ سهمیه شما با حسابداری سرور شمرده می‌شود.</string>
     <string name="health_checked_s">اتصال %1$s ثانیه پیش بررسی شد</string>
     <string name="health_checked_m">اتصال %1$s دقیقه پیش بررسی شد</string>
     <string name="unusable_show">نمایش سرورهایی که در این برنامه کار نمی‌کنند (%1$s)</string>
@@ -152,4 +152,25 @@
     <string name="other_servers">سرورهای دیگر</string>
     <string name="sec_protocol">رمزنگاری پروتکل</string>
     <string name="sec_weak">امنیت ضعیف</string>
+    <string name="about_title">درباره</string>
+    <string name="about_brand_default">Vaslid VPN، برنامه رسمی اتصال به سرورهای پنل شما.</string>
+    <string name="website">وب‌سایت</string>
+    <string name="legal_title">حقوقی و مجوزها</string>
+    <string name="source_code_official">کد منبع رسمی (شامل بخش strongSwan با مجوز GPLv2)</string>
+    <string name="refreshing">در حال به‌روزرسانی…</string>
+    <string name="refresh_failed_network">به‌روزرسانی انجام نشد: اتصال به پنل برقرار نشد.</string>
+    <string name="refresh_failed_server">به‌روزرسانی انجام نشد: پنل پاسخ نداد.</string>
+    <string name="retry">تلاش دوباره</string>
+    <string name="refreshed_ago">آخرین به‌روزرسانی: %1$s</string>
+    <string name="tested_ago">آخرین آزمون: %1$s</string>
+    <string name="ping_hint">تأخیر از همین گوشی و بیرون از VPN اندازه‌گیری می‌شود.</string>
+    <string name="test_group">آزمون این گروه</string>
+    <string name="test_progress">%1$s از %2$s</string>
+    <string name="ago_now">همین الان</string>
+    <string name="ago_min">%1$s دقیقه پیش</string>
+    <string name="ago_hour">%1$s ساعت پیش</string>
+    <string name="ago_day">%1$s روز پیش</string>
+    <string name="ping_setup">اتصال اول %1$s</string>
+    <string name="ping_ike">IKE</string>
+    <string name="other_protocols">سایر</string>
 </resources>

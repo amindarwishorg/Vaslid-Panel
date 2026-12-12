@@ -25,6 +25,8 @@ func (s *Server) appAdminRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/app/releases/{id}/activate", need(auth.PermSettings, s.apiAppReleaseActivate))
 	m.HandleFunc("DELETE /api/app/releases/{id}", need(auth.PermSettings, s.apiAppReleaseDelete))
 	m.HandleFunc("GET /api/users/{id}/app", need(auth.PermUsers, s.apiUserApp))
+	m.HandleFunc("POST /api/users/{id}/external-devices", need(auth.PermUsers, s.apiCreateExternalDevice))
+	m.HandleFunc("GET /api/app/devices/{did}/link", need(auth.PermUsers, s.apiExternalDeviceLink))
 	m.HandleFunc("PUT /api/users/{id}/app", need(auth.PermUsers, s.apiPatchUserApp))
 	m.HandleFunc("POST /api/users/{id}/app/code", need(auth.PermUsers, s.apiUserAppCode))
 	m.HandleFunc("POST /api/users/{id}/app/revoke-all", need(auth.PermUsers, s.apiUserAppRevokeAll))
@@ -261,4 +263,68 @@ func (s *Server) apiSetIPGeo(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r, "ip_geo_set", strconv.FormatInt(id, 10), "")
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// apiCreateExternalDevice (v1.5.0) gives one external client of a user its
+// own subscription link and credentials (counted as one device on the
+// nodes; revoked like an app device).
+func (s *Server) apiCreateExternalDevice(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	uid, err := pathID(r, "id")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	var in struct {
+		Name string `json:"name"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	u, err := s.S.GetUser(ctx, uid)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	d, tok, err := s.S.CreateExternalDevice(ctx, uid, in.Name)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.changed(r) // its credentials go to the nodes
+	s.S.AppEvent(ctx, "admin.external_create", uid, d.ID, clientIP(r), principal(r).Username)
+	s.audit(r, "app_device_external_create", strconv.FormatInt(uid, 10), "device "+strconv.FormatInt(d.ID, 10))
+	cp := *u
+	cp.SubToken = tok
+	writeJSON(w, 200, map[string]any{"device": d, "url": s.subURL(r, &cp)})
+}
+
+// apiExternalDeviceLink shows an external device's link again.
+func (s *Server) apiExternalDeviceLink(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id, err := pathID(r, "did")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	d, err := s.S.GetAppDevice(ctx, id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	tok, err := s.S.ExternalDeviceToken(ctx, id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	u, err := s.S.GetUser(ctx, d.UserID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	cp := *u
+	cp.SubToken = tok
+	s.audit(r, "app_device_external_link", strconv.FormatInt(d.UserID, 10), "device "+strconv.FormatInt(id, 10))
+	writeJSON(w, 200, map[string]any{"url": s.subURL(r, &cp)})
 }

@@ -65,6 +65,74 @@ type AppSettings struct {
 	HelpURL       string `json:"help_url"`
 	PrimaryColor  string `json:"primary_color"`
 	AccentColor   string `json:"accent_color"`
+	// About (v1.5.0): the About section of the app's Account tab. The zero
+	// value is the v1.4 section (every item shown, the app's own texts), so
+	// settings saved by older panels need no migration.
+	About AppAbout `json:"about"`
+}
+
+// AppAbout customizes the app's About section. The licenses and the
+// source code offer (the strongSwan helper is GPLv2) cannot be hidden: the
+// app always keeps them in its Legal section; Hide* removes only the
+// shortcuts from About.
+type AppAbout struct {
+	Hidden       bool   `json:"hidden"` // the whole About section
+	HideTitle    bool   `json:"hide_title"`
+	HideVersion  bool   `json:"hide_version"`
+	HideBrand    bool   `json:"hide_brand"`
+	HideWebsite  bool   `json:"hide_website"`
+	HideSupport  bool   `json:"hide_support"`
+	HideSource   bool   `json:"hide_source"`
+	HideLicenses bool   `json:"hide_licenses"`
+	TitleFa      string `json:"title_fa"` // "" = the app's own
+	TitleEn      string `json:"title_en"`
+	BrandFa      string `json:"brand_fa"` // "" = the app's own text
+	BrandEn      string `json:"brand_en"`
+	WebsiteURL   string `json:"website_url"` // https://
+	WebsiteFa    string `json:"website_label_fa"`
+	WebsiteEn    string `json:"website_label_en"`
+	SupportURL   string `json:"support_url"` // https://, tg:// or mailto:
+	SupportFa    string `json:"support_label_fa"`
+	SupportEn    string `json:"support_label_en"`
+	SourceURL    string `json:"source_url"` // "" = the app's repository
+}
+
+func (a *AppAbout) validate() error {
+	bad := func(m string) error { return &ValidationError{Msg: m} }
+	for _, p := range []*string{&a.TitleFa, &a.TitleEn, &a.WebsiteFa, &a.WebsiteEn, &a.SupportFa, &a.SupportEn} {
+		*p = strings.TrimSpace(*p)
+		if len([]rune(*p)) > 60 || strings.ContainsAny(*p, "<>\r\n") {
+			return bad("عنوان‌های بخش «درباره» حداکثر ۶۰ نویسه، یک خط و بدون < > باشند")
+		}
+	}
+	for _, p := range []*string{&a.BrandFa, &a.BrandEn} {
+		*p = strings.TrimSpace(*p)
+		if len([]rune(*p)) > 500 || strings.ContainsAny(*p, "<>") {
+			return bad("متن برند حداکثر ۵۰۰ نویسه و بدون < > باشد")
+		}
+	}
+	link := func(p *string, schemes ...string) bool {
+		*p = strings.TrimSpace(*p)
+		if *p == "" {
+			return true
+		}
+		if len(*p) > 300 || strings.ContainsAny(*p, " <>\"'\\") {
+			return false
+		}
+		for _, sc := range schemes {
+			if strings.HasPrefix(strings.ToLower(*p), sc) && len(*p) > len(sc) {
+				return true
+			}
+		}
+		return false
+	}
+	if !link(&a.WebsiteURL, "https://") || !link(&a.SourceURL, "https://") {
+		return bad("لینک وب‌سایت و کد منبع باید با https:// شروع شود")
+	}
+	if !link(&a.SupportURL, "https://", "tg://", "mailto:") {
+		return bad("لینک پشتیبانی باید با https://، tg:// یا mailto: شروع شود")
+	}
+	return nil
 }
 
 // DefaultAppSettings are used until the admin saves the page.
@@ -125,7 +193,7 @@ func (a *AppSettings) Validate() error {
 	if !colorOK(a.PrimaryColor) || !colorOK(a.AccentColor) {
 		return bad("رنگ باید به شکل #RRGGBB باشد")
 	}
-	return nil
+	return a.About.validate()
 }
 
 // AppSettings returns the saved settings or the defaults.
@@ -287,7 +355,7 @@ func (s *Store) GetAppAccess(ctx context.Context, uid int64, withCode bool) (*Ap
 		a.EffVisible = a.CodeVisible == 1
 	}
 	a.Expired = a.CodeExpiresAt != nil && s.now() >= *a.CodeExpiresAt
-	s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_devices WHERE user_id=? AND revoked_at IS NULL`, uid).Scan(&a.Devices)
+	s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_devices WHERE user_id=? AND revoked_at IS NULL AND kind='app'`, uid).Scan(&a.Devices)
 	return a, nil
 }
 
@@ -473,6 +541,9 @@ type AppDevice struct {
 	VPNAt          *int64 `json:"vpn_at"`
 	RevokedAt      *int64 `json:"revoked_at"`
 	RevokeReason   string `json:"revoke_reason"`
+	// Kind (v1.5.0): "app" (Vaslid VPN) or "external" (a client with its
+	// own subscription link, CreateExternalDevice)
+	Kind string `json:"kind"`
 }
 
 // EnrollInput is what the app sends with a login code.
@@ -559,7 +630,7 @@ func (s *Store) Enroll(ctx context.Context, in EnrollInput) (*AppDevice, error) 
 			return ErrLoginLimit
 		}
 		var active int
-		tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_devices WHERE user_id=? AND revoked_at IS NULL`, uid).Scan(&active)
+		tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_devices WHERE user_id=? AND revoked_at IS NULL AND kind='app'`, uid).Scan(&active)
 		if m := eff(maxDev, set.MaxDevices); m > 0 && active >= m {
 			return ErrDeviceLimit
 		}
@@ -597,11 +668,11 @@ func (s *Store) Enroll(ctx context.Context, in EnrollInput) (*AppDevice, error) 
 	return dev, nil
 }
 
-const appDeviceCols = `d.id, d.user_id, u.username, d.key_id, d.public_key, d.name, d.os_version, d.app_version, d.app_build, d.flavor, d.confidence, d.attestation, d.session_version, d.created_at, d.last_seen_at, d.last_ip, d.vpn_state, d.vpn_protocol, d.vpn_host_id, d.vpn_at, d.revoked_at, d.revoke_reason`
+const appDeviceCols = `d.id, d.user_id, u.username, d.key_id, d.public_key, d.name, d.os_version, d.app_version, d.app_build, d.flavor, d.confidence, d.attestation, d.session_version, d.created_at, d.last_seen_at, d.last_ip, d.vpn_state, d.vpn_protocol, d.vpn_host_id, d.vpn_at, d.revoked_at, d.revoke_reason, d.kind`
 
 func scanAppDevice(sc interface{ Scan(...any) error }) (*AppDevice, error) {
 	d := &AppDevice{}
-	err := sc.Scan(&d.ID, &d.UserID, &d.Username, &d.KeyID, &d.PublicKey, &d.Name, &d.OSVersion, &d.AppVersion, &d.AppBuild, &d.Flavor, &d.Confidence, &d.Attestation, &d.SessionVersion, &d.CreatedAt, &d.LastSeenAt, &d.LastIP, &d.VPNState, &d.VPNProtocol, &d.VPNHostID, &d.VPNAt, &d.RevokedAt, &d.RevokeReason)
+	err := sc.Scan(&d.ID, &d.UserID, &d.Username, &d.KeyID, &d.PublicKey, &d.Name, &d.OSVersion, &d.AppVersion, &d.AppBuild, &d.Flavor, &d.Confidence, &d.Attestation, &d.SessionVersion, &d.CreatedAt, &d.LastSeenAt, &d.LastIP, &d.VPNState, &d.VPNProtocol, &d.VPNHostID, &d.VPNAt, &d.RevokedAt, &d.RevokeReason, &d.Kind)
 	return d, err
 }
 
@@ -665,7 +736,7 @@ func (s *Store) RevokeUserAppDevices(ctx context.Context, uid int64, reason stri
 	defer s.BumpRevisions(ctx, nil) // W-16, see RevokeAppDevice
 	var n int64
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE app_devices SET revoked_at=?, revoke_reason=?, session_version=session_version+1 WHERE user_id=? AND revoked_at IS NULL`, s.now(), clipText(reason, 120), uid)
+		res, err := tx.ExecContext(ctx, `UPDATE app_devices SET revoked_at=?, revoke_reason=?, session_version=session_version+1 WHERE user_id=? AND revoked_at IS NULL AND kind='app'`, s.now(), clipText(reason, 120), uid)
 		if err != nil {
 			return err
 		}
@@ -957,7 +1028,7 @@ type AppStats struct {
 func (s *Store) GetAppStats(ctx context.Context, day string) AppStats {
 	var st AppStats
 	now := s.now()
-	s.DB.QueryRowContext(ctx, `SELECT COUNT(DISTINCT user_id), COUNT(*) FROM app_devices WHERE revoked_at IS NULL`).Scan(&st.Users, &st.Devices)
+	s.DB.QueryRowContext(ctx, `SELECT COUNT(DISTINCT user_id), COUNT(*) FROM app_devices WHERE revoked_at IS NULL AND kind='app'`).Scan(&st.Users, &st.Devices)
 	s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_devices WHERE revoked_at IS NOT NULL`).Scan(&st.Revoked)
 	s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_devices WHERE revoked_at IS NULL AND vpn_state='connected' AND vpn_at>=?`, now-600).Scan(&st.Connected)
 	s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_devices WHERE revoked_at IS NULL AND last_seen_at>=?`, now-86400).Scan(&st.SeenToday)

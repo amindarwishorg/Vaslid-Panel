@@ -202,6 +202,8 @@ A relay is a node with role `relay` (`POST /api/nodes` with `"role": "relay"`, i
 | PUT | /api/users/{id}/app | users | `store.AppAccessPatch`: `code_enabled, code_visible (-1\|0\|1), code_expires_at, login_limit, max_devices, max_sessions, download_limit` (-1 = default, 0 = unlimited), `app_enabled, reset_login_count, remove_code` |
 | POST | /api/users/{id}/app/code | users | `{code?}` — new random code (empty) or the given one (6 of `23456789ABCDEFGHJKMNPQRSTUVWXYZ`; 409 if another user has it) → `{code}` |
 | POST | /api/users/{id}/app/revoke-all | users | revokes every app device of the user |
+| POST | /api/users/{id}/external-devices | users | v1.5.0 `{name}` → `{device, url}`: an external client's own subscription link and credentials (kind `external`; one device on the nodes; at most the user's device limit and 20; revoke with `/api/app/devices/{did}/revoke`; a link reset gives it a new link) |
+| GET | /api/app/devices/{did}/link | users | v1.5.0 `{url}` of an active external device (audited) |
 | POST | /api/users/{id}/app/reset-downloads | users | clears today's download counters |
 
 ### App API (public, Vaslid VPN app; docs/app-api.md)

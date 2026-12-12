@@ -525,7 +525,10 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 		uidS, ip, _ := strings.Cut(k, "|")
 		uid, _ := strconv.ParseInt(uidS, 10, 64)
 		tag := XrayKickTag(uid, ip)
-		rule := map[string]any{"type": "field", "ruleTag": tag, "user": XrayUserEmails(&spec, uid), "source": []string{ip}, "outboundTag": "block"}
+		// an address beyond the limit: the user's own credential from it
+		// (a device credential behind the same address is another device:
+		// v1.5.0, found with an external device and the main link on one host)
+		rule := map[string]any{"type": "field", "ruleTag": tag, "user": xrayOwnEmails(&spec, uid), "source": []string{ip}, "outboundTag": "block"}
 		if d, isDev := strings.CutPrefix(ip, "dev:"); isDev {
 			// an app device credential beyond the limit (W-16): only its
 			// own emails, from any address
@@ -893,6 +896,7 @@ func (a *Agent) applyStrongSwan(ctx context.Context, st *contract.NodeState, blo
 		a.cleanIKEv2Certs(nil)
 		return nil
 	}
+	ss.TunnelIfIDs = tunIPsecClientIfIDs(st.Tunnels)
 	certPart := ""
 	keep := map[string]bool{}
 	for _, k := range sortedIKEv2(ss.IKEv2Cores) {

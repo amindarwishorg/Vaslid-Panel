@@ -316,7 +316,7 @@ pre{margin:0;font:12.5px/1.6 var(--font-mono);background:var(--brand-surface-2);
   <section class="card dzc">
     <details class="dz"><summary>{{template "i" "reset"}}<span>{{template "t" (lt "بازنشانی کلید دسترسی" "Reset access key")}}</span><svg class="i chev" aria-hidden="true"><use href="#i-chev"/></svg></summary>
       <p class="muted">{{template "t" (lt "با بازنشانی، همه لینک‌ها و کانفیگ‌های فعلی شما از کار می‌افتند و لینک‌های جدید ساخته می‌شوند. لینک جدید اشتراک را حتماً ذخیره کنید." "Resetting stops all your current links and configs and creates new ones. Make sure to save the new subscription link.")}}</p>
-      <form method="post" action="{{.ResetURL}}" id="reset"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="btn dng" type="submit">{{template "i" "reset"}}{{template "t" (lt "بازنشانی کلید دسترسی" "Reset access key")}}</button></form>
+{{if .ResetURL}}      <form method="post" action="{{.ResetURL}}" id="reset"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="btn dng" type="submit">{{template "i" "reset"}}{{template "t" (lt "بازنشانی کلید دسترسی" "Reset access key")}}</button></form>{{end}}
     </details>
   </section>
 

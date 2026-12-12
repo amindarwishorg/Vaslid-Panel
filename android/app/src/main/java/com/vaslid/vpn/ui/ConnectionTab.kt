@@ -123,7 +123,7 @@ fun ConnectionTab(vm: MainViewModel, onChoose: () -> Unit) {
                         Stat(stringResource(R.string.upload), Format.rate((rates?.optLong("up_rate") ?: 0) / 5, fa), Format.bytes(rates?.optLong("up") ?: 0, fa))
                         Stat(stringResource(R.string.download), Format.rate((rates?.optLong("down_rate") ?: 0) / 5, fa), Format.bytes(rates?.optLong("down") ?: 0, fa))
                     }
-                    if (s.endpoint.engine == "charon") Text(stringResource(R.string.stats_ipsec_overhead), style = MaterialTheme.typography.labelSmall,
+                    Text(stringResource(R.string.stats_session_only), style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 exit?.optString("ip")?.takeIf { it.isNotEmpty() }?.let {

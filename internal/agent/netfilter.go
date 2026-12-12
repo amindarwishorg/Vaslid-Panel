@@ -382,6 +382,15 @@ func RenderIPTables(p NetPlan) string {
 			marks[l] = r.Mark()
 		}
 	}
+	// v1.5.0 (IPsec clients through a WireGuard relay tunnel carried no
+	// data): the shaper's ingress hook copies the conntrack mark into
+	// skb->mark on every shaped device, tunnel devices included, and the
+	// kernel keeps skb->mark when it decrypts ESP. A client's decrypted
+	// packets therefore inherited the tunnel mark of the ESP-in-UDP flow
+	// and policy routing sent them back into the tunnel (or out without
+	// SNAT). What the node's IPsec decrypted from a tunnel device starts
+	// unmarked, like any new packet; the egress marks below still apply.
+	b.WriteString("-A VASLID-ROUTE -i " + tunIfacePrefix + "+ -m policy --dir in --pol ipsec -j MARK --set-mark 0x0\n")
 	for _, src := range sortedKeys(p.Egress) {
 		if m, ok := marks[p.Egress[src]]; ok && net.ParseIP(src) != nil {
 			fmt.Fprintf(&b, "-A VASLID-ROUTE -s %s/32 -j MARK --set-mark 0x%x\n", src, m)
@@ -391,9 +400,14 @@ func RenderIPTables(p NetPlan) string {
 	// inside ESP-in-UDP are fragmented and IPsec throughput collapsed from
 	// ~250 to ~18 Mbit/s on a real node. PPP and WireGuard interfaces have a
 	// reduced MTU, so clamping to the path MTU is enough there.
+	// v1.5.0: 1320, not 1360 — a 1360 MSS gives 1464-byte ESP-in-UDP
+	// packets, lost without a trace on a path below that when ICMP is
+	// filtered (real: test path MTU 1436, helper downloads stalled after
+	// the first 1300 bytes while UDP and ICMP passed). 1320 = the inner MTU
+	// 1360 of Android's own IKEv2 client: ESP-in-UDP ≤ 1424 bytes.
 	if len(p.Pools) > 0 {
-		b.WriteString("-A VASLID-MSS -p tcp -m policy --pol ipsec --dir in -m tcp --tcp-flags SYN,RST SYN -m tcpmss --mss 1361:1536 -j TCPMSS --set-mss 1360\n")
-		b.WriteString("-A VASLID-MSS -p tcp -m policy --pol ipsec --dir out -m tcp --tcp-flags SYN,RST SYN -m tcpmss --mss 1361:1536 -j TCPMSS --set-mss 1360\n")
+		b.WriteString("-A VASLID-MSS -p tcp -m policy --pol ipsec --dir in -m tcp --tcp-flags SYN,RST SYN -m tcpmss --mss 1321:1536 -j TCPMSS --set-mss 1320\n")
+		b.WriteString("-A VASLID-MSS -p tcp -m policy --pol ipsec --dir out -m tcp --tcp-flags SYN,RST SYN -m tcpmss --mss 1321:1536 -j TCPMSS --set-mss 1320\n")
 		for _, ifc := range []string{"ppp+", "vsl+"} {
 			fmt.Fprintf(&b, "-A VASLID-MSS -o %s -p tcp -m tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu\n", ifc)
 			fmt.Fprintf(&b, "-A VASLID-MSS -i %s -p tcp -m tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu\n", ifc)

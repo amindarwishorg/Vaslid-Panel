@@ -118,7 +118,7 @@ func TunnelExitPorts(t *store.Tunnel, cores []*store.Core, ipv *IPView, hosts []
 			// decrypts is checked against policies of that interface only,
 			// so the node's client SAs would be refused (XfrmInNoPols, found
 			// on the real exit); those clients stay direct.
-			if (mine || ipsecHost[c.ID]) && t.Engine != contract.TunnelIPsec {
+			if (mine || ipsecHost[c.ID]) && (t.Engine != contract.TunnelIPsec || t.ExitIPsecClients) {
 				add("udp", 500, "ipsec")
 				add("udp", 4500, "ipsec")
 			}
@@ -131,6 +131,17 @@ func TunnelExitPorts(t *store.Tunnel, cores []*store.Core, ipv *IPView, hosts []
 		return out[i].Proto < out[j].Proto
 	})
 	return out
+}
+
+// MarkTunnelIPsecClients sets t.ExitIPsecClients: an IPsec-engine tunnel
+// carries the exit's IPsec clients only in strict mode (their SAs are bound
+// to the tunnel's XFRM interface, which a direct client never reaches) and
+// with an exit agent that binds them (v1.5.0). Older agents and fallback
+// mode keep the v1.4 behaviour: the IPsec protocols are not carried and
+// the panel lists them as such.
+func MarkTunnelIPsecClients(t *store.Tunnel, exit *store.Node) {
+	t.ExitIPsecClients = t.Engine == contract.TunnelIPsec && t.Mode == "strict" && exit != nil &&
+		NodeHasFeature(exit, contract.FeatureTunIPsecClients)
 }
 
 // TunnelNotCarried lists the protocols of the exit IP's cores that the
@@ -158,7 +169,7 @@ func TunnelNotCarried(t *store.Tunnel, cores []*store.Core, ipv *IPView, hosts [
 		if !mine || seen[c.Protocol] {
 			continue
 		}
-		if ipsecFamily(c.Protocol) && t.Engine == contract.TunnelIPsec {
+		if ipsecFamily(c.Protocol) && t.Engine == contract.TunnelIPsec && !t.ExitIPsecClients {
 			seen[c.Protocol] = true
 			out = append(out, c.Protocol)
 		}
@@ -347,6 +358,12 @@ func TunnelInnerMTU(engine string) int {
 // wgOverhead: IPv4 + UDP + WireGuard header and tag of a client packet.
 const wgOverhead = 20 + 8 + 32
 
+// IPsecOverhead: IPv4 + UDP (NAT-T) + the largest ESP overhead of the
+// proposals Vaslid cores offer (AES-CBC: SPI/sequence 8, IV 16, padding and
+// trailer up to 17, HMAC-SHA2-256-128 ICV 16 = 57; AES-GCM needs less),
+// rounded up to keep the inner MTU a multiple of 4.
+const IPsecOverhead = 20 + 8 + 60
+
 // ApplyToHosts returns the hosts with the endpoints of tunnelled IPs
 // replaced by the relay's (copies; the stored hosts are unchanged). The
 // TLS name, REALITY target, IKE remote ID and credentials stay those of
@@ -425,6 +442,13 @@ func (v *TunnelView) ApplyToHosts(hosts []*store.Host, cores map[int64]*store.Co
 			// completed). The client MTU is lowered so its packets fit.
 			if c.Protocol == contract.ProtoWireGuard {
 				hc.TunnelMTU = TunnelInnerMTU(t.Engine) - wgOverhead
+			}
+			// v1.5.0, the same for IPsec clients: a 1400-byte inner packet
+			// becomes ~1460–1485 bytes of ESP-in-UDP, more than the tunnel
+			// carries (real: the relay answered "fragmentation needed";
+			// without ICMP on the client's network large packets are lost)
+			if c.Protocol == contract.ProtoIKEv2 || c.Protocol == contract.ProtoIPsec || c.Protocol == contract.ProtoL2TP {
+				hc.TunnelMTU = TunnelInnerMTU(t.Engine) - IPsecOverhead
 			}
 			if c.Protocol == contract.ProtoHysteria2 && hc.SNI == "" && isDomain(orig) {
 				hc.SNI = orig

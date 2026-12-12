@@ -183,7 +183,15 @@ func TestAppConfigEndpoints(t *testing.T) {
 				t.Errorf("server id mismatch still on the built-in IKEv2: %+v", e)
 			}
 		}
-		if e.Engine != "charon" && e.Charon != nil {
+		switch {
+		case e.Engine == "ikev2":
+			// v1.5.0: built-in parameters for old apps and the same
+			// connection through the helper for app 1.2.0
+			if ch := e.Charon; ch == nil || ch.Mode != "ikev2-cert-eap" || ch.Server != e.IKEv2.Server || !strings.EqualFold(ch.RemoteID, e.IKEv2.RemoteID) ||
+				ch.Username != e.IKEv2.Username || ch.Password != e.IKEv2.Password || ch.CACert != e.IKEv2.CACert || ch.Port != 500 {
+				t.Errorf("ikev2 endpoint without matching helper parameters: %+v / %+v", e.IKEv2, e.Charon)
+			}
+		case e.Engine != "charon" && e.Charon != nil:
 			t.Errorf("charon parameters on engine %s", e.Engine)
 		}
 	}

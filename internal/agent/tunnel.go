@@ -44,7 +44,14 @@ const (
 	tunBenchMax  = 16100
 )
 
-func tunIface(slot int) string { return "vt" + strconv.Itoa(slot) }
+// ipsecTunOverhead: IPv4 + UDP + the largest ESP overhead of a client's
+// packet inside a tunnel (protocols.IPsecOverhead, panel side).
+const ipsecTunOverhead = 20 + 8 + 60
+
+// tunIfacePrefix + slot names a tunnel device (iptables matches "vt+").
+const tunIfacePrefix = "vt"
+
+func tunIface(slot int) string { return tunIfacePrefix + strconv.Itoa(slot) }
 func tunMark(slot int) string  { return fmt.Sprintf("0x%08x/%s", tunMarkBase|slot, tunMarkMask) }
 func tunTable(slot int) int    { return tunTableBase + slot }
 
@@ -128,6 +135,14 @@ func RenderTunnelIPTables(specs []contract.TunnelSpec) string {
 		}
 		// the tunnel's MTU for TCP (both ways through vtS)
 		fmt.Fprintf(&b, "-A VASLID-TUN-MSS -o %s -p tcp -m tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu\n", dev)
+		if t.Role == "exit" && tunCarriesIPsec(t) {
+			// v1.5.0: IPsec clients through the tunnel. Their TCP travels
+			// inside ESP-in-UDP inside the tunnel: segments sized for a
+			// direct path (MSS 1320) do not fit (real: "fragmentation
+			// needed" from the relay). Clamp the client's SYN to what fits.
+			mss := t.MTU - ipsecTunOverhead - 40
+			fmt.Fprintf(&b, "-A VASLID-TUN-MSS -i %s -p tcp -m policy --dir in --pol ipsec -m tcp --tcp-flags SYN,RST SYN -m tcpmss --mss %d:1536 -j TCPMSS --set-mss %d\n", dev, mss+1, mss)
+		}
 	}
 	b.WriteString("COMMIT\n*nat\n:VASLID-TUN-NAT - [0:0]\n-F VASLID-TUN-NAT\n")
 	for _, t := range specs {
@@ -516,6 +531,24 @@ func tunFromClientSA(t contract.TunnelSpec) string {
 		return fmt.Sprintf("-m policy --dir in --pol ipsec --strict --proto esp --next --reqid %d", tunReqBase+t.Slot)
 	}
 	return "-m policy --dir in --pol ipsec"
+}
+
+// tunIPsecClientIfIDs: exit address -> if_id of the strict IPsec-engine
+// exit tunnels that carry the node's IPsec clients (v1.5.0). Strict only:
+// there every client of the address arrives through the tunnel (direct new
+// connections are dropped), so binding the cores' inbound SAs to the
+// tunnel's XFRM interface cannot lock out a direct client.
+func tunIPsecClientIfIDs(specs []contract.TunnelSpec) map[string]int {
+	var m map[string]int
+	for _, t := range specs {
+		if t.Role == "exit" && t.Engine == contract.TunnelIPsec && t.Strict && tunCarriesIPsec(t) && t.ExitLocal != "" {
+			if m == nil {
+				m = map[string]int{}
+			}
+			m[t.ExitLocal] = t.Slot
+		}
+	}
+	return m
 }
 
 // tunCarriesIPsec: the tunnel forwards the exit address's IKE/NAT-T ports.

@@ -25,6 +25,12 @@
 
 #define VASLID_MTU 1400
 
+/* The TUN MTU without a configured one: Android's own IKEv2 client default
+ * (Ikev2VpnProfile). With 1400 the ESP-in-UDP packets were 1464 bytes and
+ * lost on a path below that without ICMP (real, v1.5.0: TCP stalled after
+ * the first 1300 bytes, UDP and ICMP passed). */
+#define VASLID_TUN_MTU 1360
+
 /** ask the app to VpnService.protect() the socket */
 bool vaslid_protect(int fd);
 /** protect every IKE socket again (after a network change) */

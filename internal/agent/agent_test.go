@@ -140,7 +140,7 @@ func TestRenderNetPlan(t *testing.T) {
 	p := NetPlan{MainIface: "ens3", Pools: []string{"10.66.0.0/16"}, XrayShape: map[int64]int{7: 10}, VIPShape: map[string]int{"10.73.0.5": 5},
 		WGShape: map[string]map[string]int{"vsl2": {"10.66.0.8": 20}}, PPPShape: map[string]int{"ppp0": 3}, L2TP: true}
 	ipt := RenderIPTables(p)
-	for _, w := range []string{"-A VASLID-NAT -s 10.66.0.0/16 -o ens3 -j MASQUERADE", "--dport 1701 -m policy --dir in --pol none -j DROP", "--hashlimit-above 625kb/s", "CONNMARK --save-mark", "COMMIT", "--dir in -m tcp --tcp-flags SYN,RST SYN -m tcpmss --mss 1361:1536 -j TCPMSS --set-mss 1360", "-A VASLID-MSS -o ppp+ -p tcp -m tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu"} {
+	for _, w := range []string{"-A VASLID-NAT -s 10.66.0.0/16 -o ens3 -j MASQUERADE", "--dport 1701 -m policy --dir in --pol none -j DROP", "--hashlimit-above 625kb/s", "CONNMARK --save-mark", "COMMIT", "--dir in -m tcp --tcp-flags SYN,RST SYN -m tcpmss --mss 1321:1536 -j TCPMSS --set-mss 1320", "-A VASLID-MSS -o ppp+ -p tcp -m tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu"} {
 		if !strings.Contains(ipt, w) {
 			t.Errorf("iptables missing %q", w)
 		}

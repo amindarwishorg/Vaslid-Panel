@@ -136,6 +136,9 @@ type PageOptions struct {
 	// Meta: node and IP location per host ID (v1.4.0, W-34); nil = no
 	// locations shown
 	Meta map[int64]HostMeta
+	// Device (v1.5.0): the page of an external device's own link: no
+	// account reset (the user's own link manages the account)
+	Device bool
 }
 
 // Location is one server location on the page: flag, "city · country" and
@@ -341,6 +344,9 @@ func (c *Context) RenderPage(subURL, nonce, csrf string, opts ...PageOptions) ([
 	}
 	base := pathOf(subURL)
 	d.ResetURL, d.FileBase = base+"/reset", base+"/file"
+	if o.Device {
+		d.ResetURL = ""
+	}
 	if o.App != nil {
 		a := *o.App
 		a.TicketURL = base + "/app/ticket"

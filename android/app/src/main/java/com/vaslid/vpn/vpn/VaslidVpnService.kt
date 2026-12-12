@@ -138,7 +138,7 @@ class VaslidVpnService : VpnService(), Platform {
         charonDns = dns
         val h = charon ?: CharonHelper(this).also { charon = it }
         h.start(CharonHelper.Config(o.optString("mode"), addr, o.optInt("port", 500), o.optString("remote_id"),
-            o.optString("username"), o.optString("password"), o.optString("psk"), o.optString("ca_cert")))
+            o.optString("username"), o.optString("password"), o.optString("psk"), o.optString("ca_cert"), o.optInt("mtu", 0)))
         val deadline = System.currentTimeMillis() + 30_000
         while (true) {
             when (val st = h.status.value) {
@@ -153,6 +153,7 @@ class VaslidVpnService : VpnService(), Platform {
 
     /** The helper's state while connected ("" when not on the helper). */
     val charonStatus get() = charon?.status
+    val charonStats get() = charon?.stats
 
     /**
      * The TUN device the helper asked for: its virtual IP, DNS servers and
@@ -163,7 +164,7 @@ class VaslidVpnService : VpnService(), Platform {
     fun establishCharonTun(m: CharonHelper.Frame): ParcelFileDescriptor {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val b = Builder().setSession("Vaslid").setConfigureIntent(open)
-            .setMtu(m.first("mtu")?.toIntOrNull()?.coerceIn(1280, 1500) ?: 1400)
+            .setMtu(m.first("mtu")?.toIntOrNull()?.coerceIn(1280, 1500) ?: 1360)
         val addrs = m.all("addr")
         if (addrs.isEmpty()) throw IllegalStateException("no address")
         for (a in addrs) { val (ip, len) = a.split('/'); b.addAddress(ip, len.toInt()) }
