@@ -119,7 +119,11 @@ session has ended. Devices stay registered and count against the device
 limit as before; users sign in again with the login code from their
 subscription page. "Allow insecure Xray configurations" is set back to its
 default (off); switch it on again if you need it
-(`TestRestoreEndsAppSessionsAndInsecureMode`).
+(`TestRestoreEndsAppSessionsAndInsecureMode`). The devices' own VPN
+credentials are replaced too (new ones at the panel's start), so whatever an
+old or lost phone kept stops working; device credentials are not part of the
+post-restore review (only a user's own credentials are), so a restore does
+not hold users because of their app devices (real test, session 17).
 
 A v1.3.0 or older backup restored into v1.4.0 runs migrations 0014 and 0015,
 like an upgrade (`TestMigrationV140SpeedScopePerUser`,
