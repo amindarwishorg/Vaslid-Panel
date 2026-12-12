@@ -51,14 +51,15 @@
     real Hetzner node (dev.268). From the L2TP pool the node's main IP and
     PPP gateway refuse TCP; ICMP and DNS pass; the reject counter matches
     (test-evidence session 16).
-66. **Revoking one app device** (Supported with Limitation, v1.4.0
-    measurement W-48, emulator): it ends the app session, and the app
-    signs out at its next heartbeat (every 5 minutes; measured +244 s) and
-    ends the VPN. Until then the VPN keeps working: VPN credentials are per
-    user, not per device (W-16), and the subscription link is visible in
-    the app. To cut a lost phone at once, also **reset the user's links**
-    (the nodes drop the old credentials within seconds). Disabling the
-    account cuts the data plane in about 4 s (node kick +2.3 s).
+66. **Revoking one app device** — fixed in v1.4.0 (W-16): every app
+    device has its own VPN credentials; revoking or signing out the device
+    removes them from every node and closes that device's connections at
+    once (the app's own sign-out still follows at its next heartbeat). The
+    user's other devices and external clients keep working. Remaining
+    limit: the subscription link is visible in the app; whatever a person
+    copied from it into another client is the user's credential and needs
+    a link reset. On a node whose agent is older than v1.4.0 the app uses
+    the user's credentials (v1.3.0 behaviour) until the node is updated.
 
 ## v1.2.0 (measured on v1.2.0-rc.2 … rc.4 and dev builds, docs/test-evidence.md session 11)
 
@@ -280,10 +281,10 @@ Supported: Ubuntu 24.04 (amd64/arm64) for panel and nodes; validated with up to
    reaches ~95 % of the limit also on a long path (19.0 of 20, 94.8 of 100
    Mbit/s). Client uploads are still policed. Default scope is *per node*.
    v1.3.0: on one node all of a user's downloads (every protocol, device
-   and interface) share one class, tunnel uploads one bucket; Xray and
-   Hysteria2 uploads keep their own limit each (a user uploading through
-   Xray, Hysteria2 and a tunnel at once can reach up to 3× the rate
-   upstream). In *total* scope a node the user starts using begins at the
+   and interface) share one class. v1.4.0 (W-11): all of a user's uploads
+   on a node (Xray, Hysteria2, tunnels, every device) share one bucket as
+   well (nftables limit per user); before, a user uploading through Xray,
+   Hysteria2 and a tunnel at once could reach up to 3× the rate upstream. In *total* scope a node the user starts using begins at the
    5 % floor until the re-split (measured on rc.4: first MiB in 6–10 s at
    20 Mbit/s).
 1b. **Device limit** (device leases, round 2): the node itself refuses a

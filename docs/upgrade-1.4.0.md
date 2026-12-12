@@ -15,9 +15,10 @@ Same procedure as before:
 3. Check login, users and one subscription.
 4. Run **update node** on every node.
 
-**Database:** schema 15.
+**Database:** schema 16.
 - Migration 0014: `users.speed_scope`. Every existing user keeps the scope the panel applied to it; the panel-wide setting becomes the default for new users and is `total` afterwards.
 - Migration 0015: `nodes.role` (every existing node becomes `exit`), plus the new tables `tunnels`, `tunnel_cores`, `tunnel_ports`, `tunnel_events` and `tunnel_benchmarks`.
+- Migration 0016: four columns on `app_devices` (each app device's own VPN credentials, W-16). At the panel's first start every registered device gets its credentials; the users' own credentials, links and profiles do not change.
 - No existing row changes otherwise. There is no tunnel after the upgrade.
 
 **Nodes (agent v1.4.0):**
@@ -25,6 +26,8 @@ Same procedure as before:
 - **WireGuard accounting:** bytes of WireGuard peers removed between two collections are now charged (F-140-01).
 - **Kernel quota backstop** (nftables) and the soft hold near the end of a quota.
 - **Xray-core** v26.11.9.
+- **App devices have their own VPN credentials** (W-16): on an updated node the app uses them; revoking or signing out a device ends only that device's connections, at once. Until a node is updated, the app keeps using the user's credentials there (as in v1.3.0), so nothing breaks during a staged update. Apps 1.0.0 and 1.1.0 need no update for this (the panel sends the credentials in the app config).
+- **One upload limit per user on a node** (W-11): Xray, Hysteria2 and tunnels share the user's upload rate (nftables table `inet vaslid_ul`).
 - **Old agents:** an agent older than v1.4.0 works with a v1.4.0 panel, but has neither the fixes above nor tunnels. A tunnel to or from such a node shows "agent does not support tunnels", and its users stay direct.
 
 **New, optional:**

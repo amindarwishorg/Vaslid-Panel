@@ -94,6 +94,11 @@ is `1`; with it, `none` endpoints the engine accepts are offered and
 `allowInsecure`). Subscription links for other clients are unchanged. L2TP connections are
 not listed at all (v1.4.0): they stay on the subscription page and in the
 device profiles.
+v1.4.0 (W-16): on nodes whose agent has `device-creds`, the endpoints carry
+the device's own credentials (Xray UUID/password, Hysteria2 password,
+WireGuard key and address, EAP/XAuth name `u<user>.d<device>`); on older
+nodes the user's. The device's credentials are counted as its user's
+(traffic, quota, speed, access to dedicated/selected IPs).
 A user who may not connect (limited, expired, disabled, on hold) gets
 `{"version": "blocked-<status>", "blocked": "<status>", "endpoints": []}`.
 
@@ -106,9 +111,16 @@ devices of the user reported a connection in the last 10 minutes and the
 session limit is reached, or (v1.4.0, `connecting` only) with
 `"reason": "device_limit"` when the account's device limit is already used
 by other devices online on the nodes — the app and every other client
-(V2Box, WireGuard, IKEv2, …) count against the same limit, one device per
-client address as the nodes count them (devices behind one NAT address
-count once).
+(V2Box, WireGuard, IKEv2, …) count against the same limit. How the nodes
+count a device (v1.4.0, W-16): an app device connects with its **own VPN
+credentials** (sent in `/config` on nodes whose agent has `device-creds`)
+and is one device wherever it connects from (`dev:<id>`; two phones behind
+one NAT address are two devices, an address change stays one); any other
+client uses the user's subscription credentials and is counted by its
+client address (clients behind one NAT address count once — a physical
+device cannot be told apart from the protocol data). Revoking or signing
+out an app device removes its credentials from every node and closes its
+connections at once.
 v1.4.0: the answer has `server_time_ms` (the panel's clock); before a
 Shadowsocks 2022 (limit 30 s) or VMess (120 s) connection the app compares
 the phone's clock with it and reports `clock_skew` instead of retrying.
