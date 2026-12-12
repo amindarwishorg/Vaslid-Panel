@@ -65,6 +65,8 @@ export const en = {
   "تأیید نشده": "not verified",
   "موتور IPsec این پروتکل‌ها را از تانل عبور نمی‌دهد و آن‌ها مستقیم به همین IP وصل می‌مانند:": "The IPsec engine does not carry these protocols; they keep connecting directly to this IP:",
   "برای عبور همه پروتکل‌ها موتور WireGuard را انتخاب کنید.": "Choose the WireGuard engine to carry every protocol.",
+  "موتور IPsec آن‌ها را فقط در حالت سخت‌گیرانه (Fail-Closed) و با Agent نسخه 1.5.0 یا بالاتر روی سرور خروجی عبور می‌دهد؛ یا موتور WireGuard را انتخاب کنید.": "The IPsec engine carries them only in strict (fail-closed) mode with agent 1.5.0 or later on the exit server; or choose the WireGuard engine.",
+  "IKEv2، IPsec/XAuth و L2TP این IP از این تانل عبور نمی‌کنند و مستقیم می‌مانند: پورت‌های 500 و 4500 همین آدرس Relay را تانل زیر گرفته است (پروتکل IKE راهی برای تفکیک دو مقصد روی یک آدرس ندارد؛ برای هر مقصد IPsec یک آدرس Relay جدا لازم است):": "IKEv2, IPsec/XAuth and L2TP of this IP are not carried by this tunnel and stay direct: ports 500 and 4500 of this relay address are held by the tunnel below (IKE cannot tell two exits apart on one address; each IPsec exit needs its own relay address):",
   "این پورت‌ها روی سرور ورودی آزاد نیستند و از تانل عبور نمی‌کنند:": "These ports are not free on the relay and are not carried through the tunnel:",
   "تا اولین بررسی سالم (دست‌دهی، عبور بسته آزمایشی و تأیید IP خروجی) کاربران مستقیم وصل می‌مانند.": "Until the first healthy check (handshake, probe through the tunnel and exit IP verification) users stay direct.",
   "اتلاف بسته": "Packet loss",

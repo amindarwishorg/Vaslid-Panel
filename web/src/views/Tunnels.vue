@@ -215,8 +215,9 @@ const notCarriedText = (list) => list.map((p) => ({ ikev2: 'IKEv2', ipsec: 'XAut
 
       <div class="alert bad" v-if="x.status_error" style="margin-top:8px" data-testid="tunnel-error">{{ x.status_error }}</div>
       <div class="alert" v-if="x.not_carried && x.not_carried.length" style="margin-top:8px" data-testid="tunnel-not-carried">
-        {{ t('موتور IPsec این پروتکل‌ها را از تانل عبور نمی‌دهد و آن‌ها مستقیم به همین IP وصل می‌مانند:') }} <b>{{ notCarriedText(x.not_carried) }}</b>. {{ t('برای عبور همه پروتکل‌ها موتور WireGuard را انتخاب کنید.') }}
+        {{ t('موتور IPsec این پروتکل‌ها را از تانل عبور نمی‌دهد و آن‌ها مستقیم به همین IP وصل می‌مانند:') }} <b>{{ notCarriedText(x.not_carried) }}</b>. {{ t('موتور IPsec آن‌ها را فقط در حالت سخت‌گیرانه (Fail-Closed) و با Agent نسخه 1.5.0 یا بالاتر روی سرور خروجی عبور می‌دهد؛ یا موتور WireGuard را انتخاب کنید.') }}
       </div>
+      <div class="alert" v-if="x.ipsec_held_by" style="margin-top:8px">{{ t('IKEv2، IPsec/XAuth و L2TP این IP از این تانل عبور نمی‌کنند و مستقیم می‌مانند: پورت‌های 500 و 4500 همین آدرس Relay را تانل زیر گرفته است (پروتکل IKE راهی برای تفکیک دو مقصد روی یک آدرس ندارد؛ برای هر مقصد IPsec یک آدرس Relay جدا لازم است):') }} <b>{{ x.ipsec_held_by }}</b></div>
       <div class="alert" v-if="health(x).skipped" style="margin-top:8px">{{ t('این پورت‌ها روی سرور ورودی آزاد نیستند و از تانل عبور نمی‌کنند:') }} <span class="ltr">{{ health(x).skipped }}</span></div>
       <div class="alert info" v-if="x.enabled && !x.routes && x.status !== 'failed'" style="margin-top:8px">{{ t('تا اولین بررسی سالم (دست‌دهی، عبور بسته آزمایشی و تأیید IP خروجی) کاربران مستقیم وصل می‌مانند.') }}</div>
 

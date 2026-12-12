@@ -69,6 +69,11 @@ type tunnelView struct {
 	// NotCarried: protocols of the exit IP the engine cannot carry (their
 	// hosts stay direct), e.g. IKEv2/XAuth/L2TP with the IPsec engine
 	NotCarried []string `json:"not_carried"`
+	// IPsecHeldBy (v1.5.0): the tunnel on the same relay address that
+	// holds udp 500/4500. IKE has no port or name to tell exits apart, so
+	// one relay address carries the IPsec clients of one exit only; this
+	// tunnel's IKEv2/XAuth/L2TP stay direct.
+	IPsecHeldBy string `json:"ipsec_held_by,omitempty"`
 }
 
 type relayView struct {
@@ -148,6 +153,7 @@ func (s *Server) listTunnels(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		v.IPsecHeldBy = ipsecHolder(t, ts, byID, cores, ipv, hosts)
 		v.Cores = len(seen)
 		for _, h := range hosts {
 			if h.NodeID != nil && *h.NodeID == t.ExitNodeID && ((h.IPID != nil && *h.IPID == t.ExitIPID) || (h.IPID == nil && seen[h.CoreID])) {
@@ -401,4 +407,34 @@ func (s *Server) setNodeRole(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r, "node_role", strconv.FormatInt(id, 10), in.Role)
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// ipsecHolder: the name of another tunnel on t's relay address that holds
+// udp 500 when t wants it but has not got it ("" otherwise).
+func ipsecHolder(t *store.Tunnel, all []*store.Tunnel, nodes map[int64]*store.Node, cores []*store.Core, ipv *protocols.IPView, hosts []*store.Host) string {
+	has := func(x *store.Tunnel) bool {
+		for _, p := range x.Ports {
+			if p.Proto == "udp" && p.IngressPort == 500 {
+				return true
+			}
+		}
+		return false
+	}
+	if !t.Enabled || has(t) {
+		return ""
+	}
+	wants := false
+	for _, p := range protocols.TunnelExitPorts(t, cores, ipv, hosts) {
+		wants = wants || p.Kind == "ipsec"
+	}
+	if !wants {
+		return ""
+	}
+	in := protocols.RelayIngressIP(t, nodes[t.RelayNodeID])
+	for _, u := range all {
+		if u.ID != t.ID && u.Enabled && u.RelayNodeID == t.RelayNodeID && has(u) && protocols.RelayIngressIP(u, nodes[u.RelayNodeID]) == in {
+			return u.Name
+		}
+	}
+	return ""
 }
