@@ -42,6 +42,26 @@ revoke the device's links fail, the user's own links work). Real node test below
 **W-11 (shared upload bucket)**: `TestRealUploadLimitAccepted` and the existing real netfilter,
 tc and kernel-quota tests pass on Ubuntu 24.04 (nft 1.0.9) on the relay test host.
 
+**Relay tunnel, Hetzner relay → California (rc.2)**: relay installed with the panel's install
+command from the release (T-18). Benchmark relay → EIP1 (RTT 162 ms): direct 476/486, WireGuard
+375/499, IPsec 470/501 Mbit/s down/up; recommended WireGuard. Strict WireGuard tunnel active,
+links of EIP1 dial `tun.vaslid.com`, egress 50.18.100.223 for VLESS REALITY, VMess WS TLS,
+SS-2022, Hysteria2, WireGuard. App 1.0.0 and 1.1.0-rc.3 through the relay: egress
+50.18.100.223, "🇺🇸 San Jose · United States" (the exit IP's location, not the relay's), session
+on the exit node with the device's own credential. Five disable/enable cycles: disabled →
+links dial the exit IP directly, enabled → active in 8–17 s, egress always the exit IP.
+Underlay cut (relay → exit node, 3 min): status reconnecting, relayed clients get nothing
+(fail-closed, never the relay's IP); active again 12 s after the cut ends.
+
+**Real rc.2 results** (details in the plan rows): W-11 shared upload (Xray 37.4 / Hysteria2 38.5 /
+both 45.7 Mbit/s with a 40 Mbit/s limit); W-14 three devices across two nodes (third: 0 bytes);
+W-16 revoke → data plane cut 2.2 s (app 1.0.0) and 1.3 s (app 1.1.0, sign-out 41.7 s, blocked in
+between); W-49 disabled EIP2 (6 protocols) and FIP (8 protocols): no answer anywhere, restored
+after enable; W-50 IPv6-only site unreachable; W-51 Hiddify core: VMess WS TLS failed with
+"scy":"auto" → links now name aes-128-gcm; W-52 ownership reassignment; W-54 idle CPU ≤ 3.2 %;
+W-58 fresh arm64 panel and node installs; app in-app update 1.0.0 → 1.1.0-rc.3 with Play Protect
+on: "App scan recommended" → Scan app → verdict SAFE → result=ALLOW, session kept (emulator).
+
 **Security**: govulncheck found new Go advisories (GO-2026-7037/7038/7039/7049/7051/7052);
 fixed with Go 1.27.5 and x/net v0.64.0 (panel, agent and the app engine → app 1.1.0-rc.3).
 Incident: the app1 login code appeared in a UI dump in this session's tool output; rotated at
