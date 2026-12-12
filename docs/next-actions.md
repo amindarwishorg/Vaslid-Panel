@@ -5,7 +5,7 @@ assets (APK/AAB/helper source uploaded over a slow link: check `gh release view 
 seven Vaslid-VPN-* files). RCs rc.1…rc.5. Test environment (~/.vaslid-test/STATE.md) runs v1.4.0
 (panel, Hetzner node, California node, relay); official smoke done (smoke-v140.txt).
 
-Open at this point:
+Open at this point (all closed on 2026-12-12; kept for the record):
 1. California main IP changed by the stop/start test (54.67.159.216 → 18.145.66.11): after the node is
    online again, run IP sync and check what the panel does with the main IP entry; fix if needed.
 2. In-app update 1.1.0-rc.3 → 1.1.0 on the emulator (equal version codes: ordered by name).
