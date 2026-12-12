@@ -1,5 +1,21 @@
 # Progress log
 
+## Session 17 (2026-12-12): rebuilt test environment, v1.4.0 + Vaslid VPN 1.1.0 released
+
+AWS us-east-1 (Virginia, incl. the former test node) became the owner's production and was not
+contacted; the test environment was rebuilt: Hetzner Panel/Node/Tunnel test servers + Floating
+IP, AWS us-west-1 (one EC2: main IP + 2 EIPs), new DNS names; guards updated (awsca, vt, cf.sh).
+- **Upgrade from v1.3.0** on a production-like environment built with the published v1.3.0
+  installers: identical users, usage, IPs, cores, hosts and links after the official updaters.
+- **W-16** per-device VPN credentials (revoke cuts one device in ~2 s), **W-11** shared upload
+  bucket per user; findings fixed: restore kept device credentials, post-restore review held app
+  users (device credentials in the digest), VMess "auto" cipher broke Hiddify, Go advisories,
+  nft kbytes units; AWS stop/start drops the auto main IP while EIPs sit on eth0 (documented).
+- Real tests: device limit across nodes, protocol matrix 52/52 (Hiddify), IPsec family, disabled
+  IPs, IPv6, ownership, idle CPU, arm64 fresh installs, relay to California (benchmark,
+  fail-closed, cycles), app 1.0.0 → 1.1.0-rc.3 in-app update with Play Protect, app matrix.
+- Released v1.4.0-rc.2 … rc.5 and **v1.4.0** (PR #11), app 1.1.0 assets; official smoke on v1.4.0.
+
 ## Session 16 (2026-12-06): v1.4.0 relay tunnels (branch dev/v1.4.0)
 
 New AWS account (profile ebrahim-test, us-east-1); the Stockholm account is
