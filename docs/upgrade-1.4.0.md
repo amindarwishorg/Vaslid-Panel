@@ -7,6 +7,54 @@ Persian summary: ابتدا از پنل بکاپ بگیرید و یک نسخه �
 محدودیت دستگاه برای هسته‌های وابسته به IP (F-140-03) و ثبت حجم WireGuard
 (F-140-01) فقط با agent جدید فعال است.
 
+## راهنمای امن ارتقای پنل عملیاتی از v1.3.0 (برای مالک)
+
+این مراحل روی یک محیط آزمایشی مشابه محیط واقعی (پنل و دو نود v1.3.0، پنج IP مستقل،
+کاربران با حجم مصرفی، اپ 1.0.0 متصل) دقیقاً با همین دستورها آزمایش شد: کاربران، حجم
+مصرفی، تاریخ انقضا، Coreها، Hostها، مالکیت IPها و محتوای لینک‌های اشتراک بدون تغییر
+ماندند و اتصال اپ در تمام مدت برقرار ماند (docs/test-evidence.md، session 17).
+
+1. **بکاپ:** در پنل، Settings → Backup → Download. فایل را بیرون از سرور نگه دارید.
+2. **پنل:** دستور «Update panel» را از صفحه Release نسخه v1.4.0 در GitHub اجرا کنید
+   (دستور شامل sha256 است و قبل از اجرا آن را بررسی می‌کند). آپدیت‌کننده خودش یک بکاپ
+   قبل از آپدیت می‌گیرد، Migrationها (تا schema 16) را اجرا می‌کند و اگر سلامت پنل تأیید
+   نشود، باینری و دیتابیس قبلی را خودکار برمی‌گرداند.
+3. **بررسی:** ورود به پنل، فهرست کاربران، یک لینک اشتراک. نودهای v1.3.0 در این مرحله
+   بدون تغییر کار می‌کنند (اپ روی آن‌ها با Credential کاربر وصل می‌شود).
+4. **نودها:** روی هر نود دستور «Update node» همان Release را اجرا کنید (یا از پنل:
+   Nodes → SSH → Update). نودها را یکی‌یکی آپدیت کنید.
+5. **بعد از آپدیت:** هیچ Tunnel‌ای ساخته نمی‌شود و همه کاربران مثل قبل Direct هستند.
+   دستگاه‌های ثبت‌شده اپ به‌طور خودکار Credential اختصاصی می‌گیرند؛ لغو یک دستگاه از این
+   پس فقط همان دستگاه را قطع می‌کند. لینک‌های VMess در به‌روزرسانی بعدی اشتراک رمز
+   aes-128-gcm را صریحاً اعلام می‌کنند (لینک‌های قبلی همچنان کار می‌کنند).
+6. **بازگشت (در صورت نیاز):** آپدیت‌کننده در خطا خودش برمی‌گرداند. برای بازگشت دستی،
+   install.sh نسخه v1.3.0 را با `--restore` و فایل بکاپ قبل از آپدیت اجرا کنید
+   (`/var/lib/vaslid/backups/pre-update-v1.3.0-*.tar.gz`)؛ نودهای v1.4.0 با پنل v1.3.0
+   به شکل امن (fail-closed) کار می‌کنند و بعد از بازگشت پنل، نودها را هم به v1.3.0
+   برگردانید.
+
+## Owner's checklist: upgrading the production panel from v1.3.0
+
+Tested with exactly these steps on a test environment shaped like production
+(v1.3.0 panel and two nodes from the published installers, five IPs of every
+kind, users with usage, app 1.0.0 connected): users, usage, expiry, cores,
+hosts, IP ownership and subscription content were unchanged, and the app stayed
+connected throughout (docs/test-evidence.md, session 17).
+
+1. Take a backup (Settings → Backup) and keep a copy off the server.
+2. Run the release's **Update panel** command (sha256 pinned). It makes its own
+   pre-update backup, migrates to schema 16 and rolls back automatically if the
+   health check fails.
+3. Check login, users and one subscription; v1.3.0 nodes keep working (the app
+   uses the user's credentials on them).
+4. Update every node with the release's **Update node** command, one at a time.
+5. Afterwards: no tunnel exists, every user is direct as before; registered app
+   devices get their own credentials automatically; VMess links name
+   aes-128-gcm at the next subscription refresh (old links keep working).
+6. Rollback if ever needed: the updater rolls back by itself on failure; by
+   hand, run v1.3.0's install.sh with `--restore` and the pre-update backup,
+   then put the nodes back on v1.3.0.
+
 ## 1. Upgrade (from v1.0.0 … v1.3.0)
 
 Same procedure as before:
