@@ -474,3 +474,33 @@ func TestSwanListSAsVICIIdentity(t *testing.T) {
 		}
 	}
 }
+
+// v1.5.0: cores on the exit address of a strict IPsec-engine tunnel bind
+// their inbound SAs to the tunnel's XFRM interface (if_id_in = slot); other
+// cores and non-strict tunnels do not.
+func TestSwanctlTunnelIfID(t *testing.T) {
+	ss := &contract.StrongSwanSpec{
+		IKEv2Cores: []contract.IKEv2Spec{{CoreID: 1, Mode: "psk", ServerID: "a.example.com", PSK: "abcdefgh12", Pool: "10.73.0.0/16", Local: "172.31.0.10"},
+			{CoreID: 2, Mode: "psk", ServerID: "b.example.com", PSK: "abcdefgh12", Pool: "10.73.0.0/16", Local: "172.31.0.11"}},
+		XAuthCores: []contract.XAuthSpec{{CoreID: 3, PSK: "abcdefgh12", Pool: "10.75.0.0/16", Local: "172.31.0.10"}},
+		L2TPCores:  []contract.L2TPSpec{{CoreID: 4, PSK: "abcdefgh12", Local: "172.31.0.10"}},
+	}
+	exit := contract.TunnelSpec{Role: "exit", Engine: contract.TunnelIPsec, Strict: true, Slot: 2, ExitLocal: "172.31.0.10",
+		Ports: []contract.TunnelPort{{Proto: "udp", Ingress: 500, Exit: 500}, {Proto: "udp", Ingress: 4500, Exit: 4500}}}
+	ss.TunnelIfIDs = tunIPsecClientIfIDs([]contract.TunnelSpec{exit})
+	conf := RenderSwanctl(ss, nil, "")
+	if n := strings.Count(conf, "if_id_in = 2\n"); n != 3 {
+		t.Fatalf("if_id_in on %d children, want 3 (IKEv2, XAuth, L2TP of 172.31.0.10):\n%s", n, conf)
+	}
+	for _, e := range []contract.TunnelSpec{func() contract.TunnelSpec { x := exit; x.Strict = false; return x }(),
+		func() contract.TunnelSpec { x := exit; x.Engine = contract.TunnelWireGuard; return x }(),
+		func() contract.TunnelSpec { x := exit; x.Ports = x.Ports[:0]; return x }()} {
+		ss.TunnelIfIDs = tunIPsecClientIfIDs([]contract.TunnelSpec{e})
+		if strings.Contains(RenderSwanctl(ss, nil, ""), "if_id_in") {
+			t.Fatalf("if_id_in without a strict IPsec-engine tunnel carrying IPsec: %+v", e)
+		}
+	}
+	if c := ss.Clone(); c.TunnelIfIDs == nil && ss.TunnelIfIDs != nil {
+		t.Fatal("Clone drops TunnelIfIDs")
+	}
+}

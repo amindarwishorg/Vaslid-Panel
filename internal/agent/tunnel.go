@@ -533,6 +533,24 @@ func tunFromClientSA(t contract.TunnelSpec) string {
 	return "-m policy --dir in --pol ipsec"
 }
 
+// tunIPsecClientIfIDs: exit address -> if_id of the strict IPsec-engine
+// exit tunnels that carry the node's IPsec clients (v1.5.0). Strict only:
+// there every client of the address arrives through the tunnel (direct new
+// connections are dropped), so binding the cores' inbound SAs to the
+// tunnel's XFRM interface cannot lock out a direct client.
+func tunIPsecClientIfIDs(specs []contract.TunnelSpec) map[string]int {
+	var m map[string]int
+	for _, t := range specs {
+		if t.Role == "exit" && t.Engine == contract.TunnelIPsec && t.Strict && tunCarriesIPsec(t) && t.ExitLocal != "" {
+			if m == nil {
+				m = map[string]int{}
+			}
+			m[t.ExitLocal] = t.Slot
+		}
+	}
+	return m
+}
+
 // tunCarriesIPsec: the tunnel forwards the exit address's IKE/NAT-T ports.
 func tunCarriesIPsec(t contract.TunnelSpec) bool {
 	for _, p := range t.Ports {

@@ -893,6 +893,7 @@ func (a *Agent) applyStrongSwan(ctx context.Context, st *contract.NodeState, blo
 		a.cleanIKEv2Certs(nil)
 		return nil
 	}
+	ss.TunnelIfIDs = tunIPsecClientIfIDs(st.Tunnels)
 	certPart := ""
 	keep := map[string]bool{}
 	for _, k := range sortedIKEv2(ss.IKEv2Cores) {

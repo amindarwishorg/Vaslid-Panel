@@ -308,7 +308,18 @@ type StrongSwanSpec struct {
 	IKEv2Cores []IKEv2Spec `json:"ikev2_cores,omitempty"`
 	XAuthCores []XAuthSpec `json:"xauth_cores,omitempty"`
 	L2TPCores  []L2TPSpec  `json:"l2tp_cores,omitempty"`
+	// TunnelIfIDs (agent side only, never sent): local address -> if_id
+	// of the strict IPsec-engine exit tunnel that carries its clients
+	// (v1.5.0, FeatureTunIPsecClients).
+	TunnelIfIDs map[string]int `json:"-"`
 }
+
+// FeatureTunIPsecClients (v1.5.0 agents): an IPsec-engine exit tunnel in
+// strict mode carries the node's own IPsec clients (IKEv2, XAuth, L2TP) of
+// the exit address: their CHILD_SAs take the tunnel's if_id inbound, so the
+// kernel finds their policies for packets decrypted on the tunnel's XFRM
+// interface (before: XfrmInNoPols, the protocols stayed direct).
+const FeatureTunIPsecClients = "tun_ipsec_clients"
 
 // FeatureIPCores (v1.2.0 agents): independent IPsec cores per address
 // (StrongSwanSpec lists), the node's main IP as a pool address
@@ -358,7 +369,7 @@ func (s *StrongSwanSpec) Clone() *StrongSwanSpec {
 	if s == nil {
 		return nil
 	}
-	c := &StrongSwanSpec{}
+	c := &StrongSwanSpec{TunnelIfIDs: s.TunnelIfIDs}
 	for _, k := range s.IKEv2Cores {
 		k.Users = append([]PassUser(nil), k.Users...)
 		c.IKEv2Cores = append(c.IKEv2Cores, k)

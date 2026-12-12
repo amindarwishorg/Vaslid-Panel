@@ -120,6 +120,7 @@ func (s *Server) listTunnels(w http.ResponseWriter, r *http.Request) {
 	out := []tunnelView{}
 	relayTun := map[int64]int{}
 	for _, t := range ts {
+		protocols.MarkTunnelIPsecClients(t, byID[t.ExitNodeID])
 		v := tunnelView{Tunnel: t}
 		relayTun[t.RelayNodeID]++
 		if n := byID[t.RelayNodeID]; n != nil {
@@ -290,6 +291,9 @@ func (s *Server) tunnelPrepare(ctx context.Context, t *store.Tunnel) error {
 	relay, err := s.S.GetNode(ctx, t.RelayNodeID)
 	if err != nil {
 		return err
+	}
+	if exit, err := s.S.GetNode(ctx, t.ExitNodeID); err == nil {
+		protocols.MarkTunnelIPsecClients(t, exit)
 	}
 	ingress := protocols.RelayIngressIP(t, relay)
 	if ingress == "" {
