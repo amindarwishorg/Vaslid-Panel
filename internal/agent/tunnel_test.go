@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -329,5 +330,22 @@ func TestTunSwanConfPlugins(t *testing.T) {
 		if strings.Contains(load, bad) {
 			t.Errorf("plugin %s must not load in the tunnel daemon", bad)
 		}
+	}
+}
+
+// v1.5.0: IPsec clients through a tunnel get a TCP MSS that fits inside
+// ESP-in-UDP inside the tunnel; tunnels without IPsec ports get no rule.
+func TestTunnelIPsecClientMSS(t *testing.T) {
+	_, e := tunPair()
+	doc := RenderTunnelIPTables([]contract.TunnelSpec{e})
+	if strings.Contains(doc, "--pol ipsec -m tcp --tcp-flags SYN,RST SYN -m tcpmss") {
+		t.Fatal("MSS rule for IPsec clients on a tunnel without IPsec ports")
+	}
+	e.Ports = append(e.Ports, contract.TunnelPort{Proto: "udp", Ingress: 4500, Exit: 4500})
+	doc = RenderTunnelIPTables([]contract.TunnelSpec{e})
+	mss := e.MTU - ipsecTunOverhead - 40
+	want := fmt.Sprintf("-A VASLID-TUN-MSS -i %s -p tcp -m policy --dir in --pol ipsec -m tcp --tcp-flags SYN,RST SYN -m tcpmss --mss %d:1536 -j TCPMSS --set-mss %d\n", tunIface(e.Slot), mss+1, mss)
+	if !strings.Contains(doc, want) || mss < 1200 || mss > 1300 {
+		t.Fatalf("missing %q (mtu %d):\n%s", want, e.MTU, doc)
 	}
 }

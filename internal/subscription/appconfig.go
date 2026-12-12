@@ -84,6 +84,9 @@ type AppCharon struct {
 	// CACert (ikev2-cert-eap): PEM of the core's self-signed or own CA
 	// certificate; empty = a publicly trusted certificate (system CAs)
 	CACert string `json:"ca_cert,omitempty"`
+	// MTU (v1.5.0): the TUN MTU through a relay tunnel (0 = the helper's
+	// default, 1400): the ESP-in-UDP packets must fit the tunnel
+	MTU int `json:"mtu,omitempty"`
 }
 
 // AppConfig is the answer of GET /api/app/v1/config.
@@ -225,19 +228,23 @@ func (c *Context) AppConfig(meta map[int64]HostMeta) AppConfig {
 			pskEAP := func(remoteID string) {
 				e.Engine, e.Reason, e.Variant, e.SecurityClass = "charon", "", "ikev2 · psk + eap", "ipsec"
 				e.Charon = &AppCharon{Mode: "ikev2-psk-eap", Server: h.Address, Port: 500, RemoteID: remoteID,
-					Username: c.vpnName(), Password: c.User.Secret, PSK: core.Secrets["psk"]}
+					Username: c.vpnName(), Password: c.User.Secret, PSK: core.Secrets["psk"], MTU: h.TunnelMTU}
 			}
 			// v1.4.0: a certificate core that Android's built-in client
 			// cannot use (server identity ≠ address dialed, e.g. through a
 			// relay; ECDSA certificate) and that has no PSK: the helper
 			// verifies the certificate for the server's identity itself
+			certEAPCfg := func() *AppCharon {
+				ch := &AppCharon{Mode: "ikev2-cert-eap", Server: h.Address, Port: 500, RemoteID: strings.TrimSuffix(strings.TrimSpace(ic.ServerAddress), "."),
+					Username: c.vpnName(), Password: c.User.Secret, MTU: h.TunnelMTU}
+				if pinsCert(ic) {
+					ch.CACert = core.Secrets["cert_pem"]
+				}
+				return ch
+			}
 			certEAP := func() {
 				e.Engine, e.Reason, e.Variant, e.SecurityClass = "charon", "", "ikev2 · eap-mschapv2", "ipsec"
-				e.Charon = &AppCharon{Mode: "ikev2-cert-eap", Server: h.Address, Port: 500, RemoteID: strings.TrimSuffix(strings.TrimSpace(ic.ServerAddress), "."),
-					Username: c.vpnName(), Password: c.User.Secret}
-				if ic.CertSource != "panel" && ic.CertSource != "acme" {
-					e.Charon.CACert = core.Secrets["cert_pem"]
-				}
+				e.Charon = certEAPCfg()
 			}
 			if ic.AuthMode == "psk" {
 				pskEAP(ic.ServerAddress)
@@ -271,10 +278,16 @@ func (c *Context) AppConfig(meta map[int64]HostMeta) AppConfig {
 				break
 			}
 			ik := &AppIKEv2{Server: h.Address, RemoteID: ic.ServerAddress, Username: c.vpnName(), Password: c.User.Secret}
-			if ic.CertSource != "panel" && ic.CertSource != "acme" {
+			if pinsCert(ic) {
 				ik.CACert = core.Secrets["cert_pem"]
 			}
 			e.Engine, e.IKEv2, e.SecurityClass = "ikev2", ik, "ipsec"
+			// v1.5.0: the same connection through the app's strongSwan
+			// helper; app 1.2.0 prefers it when its build has the helper
+			// (per-session traffic counters, the app's kill switch,
+			// reconnect and MTU, Android < 11). Older apps read "engine"
+			// and keep Android's built-in client.
+			e.Charon = certEAPCfg()
 		case contract.ProtoL2TP:
 			// v1.4.0 (W-27): L2TP is not offered in the app at all (no
 			// engine for it on Android); it stays in the panel, the
@@ -284,7 +297,7 @@ func (c *Context) AppConfig(meta map[int64]HostMeta) AppConfig {
 			// v1.4.0: IKEv1 PSK + XAuth through the app's strongSwan helper
 			e.Engine, e.Variant, e.SecurityClass = "charon", "ipsec xauth psk", "ipsec"
 			e.Charon = &AppCharon{Mode: "ikev1-xauth-psk", Server: h.Address, Port: 500,
-				Username: c.vpnName(), Password: c.User.Secret, PSK: core.Secrets["psk"]}
+				Username: c.vpnName(), Password: c.User.Secret, PSK: core.Secrets["psk"], MTU: h.TunnelMTU}
 		default:
 			continue
 		}

@@ -52,24 +52,39 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
     val rates = MutableStateFlow<JSONObject?>(null)
     /** When the tunnel last passed a connectivity check (0: not yet). */
     val lastVerified = MutableStateFlow(0L)
-    private var uidBase: LongArray? = null
-    private var uidLast: LongArray? = null
-
     /**
-     * Byte counts for the strongSwan helper: it runs under the app's UID, so
-     * the UID's traffic counters are the tunnel's (ESP-in-UDP, i.e. with
-     * the IPsec overhead) — plus the app's own few requests to the panel.
+     * Session traffic for the Connection tab (v1.2.0): the engines count
+     * from their own start, so a reconnect (engine or helper restart) would
+     * reset the figures; [fold] carries the finished run into the session.
+     * Xray: the proxy outbound's counters. strongSwan helper: payload bytes
+     * through the TUN (no ESP overhead, no double counting on rekey or a
+     * new CHILD_SA). Shown to the user only: the quota is the server's
+     * accounting, never these numbers.
      */
-    private fun uidRates(): JSONObject? {
-        val uid = android.os.Process.myUid()
-        val rx = android.net.TrafficStats.getUidRxBytes(uid)
-        val tx = android.net.TrafficStats.getUidTxBytes(uid)
-        if (rx < 0 || tx < 0) return null
-        val base = uidBase ?: longArrayOf(rx, tx).also { uidBase = it }
-        val last = uidLast ?: base
-        uidLast = longArrayOf(rx, tx)
-        return JSONObject().put("up", tx - base[1]).put("down", rx - base[0])
-            .put("up_rate", tx - last[1]).put("down_rate", rx - last[0])
+    private var accUp = 0L
+    private var accDown = 0L
+    private var runUp = 0L
+    private var runDown = 0L
+    private var lastUp = 0L
+    private var lastDown = 0L
+
+    private fun resetSessionTraffic() { accUp = 0; accDown = 0; runUp = 0; runDown = 0; lastUp = 0; lastDown = 0 }
+
+    private fun fold() { accUp += runUp; accDown += runDown; runUp = 0; runDown = 0; lastUp = 0; lastDown = 0 }
+
+    private fun sessionRates(up: Long, down: Long): JSONObject {
+        if (up < runUp || down < runDown) fold() // the engine restarted between two readings
+        runUp = up; runDown = down
+        val o = JSONObject().put("up", accUp + up).put("down", accDown + down)
+            .put("up_rate", maxOf(0L, up - lastUp)).put("down_rate", maxOf(0L, down - lastDown))
+        lastUp = up; lastDown = down
+        return o
+    }
+
+    private fun readRates(ep: Endpoint): JSONObject? = when (ep.engine) {
+        "xray" -> runCatching { JSONObject(Engine.stats()) }.getOrNull()?.let { sessionRates(it.optLong("up"), it.optLong("down")) }
+        "charon" -> VaslidVpnService.instance?.charonStats?.value?.let { (u, d) -> sessionRates(u, d) }
+        else -> null
     }
 
     private var job: Job? = null
@@ -128,6 +143,7 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
         session.wantConnected = true
         session.selectedEndpoint = ep.id
         job?.cancel()
+        resetSessionTraffic()
         set(VpnState.Connecting(ep))
         job = scope.launch {
             // fresh config when the panel is reachable (the endpoint may have
@@ -205,6 +221,7 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
         }
         session.wantConnected = true
         pending = ep
+        resetSessionTraffic()
         set(VpnState.Connecting(ep))
         job?.cancel()
         job = scope.launch { runXray(svc, ep) }
@@ -225,6 +242,7 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
         var attempt = 0
         while (currentCoroutineContext().isActive && session.wantConnected && mine()) {
             val ok = try {
+                fold() // a new engine run counts from zero; the session keeps the total
                 svc.startEngine(ep, dns)
                 verify()
             } catch (e: CancellationException) {
@@ -241,7 +259,6 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
             if (ok) {
                 attempt = 0
                 lastVerified.value = System.currentTimeMillis()
-                uidBase = null; uidLast = null
                 set(VpnState.Connected(ep, System.currentTimeMillis()))
                 afterConnected(ep)
                 // watch: two failed checks in a row = connection lost
@@ -249,11 +266,7 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
                 var beat = 0
                 while (currentCoroutineContext().isActive && session.wantConnected && mine() && _state.value is VpnState.Connected) {
                     delay(5_000)
-                    rates.value = when (ep.engine) {
-                        "xray" -> runCatching { JSONObject(Engine.stats()) }.getOrNull()
-                        "charon" -> uidRates()
-                        else -> null
-                    }
+                    rates.value = readRates(ep)
                     if (++beat % 4 == 0) {
                         misses = if (verify()) { lastVerified.value = System.currentTimeMillis(); 0 } else misses + 1
                         if (misses >= 2) break

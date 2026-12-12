@@ -52,6 +52,37 @@ typedef struct {
 
 static service_t *service;
 
+/* Payload bytes through the TUN device (v1.2.0 app, W-25 statistics):
+ * read from it = upload, written to it = download. Counted where the plain
+ * packets cross, so rekeyed or new CHILD_SAs neither reset nor double them,
+ * and neither ESP overhead nor the app's own requests are included. */
+static uint64_t tun_up, tun_down, sent_up = UINT64_MAX, sent_down;
+static time_t stats_at;
+
+static void send_stats(bool force)
+{
+	uint64_t up = __atomic_load_n(&tun_up, __ATOMIC_RELAXED);
+	uint64_t down = __atomic_load_n(&tun_down, __ATOMIC_RELAXED);
+	time_t now = time_monotonic(NULL);
+	char a[24], b[24];
+	ipc_msg_t *msg;
+
+	if (!force && (now == stats_at || (up == sent_up && down == sent_down)))
+	{	/* at most once a second, and only when something moved */
+		return;
+	}
+	stats_at = now;
+	sent_up = up;
+	sent_down = down;
+	snprintf(a, sizeof(a), "%llu", (unsigned long long)up);
+	snprintf(b, sizeof(b), "%llu", (unsigned long long)down);
+	msg = ipc_msg_create("stats");
+	ipc_msg_add(msg, "up", a);
+	ipc_msg_add(msg, "down", b);
+	ipc_send(msg, -1);
+	ipc_msg_destroy(msg);
+}
+
 void vaslid_status(const char *state)
 {
 	ipc_msg_t *msg = ipc_msg_create("status");
@@ -130,6 +161,10 @@ CALLBACK(deliver_plain, void,
 	}
 	len = write(this->tunfd, encoding.ptr, encoding.len);
 	this->lock->unlock(this->lock);
+	if (len > 0)
+	{
+		__atomic_fetch_add(&tun_down, (uint64_t)len, __ATOMIC_RELAXED);
+	}
 	if (len < 0 || len != encoding.len)
 	{
 		DBG1(DBG_DMN, "failed to write packet to TUN device: %s",
@@ -180,7 +215,8 @@ static job_requeue_t handle_plain(service_t *this)
 		DBG1(DBG_DMN, "select on TUN device failed: %s", strerror(errno));
 		return JOB_REQUEUE_NONE;
 	}
-	else if (len == 0)
+	send_stats(FALSE);
+	if (len == 0)
 	{
 		return JOB_REQUEUE_DIRECT;
 	}
@@ -192,12 +228,24 @@ static job_requeue_t handle_plain(service_t *this)
 		return JOB_REQUEUE_FAIR;
 	}
 	raw.len = len;
+	__atomic_fetch_add(&tun_up, (uint64_t)len, __ATOMIC_RELAXED);
 	packet = ip_packet_create(raw);
 	if (packet)
 	{
 		ipsec->processor->queue_outbound(ipsec->processor, packet);
 	}
 	return JOB_REQUEUE_DIRECT;
+}
+
+/* The TUN MTU: the configuration's "mtu" (v1.5.0 panels send one sized to
+ * a relay tunnel: the ESP-in-UDP packets must fit it, or large packets are
+ * fragmented or, without ICMP, lost), otherwise VASLID_MTU. */
+static int tun_mtu(ipc_msg_t *cfg)
+{
+	char *m = cfg ? ipc_msg_get(cfg, "mtu") : NULL;
+	int v = m ? atoi(m) : 0;
+
+	return (v >= 1280 && v <= VASLID_MTU) ? v : VASLID_MTU;
 }
 
 /* ------------------------------------------------------------------------
@@ -272,7 +320,7 @@ static bool setup_tun_device(service_t *this, ike_sa_t *ike_sa,
 		net->destroy(net);
 	}
 	enumerator->destroy(enumerator);
-	snprintf(buf, sizeof(buf), "%d", VASLID_MTU);
+	snprintf(buf, sizeof(buf), "%d", tun_mtu(this->cfg));
 	ipc_msg_add(req, "mtu", buf);
 
 	ans = ipc_request(req, -1);

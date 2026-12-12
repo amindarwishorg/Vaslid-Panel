@@ -138,7 +138,7 @@ class VaslidVpnService : VpnService(), Platform {
         charonDns = dns
         val h = charon ?: CharonHelper(this).also { charon = it }
         h.start(CharonHelper.Config(o.optString("mode"), addr, o.optInt("port", 500), o.optString("remote_id"),
-            o.optString("username"), o.optString("password"), o.optString("psk"), o.optString("ca_cert")))
+            o.optString("username"), o.optString("password"), o.optString("psk"), o.optString("ca_cert"), o.optInt("mtu", 0)))
         val deadline = System.currentTimeMillis() + 30_000
         while (true) {
             when (val st = h.status.value) {
@@ -153,6 +153,7 @@ class VaslidVpnService : VpnService(), Platform {
 
     /** The helper's state while connected ("" when not on the helper). */
     val charonStatus get() = charon?.status
+    val charonStats get() = charon?.stats
 
     /**
      * The TUN device the helper asked for: its virtual IP, DNS servers and

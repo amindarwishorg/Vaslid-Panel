@@ -21,11 +21,21 @@ data class Endpoint(
     val city: String = "",
     val securityClass: String = "", // reality | tls | tls_noverify | protocol | ipsec | none
     val access: String,
-    val engine: String, // xray | ikev2 | none
+    /** What the panel says: xray | ikev2 (Android's built-in client) | charon (strongSwan helper) | none */
+    val panelEngine: String,
     val reason: String,
     val ikev2: Ikev2Params?,
     val raw: String,
+    /** The panel also sent helper parameters ("charon"); v1.5.0 panels do for every IKEv2 endpoint. */
+    val hasCharon: Boolean = false,
 ) {
+    /**
+     * The engine this app runs (v1.2.0): an IKEv2 endpoint goes through the
+     * strongSwan helper whenever this build has it and the panel sent its
+     * parameters (traffic statistics, the app's own kill switch, reconnect
+     * and MTU, Android < 11); Android's built-in IKEv2 stays the fallback.
+     */
+    val engine: String get() = if (panelEngine == "ikev2" && hasCharon && charonAvailable) "charon" else panelEngine
     val usable get() = engine == "xray" || engine == "ikev2" || (engine == "charon" && charonAvailable)
 }
 
@@ -87,8 +97,8 @@ object Parse {
                 remark = e.optString("remark"), address = e.optString("address"), port = e.optInt("port"),
                 security = e.optString("security"), nodeName = e.optString("node_name"), country = e.optString("country"),
                 countryCode = e.optString("country_code"), city = e.optString("city"), securityClass = e.optString("security_class"),
-                access = e.optString("access"), engine = e.optString("engine"), reason = e.optString("reason"),
-                ikev2 = ik, raw = e.toString(),
+                access = e.optString("access"), panelEngine = e.optString("engine"), reason = e.optString("reason"),
+                ikev2 = ik, raw = e.toString(), hasCharon = e.optJSONObject("charon") != null,
             )
         }
         val dns = mutableListOf<String>()

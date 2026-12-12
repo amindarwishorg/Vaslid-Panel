@@ -63,7 +63,7 @@ func (c *Context) MobileConfigMode(h *store.Host, onDemand bool) (string, error)
 		auth = `<key>AuthenticationMethod</key><string>None</string>`
 	}
 	caPayload := ""
-	if ic.AuthMode == "cert" && ic.CertSource != "panel" {
+	if ic.AuthMode == "cert" && pinsCert(ic) {
 		// Self-signed server certificate: install it as a trusted root.
 		caPayload = `<dict>
 <key>PayloadCertificateFileName</key><string>vaslid-ca.cer</string>
@@ -130,6 +130,17 @@ func (c *Context) MobileConfigMode(h *store.Host, onDemand bool) (string, error)
 `, nil
 }
 
+// pinsCert: the core's server certificate must travel in the profile (as
+// the trusted CA). Not for publicly trusted certificates: "panel" (the
+// panel's own) and "acme" (v1.5.0 fix: the node presents its Let's
+// Encrypt certificate, while cert_pem holds only the self-signed
+// placeholder it uses until issuance; pinning that placeholder made every
+// downloaded strongSwan profile fail authentication and installed a
+// needless root on Apple devices). The app does the same (appconfig.go).
+func pinsCert(ic protocols.IKEv2Config) bool {
+	return ic.CertSource != "panel" && ic.CertSource != "acme"
+}
+
 // SSwan renders a strongSwan Android VPN profile (.sswan) for cert mode IKEv2.
 func (c *Context) SSwan(h *store.Host) (string, error) {
 	core := c.Cores[h.CoreID]
@@ -145,8 +156,12 @@ func (c *Context) SSwan(h *store.Host) (string, error) {
 		"remote": map[string]any{"addr": h.Address, "id": ic.ServerAddress},
 		"local":  map[string]any{"eap_id": contract.UserEmail(c.User.ID)},
 	}
-	if ic.CertSource != "panel" {
+	if pinsCert(ic) {
 		p["remote"].(map[string]any)["cert"] = protocols.CertBase64DER(core.Secrets["cert_pem"])
+	}
+	if h.TunnelMTU > 0 {
+		// through a relay (v1.5.0): packets sized to fit the tunnel
+		p["mtu"] = h.TunnelMTU
 	}
 	b, err := json.MarshalIndent(p, "", "  ")
 	return string(b), err

@@ -25,6 +25,9 @@
  *                   t=protect (+fd)                -> t=ok | t=fail
  *                   t=tun addr=.. dns=.. route=.. mtu=N -> t=ok (+fd) | t=fail
  *                   t=status s=up|down|auth|peer_auth|unreachable|lookup|error
+ *                   t=stats up=N down=N  (payload bytes through the TUN
+ *                                         since start; at most 1/s, only
+ *                                         when changed; no answer)
  *   app -> helper : the configuration frame, once, before anything else
  */
 

@@ -347,6 +347,12 @@ func TunnelInnerMTU(engine string) int {
 // wgOverhead: IPv4 + UDP + WireGuard header and tag of a client packet.
 const wgOverhead = 20 + 8 + 32
 
+// IPsecOverhead: IPv4 + UDP (NAT-T) + the largest ESP overhead of the
+// proposals Vaslid cores offer (AES-CBC: SPI/sequence 8, IV 16, padding and
+// trailer up to 17, HMAC-SHA2-256-128 ICV 16 = 57; AES-GCM needs less),
+// rounded up to keep the inner MTU a multiple of 4.
+const IPsecOverhead = 20 + 8 + 60
+
 // ApplyToHosts returns the hosts with the endpoints of tunnelled IPs
 // replaced by the relay's (copies; the stored hosts are unchanged). The
 // TLS name, REALITY target, IKE remote ID and credentials stay those of
@@ -425,6 +431,13 @@ func (v *TunnelView) ApplyToHosts(hosts []*store.Host, cores map[int64]*store.Co
 			// completed). The client MTU is lowered so its packets fit.
 			if c.Protocol == contract.ProtoWireGuard {
 				hc.TunnelMTU = TunnelInnerMTU(t.Engine) - wgOverhead
+			}
+			// v1.5.0, the same for IPsec clients: a 1400-byte inner packet
+			// becomes ~1460–1485 bytes of ESP-in-UDP, more than the tunnel
+			// carries (real: the relay answered "fragmentation needed";
+			// without ICMP on the client's network large packets are lost)
+			if c.Protocol == contract.ProtoIKEv2 || c.Protocol == contract.ProtoIPsec || c.Protocol == contract.ProtoL2TP {
+				hc.TunnelMTU = TunnelInnerMTU(t.Engine) - IPsecOverhead
 			}
 			if c.Protocol == contract.ProtoHysteria2 && hc.SNI == "" && isDomain(orig) {
 				hc.SNI = orig

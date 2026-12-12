@@ -382,6 +382,15 @@ func RenderIPTables(p NetPlan) string {
 			marks[l] = r.Mark()
 		}
 	}
+	// v1.5.0 (IPsec clients through a WireGuard relay tunnel carried no
+	// data): the shaper's ingress hook copies the conntrack mark into
+	// skb->mark on every shaped device, tunnel devices included, and the
+	// kernel keeps skb->mark when it decrypts ESP. A client's decrypted
+	// packets therefore inherited the tunnel mark of the ESP-in-UDP flow
+	// and policy routing sent them back into the tunnel (or out without
+	// SNAT). What the node's IPsec decrypted from a tunnel device starts
+	// unmarked, like any new packet; the egress marks below still apply.
+	b.WriteString("-A VASLID-ROUTE -i " + tunIfacePrefix + "+ -m policy --dir in --pol ipsec -j MARK --set-mark 0x0\n")
 	for _, src := range sortedKeys(p.Egress) {
 		if m, ok := marks[p.Egress[src]]; ok && net.ParseIP(src) != nil {
 			fmt.Fprintf(&b, "-A VASLID-ROUTE -s %s/32 -j MARK --set-mark 0x%x\n", src, m)

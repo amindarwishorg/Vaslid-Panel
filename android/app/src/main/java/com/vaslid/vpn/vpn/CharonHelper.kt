@@ -27,7 +27,7 @@ import java.security.SecureRandom
  *    VpnService.Builder and pass the descriptor back; ESP runs in user
  *    space inside the helper (libipsec);
  *  - it reports its state (up, down, auth, peer_auth, unreachable, lookup,
- *    error).
+ *    error) and the payload bytes through the TUN (stats).
  *
  * The socket is in the abstract namespace under a random name; only a peer
  * with this app's UID is accepted (another app could otherwise ask for the
@@ -37,21 +37,28 @@ class CharonHelper(private val svc: VaslidVpnService) {
     /** Last state reported by the helper ("" before the first). */
     val status = MutableStateFlow("")
 
+    /** Payload bytes (up, down) through the TUN since the helper started (t=stats, v1.2.0 helpers). */
+    val stats = MutableStateFlow<Pair<Long, Long>?>(null)
+
     private var proc: java.lang.Process? = null
     private var server: LocalServerSocket? = null
     private var conn: LocalSocket? = null
     @Volatile private var pid = 0
     @Volatile private var stopped = false
 
-    /** caCert: ikev2-cert-eap only, PEM of the core's own CA (empty = system CAs). */
+    /**
+     * caCert: ikev2-cert-eap only, PEM of the core's own CA (empty = system CAs).
+     * mtu: TUN MTU from the panel (0 = the helper's default); sized to a relay tunnel.
+     */
     data class Config(val mode: String, val server: String, val port: Int, val remoteId: String,
-                      val username: String, val password: String, val psk: String, val caCert: String = "")
+                      val username: String, val password: String, val psk: String, val caCert: String = "", val mtu: Int = 0)
 
     /** Starts the helper; the state arrives in [status]. Blocking (off the main thread). */
     fun start(cfg: Config) {
         stop()
         stopped = false
         status.value = ""
+        stats.value = null
         val dir = svc.applicationInfo.nativeLibraryDir
         val exe = File(dir, EXE)
         if (!exe.canExecute()) throw IOException("charon_missing")
@@ -89,7 +96,7 @@ class CharonHelper(private val svc: VaslidVpnService) {
             "mode" to cfg.mode, "server" to cfg.server, "port" to cfg.port.toString(),
             "remote_id" to cfg.remoteId, "username" to cfg.username,
             "password" to cfg.password, "psk" to cfg.psk, "ca_cert" to cfg.caCert,
-        ), null)
+        ) + (if (cfg.mtu > 0) listOf("mtu" to cfg.mtu.toString()) else emptyList()), null)
         Thread({ serve(c, input) }, "charon-ipc").apply { isDaemon = true }.start()
     }
 
@@ -134,6 +141,11 @@ class CharonHelper(private val svc: VaslidVpnService) {
                         val pfd = runCatching { svc.establishCharonTun(m) }.onFailure { Log.w(TAG, "TUN: ${it.message}") }.getOrNull()
                         if (pfd == null) writeFrame(c, listOf("t" to "fail"), null)
                         else writeFrame(c, listOf("t" to "ok"), pfd.fileDescriptor)
+                    }
+                    "stats" -> {
+                        val up = m.first("up")?.toLongOrNull()
+                        val down = m.first("down")?.toLongOrNull()
+                        if (up != null && down != null) stats.value = up to down
                     }
                     "status" -> {
                         val s = m.first("s").orEmpty()

@@ -181,9 +181,22 @@ func TestBuildAllProtocols(t *testing.T) {
 		t.Fatal("on-demand profile must have its own payload identifier")
 	}
 	sw, err := c.SSwan(ikev2Host)
-	if err != nil || !strings.Contains(sw, "ikev2-eap") {
-		t.Fatal("sswan")
+	if err != nil || !strings.Contains(sw, "ikev2-eap") || !strings.Contains(sw, `"cert"`) {
+		t.Fatal("sswan (self-signed core: the certificate is pinned)")
 	}
+	// v1.5.0 regression (owner report, IKEv2 downloaded profiles): an acme
+	// core's stored cert_pem is the self-signed placeholder, the node
+	// presents Let's Encrypt. Pinning the placeholder failed every
+	// strongSwan import; the profiles must use the public CAs instead.
+	core := c.Cores[ikev2Host.CoreID]
+	saved := core.Config
+	core.Config = json.RawMessage(`{"auth_mode":"cert","server_address":"vpn.example.com","cert_source":"acme"}`)
+	sw, _ = c.SSwan(ikev2Host)
+	mc, _ = c.MobileConfig(ikev2Host)
+	if strings.Contains(sw, `"cert"`) || strings.Contains(mc, "com.apple.security.root") {
+		t.Fatalf("acme core: profiles must not pin the placeholder certificate:\n%s", sw)
+	}
+	core.Config = saved
 	js, err := c.XrayJSON()
 	if err != nil || !strings.Contains(string(js), `"fragment"`) {
 		t.Fatalf("xray json fragment missing: %v", err)

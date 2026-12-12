@@ -655,6 +655,14 @@ func TestMultiNICRouting(t *testing.T) {
 	if strings.Contains(r, "-A VASLID-ROUTE -s 10.66.0.9/32") {
 		t.Fatal("an address on the main interface needs no routing mark")
 	}
+	// v1.5.0: packets the node's IPsec decrypted from a tunnel device lose
+	// the mark inherited from the tunnel flow (shaper ingress connmark)
+	// before the egress marks are set (real: IKEv2 through a WireGuard
+	// relay carried no data)
+	clr := "-A VASLID-ROUTE -i vt+ -m policy --dir in --pol ipsec -j MARK --set-mark 0x0\n"
+	if i, j := strings.Index(r, clr), strings.Index(r, "-A VASLID-ROUTE -s "); i < 0 || j < i {
+		t.Fatalf("decrypted tunnel packets must be unmarked first:\n%s", r)
+	}
 	// kernel state: our rules reconciled, others untouched
 	fr := &FakeRunner{Outputs: map[string][]byte{"ip -4 rule show": []byte("0:\tfrom all lookup local\n1400:\tfrom all fwmark 0x30000009 lookup 2009\n1500:\tfrom 172.31.20.99 lookup 2003\n32766:\tfrom all lookup main\n")}}
 	n := &Netfilter{Runner: fr}

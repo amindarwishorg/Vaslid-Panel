@@ -232,3 +232,46 @@ func TestTunnelWireGuardClientMTU(t *testing.T) {
 		}
 	}
 }
+
+// v1.5.0: an IPsec client (here IKEv2) behind a relay gets an inner MTU
+// whose ESP-in-UDP packets fit through the tunnel: tunnel MTU − 88. Real:
+// with the helper's default 1400 the relay answered "fragmentation needed"
+// for full-size packets.
+func TestTunnelIPsecClientMTU(t *testing.T) {
+	ctx := context.Background()
+	f, _, tn := tunFixture(t, contract.TunnelWireGuard)
+	kc, err := f.s.SaveCore(ctx, &store.Core{Name: "ikev2-ip4", Protocol: contract.ProtoIKEv2,
+		Config: []byte(`{"auth_mode":"psk","server_address":"vpn4.example.com"}`), Secrets: map[string]string{"psk": "abcdefgh12345678"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ipID := f.ip4.ID
+	f.s.SetCoreNodes(ctx, kc.ID, []int64{f.node.ID})
+	if err := f.s.SetCoreNodeIP(ctx, kc.ID, f.node.ID, &ipID); err != nil {
+		t.Fatal(err)
+	}
+	f.s.SaveHost(ctx, &store.Host{Remark: "ikev2-ip4", Address: f.ip4.PublicIP, Protocol: contract.ProtoIKEv2, CoreID: kc.ID, NodeID: &f.node.ID, Public: true, IPID: &ipID})
+	cores, ipv, hosts := f.views(t)
+	ports, _ := AssignTunnelPorts(TunnelExitPorts(tn, cores, ipv, hosts), nil, map[string]bool{})
+	if _, err := f.s.SetTunnelPorts(ctx, tn, "203.0.113.9", ports); err != nil {
+		t.Fatal(err)
+	}
+	f.s.SetTunnelEnabled(ctx, tn.ID, true)
+	tn, _ = f.s.GetTunnel(ctx, tn.ID)
+	f.s.UpdateTunnelHealth(ctx, tn, store.TunnelHealthUpdate{Status: store.TunActive, Activated: true, Healthy: true})
+	byID := map[int64]*store.Core{}
+	for _, c := range cores {
+		byID[c.ID] = c
+	}
+	tv, _ := LoadTunnels(ctx, f.s, "")
+	var got *store.Host
+	for _, h := range tv.ApplyToHosts(hosts, byID, ipv) {
+		if h.Remark == "ikev2-ip4" {
+			got = h
+		}
+	}
+	want := TunnelInnerMTU(contract.TunnelWireGuard) - IPsecOverhead
+	if got == nil || got.TunnelID == 0 || got.TunnelMTU != want || want != 1332 {
+		t.Fatalf("ikev2 host through the relay: %+v (want MTU %d)", got, want)
+	}
+}
