@@ -204,7 +204,7 @@ func TestIPKickSparesDeviceCredentialsBehindTheAddress(t *testing.T) {
 	}
 	now := time.Now()
 	a.xconn.conns = map[string]xrayConn{
-		"192.0.2.9|50000": {uid: 7, seen: now},         // the user's own link
+		"192.0.2.9|50000": {uid: 7, seen: now},          // the user's own link
 		"192.0.2.9|50001": {uid: 7, did: 12, seen: now}, // device 12 on the same host
 	}
 	n := len(r.Calls)
