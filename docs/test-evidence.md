@@ -62,6 +62,18 @@ after enable; W-50 IPv6-only site unreachable; W-51 Hiddify core: VMess WS TLS f
 W-58 fresh arm64 panel and node installs; app in-app update 1.0.0 → 1.1.0-rc.3 with Play Protect
 on: "App scan recommended" → Scan app → verdict SAFE → result=ALLOW, session kept (emulator).
 
+**Releases and smoke (session 17, after the RCs).** rc.4/rc.5: real backup + `install.sh --restore` on
+the test panel — a device revoked after the backup came back registered with new credentials;
+rc.4 held the app user in the post-restore review (device credentials in the digest) → fixed,
+rc.5: 0 users held, everything identical. v1.4.0: published updaters on panel, two nodes and relay,
+smoke = every IP kind with its egress, VMess WS TLS, Hysteria2/WireGuard via the relay, IKEv2/XAuth/
+L2TP on the Floating IP. AWS stop/start of the California node: the auto main IP was released and
+not re-assigned while the EIPs sat on eth0 (node offline, DNS removed at once) → recovered
+(disassociate, stop/start, re-associate: new main IP 18.145.66.11); IP sync kept the released
+address → fixed in v1.4.1 (sync follows the main address; real check). App 1.1.0 could not be
+uploaded over the active 1.1.0-rc.3 (same version code) → fixed in v1.4.2 (real check: replaced in
+place, active); in-app update 1.1.0-rc.3 → 1.1.0 with Play Protect on (ALLOW) and connect (emulator).
+
 **Security**: govulncheck found new Go advisories (GO-2026-7037/7038/7039/7049/7051/7052);
 fixed with Go 1.27.5 and x/net v0.64.0 (panel, agent and the app engine → app 1.1.0-rc.3).
 Incident: the app1 login code appeared in a UI dump in this session's tool output; rotated at
