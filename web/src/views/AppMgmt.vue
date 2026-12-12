@@ -35,6 +35,8 @@ async function load() {
   }
   if (can('settings')) {
     settings.value = await get('/app/settings')
+    // v1.5.0: settings saved by older panels have no "about" (all shown)
+    settings.value.about = Object.assign({}, settings.value.about || {})
     releases.value = await get('/app/releases')
   }
 }
@@ -208,6 +210,30 @@ const evLabel = (k) => ({
         <label class="f">{{ t('پیام تعمیرات (انگلیسی)') }}<textarea v-model="settings.maintenance_en" dir="ltr"></textarea></label>
         <label class="f">{{ t('پیام به‌روزرسانی (فارسی)') }}<textarea v-model="settings.update_msg_fa"></textarea></label>
         <label class="f">{{ t('پیام به‌روزرسانی (انگلیسی)') }}<textarea v-model="settings.update_msg_en" dir="ltr"></textarea></label>
+        <div class="full sep"></div>
+        <div class="full" data-testid="app-about">
+          <b>{{ t('بخش «درباره» در صفحه حساب اپ') }}</b>
+          <div class="muted small">{{ t('مجوزهای متن‌باز و دسترسی به کد منبع (الزام مجوز GPL برای بخش strongSwan) همیشه در بخش «حقوقی» اپ می‌مانند؛ این گزینه‌ها فقط میان‌برهای بخش «درباره» را پنهان می‌کنند. تغییرات با به‌روزرسانی اپ (دکمه به‌روزرسانی یا اجرای بعدی) اعمال می‌شود.') }}</div>
+        </div>
+        <Switch :model-value="!settings.about.hidden" @update:model-value="v => settings.about.hidden = !v" :label="t('نمایش بخش «درباره»')" data-testid="about-show" />
+        <template v-if="!settings.about.hidden">
+          <Switch :model-value="!settings.about.hide_title" @update:model-value="v => settings.about.hide_title = !v" :label="t('عنوان')" />
+          <Switch :model-value="!settings.about.hide_version" @update:model-value="v => settings.about.hide_version = !v" :label="t('نسخه اپ')" />
+          <Switch :model-value="!settings.about.hide_brand" @update:model-value="v => settings.about.hide_brand = !v" :label="t('متن برند')" />
+          <Switch :model-value="!settings.about.hide_website" @update:model-value="v => settings.about.hide_website = !v" :label="t('وب‌سایت')" />
+          <Switch :model-value="!settings.about.hide_support" @update:model-value="v => settings.about.hide_support = !v" :label="t('پشتیبانی')" />
+          <Switch :model-value="!settings.about.hide_source" @update:model-value="v => settings.about.hide_source = !v" :label="t('لینک کد منبع')" />
+          <Switch :model-value="!settings.about.hide_licenses" @update:model-value="v => settings.about.hide_licenses = !v" :label="t('میان‌بر مجوزها')" />
+          <label class="f">{{ t('عنوان (فارسی)') }}<input v-model="settings.about.title_fa" maxlength="60" :placeholder="t('پیش‌فرض اپ')"></label>
+          <label class="f">{{ t('عنوان (انگلیسی)') }}<input v-model="settings.about.title_en" maxlength="60" dir="ltr" placeholder="About"></label>
+          <label class="f">{{ t('متن برند (فارسی)') }}<textarea v-model="settings.about.brand_fa" maxlength="500" :placeholder="t('پیش‌فرض اپ')"></textarea></label>
+          <label class="f">{{ t('متن برند (انگلیسی)') }}<textarea v-model="settings.about.brand_en" maxlength="500" dir="ltr"></textarea></label>
+          <label class="f">{{ t('لینک وب‌سایت') }}<input v-model="settings.about.website_url" class="ltr" placeholder="https://"></label>
+          <label class="f">{{ t('نام وب‌سایت (فارسی / انگلیسی)') }}<span class="row"><input v-model="settings.about.website_label_fa" maxlength="60"><input v-model="settings.about.website_label_en" maxlength="60" dir="ltr"></span></label>
+          <label class="f">{{ t('لینک پشتیبانی') }}<input v-model="settings.about.support_url" class="ltr" placeholder="https:// · tg:// · mailto:"><span class="hint">{{ t('خالی = متن «پشتیبانی» بالا') }}</span></label>
+          <label class="f">{{ t('نام پشتیبانی (فارسی / انگلیسی)') }}<span class="row"><input v-model="settings.about.support_label_fa" maxlength="60"><input v-model="settings.about.support_label_en" maxlength="60" dir="ltr"></span></label>
+          <label class="f">{{ t('لینک کد منبع') }}<input v-model="settings.about.source_url" class="ltr" placeholder="https://github.com/…"><span class="hint">{{ t('خالی = مخزن رسمی Vaslid VPN') }}</span></label>
+        </template>
       </div>
       <div class="row" style="margin-top:12px"><button class="primary" data-testid="app-settings-save" @click="saveSettings">{{ t('ذخیره') }}</button><span class="muted small">{{ t('نسخه تنظیمات') }}: {{ toFa(settings.version) }}</span></div>
     </div>

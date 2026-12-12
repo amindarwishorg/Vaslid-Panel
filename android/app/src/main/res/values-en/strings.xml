@@ -127,7 +127,7 @@
     <string name="about_legal">About and legal</string>
     <string name="version">Version</string>
     <string name="source_code">Source code</string>
-    <string name="about_legal_note">Vaslid VPN is open source. The connection engine uses Xray-core (MPL 2.0) and other open-source libraries; the full list and licence texts are under \"Open-source licences\". Font: Vazirmatn (SIL OFL 1.1).</string>
+    <string name="about_legal_note">Vaslid VPN is open source. The connection engine uses Xray-core (MPL 2.0), strongSwan (GPLv2; full source under \"Official source code\") and other open-source libraries; the full list and licence texts are under \"Open-source licences\". Font: Vazirmatn (SIL OFL 1.1).</string>
     <string name="close">Close</string>
     <string name="stats_session_only">These figures cover this connection only; your quota follows the server\'s accounting.</string>
     <string name="health_checked_s">Connection checked %1$s s ago</string>
@@ -137,4 +137,25 @@
     <string name="other_servers">Other servers</string>
     <string name="sec_protocol">Protocol encryption</string>
     <string name="sec_weak">Weak security</string>
+    <string name="about_title">About</string>
+    <string name="about_brand_default">Vaslid VPN, the official app for your panel\'s servers.</string>
+    <string name="website">Website</string>
+    <string name="legal_title">Legal and licences</string>
+    <string name="source_code_official">Official source code (including the GPLv2 strongSwan part)</string>
+    <string name="refreshing">Refreshing…</string>
+    <string name="refresh_failed_network">Refresh failed: the panel could not be reached.</string>
+    <string name="refresh_failed_server">Refresh failed: the panel did not answer.</string>
+    <string name="retry">Retry</string>
+    <string name="refreshed_ago">Last refresh: %1$s</string>
+    <string name="tested_ago">Last test: %1$s</string>
+    <string name="ping_hint">Delay is measured from this phone, outside the VPN.</string>
+    <string name="test_group">Test this group</string>
+    <string name="test_progress">%1$s of %2$s</string>
+    <string name="ago_now">just now</string>
+    <string name="ago_min">%1$s min ago</string>
+    <string name="ago_hour">%1$s h ago</string>
+    <string name="ago_day">%1$s d ago</string>
+    <string name="ping_setup">first connection %1$s</string>
+    <string name="ping_ike">IKE</string>
+    <string name="other_protocols">Other</string>
 </resources>

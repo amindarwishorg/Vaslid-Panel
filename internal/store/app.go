@@ -65,6 +65,74 @@ type AppSettings struct {
 	HelpURL       string `json:"help_url"`
 	PrimaryColor  string `json:"primary_color"`
 	AccentColor   string `json:"accent_color"`
+	// About (v1.5.0): the About section of the app's Account tab. The zero
+	// value is the v1.4 section (every item shown, the app's own texts), so
+	// settings saved by older panels need no migration.
+	About AppAbout `json:"about"`
+}
+
+// AppAbout customizes the app's About section. The licenses and the
+// source code offer (the strongSwan helper is GPLv2) cannot be hidden: the
+// app always keeps them in its Legal section; Hide* removes only the
+// shortcuts from About.
+type AppAbout struct {
+	Hidden       bool   `json:"hidden"` // the whole About section
+	HideTitle    bool   `json:"hide_title"`
+	HideVersion  bool   `json:"hide_version"`
+	HideBrand    bool   `json:"hide_brand"`
+	HideWebsite  bool   `json:"hide_website"`
+	HideSupport  bool   `json:"hide_support"`
+	HideSource   bool   `json:"hide_source"`
+	HideLicenses bool   `json:"hide_licenses"`
+	TitleFa      string `json:"title_fa"` // "" = the app's own
+	TitleEn      string `json:"title_en"`
+	BrandFa      string `json:"brand_fa"` // "" = the app's own text
+	BrandEn      string `json:"brand_en"`
+	WebsiteURL   string `json:"website_url"` // https://
+	WebsiteFa    string `json:"website_label_fa"`
+	WebsiteEn    string `json:"website_label_en"`
+	SupportURL   string `json:"support_url"` // https://, tg:// or mailto:
+	SupportFa    string `json:"support_label_fa"`
+	SupportEn    string `json:"support_label_en"`
+	SourceURL    string `json:"source_url"` // "" = the app's repository
+}
+
+func (a *AppAbout) validate() error {
+	bad := func(m string) error { return &ValidationError{Msg: m} }
+	for _, p := range []*string{&a.TitleFa, &a.TitleEn, &a.WebsiteFa, &a.WebsiteEn, &a.SupportFa, &a.SupportEn} {
+		*p = strings.TrimSpace(*p)
+		if len([]rune(*p)) > 60 || strings.ContainsAny(*p, "<>\r\n") {
+			return bad("عنوان‌های بخش «درباره» حداکثر ۶۰ نویسه، یک خط و بدون < > باشند")
+		}
+	}
+	for _, p := range []*string{&a.BrandFa, &a.BrandEn} {
+		*p = strings.TrimSpace(*p)
+		if len([]rune(*p)) > 500 || strings.ContainsAny(*p, "<>") {
+			return bad("متن برند حداکثر ۵۰۰ نویسه و بدون < > باشد")
+		}
+	}
+	link := func(p *string, schemes ...string) bool {
+		*p = strings.TrimSpace(*p)
+		if *p == "" {
+			return true
+		}
+		if len(*p) > 300 || strings.ContainsAny(*p, " <>\"'\\") {
+			return false
+		}
+		for _, sc := range schemes {
+			if strings.HasPrefix(strings.ToLower(*p), sc) && len(*p) > len(sc) {
+				return true
+			}
+		}
+		return false
+	}
+	if !link(&a.WebsiteURL, "https://") || !link(&a.SourceURL, "https://") {
+		return bad("لینک وب‌سایت و کد منبع باید با https:// شروع شود")
+	}
+	if !link(&a.SupportURL, "https://", "tg://", "mailto:") {
+		return bad("لینک پشتیبانی باید با https://، tg:// یا mailto: شروع شود")
+	}
+	return nil
 }
 
 // DefaultAppSettings are used until the admin saves the page.
@@ -125,7 +193,7 @@ func (a *AppSettings) Validate() error {
 	if !colorOK(a.PrimaryColor) || !colorOK(a.AccentColor) {
 		return bad("رنگ باید به شکل #RRGGBB باشد")
 	}
-	return nil
+	return a.About.validate()
 }
 
 // AppSettings returns the saved settings or the defaults.

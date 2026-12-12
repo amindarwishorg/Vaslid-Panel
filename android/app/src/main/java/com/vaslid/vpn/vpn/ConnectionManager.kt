@@ -8,6 +8,7 @@ import androidx.core.content.ContextCompat
 import com.vaslid.engine.Engine
 import com.vaslid.vpn.util.BootstrapDns
 import com.vaslid.vpn.data.ApiException
+import com.vaslid.vpn.data.AppConfigData
 import com.vaslid.vpn.data.Endpoint
 import com.vaslid.vpn.data.Session
 import com.vaslid.vpn.location.MockLocation
@@ -121,13 +122,38 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
      * change of engine (IKEv2 ⇄ Xray) ends the current VPN first.
      */
     fun switchTo(ep: Endpoint) {
-        val cur = when (val s = _state.value) {
-            is VpnState.Connecting -> s.endpoint
-            is VpnState.Connected -> s.endpoint
-            is VpnState.Reconnecting -> s.endpoint
-            else -> null
-        } ?: return
+        val cur = activeEndpoint() ?: return
         if (cur.id == ep.id || !ep.usable) return
+        restartOn(cur, ep)
+    }
+
+    private fun activeEndpoint(): Endpoint? = when (val s = _state.value) {
+        is VpnState.Connecting -> s.endpoint
+        is VpnState.Connected -> s.endpoint
+        is VpnState.Reconnecting -> s.endpoint
+        else -> null
+    }
+
+    /**
+     * A refresh fetched the endpoints again (v1.2.0, refresh button). The
+     * running connection is left alone unless the panel changed what it
+     * uses: a blocked account or a withdrawn endpoint ends it (the error is
+     * shown), changed connection parameters (address, port, credentials,
+     * certificates, relay) restart it on the new ones. Display fields
+     * (remark, location, access) never restart anything.
+     */
+    fun reconcile(cfg: AppConfigData) {
+        val cur = activeEndpoint() ?: return
+        dns = cfg.dns
+        if (cfg.blocked.isNotEmpty()) { job?.cancel(); ikev2?.let { runCatching { it.stop() } }; return fail("account_${cfg.blocked}") }
+        val fresh = cfg.endpoints.firstOrNull { it.id == cur.id && it.usable }
+            ?: run { job?.cancel(); ikev2?.let { runCatching { it.stop() } }; return fail("endpoint_removed") }
+        if (fresh.connKey == cur.connKey) return
+        log("reconcile: endpoint ${cur.id} changed, restarting")
+        restartOn(cur, fresh)
+    }
+
+    private fun restartOn(cur: Endpoint, ep: Endpoint) {
         if (cur.engine == "xray" && ep.engine == "xray") return connect(ep)
         job?.cancel()
         scope.launch {

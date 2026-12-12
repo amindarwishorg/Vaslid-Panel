@@ -157,18 +157,34 @@ fun AccountTab(vm: MainViewModel) {
             }
         }
 
-        // v1.1.0 (W-37): version, source and the open-source licences in
-        // their own "About and legal" section
-        Section(stringResource(R.string.about_legal), Modifier.testTag("about")) {
-            Line(stringResource(R.string.version), "${BuildConfig.VERSION_NAME} (${BuildConfig.FLAVOR})")
-            TextButton(onClick = {
-                scope.launch {
-                    notices = withContext(Dispatchers.IO) { loadNotices(ctx) }
-                }
-            }, modifier = Modifier.testTag("licenses")) { Text(stringResource(R.string.licenses)) }
-            TextButton(onClick = { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(SOURCE_URL))) }, modifier = Modifier.testTag("source")) {
+        // v1.5.0: the About section as the panel configures it (App
+        // Management); the Legal section below is always there: the
+        // open-source licences and the source code offer (the strongSwan
+        // helper is GPLv2) cannot be removed from the app.
+        val ab = a.about
+        val open = { u: String -> runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u))) }; Unit }
+        if (!ab.hidden) Section(if (ab.hideTitle) null else (if (fa) ab.titleFa else ab.titleEn).ifEmpty { stringResource(R.string.about_title) },
+            Modifier.testTag("about")) {
+            if (!ab.hideVersion) Line(stringResource(R.string.version), "${BuildConfig.VERSION_NAME} (${BuildConfig.FLAVOR})")
+            if (!ab.hideBrand) Text((if (fa) ab.brandFa else ab.brandEn).ifEmpty { stringResource(R.string.about_brand_default) },
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("about_brand"))
+            if (!ab.hideWebsite && ab.websiteUrl.isNotEmpty()) TextButton(onClick = { open(ab.websiteUrl) }, modifier = Modifier.testTag("about_website")) {
+                Text((if (fa) ab.websiteFa else ab.websiteEn).ifEmpty { stringResource(R.string.website) })
+            }
+            if (!ab.hideSupport && ab.supportUrl.isNotEmpty()) TextButton(onClick = { open(ab.supportUrl) }, modifier = Modifier.testTag("about_support")) {
+                Text((if (fa) ab.supportFa else ab.supportEn).ifEmpty { stringResource(R.string.support) })
+            }
+            if (!ab.hideSource) TextButton(onClick = { open(ab.sourceUrl.ifEmpty { SOURCE_URL }) }, modifier = Modifier.testTag("source")) {
                 Text(stringResource(R.string.source_code))
             }
+            if (!ab.hideLicenses) TextButton(onClick = { scope.launch { notices = withContext(Dispatchers.IO) { loadNotices(ctx) } } },
+                modifier = Modifier.testTag("licenses")) { Text(stringResource(R.string.licenses)) }
+        }
+        Section(stringResource(R.string.legal_title), Modifier.testTag("legal")) {
+            if (ab.hidden || ab.hideVersion) Line(stringResource(R.string.version), BuildConfig.VERSION_NAME)
+            TextButton(onClick = { scope.launch { notices = withContext(Dispatchers.IO) { loadNotices(ctx) } } },
+                modifier = Modifier.testTag("legal_licenses")) { Text(stringResource(R.string.licenses)) }
+            TextButton(onClick = { open(SOURCE_URL) }, modifier = Modifier.testTag("legal_source")) { Text(stringResource(R.string.source_code_official)) }
             Text(stringResource(R.string.about_legal_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 

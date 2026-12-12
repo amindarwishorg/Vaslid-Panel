@@ -153,6 +153,11 @@ class Session(private val ctx: Context) {
 
     // small non-secret preferences
     private val prefs = ctx.getSharedPreferences("vaslid_prefs", Context.MODE_PRIVATE)
+    /** Last successful refresh of the account and endpoints (ms, 0 = never). */
+    var lastRefresh: Long
+        get() = prefs.getLong("last_refresh", 0)
+        set(v) = prefs.edit().putLong("last_refresh", v).apply()
+
     var selectedEndpoint: Long
         get() = prefs.getLong("endpoint", 0)
         set(v) = prefs.edit().putLong("endpoint", v).apply()

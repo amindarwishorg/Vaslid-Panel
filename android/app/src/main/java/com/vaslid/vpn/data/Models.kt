@@ -37,6 +37,29 @@ data class Endpoint(
      */
     val engine: String get() = if (panelEngine == "ikev2" && hasCharon && charonAvailable) "charon" else panelEngine
     val usable get() = engine == "xray" || engine == "ikev2" || (engine == "charon" && charonAvailable)
+
+    /**
+     * What the connection depends on: the panel's endpoint without its
+     * display fields. Equal keys = a refresh needs no reconnect.
+     */
+    val connKey: String by lazy {
+        runCatching {
+            val o = JSONObject(raw)
+            for (k in DISPLAY_KEYS) o.remove(k)
+            canonical(o)
+        }.getOrDefault(raw)
+    }
+}
+
+private val DISPLAY_KEYS = listOf("remark", "node_name", "country", "country_code", "city", "access", "variant", "security_class", "reason")
+
+/** JSON with sorted keys (the panel's key order is not part of the content). */
+private fun canonical(v: Any?): String = when (v) {
+    is JSONObject -> v.keys().asSequence().sorted().joinToString(",", "{", "}") { JSONObject.quote(it) + ":" + canonical(v.opt(it)) }
+    is JSONArray -> (0 until v.length()).joinToString(",", "[", "]") { canonical(v.opt(it)) }
+    is String -> JSONObject.quote(v)
+    null -> "null"
+    else -> v.toString()
 }
 
 data class Ikev2Params(val server: String, val remoteId: String, val username: String, val password: String, val caCert: String)
@@ -79,6 +102,20 @@ data class Account(
     val update: UpdateInfo?,
     /** phone clock minus server clock at fetch time (seconds) */
     val clockSkew: Long,
+    val about: AboutInfo = AboutInfo(),
+)
+
+/**
+ * The About section as the panel configures it (v1.5.0 panels; older ones
+ * send nothing: every item shown with the app's own texts). The Legal
+ * section (licenses, the source code offer) is not configurable.
+ */
+data class AboutInfo(
+    val hidden: Boolean = false, val hideTitle: Boolean = false, val hideVersion: Boolean = false, val hideBrand: Boolean = false,
+    val hideWebsite: Boolean = false, val hideSupport: Boolean = false, val hideSource: Boolean = false, val hideLicenses: Boolean = false,
+    val titleFa: String = "", val titleEn: String = "", val brandFa: String = "", val brandEn: String = "",
+    val websiteUrl: String = "", val websiteFa: String = "", val websiteEn: String = "",
+    val supportUrl: String = "", val supportFa: String = "", val supportEn: String = "", val sourceUrl: String = "",
 )
 
 private fun JSONObject.optLongOrNull(k: String): Long? = if (isNull(k) || !has(k)) null else optLong(k)
@@ -131,6 +168,25 @@ object Parse {
             mockLocationAllowed = s.optBoolean("mock_location", true), autoReconnectDefault = s.optBoolean("auto_reconnect_default", true),
             minVersionCode = s.optLong("min_version_code"), settingsVersion = s.optInt("version"), update = up,
             clockSkew = if (st > 0) System.currentTimeMillis() / 1000 - st else 0,
+            about = about(s.optJSONObject("about")),
+        )
+    }
+
+    /** Links are shown only with the schemes the panel accepts. */
+    private fun link(o: JSONObject, k: String, vararg schemes: String): String =
+        o.optString(k).trim().takeIf { v -> schemes.any { v.lowercase().startsWith(it) && v.length > it.length } } ?: ""
+
+    fun about(o: JSONObject?): AboutInfo {
+        if (o == null) return AboutInfo()
+        fun t(k: String) = o.optString(k).trim()
+        return AboutInfo(
+            hidden = o.optBoolean("hidden"), hideTitle = o.optBoolean("hide_title"), hideVersion = o.optBoolean("hide_version"),
+            hideBrand = o.optBoolean("hide_brand"), hideWebsite = o.optBoolean("hide_website"), hideSupport = o.optBoolean("hide_support"),
+            hideSource = o.optBoolean("hide_source"), hideLicenses = o.optBoolean("hide_licenses"),
+            titleFa = t("title_fa"), titleEn = t("title_en"), brandFa = t("brand_fa"), brandEn = t("brand_en"),
+            websiteUrl = link(o, "website_url", "https://"), websiteFa = t("website_label_fa"), websiteEn = t("website_label_en"),
+            supportUrl = link(o, "support_url", "https://", "tg://", "mailto:"), supportFa = t("support_label_fa"), supportEn = t("support_label_en"),
+            sourceUrl = link(o, "source_url", "https://"),
         )
     }
 }

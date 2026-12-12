@@ -7,88 +7,222 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Surface
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vaslid.vpn.R
 import com.vaslid.vpn.data.Endpoint
 import com.vaslid.vpn.util.Format
+import kotlinx.coroutines.delay
 
+/**
+ * Servers and protocols (v1.2.0): one tab per server (only when the panel
+ * offers more than one), then one tab per protocol group of that server
+ * (Xray first; empty groups are not shown). Tabs change only what is
+ * listed: the connection moves only when the user picks an endpoint.
+ */
 @Composable
 fun ProtocolTab(vm: MainViewModel, onChosen: () -> Unit) {
     val fa = isFa()
     val cfg by vm.config.collectAsStateWithLifecycle()
     val sel by vm.selected.collectAsStateWithLifecycle()
-    val delays by vm.delays.collectAsStateWithLifecycle()
+    val pings by vm.pings.collectAsStateWithLifecycle()
+    val testing by vm.testing.collectAsStateWithLifecycle()
+    val run by vm.testRun.collectAsStateWithLifecycle()
     val offline by vm.offline.collectAsStateWithLifecycle()
+    val refreshing by vm.refreshing.collectAsStateWithLifecycle()
+    val lastRefresh by vm.lastRefresh.collectAsStateWithLifecycle()
+    val refreshError by vm.refreshError.collectAsStateWithLifecycle()
     val eps = cfg?.endpoints ?: emptyList()
-    // usable endpoints grouped by server (node), in the panel's order;
-    // what the app cannot use is collapsed at the end with the reasons
-    val groups = eps.filter { it.usable }.groupBy { Group(it.nodeName, it.countryCode, listOf(it.city, it.country).filter { p -> p.isNotEmpty() }.distinct()) }
-    val other = eps.filterNot { it.usable }
+
+    // servers in the panel's order; the endpoints the app cannot use stay
+    // with their server, collapsed at the end
+    val servers = eps.map { it.server() }.distinct()
+    var serverKey by rememberSaveable { mutableStateOf("") }
+    val selEp = eps.firstOrNull { it.id == sel }
+    val server = servers.firstOrNull { it.key == serverKey } ?: selEp?.server()?.takeIf { it in servers } ?: servers.firstOrNull()
+    val mine = eps.filter { server == null || it.server() == server }
+    val groups = GROUPS.filter { g -> mine.any { it.usable && it.group() == g } }
+    var groupKey by rememberSaveable { mutableStateOf("") }
+    val group = groups.firstOrNull { it == groupKey }
+        ?: selEp?.takeIf { it.server() == server && it.usable }?.group()?.takeIf { it in groups }
+        ?: groups.firstOrNull()
+    val list = mine.filter { it.usable && it.group() == group }
+    val other = mine.filterNot { it.usable }
     var showOther by rememberSaveable { mutableStateOf(false) }
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.testTag("endpoints")) {
-        item {
+
+    // relative times stay current while the tab is open
+    var now by androidx.compose.runtime.remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) { while (true) { delay(30_000); now = System.currentTimeMillis() } }
+
+    Column(Modifier.testTag("endpoints")) {
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.endpoints_title), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                TextButton(onClick = { vm.refresh() }) { Text(stringResource(R.string.refresh)) }
-                OutlinedButton(onClick = { vm.testAll() }) { Text(stringResource(R.string.test_all)) }
+                if (refreshing) CircularProgressIndicator(Modifier.size(18.dp).padding(end = 4.dp), strokeWidth = 2.dp)
+                TextButton(onClick = { vm.refresh() }, enabled = !refreshing, modifier = Modifier.testTag("refresh")) {
+                    Text(stringResource(if (refreshing) R.string.refreshing else R.string.refresh))
+                }
+            }
+            when {
+                refreshError.isNotEmpty() -> Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.testTag("refresh_error")) {
+                    Text(stringResource(if (refreshError == "network") R.string.refresh_failed_network else R.string.refresh_failed_server),
+                        color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { vm.refresh() }, enabled = !refreshing) { Text(stringResource(R.string.retry)) }
+                }
+                lastRefresh > 0 -> Text(stringResource(R.string.refreshed_ago, ago(now - lastRefresh, fa)),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("refreshed"))
             }
             if (offline) Text(stringResource(R.string.offline_data), color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall)
         }
-        if (eps.isEmpty()) item { Text(stringResource(R.string.no_endpoints)) }
-        groups.forEach { (g, list) ->
-            item(key = "g:${g.node}:${g.cc}:${g.place}") { GroupHeader(g, list.size, fa) }
-            items(list, key = { it.id }) { ep ->
-                EndpointRow(ep, ep.id == sel, delays[ep.id], fa, onSelect = { vm.select(ep.id); onChosen() }, onTest = { vm.testOne(ep.id) })
-            }
-        }
-        if (other.isNotEmpty()) {
-            item(key = "other") {
-                TextButton(onClick = { showOther = !showOther }, modifier = Modifier.testTag("unusable_toggle")) {
-                    Text(stringResource(if (showOther) R.string.unusable_hide else R.string.unusable_show, Format.digits(other.size.toString(), fa)))
+
+        if (servers.size > 1 && server != null) {
+            PrimaryScrollableTabRow(selectedTabIndex = servers.indexOf(server).coerceAtLeast(0), edgePadding = 12.dp,
+                modifier = Modifier.padding(top = 6.dp).testTag("server_tabs")) {
+                servers.forEach { s ->
+                    Tab(selected = s == server, onClick = { serverKey = s.key; showOther = false }, modifier = Modifier.testTag("server:${s.node}"),
+                        text = {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(listOf(flag(s.cc), s.node.ifEmpty { stringResource(R.string.other_servers) }).filter { it.isNotEmpty() }.joinToString(" "),
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (s.place.isNotEmpty()) Text(s.place, style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        })
                 }
             }
-            if (showOther) items(other, key = { it.id }) { ep ->
-                EndpointRow(ep, false, null, fa, onSelect = {}, onTest = {})
+        } else if (server != null) {
+            ServerHeader(server, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+        }
+
+        if (groups.size > 1) {
+            PrimaryScrollableTabRow(selectedTabIndex = groups.indexOf(group).coerceAtLeast(0), edgePadding = 12.dp, modifier = Modifier.testTag("group_tabs")) {
+                groups.forEach { g ->
+                    val n = mine.count { it.usable && it.group() == g }
+                    Tab(selected = g == group, onClick = { groupKey = g }, modifier = Modifier.testTag("group:$g"),
+                        text = { Text(groupLabel(g) + " · " + Format.digits(n.toString(), fa), maxLines = 1) })
+                }
+            }
+        }
+
+        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
+            if (eps.isEmpty()) item { Text(stringResource(R.string.no_endpoints)) }
+            if (list.isNotEmpty()) item(key = "group_test") {
+                GroupTest(list, pings, run, fa, now, onTest = { vm.testGroup(list.map { it.id }) }, onCancel = { vm.cancelTest() })
+            }
+            items(list, key = { it.id }) { ep ->
+                EndpointRow(ep, ep.id == sel, pings[ep.id], ep.id in testing, fa,
+                    onSelect = { vm.select(ep.id); onChosen() }, onTest = { vm.testOne(ep.id) })
+            }
+            if (other.isNotEmpty()) {
+                item(key = "other") {
+                    TextButton(onClick = { showOther = !showOther }, modifier = Modifier.testTag("unusable_toggle")) {
+                        Text(stringResource(if (showOther) R.string.unusable_hide else R.string.unusable_show, Format.digits(other.size.toString(), fa)))
+                    }
+                }
+                if (showOther) items(other, key = { it.id }) { ep ->
+                    EndpointRow(ep, false, null, false, fa, onSelect = {}, onTest = {})
+                }
             }
         }
     }
 }
 
-private data class Group(val node: String, val cc: String, val place: List<String>)
+private data class Server(val node: String, val cc: String, val place: String) {
+    val key get() = "$node|$cc|$place"
+}
+
+private fun Endpoint.server() = Server(nodeName, countryCode, listOf(city, country).filter { it.isNotEmpty() }.distinct().joinToString(" · "))
+
+/** Protocol groups in the order shown (Xray first, the default). */
+private val GROUPS = listOf("xray", "hysteria2", "wireguard", "ikev2", "ipsec", "other")
+
+private fun Endpoint.group() = when (protocol) {
+    "xray", "vless", "vmess", "trojan", "shadowsocks" -> "xray"
+    "hysteria2", "wireguard", "ikev2", "ipsec" -> protocol
+    else -> "other"
+}
 
 @Composable
-private fun GroupHeader(g: Group, count: Int, fa: Boolean) {
-    Row(Modifier.fillMaxWidth().padding(top = 6.dp).testTag("group"), verticalAlignment = Alignment.CenterVertically) {
-        Text(flag(g.cc), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(end = 8.dp))
+private fun groupLabel(g: String) = when (g) {
+    "xray" -> "Xray"
+    "hysteria2" -> "Hysteria2"
+    "wireguard" -> "WireGuard"
+    "ikev2" -> "IKEv2"
+    "ipsec" -> "IPsec/XAuth"
+    else -> stringResource(R.string.other_protocols)
+}
+
+@Composable
+private fun ServerHeader(s: Server, modifier: Modifier) {
+    Row(modifier.fillMaxWidth().testTag("group"), verticalAlignment = Alignment.CenterVertically) {
+        if (s.cc.isNotEmpty()) Text(flag(s.cc), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(end = 8.dp))
         Column(Modifier.weight(1f)) {
-            Text(g.node.ifEmpty { stringResource(R.string.other_servers) }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            if (g.place.isNotEmpty()) Text(g.place.joinToString(" · "), style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(s.node.ifEmpty { stringResource(R.string.other_servers) }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            if (s.place.isNotEmpty()) Text(s.place, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Text(Format.digits(count.toString(), fa), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun GroupTest(list: List<Endpoint>, pings: Map<Long, Ping>, run: Pair<Int, Int>?, fa: Boolean, now: Long, onTest: () -> Unit, onCancel: () -> Unit) {
+    val testable = list.any { it.engine in PINGABLE }
+    if (!testable) return
+    Column(Modifier.fillMaxWidth().testTag("group_test")) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val last = list.mapNotNull { pings[it.id]?.at }.maxOrNull()
+            Text(if (last != null) stringResource(R.string.tested_ago, ago(now - last, fa)) else stringResource(R.string.ping_hint),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+            if (run == null) OutlinedButton(onClick = onTest, modifier = Modifier.testTag("test_group")) { Text(stringResource(R.string.test_group)) }
+            else TextButton(onClick = onCancel, modifier = Modifier.testTag("test_cancel")) { Text(stringResource(R.string.cancel)) }
+        }
+        if (run != null) {
+            LinearProgressIndicator(progress = { if (run.second > 0) run.first.toFloat() / run.second else 0f },
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+            Text(stringResource(R.string.test_progress, Format.digits(run.first.toString(), fa), Format.digits(run.second.toString(), fa)),
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** "now", "5 min", "2 h", … in the UI language. */
+@Composable
+private fun ago(ms: Long, fa: Boolean): String {
+    val m = (ms / 60_000).coerceAtLeast(0)
+    return when {
+        m < 1 -> stringResource(R.string.ago_now)
+        m < 60 -> stringResource(R.string.ago_min, Format.digits(m.toString(), fa))
+        m < 48 * 60 -> stringResource(R.string.ago_hour, Format.digits((m / 60).toString(), fa))
+        else -> stringResource(R.string.ago_day, Format.digits((m / 1440).toString(), fa))
     }
 }
 
@@ -110,12 +244,40 @@ private fun SecurityBadge(cls: String) {
 }
 
 @Composable
-private fun EndpointRow(ep: Endpoint, selected: Boolean, delay: Long?, fa: Boolean, onSelect: () -> Unit, onTest: () -> Unit) {
+private fun PingButton(p: Ping?, busy: Boolean, fa: Boolean, onTest: () -> Unit) {
+    val failed = stringResource(R.string.delay_failed)
+    TextButton(onClick = onTest, enabled = !busy, modifier = Modifier.testTag("ping")) {
+        if (busy) { CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); return@TextButton }
+        Column(horizontalAlignment = Alignment.End) {
+            val ms = p?.shownMs ?: -1
+            val desc = when {
+                p == null -> stringResource(R.string.test_delay)
+                !p.ok -> failed
+                else -> stringResource(R.string.delay_ms, Format.digits(ms.toString(), fa))
+            }
+            Text(desc, color = when {
+                p == null -> MaterialTheme.colorScheme.primary
+                !p.ok -> Brand.Red
+                ms < 300 -> Brand.Green
+                else -> Brand.Amber
+            }, modifier = Modifier.semantics { contentDescription = desc })
+            // the first connection's setup, when the steady round trip is shown
+            if (p != null && p.ok && p.rttMs >= 0 && p.setupMs >= 0 && p.metric == "http")
+                Text(stringResource(R.string.ping_setup, Format.digits(p.setupMs.toString(), fa)), style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (p != null && p.ok && p.metric == "ike") Text(stringResource(R.string.ping_ike), style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun EndpointRow(ep: Endpoint, selected: Boolean, ping: Ping?, busy: Boolean, fa: Boolean, onSelect: () -> Unit, onTest: () -> Unit) {
     Section(modifier = Modifier.clickable(enabled = ep.usable) { onSelect() }.testTag("ep${ep.id}")) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             RadioButton(selected = selected, onClick = onSelect, enabled = ep.usable)
             Column(Modifier.weight(1f)) {
-                // the node is in the group header: not repeated on every row
+                // the node is in the server tab/header: not repeated on every row
                 val title = if (ep.usable && ep.nodeName.isNotEmpty() && ep.remark.startsWith(ep.nodeName + " · ")) ep.remark.removePrefix(ep.nodeName + " · ") else ep.remark
                 Text(title, style = MaterialTheme.typography.titleSmall,
                     color = if (ep.usable) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -123,18 +285,7 @@ private fun EndpointRow(ep: Endpoint, selected: Boolean, delay: Long?, fa: Boole
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (ep.usable) SecurityBadge(ep.securityClass)
             }
-            if (ep.engine == "xray") TextButton(onClick = onTest) {
-                Text(when {
-                    delay == null -> stringResource(R.string.test_delay)
-                    delay < 0 -> stringResource(R.string.delay_failed)
-                    else -> stringResource(R.string.delay_ms, Format.digits(delay.toString(), fa))
-                }, color = when {
-                    delay == null -> MaterialTheme.colorScheme.primary
-                    delay < 0 -> Brand.Red
-                    delay < 300 -> Brand.Green
-                    else -> Brand.Amber
-                })
-            }
+            if (ep.usable && ep.engine in PINGABLE) PingButton(ping, busy, fa, onTest)
         }
         if (ep.access.isNotEmpty()) AssistChip(onClick = {}, label = {
             Text(when (ep.access) {
