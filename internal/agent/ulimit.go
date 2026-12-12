@@ -72,10 +72,10 @@ func RenderUploadLimit(p NetPlan) string {
 	}
 	fmt.Fprintf(&b, "add table %s\n", t)
 	for _, uid := range sortedUIDs(rate) {
-		kb := rate[uid] * 125 // Mbit/s -> kbytes/s
+		by := rate[uid] * 125000 // Mbit/s -> bytes/s (nft's "kbytes" are 1024 bytes)
 		// a burst of two seconds of the rate: one path within its own
 		// shaper never reaches it
-		fmt.Fprintf(&b, "add limit %s %s { rate over %d kbytes/second burst %d kbytes }\n", t, ulName(uid), kb, kb*2)
+		fmt.Fprintf(&b, "add limit %s %s { rate over %d bytes/second burst %d bytes }\n", t, ulName(uid), by, by*2)
 	}
 	for _, m := range []string{"xm { type mark : limit; }", "t4 { type ipv4_addr : limit; }", "pi { type ifname : limit; }",
 		"h4 { type ipv4_addr . inet_service : limit; }", "h6 { type ipv6_addr . inet_service : limit; }"} {

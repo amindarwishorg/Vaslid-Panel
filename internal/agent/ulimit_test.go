@@ -20,8 +20,8 @@ func ulPlan() NetPlan {
 func TestRenderUploadLimitOneBucketPerUser(t *testing.T) {
 	s := RenderUploadLimit(ulPlan())
 	for _, want := range []string{
-		"add limit inet vaslid_ul u7 { rate over 5000 kbytes/second burst 10000 kbytes }",
-		"add limit inet vaslid_ul u8 { rate over 12500 kbytes/second burst 25000 kbytes }",
+		"add limit inet vaslid_ul u7 { rate over 5000000 bytes/second burst 10000000 bytes }",
+		"add limit inet vaslid_ul u8 { rate over 12500000 bytes/second burst 25000000 bytes }",
 		`add element inet vaslid_ul xm { 0x10000007 : "u7" }`,
 		`add element inet vaslid_ul h4 { 198.51.100.7 . 40000 : "u7" }`,
 		`add element inet vaslid_ul h6 { 2001:db8::5 . 41000 : "u7" }`,
