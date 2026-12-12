@@ -239,13 +239,13 @@ static job_requeue_t handle_plain(service_t *this)
 
 /* The TUN MTU: the configuration's "mtu" (v1.5.0 panels send one sized to
  * a relay tunnel: the ESP-in-UDP packets must fit it, or large packets are
- * fragmented or, without ICMP, lost), otherwise VASLID_MTU. */
+ * fragmented or, without ICMP, lost), otherwise VASLID_TUN_MTU. */
 static int tun_mtu(ipc_msg_t *cfg)
 {
 	char *m = cfg ? ipc_msg_get(cfg, "mtu") : NULL;
 	int v = m ? atoi(m) : 0;
 
-	return (v >= 1280 && v <= VASLID_MTU) ? v : VASLID_MTU;
+	return (v >= 1280 && v <= VASLID_MTU) ? v : VASLID_TUN_MTU;
 }
 
 /* ------------------------------------------------------------------------

@@ -164,7 +164,7 @@ class VaslidVpnService : VpnService(), Platform {
     fun establishCharonTun(m: CharonHelper.Frame): ParcelFileDescriptor {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val b = Builder().setSession("Vaslid").setConfigureIntent(open)
-            .setMtu(m.first("mtu")?.toIntOrNull()?.coerceIn(1280, 1500) ?: 1400)
+            .setMtu(m.first("mtu")?.toIntOrNull()?.coerceIn(1280, 1500) ?: 1360)
         val addrs = m.all("addr")
         if (addrs.isEmpty()) throw IllegalStateException("no address")
         for (a in addrs) { val (ip, len) = a.split('/'); b.addAddress(ip, len.toInt()) }

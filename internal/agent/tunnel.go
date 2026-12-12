@@ -138,7 +138,7 @@ func RenderTunnelIPTables(specs []contract.TunnelSpec) string {
 		if t.Role == "exit" && tunCarriesIPsec(t) {
 			// v1.5.0: IPsec clients through the tunnel. Their TCP travels
 			// inside ESP-in-UDP inside the tunnel: segments sized for a
-			// direct path (MSS 1360) do not fit (real: "fragmentation
+			// direct path (MSS 1320) do not fit (real: "fragmentation
 			// needed" from the relay). Clamp the client's SYN to what fits.
 			mss := t.MTU - ipsecTunOverhead - 40
 			fmt.Fprintf(&b, "-A VASLID-TUN-MSS -i %s -p tcp -m policy --dir in --pol ipsec -m tcp --tcp-flags SYN,RST SYN -m tcpmss --mss %d:1536 -j TCPMSS --set-mss %d\n", dev, mss+1, mss)
