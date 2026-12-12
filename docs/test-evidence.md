@@ -3,7 +3,7 @@
 ## Session 18 — v1.5.0 / Vaslid VPN 1.2.0 development (2026-12-12)
 
 Test environment only (California `us-west-1` node, Hetzner test panel,
-test node and relay). Builds `v1.5.0-dev.328`–`.330` installed with
+test node and relay). Builds `v1.5.0-dev.328`–`.333` installed with
 `devdeploy.sh`/`agentpush.sh`; app `1.2.0-dev.1` on the emulator (API 35).
 
 **Owner's phone (OWNER REPORTED, not re-run here):** APK installed with Play
@@ -35,6 +35,8 @@ the test name only → a user-space UDP forwarder on the test panel host
 | About from the panel | custom title/brand/website/support arrived on refresh; version and source hidden from About (version moved to Legal); whole section hidden → only Legal (licences, official source) remains; settings restored |
 | Refresh while connected (ep48) | display change (host remark) → no reconnect (timer continued). Credentials rotated (reset-links, ded1): the node dropped the old UUID first, the app's loss handling reloaded and reconnected on the new credentials, exit 54.193.133.191 re-verified. The reconcile decision itself (connKey: display fields ignored, credentials/port/address change it, key order irrelevant) is covered by `EndpointTest` (JVM) |
 | IPsec counters in the app (XAuth helper, ep51 via tunnel 2) | 2,000,000 bytes down → **+2.01 MB** received; 500,000 up → +614 KB sent (incl. the download's ACKs): payload + TCP/IP headers from the helper's TUN, no ESP overhead, nothing counted twice. Sink confirmed DOWN 2000000 / UP 500000 from 54.193.133.191 |
+| External devices (§18), ded1 limit 2: app (dev:6, XAuth via tunnel 2) + external device link (V2Box-type client on the test panel host, VLESS REALITY via the relay) + the user's main link as a third device from the **same host** | panel `v1.5.0-dev.332`, agents `dev.328` **FAIL**: the main link was refused, but its address kick also cut the external device (the `ip:` block named every xray email of the user, device emails included). Fixed (agent `v1.5.0-dev.333`: an address kick blocks and cuts only the user's own credential; Hysteria2 likewise; `TestIPKickSparesDeviceCredentialsBehindTheAddress`). **PASS after**: external device 44/44 transfers OK for 75 s, main link refused (4 transfers in the admission window, then 54/54 failed), app stayed connected (dev:6) |
+| External device revoke | revoked while transferring: last OK transfer t=11.6 s, first failure t=12.1 s (≈1 s after the API call returned), all later transfers failed; its subscription link → 404; the app (dev:6) unaffected. A new device's link worked on the first try (1 s after creation) |
 | TCP half-close (`TestXrayHalfClose`, real Xray 26.11.9) | control exchange PASS on all; answer after half-close lost on VLESS-WS, VMess-WS, SS-2022, SS classic (Xray-core behaviour, known gap 59) |
 
 ## Session 17 — v1.4.0-rc.2 (2026-12-12): new test environment, upgrade from v1.3.0, W-16, W-11
