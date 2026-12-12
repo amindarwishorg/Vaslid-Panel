@@ -5,10 +5,10 @@ All notable changes of Vaslid Panel. Versions follow [semver](https://semver.org
 [docs/release-readiness.md](docs/release-readiness.md)). Every release on GitHub
 carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
 
-## [1.4.0] — unreleased
+## [1.4.0] — 2026-12-12
 
 Upgrade from v1.0.0 … v1.3.0: update the panel first, then the nodes.
-Database schema 15; new agent feature `tunnel`. Guide:
+Database schema 16; new agent features `tunnel` and `device-creds`. Guide:
 [docs/upgrade-1.4.0.md](docs/upgrade-1.4.0.md). Companion: **Vaslid VPN
 for Android 1.1.0**.
 

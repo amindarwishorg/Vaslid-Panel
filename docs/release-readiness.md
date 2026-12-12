@@ -1,8 +1,30 @@
 # Release readiness
 
-**Status: v1.2.0** (gates below; evidence in docs/test-evidence.md
-session 11, limits in docs/known-gaps.md items 50–57, security review items
-92–99). How to upgrade or roll back: [upgrade-1.2.0.md](upgrade-1.2.0.md).
+**Status: v1.4.0 + Vaslid VPN for Android 1.1.0** (gates below; evidence in
+docs/test-evidence.md sessions 13–17, traceability in docs/v1.4.0-plan.md,
+limits in docs/known-gaps.md). Upgrade/rollback: [upgrade-1.4.0.md](upgrade-1.4.0.md).
+PREVIOUS: v1.3.0 / v1.2.0 (sections below).
+
+## v1.4.0 gates
+
+| Gate | Result |
+|---|---|
+| CI (Go race, real-Xray e2e incl. device credentials, real iptables/tc/nft as root incl. the shared upload limit, Playwright, Android unit + debug build, govulncheck panel + app engine) | ✅ on every RC |
+| Upgrade from the published v1.3.0 on a production-like environment (2 nodes, 5 IPs, users with usage, app 1.0.0) | ✅ real: users, usage, expiry, IPs, cores, hosts, links identical; app stayed connected |
+| Per-device VPN credentials, device revoke without a link reset | ✅ real: cut 1.3–2.2 s, other devices/links kept |
+| Device limit across nodes, app + external clients | ✅ real (engines of V2Box/Hiddify; V2Box app itself not tested) |
+| Shared upload limit across protocols | ✅ real (40 Mbit/s: 45.7 together over 31 s incl. burst) |
+| Kernel quota, byte lease, failure matrix | ✅ real (session 16, unchanged paths) |
+| Protocol matrix with real traffic (Hiddify core) | ✅ 52/52 + IKEv2/XAuth/L2TP/WireGuard per dedicated IP |
+| Disabled IP / IPv6 / ownership changes | ✅ real (AWS EIP + Hetzner FIP) |
+| Relay tunnel to California: install from release, benchmark, strict mode, fail-closed, recovery, 5 enable/disable cycles, app through the relay | ✅ real |
+| Backup/restore of the new data (stale backup never revives devices or their credentials) | ✅ real restore + tests (two findings fixed) |
+| Fresh installs amd64 + arm64, four installers/updaters, relay updater | ✅ real |
+| App: in-app update with Play Protect on, protocol matrix (emulator) | ✅ emulator; ⏳ real phone (owner) |
+| Google Play submission, developer verification | ⛔ external (owner's Play account) |
+| Independent human penetration test | ⛔ not done (internal review + black-box only) |
+
+**v1.2.0** (session 11, known gaps 50–57, security review 92–99; [upgrade-1.2.0.md](upgrade-1.2.0.md)).
 
 ## v1.2.0 gates
 
