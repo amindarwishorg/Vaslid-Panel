@@ -64,9 +64,9 @@ type Tunnel struct {
 	// carries the exit address's IPsec clients (strict mode and an exit
 	// agent with contract.FeatureTunIPsecClients; v1.5.0). Set by
 	// protocols.MarkTunnelIPsecClients.
-	ExitIPsecClients bool `json:"-"`
-	Ports         []TunnelPort    `json:"ports"`
-	Keys          TunnelKeys      `json:"-"`
+	ExitIPsecClients bool         `json:"-"`
+	Ports            []TunnelPort `json:"ports"`
+	Keys             TunnelKeys   `json:"-"`
 }
 
 // TunnelKeys are the tunnel's secrets (sealed column).
