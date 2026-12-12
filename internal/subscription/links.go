@@ -299,7 +299,12 @@ func (c *Context) XrayLink(h *store.Host, ib *store.Inbound) string {
 	case "trojan":
 		return "trojan://" + url.PathEscape(u.Secret) + "@" + joinHostPort(h.Address, e.port) + "?" + q.Encode() + "#" + url.PathEscape(remark)
 	case "vmess":
-		v := map[string]any{"v": "2", "ps": remark, "add": h.Address, "port": strconv.Itoa(e.port), "id": u.UUID, "aid": "0", "scy": "auto",
+		v := map[string]any{"v": "2", "ps": remark, "add": h.Address, "port": strconv.Itoa(e.port), "id": u.UUID, "aid": "0",
+			// explicit cipher (v1.4.0): with "auto" sing-box based clients
+			// (Hiddify, NekoBox, …) pick no VMess encryption ("zero") on
+			// a TLS transport, which Xray 26 refuses (real test: Hiddify core
+			// 5.9.15/6.0.0, VMess WS TLS failed, aes-128-gcm works)
+			"scy": "aes-128-gcm",
 			"net": ib.Transport, "type": "none", "host": e.host, "path": e.path, "tls": "", "sni": "", "alpn": "", "fp": ""}
 		if ib.Transport == "grpc" {
 			v["path"], v["type"] = e.svc, "gun"

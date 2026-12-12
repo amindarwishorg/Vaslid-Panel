@@ -1,6 +1,7 @@
 package subscription
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -53,5 +54,31 @@ func TestAppConfigForDeviceCreds(t *testing.T) {
 	other.UserID = f.user.ID + 100
 	if o := sc.AppConfigFor(all, &other); o.Version != user.Version {
 		t.Fatal("a foreign device credential was used")
+	}
+}
+
+// VMess links name the cipher: with "auto" sing-box based clients (Hiddify)
+// choose no VMess encryption over TLS, which Xray 26 refuses (real test,
+// Hiddify core 5.9.15 and 6.0.0).
+func TestVMessLinkExplicitCipher(t *testing.T) {
+	_, sc := appFixture(t)
+	n := 0
+	for _, it := range sc.Build() {
+		if it.Protocol != "vmess" {
+			continue
+		}
+		n++
+		raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(it.Link, "vmess://"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var v map[string]any
+		json.Unmarshal(raw, &v)
+		if v["scy"] != "aes-128-gcm" {
+			t.Fatalf("vmess cipher %v", v["scy"])
+		}
+	}
+	if n == 0 {
+		t.Fatal("fixture has no vmess link")
 	}
 }
