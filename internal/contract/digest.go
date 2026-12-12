@@ -25,7 +25,9 @@ type AppliedDigest struct {
 }
 
 // UserDigests returns, per user served by st, the sha256 of its credentials
-// in st (every protocol, sorted). Equal states give equal digests.
+// in st (every protocol, sorted). Equal states give equal digests. App device
+// credentials (W-16) are left out: they are the devices', a restore replaces
+// them on purpose, and a revoked device is not a link reset of its user.
 func UserDigests(st *NodeState) map[int64]string {
 	parts := map[int64][]string{}
 	add := func(uid int64, kind, v string) {
@@ -39,22 +41,34 @@ func UserDigests(st *NodeState) map[int64]string {
 	if st.Xray != nil {
 		for _, ib := range st.Xray.Inbounds {
 			for _, u := range ib.Users {
+				if u.Device > 0 {
+					continue // app device credentials: see below
+				}
 				add(u.UserID, "x", u.UUID+"|"+u.Password)
 			}
 		}
 	}
 	for _, w := range st.WireGuard {
 		for _, p := range w.Peers {
+			if p.Device > 0 {
+				continue
+			}
 			add(p.UserID, "wg", p.PublicKey)
 		}
 	}
 	for _, h := range st.Hysteria2 {
 		for _, u := range h.Users {
+			if u.Device > 0 {
+				continue
+			}
 			add(u.UserID, "hy", u.Password)
 		}
 	}
 	pass := func(kind string, us []PassUser) {
 		for _, u := range us {
+			if u.Device > 0 {
+				continue
+			}
 			add(u.UserID, kind, u.Name+"|"+u.Password)
 		}
 	}

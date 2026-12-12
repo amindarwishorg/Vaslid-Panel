@@ -52,3 +52,22 @@ func TestParseCredForms(t *testing.T) {
 		t.Fatal(id)
 	}
 }
+
+// The post-restore review compares these digests: app device credentials
+// (rotated by every restore, removed by a revoke) must not make a user look
+// like its links were reset.
+func TestUserDigestsIgnoreDeviceCredentials(t *testing.T) {
+	base := &NodeState{Xray: &XraySpec{Inbounds: []XrayInbound{{Tag: "a", Protocol: "vless", Users: []XrayUser{{UserID: 7, UUID: "u"}}}}},
+		WireGuard: []WireGuardSpec{{Peers: []WGPeer{{UserID: 7, PublicKey: "k"}}}},
+		Hysteria2: []Hysteria2Spec{{Users: []HyUser{{UserID: 7, Password: "p"}}}}}
+	withDev := &NodeState{Xray: &XraySpec{Inbounds: []XrayInbound{{Tag: "a", Protocol: "vless", Users: []XrayUser{{UserID: 7, UUID: "u"}, {UserID: 7, Device: 3, UUID: "d"}}}}},
+		WireGuard: []WireGuardSpec{{Peers: []WGPeer{{UserID: 7, PublicKey: "k"}, {UserID: 7, Device: 3, PublicKey: "dk"}}}},
+		Hysteria2: []Hysteria2Spec{{Users: []HyUser{{UserID: 7, Password: "p"}, {UserID: 7, Device: 3, Password: "dp"}}}}}
+	if UserDigests(base)[7] != UserDigests(withDev)[7] {
+		t.Fatal("device credentials changed the user's digest")
+	}
+	reset := &NodeState{Xray: &XraySpec{Inbounds: []XrayInbound{{Tag: "a", Protocol: "vless", Users: []XrayUser{{UserID: 7, UUID: "new"}}}}}}
+	if UserDigests(base)[7] == UserDigests(reset)[7] {
+		t.Fatal("a real link reset must still change the digest")
+	}
+}
