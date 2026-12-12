@@ -411,6 +411,16 @@ func XrayProtocols(spec *contract.XraySpec) []string {
 // one per xray protocol of the spec, plus the emails of the user's app
 // device credentials in the spec (W-16) — routing rules (speed, egress,
 // blocks) must match every credential of the user.
+// xrayOwnEmails: the xray emails of a user's own credential (no device
+// credentials).
+func xrayOwnEmails(spec *contract.XraySpec, uid int64) []string {
+	out := []string{}
+	for _, p := range XrayProtocols(spec) {
+		out = append(out, contract.XrayEmail(uid, p))
+	}
+	return out
+}
+
 func XrayUserEmails(spec *contract.XraySpec, uid int64) []string {
 	out := []string{}
 	for _, p := range XrayProtocols(spec) {

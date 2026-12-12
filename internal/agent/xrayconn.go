@@ -176,7 +176,10 @@ func (t *xrayConnTracker) ofTags(uids map[int64]bool, onlyIP string, tags map[st
 		if tags != nil && !tags[c.tag] {
 			continue
 		}
-		if uids[c.uid] && (onlyIP == "" || strings.HasPrefix(k, onlyIP+"|")) {
+		// an IP kick (onlyIP) is for the user's own credential: a device
+		// credential (W-16, external devices v1.5.0) behind the same address
+		// is another device and keeps its connections
+		if uids[c.uid] && (onlyIP == "" || (strings.HasPrefix(k, onlyIP+"|") && c.did == 0)) {
 			out = append(out, k)
 		}
 	}
@@ -213,6 +216,19 @@ func (t *xrayConnTracker) otherCredFrom(ip string, dids map[int64]bool) bool {
 }
 
 // owners returns the users with a known connection from ip.
+// devicesAt reports whether a device credential of uid has a connection
+// from ip.
+func (t *xrayConnTracker) devicesAt(ip string, uid int64) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for k, c := range t.conns {
+		if c.uid == uid && c.did > 0 && strings.HasPrefix(k, ip+"|") {
+			return true
+		}
+	}
+	return false
+}
+
 func (t *xrayConnTracker) owners(ip string) map[int64]bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -358,9 +374,17 @@ func (a *Agent) killXrayUsers(ctx context.Context, spec *contract.XraySpec, uids
 				shared = true
 			}
 		}
+		if onlyIP != "" {
+			for u := range want {
+				if a.xconn.devicesAt(ip, u) {
+					shared = true // the user's device credential there stays
+				}
+			}
+		}
 		if shared {
 			// the unknown connection of this user would take another user's
-			// connections with it; the next collection's sweep retries
+			// (or another device's) connections with it; the next
+			// collection's sweep retries
 			a.Log.Info("xray cut: no known connection of the user from a shared IP; other users kept", "ip", ip)
 			continue
 		}
