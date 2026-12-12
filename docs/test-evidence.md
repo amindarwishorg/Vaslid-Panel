@@ -1,5 +1,40 @@
 # Test evidence
 
+## Session 18 — v1.5.0 / Vaslid VPN 1.2.0 development (2026-12-12)
+
+Test environment only (California `us-west-1` node, Hetzner test panel,
+test node and relay). Builds `v1.5.0-dev.328`–`.330` installed with
+`devdeploy.sh`/`agentpush.sh`; app `1.2.0-dev.1` on the emulator (API 35).
+
+**Owner's phone (OWNER REPORTED, not re-run here):** APK installed with Play
+Protect on and approved; V2Box works; every protocol the owner tried works
+except IKEv2 (XAuth works on the same IP); IKEv2 through the relay doubtful in
+the app and with downloaded profiles; Iran performance good, upload could be
+better. Phone model and Android version not reported.
+
+**Test path.** The Mac's VPN drops UDP with checksum 0 (raw-socket probe: every
+zero-checksum datagram lost, every normal one received). Linux sends
+ESP-in-UDP with checksum 0, so earlier "no IPsec data on the emulator"
+results were the test path. Clean path: emulator DNS → a Mac DNS override for
+the test name only → a user-space UDP forwarder on the test panel host
+(500/4500, normal checksums) → node or relay. Small transfers (Mac uplink
+0.2–0.4 Mbit/s).
+
+| Test | Result |
+|---|---|
+| IKEv2 built-in (Android), cert+EAP, CA main direct | **PASS**: 20 MB up + 20 MB down + UDP echo + DNS, sink saw source 18.145.66.11 = exit verified by the app |
+| Same with Always-on + "Block connections without VPN" | **PASS** (lockdown is not the cause) |
+| `.sswan` / `.mobileconfig` for an ACME core | **FAIL before**: pinned the panel's self-signed placeholder while the node presents Let's Encrypt → every strongSwan import fails authentication. Fixed (no pin for ACME/panel certificates), unit-tested |
+| IKEv2 helper cert-eap **through the WireGuard relay** | **FAIL before**: IKE_SA up, no data — decrypted packets inherited the tunnel mark from the shaper's ingress connmark on vt1 (counters: 62 outer, 14 inner marked) → routed back into the tunnel or out un-NATed. Fixed (VASLID-ROUTE clears the mark for `-i vt+ --pol ipsec`); **PASS after**: 1 MB up + 1 MB down + UDP from 50.18.100.223 (EIP1) |
+| ESP-in-UDP size through the relay | forwarder got "message too long" (relay: fragmentation needed) for full-size packets: helper TUN 1400 + ESP-in-UDP > vt1 1420. Fixed: inner MTU = tunnel MTU − 88 for IPsec clients behind a relay (app helper, `.sswan`), exit clamps their MSS (VASLID-TUN-MSS, rendered and accepted by the real node: `--set-mss 1292` on vt1) |
+| **XAuth through the IPsec tunnel engine** (tunnel 2, strict, EIP2) | **FAIL before** (v1.4: not carried, XfrmInNoPols). Fixed: client children bound to the tunnel's XFRM interface (`if_id_in = 2`, rendered on the node for xauth-51 and l2tp-52). **PASS after**: app connected, exit verified 54.193.133.191; sink: 1 MB up + 1 MB down + UDP echo from 54.193.133.191; CHILD_SA `if_id 0x2` |
+| Two tunnels on one relay address | only one can hold udp 500/4500 (IKE cannot tell exits apart): tunnel 2 got them only after tunnel 1 was narrowed to its non-IPsec cores; both stayed active through the change; the panel now names the holder |
+| Ping (app) | Xray: steady RTT 284–312 ms direct to CA, 333–341 ms through the relay; **first connection 1079–3100 ms** (the old app showed only this: cause of values like 3238 ms). IKE_SA_INIT RTT: 295 ms (CA direct), 329 ms (relay). Mac ICMP to CA ≈ 319 ms |
+| Group test UI | progress "3 of 12", cancel, last test time; 12/12 Xray endpoints measured |
+| About from the panel | custom title/brand/website/support arrived on refresh; version and source hidden from About (version moved to Legal); whole section hidden → only Legal (licences, official source) remains; settings restored |
+| Refresh while connected (ep48) | display change (host remark) → no reconnect (timer continued). Credentials rotated (reset-links, ded1): the node dropped the old UUID first, the app's loss handling reloaded and reconnected on the new credentials, exit 54.193.133.191 re-verified. The reconcile decision itself (connKey: display fields ignored, credentials/port/address change it, key order irrelevant) is covered by `EndpointTest` (JVM) |
+| TCP half-close (`TestXrayHalfClose`, real Xray 26.11.9) | control exchange PASS on all; answer after half-close lost on VLESS-WS, VMess-WS, SS-2022, SS classic (Xray-core behaviour, known gap 59) |
+
 ## Session 17 — v1.4.0-rc.2 (2026-12-12): new test environment, upgrade from v1.3.0, W-16, W-11
 
 **Environment (rebuilt).** The owner removed the session-16 Hetzner test servers; AWS us-east-1
