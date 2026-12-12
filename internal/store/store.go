@@ -92,9 +92,11 @@ const (
 	SetPanelPublicIP = "panel_public_ip"
 	SetServerName    = "server_name" // {server_name} remark variable
 	SetDNS           = "vpn_dns"     // comma separated DNS for IKEv2/L2TP/WG clients
-	// SetSpeedScope: "node" = a user's speed limit applies on every node
-	// independently (2 nodes = up to 2x); "total" = the limit is shared: it is
-	// split across the nodes where the user currently has sessions.
+	// SetSpeedScope: the speed limit scope of NEW users (v1.4.0: each user
+	// has its own, users.speed_scope). "node" = the limit applies on every
+	// node independently (2 nodes = up to 2x); "total" = one limit for the
+	// user across every node, IP, protocol and device, split by demand
+	// across the nodes where the user currently has sessions.
 	SetSpeedScope = "speed_limit_scope"
 	// SetXrayProxyHeader: name of a secret request header that a trusted
 	// reverse proxy/CDN adds; only then is X-Forwarded-For taken as the
@@ -103,6 +105,13 @@ const (
 	// SetSubShowIP: "1" (default) shows a user its own dedicated IPs on its
 	// subscription page, "0" hides them.
 	SetSubShowIP = "sub_show_dedicated_ip"
+	// SetAppAllowInsecure: "1" lets the Vaslid VPN app use Xray configs
+	// whose TLS certificate is not verified (no pin); default "0" (v1.4.0)
+	SetAppAllowInsecure = "app_allow_insecure"
+	// SetStateRenderer: panel version that last rendered the node states;
+	// a different version at start sends every node a fresh state (a
+	// render fix of a panel-only update reaches the nodes; v1.4.0)
+	SetStateRenderer = "state_renderer"
 	// SetSubCSRFKey: random key of the subscription page's form tokens
 	// (never editable through the API, never returned by it).
 	SetSubCSRFKey = "sub_csrf_key"
@@ -120,7 +129,7 @@ var DefaultSettings = map[string]string{
 	SetGeoIP:      "1",
 	SetServerName: "Vaslid",
 	SetDNS:        "1.1.1.1,8.8.8.8",
-	SetSpeedScope: "node",
+	SetSpeedScope: SpeedScopeTotal, // v1.4.0 (before: "node"; migration 0014 keeps existing users)
 }
 
 // EnsureDefaults inserts missing default settings.
@@ -129,6 +138,10 @@ func (s *Store) EnsureDefaults(ctx context.Context) error {
 		if _, err := s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)`, k, v); err != nil {
 			return err
 		}
+	}
+	// W-16: devices enrolled before v1.4.0 get their own VPN credentials
+	if _, err := s.EnsureAppDeviceCreds(ctx); err != nil {
+		return err
 	}
 	return nil
 }

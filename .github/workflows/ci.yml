@@ -12,25 +12,27 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
       - name: Build and test web UI
         run: make web
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - name: Vet and unit/integration tests (race detector)
         run: make test
       - name: End-to-end with real Xray tunnels
         run: make e2e
-      - name: Rendered firewall rules and shaper accepted by real iptables and tc (root)
-        run: sudo -E env "PATH=$PATH" GOCACHE=/tmp/gocache-root VASLID_REAL_NETFILTER=1 go test -count=1 -run TestReal -v ./internal/agent/
+      - name: Rendered firewall rules, shaper and kernel quota accepted by real iptables, tc and nft (root)
+        run: |
+          command -v nft >/dev/null || sudo apt-get install -y -qq nftables
+          sudo -E env "PATH=$PATH" GOCACHE=/tmp/gocache-root VASLID_REAL_NETFILTER=1 go test -count=1 -run TestReal -v ./internal/agent/
       - name: Shellcheck installers
         run: |
           sudo apt-get install -y -qq shellcheck
@@ -50,17 +52,17 @@ jobs:
     # with the embedded SPA: results of actions are checked through the API.
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: |
             web/package-lock.json
             tests/ui/package-lock.json
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - name: Build the panel with the SPA
@@ -84,14 +86,14 @@ jobs:
     # debug build. Release signing is never available here.
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: android/engine/go.mod
           cache-dependency-path: android/engine/go.sum
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: 21
@@ -109,8 +111,38 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           mkdir -p android/app/libs && cd android/engine && GOFLAGS=-mod=mod "$(go env GOPATH)/bin/gomobile" bind -target=android/arm64,android/arm,android/amd64 \
             -androidapi 26 -javapkg com.vaslid -trimpath -ldflags="-s -w -buildid= -checklinkname=0" -o ../app/libs/vaslid-engine.aar .
+      - name: IPsec helper cache (pinned strongSwan/OpenSSL archives, OpenSSL builds)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            android/charon/build/dl
+            android/charon/build/ossl
+          key: charon-${{ hashFiles('android/charon/build.sh') }}
+      - name: IPsec helper (strongSwan charon)
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          bash android/charon/build.sh arm64-v8a armeabi-v7a x86_64
       - name: App unit tests and debug build
         run: |
           mkdir -p android/app/src/main/assets
           bash scripts/android/notices.sh android/app/src/main/assets/third_party_notices.txt
-          cd android && ./gradlew --no-daemon :app:testDirectDebugUnitTest :app:assembleDirectDebug :app:assemblePlayDebug -Pvaslid.version=1.0.0
+          cd android
+          # Retries (two, 30 s then 90 s) only when Gradle could not reach a
+          # plugin/dependency repository (seen 4 times in session 16: "could
+          # not resolve plugin artifact"); a failing build or test fails at
+          # once. A retry refreshes dependencies: Gradle otherwise answers
+          # from its cached "not found" result without asking again.
+          g() { ./gradlew --no-daemon "$@" :app:testDirectDebugUnitTest :app:assembleDirectDebug :app:assemblePlayDebug -Pvaslid.version=1.0.0 2>&1 | tee "$RUNNER_TEMP/gradle.log"; return "${PIPESTATUS[0]}"; }
+          ok=0
+          for wait in 0 30 90; do
+            if [ "$wait" -gt 0 ]; then
+              grep -q -E "could not resolve plugin artifact|Could not resolve|Could not GET|Read timed out|Connection reset" "$RUNNER_TEMP/gradle.log" || exit 1
+              echo "::warning::Gradle could not reach a repository; retrying in $wait s with refreshed dependencies"
+              sleep "$wait"
+              g --refresh-dependencies --stacktrace && { ok=1; break; }
+            else
+              g && { ok=1; break; }
+            fi
+          done
+          [ "$ok" = 1 ] || exit 1
+          unzip -Z1 app/build/outputs/apk/direct/debug/app-direct-debug.apk > /tmp/apk.lst && grep -qx lib/arm64-v8a/libvaslidcharon.so /tmp/apk.lst

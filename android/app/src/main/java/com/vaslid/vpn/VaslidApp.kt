@@ -14,6 +14,7 @@ class VaslidApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        com.vaslid.vpn.data.charonAvailable = com.vaslid.vpn.vpn.CharonHelper.available(this)
         session = Session(this)
         connection = ConnectionManager(this, session)
         Notifications.createChannel(this)

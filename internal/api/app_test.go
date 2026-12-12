@@ -1,6 +1,8 @@
 package api
 
 import (
+	"time"
+
 	"bytes"
 	"context"
 	"crypto/ecdsa"
@@ -12,6 +14,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/amindarwishorg/vaslid-panel/internal/contract"
+	"github.com/amindarwishorg/vaslid-panel/internal/protocols"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -247,7 +251,13 @@ func TestAppSessionLimit(t *testing.T) {
 	a, b := newAppDev(h), newAppDev(h)
 	a.enroll(code)
 	b.enroll(code)
-	if _, m := a.call("POST", "/api/app/v1/state", map[string]any{"state": "connecting", "protocol": "vless"}, a.access); m["allowed"] != true {
+	before := time.Now().UnixMilli()
+	_, m := a.call("POST", "/api/app/v1/state", map[string]any{"state": "connecting", "protocol": "vless"}, a.access)
+	// v1.4.0: the panel's clock, for the app's clock-skew check
+	if ms, _ := m["server_time_ms"].(float64); int64(ms) < before || int64(ms) > time.Now().UnixMilli() {
+		t.Fatalf("server_time_ms %v", m["server_time_ms"])
+	}
+	if m["allowed"] != true {
 		t.Fatalf("first session refused %v", m)
 	}
 	if _, m := b.call("POST", "/api/app/v1/state", map[string]any{"state": "connecting"}, b.access); m["allowed"] != false || m["reason"] != "session_limit" {
@@ -256,6 +266,45 @@ func TestAppSessionLimit(t *testing.T) {
 	a.call("POST", "/api/app/v1/state", map[string]any{"state": "disconnected"}, a.access)
 	if _, m := b.call("POST", "/api/app/v1/state", map[string]any{"state": "connecting"}, b.access); m["allowed"] != true {
 		t.Fatalf("slot not freed %v", m)
+	}
+}
+
+// v1.4.0 (W-14, App + V2Box + a third device): the device limit is one
+// limit for the app and the other clients. Limit 2: V2Box on phone B and a
+// laptop online on the nodes -> the app on a third address is refused with
+// device_limit; the app on the address of an online device (same NAT) is not
+// a new device; once a device goes, the app connects.
+func TestAppDeviceLimitSharedWithOtherClients(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	u, _ := h.s.CreateUser(ctx, store.UserInput{Username: "devshare", DeviceLimit: 2}, 0)
+	code, _ := h.s.SetLoginCode(ctx, u.ID, "")
+	n, _ := h.s.CreateNode(ctx, store.NodeInput{Name: "n", Address: "n.example.com", AgentPort: 62050, UsageRatio: 1})
+	a := newAppDev(h)
+	a.enroll(code)
+	if _, m := a.call("POST", "/api/app/v1/state", map[string]any{"state": "connecting", "protocol": "vless"}, a.access); m["allowed"] != true {
+		t.Fatalf("app refused with no other device online: %v", m)
+	}
+	now := time.Now().Unix()
+	h.s.SyncSessions(ctx, n.ID, []contract.Session{
+		{UserID: u.ID, Protocol: "vless", DeviceKey: "ip:198.51.100.20", RemoteIP: "198.51.100.20", StartedAt: now},  // V2Box, phone B
+		{UserID: u.ID, Protocol: "trojan", DeviceKey: "ip:198.51.100.30", RemoteIP: "198.51.100.30", StartedAt: now}, // laptop
+	})
+	if _, m := a.call("POST", "/api/app/v1/state", map[string]any{"state": "connecting", "protocol": "vless"}, a.access); m["allowed"] != false || m["reason"] != "device_limit" {
+		t.Fatalf("third device admitted: %v", m)
+	}
+	// the app behind the same address as an online device: not a new device
+	h.s.SyncSessions(ctx, n.ID, []contract.Session{
+		{UserID: u.ID, Protocol: "vless", DeviceKey: "ip:198.51.100.20", RemoteIP: "198.51.100.20", StartedAt: now},
+		{UserID: u.ID, Protocol: "trojan", DeviceKey: "ip:127.0.0.1", RemoteIP: "127.0.0.1", StartedAt: now},
+	})
+	if _, m := a.call("POST", "/api/app/v1/state", map[string]any{"state": "connecting", "protocol": "vless"}, a.access); m["allowed"] != true {
+		t.Fatalf("app on an online device's address refused: %v", m)
+	}
+	// the laptop goes: room for the app
+	h.s.SyncSessions(ctx, n.ID, []contract.Session{{UserID: u.ID, Protocol: "vless", DeviceKey: "ip:198.51.100.20", RemoteIP: "198.51.100.20", StartedAt: now}})
+	if _, m := a.call("POST", "/api/app/v1/state", map[string]any{"state": "connecting", "protocol": "vless"}, a.access); m["allowed"] != true {
+		t.Fatalf("app refused with one other device online: %v", m)
 	}
 }
 
@@ -508,4 +557,69 @@ func mustUser(t *testing.T, h *harness, name string) *store.User {
 		t.Fatal(err)
 	}
 	return u
+}
+
+// v1.4.0 (W-36): app endpoints carry the country code and city of their
+// IP's location (the node's primary IP when the host has no own IP) for the
+// app's flags and groups.
+func TestAppConfigEndpointGeo(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	n, _ := h.s.CreateNode(ctx, store.NodeInput{Name: "n1", Address: "n1.example.com"})
+	ip, err := h.s.AddNodeIP(ctx, n.ID, store.NodeIPInput{PublicIP: "203.0.113.7", Kind: "primary"}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.s.SetIPGeo(ctx, ip.ID, &store.IPGeo{Country: "Germany", CountryCode: "de", City: "Nuremberg", Lat: 49.45, Lon: 11.08, Source: "manual", Manual: true}); err != nil {
+		t.Fatal(err)
+	}
+	wa, _ := protocols.Adapter("wireguard")
+	cfg, sec, _ := wa.Normalize(protocols.CoreInput{Config: json.RawMessage(`{"port":51820}`)}, nil, protocols.Env{})
+	c, _ := h.s.SaveCore(ctx, &store.Core{Name: "wg", Protocol: "wireguard", Config: cfg, Secrets: sec})
+	h.s.SetCoreNodes(ctx, c.ID, []int64{n.ID})
+	h.s.SetCoreNodeStatus(ctx, c.ID, n.ID, "running", "")
+	if _, err := protocols.SyncAutoHosts(ctx, h.s, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	hosts, _ := h.s.ListHosts(ctx, "")
+	for _, x := range hosts {
+		x.Public = true
+		if _, err := h.s.SaveHost(ctx, x); err != nil {
+			t.Fatal(err)
+		}
+	}
+	u, _ := h.s.CreateUser(ctx, store.UserInput{Username: "geouser", DataLimitGB: 5}, 0)
+	code, _ := h.s.SetLoginCode(ctx, u.ID, "")
+	d := newAppDev(h)
+	if st, m := d.enroll(code); st != 200 {
+		t.Fatalf("enroll %d %v", st, m)
+	}
+	st, m := d.call("GET", "/api/app/v1/config", nil, d.access)
+	eps, _ := m["endpoints"].([]any)
+	if st != 200 || len(eps) != 1 {
+		t.Fatalf("config %d %v", st, m)
+	}
+	e := eps[0].(map[string]any)
+	if e["country_code"] != "DE" || e["city"] != "Nuremberg" || e["country"] != "Germany" || e["node_name"] != "n1" {
+		t.Fatalf("endpoint geo: %v", e)
+	}
+	// v1.4.0 (W-34): the subscription page shows the same location, in the
+	// summary (with the number of configs there) and on the config
+	req, _ := http.NewRequest("GET", h.ts.URL+"/sub/"+u.SubToken, nil)
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Linux; Android 15)")
+	req.Header.Set("Accept", "text/html")
+	r, err := h.ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(r.Body)
+	r.Body.Close()
+	p := string(b)
+	loc := `<li><span class="flag" aria-hidden="true">🇩🇪</span><bdi>Nuremberg · Germany</bdi><span class="n"><span data-l="fa">۱</span>`
+	if !strings.Contains(p, `id="locations"`) || !strings.Contains(p, loc) {
+		t.Fatal("page without the server location summary")
+	}
+	if !strings.Contains(p, `<div class="place"><span class="flag" aria-hidden="true">🇩🇪</span><bdi>Nuremberg · Germany</bdi></div>`) {
+		t.Fatal("config without its location")
+	}
 }

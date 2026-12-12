@@ -11,6 +11,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -43,7 +45,11 @@ class MainActivity : AppCompatActivity() {
         setContent {
             VaslidTheme {
                 val signedIn by vm.session.signedIn.collectAsStateWithLifecycle()
-                if (signedIn) HomeScreen(vm) else LoginScreen(vm)
+                // test tags visible to UI Automator (emulator tests drive the app by them)
+                @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+                androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.semantics { testTagsAsResourceId = true }) {
+                    if (signedIn) HomeScreen(vm) else LoginScreen(vm)
+                }
             }
         }
     }

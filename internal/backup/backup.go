@@ -489,6 +489,10 @@ func (s *Staged) prepare(p Paths) error {
 		tx.Rollback()
 		return fmt.Errorf("panel instance: %w", err)
 	}
+	if err := resetAfterRestoreTx(ctx, tx); err != nil {
+		tx.Rollback()
+		return fmt.Errorf("app sessions: %w", err)
+	}
 	// compare with the nodes' newer state before pushing anything
 	marker := fmt.Sprintf(`{"backup_at":%d}`, s.Manifest.CreatedAt)
 	if _, err := tx.ExecContext(ctx, `INSERT INTO settings(key,value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, store.SetRestoreReview, marker); err != nil {
@@ -511,6 +515,44 @@ func (s *Staged) prepare(p Paths) error {
 		return fmt.Errorf("فضای دیسک کافی نیست: %d MB لازم است، %d MB آزاد است", (need+64<<20)>>20, free>>20)
 	}
 	return nil
+}
+
+// resetAfterRestoreTx: a backup does not know what happened after it was
+// made. An app device revoked after the backup would be valid again with
+// the tokens the backup holds, and a security relaxation switched off after
+// it would be on again. So every app session ends (devices stay registered:
+// users sign in again with the login code from their subscription page) and
+// "allow insecure configurations" goes back to its default (off). Backups
+// from before the app (schema < 13) have no app tables.
+func resetAfterRestoreTx(ctx context.Context, tx *sql.Tx) error {
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('app_tokens','app_devices')`).Scan(&n); err != nil {
+		return err
+	}
+	if n == 2 {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM app_tokens`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE app_devices SET session_version=session_version+1`); err != nil {
+			return err
+		}
+		// W-16: the devices' own VPN credentials of the backup are dropped:
+		// a device revoked after the backup was taken would otherwise get its
+		// credentials back on every node. The panel issues new ones at its
+		// next start (store.EnsureAppDeviceCreds); devices fetch them after
+		// signing in again (their tokens are gone anyway).
+		var hasCreds int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('app_devices') WHERE name='vpn_uuid'`).Scan(&hasCreds); err != nil {
+			return err
+		}
+		if hasCreds == 1 {
+			if _, err := tx.ExecContext(ctx, `UPDATE app_devices SET vpn_uuid='', vpn_secret='', wg_private_key='', wg_public_key=''`); err != nil {
+				return err
+			}
+		}
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key=?`, store.SetAppAllowInsecure)
+	return err
 }
 
 // rollbackFrom puts the files kept in preDir back.

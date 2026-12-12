@@ -4,6 +4,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** One connection choice (panel AppEndpoint). [raw] goes to the engine as is. */
+/** The strongSwan helper is part of this build (set at app start). */
+@Volatile var charonAvailable = false
+
 data class Endpoint(
     val id: Long,
     val protocol: String,
@@ -14,13 +17,16 @@ data class Endpoint(
     val security: String,
     val nodeName: String,
     val country: String,
+    val countryCode: String = "", // ISO alpha-2 of the endpoint's IP location (v1.4.0 panels)
+    val city: String = "",
+    val securityClass: String = "", // reality | tls | tls_noverify | protocol | ipsec | none
     val access: String,
     val engine: String, // xray | ikev2 | none
     val reason: String,
     val ikev2: Ikev2Params?,
     val raw: String,
 ) {
-    val usable get() = engine == "xray" || engine == "ikev2"
+    val usable get() = engine == "xray" || engine == "ikev2" || (engine == "charon" && charonAvailable)
 }
 
 data class Ikev2Params(val server: String, val remoteId: String, val username: String, val password: String, val caCert: String)
@@ -80,6 +86,7 @@ object Parse {
                 id = e.optLong("id"), protocol = e.optString("protocol"), variant = e.optString("variant"),
                 remark = e.optString("remark"), address = e.optString("address"), port = e.optInt("port"),
                 security = e.optString("security"), nodeName = e.optString("node_name"), country = e.optString("country"),
+                countryCode = e.optString("country_code"), city = e.optString("city"), securityClass = e.optString("security_class"),
                 access = e.optString("access"), engine = e.optString("engine"), reason = e.optString("reason"),
                 ikev2 = ik, raw = e.toString(),
             )

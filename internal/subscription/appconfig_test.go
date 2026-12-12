@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/amindarwishorg/vaslid-panel/internal/contract"
 	"github.com/amindarwishorg/vaslid-panel/internal/protocols"
 	"github.com/amindarwishorg/vaslid-panel/internal/store"
 )
@@ -129,32 +130,80 @@ func TestAppConfigEndpoints(t *testing.T) {
 	if plain != 1 {
 		t.Fatalf("plain VLESS endpoints marked: %d", plain)
 	}
-	if engines["xray"] < 10 || engines["ikev2"] != 1 || engines["none"] != 6 {
+	// v1.4.0 (W-27): L2TP is not listed in the app at all (5 unusable
+	// endpoints remain, each with its reason); the user still has it in
+	// the subscription items
+	// v1.4.0 (W-25/W-26): IKEv2 PSK + EAP, the cert cores' PSK + EAP
+	// connection where the certificate path does not work on Android, and
+	// IPsec XAuth run on the app's strongSwan helper (engine charon); only
+	// the plain VLESS endpoint stays unusable
+	if engines["xray"] < 10 || engines["ikev2"] != 1 || engines["charon"] != 4 || engines["none"] != 1 {
 		t.Fatalf("engines %v", engines)
+	}
+	l2tpItems := 0
+	for _, it := range sc.Build() {
+		if it.Protocol == contract.ProtoL2TP {
+			l2tpItems++
+		}
+	}
+	if l2tpItems == 0 {
+		t.Fatal("fixture has no L2TP item")
+	}
+	for _, e := range cfg.Endpoints {
+		if e.Protocol == contract.ProtoL2TP {
+			t.Fatalf("L2TP endpoint listed in the app: %+v", e)
+		}
+	}
+	corePSK := func(e AppEndpoint) string {
+		for _, h := range sc.Hosts {
+			if h.ID == e.ID {
+				return sc.Cores[h.CoreID].Secrets["psk"]
+			}
+		}
+		return ""
+	}
+	charonOK := func(e AppEndpoint, mode, remoteID string) {
+		t.Helper()
+		ch := e.Charon
+		if e.Engine != "charon" || ch == nil || ch.Mode != mode || ch.RemoteID != remoteID || ch.Server != e.Address || ch.Port != 500 ||
+			ch.Username != contract.UserEmail(f.user.ID) || ch.Password != f.user.Secret || ch.PSK == "" || ch.PSK != corePSK(e) || e.SecurityClass != "ipsec" || e.Reason != "" {
+			t.Fatalf("%s: charon endpoint %+v %+v", e.Remark, e, ch)
+		}
 	}
 	idMismatch := 0
 	for _, e := range cfg.Endpoints {
-		if e.Reason == "ikev2_server_id" {
-			idMismatch++
-			if e.IKEv2 != nil || e.Engine != "none" {
-				t.Errorf("server id mismatch still usable: %+v", e)
-			}
-		}
 		if e.Engine == "ikev2" && (e.IKEv2 == nil || !strings.EqualFold(e.IKEv2.RemoteID, e.IKEv2.Server)) {
 			t.Errorf("usable IKEv2 endpoint with a server id other than its address: %+v", e.IKEv2)
 		}
+		if e.Charon != nil && e.Charon.Mode == "ikev2-psk-eap" && strings.HasPrefix(e.Charon.RemoteID, "psk.") && e.Remark != "ikev2-ecdsa" {
+			// cert core whose server id is not the address dialed
+			idMismatch++
+			charonOK(e, "ikev2-psk-eap", e.Charon.RemoteID)
+			if e.IKEv2 != nil {
+				t.Errorf("server id mismatch still on the built-in IKEv2: %+v", e)
+			}
+		}
+		if e.Engine != "charon" && e.Charon != nil {
+			t.Errorf("charon parameters on engine %s", e.Engine)
+		}
 	}
-	if e := byVariant["ikev2-ecdsa"]; e.Engine != "none" || e.Reason != "ikev2_cert_ecdsa" {
-		t.Fatalf("ikev2 with an ECDSA certificate: %+v", e)
-	}
+	charonOK(byVariant["ikev2-ecdsa"], "ikev2-psk-eap", "psk.de3.example.com")
 	if e := byVariant["ikev2-same-id"]; e.Engine != "ikev2" || !protocols.RSACert(e.IKEv2.CACert) {
 		t.Fatalf("self-signed IKEv2 certificate must be RSA for Android: %+v", e)
 	}
 	if idMismatch != 1 {
 		t.Fatalf("IKEv2 endpoints with another server id: %d", idMismatch)
 	}
-	if e := byVariant["ikev2-psk"]; e.Engine != "none" || e.Reason != "ikev2_psk_eap" {
-		t.Fatalf("ikev2 psk: %+v", e)
+	charonOK(byVariant["ikev2-psk"], "ikev2-psk-eap", "vpn2.example.com")
+	xauth := 0
+	for _, e := range cfg.Endpoints {
+		if e.Protocol == contract.ProtoIPsec {
+			xauth++
+			charonOK(e, "ikev1-xauth-psk", "")
+		}
+	}
+	if xauth != 1 {
+		t.Fatalf("XAuth endpoints: %d", xauth)
 	}
 	if e := byVariant["vtls-self"]; !strings.Contains(mustJSON(e.Outbound), "pinnedPeerCertSha256") {
 		t.Fatalf("self-signed TLS must be pinned: %s", mustJSON(e.Outbound))
@@ -282,6 +331,90 @@ func TestPlainOverInternet(t *testing.T) {
 	} {
 		if got := plainOverInternet(c.proto, c.ob); got != c.want {
 			t.Errorf("%s %v: got %v", c.proto, c.ob, got)
+		}
+	}
+}
+
+// v1.4.0 (W-24, plan E6): every endpoint carries how its traffic is really
+// protected; TLS without verification and unencrypted configs are not used
+// by the app unless the administrator allows insecure configurations, and
+// even then the app's engine (Xray 26) refuses unverified TLS.
+func TestAppSecurityClass(t *testing.T) {
+	for _, tc := range []struct {
+		proto string
+		ob    map[string]any
+		want  string
+	}{
+		{"vless", map[string]any{"streamSettings": map[string]any{"security": "reality"}}, "reality"},
+		{"trojan", map[string]any{"streamSettings": map[string]any{"security": "tls", "tlsSettings": map[string]any{"pinnedPeerCertSha256": "ab"}}}, "tls"},
+		{"vless", map[string]any{"streamSettings": map[string]any{"security": "tls", "tlsSettings": map[string]any{"allowInsecure": true}}}, "tls_noverify"},
+		{"vmess", map[string]any{"streamSettings": map[string]any{"security": "none"}}, "protocol"},
+		{"shadowsocks", map[string]any{"settings": map[string]any{"servers": []any{map[string]any{"method": "2022-blake3-aes-128-gcm"}}}}, "protocol"},
+		{"shadowsocks", map[string]any{"settings": map[string]any{"servers": []any{map[string]any{"method": "none"}}}}, "none"},
+		{"vless", map[string]any{"settings": map[string]any{"vnext": []any{map[string]any{"users": []any{map[string]any{"encryption": "mlkem768x25519plus.native.0rtt.x"}}}}}}, "protocol"},
+		{"vless", map[string]any{"settings": map[string]any{"vnext": []any{map[string]any{"users": []any{map[string]any{"encryption": "none"}}}}}}, "none"},
+	} {
+		if got := securityClass(tc.proto, tc.ob); got != tc.want {
+			t.Errorf("%s %v: %s, want %s", tc.proto, tc.ob, got, tc.want)
+		}
+	}
+	for link, want := range map[string]bool{
+		"vless://u@h:443?security=tls&allowInsecure=1#x":            true,
+		"vless://u@h:443?security=tls&allowInsecure=1&pcs=abcdef#x": false, // pinned
+		"trojan://p@h:443?security=tls&sni=h#x":                     false,
+		"vmess://eyJhbGxvd0luc2VjdXJlIjoiMSIsImFkZCI6ImgifQ==":      true, // {"allowInsecure":"1","add":"h"}
+		"vmess://eyJhZGQiOiJoIn0=":                                  false,
+	} {
+		if got := linkUnverifiedTLS(link); got != want {
+			t.Errorf("%s: %v, want %v", link, got, want)
+		}
+	}
+	_, sc := appFixture(t)
+	for _, e := range sc.AppConfig(nil).Endpoints {
+		if e.SecurityClass == "" && e.Engine != "none" {
+			t.Errorf("%s: no security class", e.Remark)
+		}
+		if e.Engine != "none" && (e.SecurityClass == "none" || e.SecurityClass == "tls_noverify") {
+			t.Errorf("%s: insecure endpoint usable by default (%s)", e.Remark, e.SecurityClass)
+		}
+	}
+}
+
+// A certificate core without a PSK whose server identity is not the address
+// dialed (a relay's ingress; real test: the exit IP's IKEv2 behind
+// tun.vaslid.com was "not selectable"): the app's helper authenticates the
+// server's certificate for its identity (v1.4.0, ikev2-cert-eap).
+func TestAppConfigIKEv2CertThroughHelper(t *testing.T) {
+	f, _ := appFixture(t)
+	ctx := context.Background()
+	nodes, _ := f.s.ListNodes(ctx)
+	a, _ := protocols.Adapter("ikev2")
+	for _, tc := range []struct{ name, src string }{{"ikev2-relay-self", "self"}, {"ikev2-relay-acme", "acme"}} {
+		c, sec, err := a.Normalize(protocols.CoreInput{Config: json.RawMessage(`{"auth_mode":"cert","server_address":"ip1.exit.example.com","cert_source":"` + tc.src + `"}`)}, nil, protocols.Env{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		core, _ := f.s.SaveCore(ctx, &store.Core{Name: tc.name, Protocol: "ikev2", Config: c, Secrets: sec})
+		f.s.SetCoreNodes(ctx, core.ID, []int64{nodes[0].ID})
+		f.s.SaveHost(ctx, &store.Host{Remark: tc.name, Address: "tun.example.com", Protocol: "ikev2", CoreID: core.ID, NodeID: &nodes[0].ID, Public: true})
+	}
+	sc, err := Load(ctx, f.s, f.user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]AppEndpoint{}
+	for _, e := range sc.AppConfig(nil).Endpoints {
+		got[e.Remark] = e
+	}
+	for _, name := range []string{"ikev2-relay-self", "ikev2-relay-acme"} {
+		e := got[name]
+		ch := e.Charon
+		if e.Engine != "charon" || e.Reason != "" || ch == nil || ch.Mode != "ikev2-cert-eap" || ch.RemoteID != "ip1.exit.example.com" ||
+			ch.Server != "tun.example.com" || ch.PSK != "" || ch.Password != f.user.Secret || e.IKEv2 != nil || e.SecurityClass != "ipsec" {
+			t.Fatalf("%s: %+v %+v", name, e, ch)
+		}
+		if self := name == "ikev2-relay-self"; self != (ch.CACert != "") {
+			t.Fatalf("%s: CA certificate present=%v (self-signed: its own; acme: system CAs)", name, ch.CACert != "")
 		}
 	}
 }

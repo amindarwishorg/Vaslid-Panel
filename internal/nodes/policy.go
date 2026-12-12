@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -69,6 +71,14 @@ const (
 	// leaseEndGame: below this rest the seeds go to the node in use
 	// (computePolicy): 2 s at 1 Gbit/s, enough for one last top-up.
 	leaseEndGame = 2 * leaseIdleCap
+	// leaseEndSeed: in the last leaseEndGame an idle node still holds this
+	// much (at most remaining / 2·online). With no seed at all the agent
+	// holds the user there — out of every data plane — so a connection to
+	// that node is refused, no session is reported, nothing asks the panel
+	// and the user can only use the node it used last (real test panel,
+	// v1.4.0-dev.250: IKEv2 with 100 MiB left refused on an idle node).
+	// The seed lets the connection in; its session then is demand.
+	leaseEndSeed = 2 << 20
 )
 
 // policyNow is the clock of the lease computation (tests replace it).
@@ -103,7 +113,7 @@ func (p policyPlan) node(n polNode) *contract.Policy {
 // only raises, with every cap computed from the confirmed values of the other
 // nodes — so the confirmed totals never exceed a user's remaining quota or
 // speed cap, even while some pushes fail.
-func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*store.PolicyRow, active map[int64]map[int64]bool, shared bool, raise bool) policyPlan {
+func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*store.PolicyRow, active map[int64]map[int64]bool, raise bool) policyPlan {
 	plan := policyPlan{}
 	row := func(n, u int64) *store.PolicyRow {
 		if r := rows[polKey{n, u}]; r != nil {
@@ -120,6 +130,18 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 	for _, u := range users {
 		// ---- byte leases ----
 		if u.DataLimit > 0 {
+			// v1.4.0 (W-09): demand from the user's sessions. A node the
+			// user has just moved to holds no traffic while its lease is
+			// exhausted (the kernel quota drops the packets, the session
+			// stays), so with "traffic now or recently" alone it never
+			// became active: in the last leaseEndGame (no seeds then) it stayed
+			// at zero while the node the user had left kept the rest — a cut
+			// with up to 256 MiB left (lease simulation). With sessions
+			// known, a node is in use when the user has a session or
+			// traffic there; "recently" counts only when no session of the
+			// user is known (old agents, protocols without sessions).
+			sess := active[u.ID]
+			recentOK := func(n int64) bool { return len(sess) == 0 || sess[n] }
 			remaining := float64(u.DataLimit - u.UsedBytes)
 			if !u.Allowed || remaining < 0 {
 				remaining = 0
@@ -139,7 +161,7 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 				// each new download on the node in use was cut at 1/N of
 				// what was left (real node, v1.0.2: five reconnects for the
 				// last 200 MiB with two nodes)
-				if r.ActiveAt > 0 && policyNow()-r.ActiveAt < leaseRecent {
+				if (r.ActiveAt > 0 && policyNow()-r.ActiveAt < leaseRecent && recentOK(n.ID)) || sess[n.ID] {
 					wn = math.Max(wn, leaseRecentRate)
 				}
 				w[n.ID] = wn
@@ -151,7 +173,7 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 				// lowered to nothing reports the user as held as well, and
 				// boosting it took half of the rest back every pass (real
 				// node, v1.0.2)
-				if r := row(n.ID, u.ID); r.Held && w[n.ID] > 0 && (r.Rate > 0 || (r.ActiveAt > 0 && policyNow()-r.ActiveAt < leaseRecent)) {
+				if r := row(n.ID, u.ID); r.Held && w[n.ID] > 0 && (r.Rate > 0 || sess[n.ID] || (r.ActiveAt > 0 && policyNow()-r.ActiveAt < leaseRecent && recentOK(n.ID))) {
 					w[n.ID] = math.Max(w[n.ID], math.Max(maxW, 1<<20))
 				}
 				if n.Online {
@@ -161,7 +183,7 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 			// idle nodes while the user is active elsewhere: capped slice
 			isActive := func(n polNode) bool {
 				r := row(n.ID, u.ID)
-				return r.Rate > 0 || (r.ActiveAt > 0 && policyNow()-r.ActiveAt < leaseRecent)
+				return r.Rate > 0 || sess[n.ID] || (r.ActiveAt > 0 && policyNow()-r.ActiveAt < leaseRecent && recentOK(n.ID))
 			}
 			idleCapped := map[int64]bool{}
 			var activeW, idleTaken float64
@@ -204,9 +226,10 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 			// top-up left the node in use with ¾ of the rest, each top-up
 			// took longer than that lasted, and the connection was cut 113
 			// MiB before the quota (2 of 2 runs). A node switch inside the
-			// last leaseEndGame starts without a seed (it asks at once).
+			// last leaseEndGame starts with a small connection seed only:
+			// the session it lets in is demand, and the panel raises then.
 			if remaining < leaseEndGame {
-				idleCap = 0
+				idleCap = math.Min(idleCap, leaseEndSeed)
 			}
 			if anyActive && remaining > 0 && sumW > 0 {
 				for _, n := range nodes {
@@ -277,7 +300,7 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 			}
 		}
 		// ---- shared speed ----
-		if shared && u.SpeedLimit > 0 {
+		if u.SharedSpeed && u.SpeedLimit > 0 {
 			planSpeed(plan, nodes, u, row, active[u.ID], raise)
 		}
 	}
@@ -291,7 +314,7 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 					}
 				}
 			}
-			if r.Speed > 0 && (!shared || !speedLimited(users, k.user)) {
+			if r.Speed > 0 && !sharedLimited(users, k.user) {
 				for _, n := range nodes {
 					if n.ID == k.node && n.Online {
 						plan.node(n).SpeedRemove = append(plan.node(n).SpeedRemove, k.user)
@@ -310,10 +333,11 @@ func computePolicy(nodes []polNode, users []store.QuotaUser, rows map[polKey]*st
 	return plan
 }
 
-func speedLimited(users []store.QuotaUser, uid int64) bool {
+// sharedLimited: uid has a speed limit shared across nodes (scope total).
+func sharedLimited(users []store.QuotaUser, uid int64) bool {
 	for _, u := range users {
 		if u.ID == uid {
-			return u.SpeedLimit > 0
+			return u.SpeedLimit > 0 && u.SharedSpeed
 		}
 	}
 	return false
@@ -424,8 +448,13 @@ func waterfill(total int, demand map[int64]int, ids []int64) map[int64]int {
 
 // pushPolicies runs after every poll cycle: lowers first, then raises.
 func (m *Manager) pushPolicies(ctx context.Context) {
+	tw := time.Now()
 	m.policyMu.Lock()
 	defer m.policyMu.Unlock()
+	waitMs := time.Since(tw).Milliseconds()
+	defer func(t time.Time) {
+		m.Log.Debug("policy pass", "wait_ms", waitMs, "ms", time.Since(t).Milliseconds())
+	}(time.Now())
 	ns, err := m.S.ListNodes(ctx)
 	if err != nil {
 		return
@@ -453,10 +482,12 @@ func (m *Manager) pushPolicies(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	shared := m.S.Setting(ctx, store.SetSpeedScope) == "total"
 	active := map[int64]map[int64]bool{}
-	if shared {
-		active, _ = activeNodesByUser(ctx, m.S)
+	for _, u := range users {
+		if (u.SharedSpeed && u.SpeedLimit > 0) || u.DataLimit > 0 { // byte leases use sessions too (v1.4.0)
+			active, _ = activeNodesByUser(ctx, m.S)
+			break
+		}
 	}
 	for _, raise := range []bool{false, true} {
 		list, err := m.S.PolicyRows(ctx)
@@ -467,7 +498,10 @@ func (m *Manager) pushPolicies(ctx context.Context) {
 		for i := range list {
 			rows[polKey{list[i].NodeID, list[i].UserID}] = &list[i]
 		}
-		plan := computePolicy(nodes, users, rows, active, shared, raise)
+		plan := computePolicy(nodes, users, rows, active, raise)
+		if m.Log.Enabled(ctx, slog.LevelDebug) {
+			m.debugAsked(nodes, users, rows, active, plan, raise)
+		}
 		var wg sync.WaitGroup
 		for id, p := range plan {
 			n := byID[id]
@@ -692,12 +726,55 @@ func (m *Manager) topUp(ctx context.Context, nodeID int64, want []int64) {
 	}
 	l := m.syncMu[nodeID]
 	m.mu.Unlock()
+	t0 := time.Now()
+	var lockMs, collectMs int64
 	if l != nil {
 		l.Lock()
+		lockMs = time.Since(t0).Milliseconds()
 		if n, err := m.S.GetNode(ctx, nodeID); err == nil {
 			m.collectUsage(ctx, n)
 		}
 		l.Unlock()
+		collectMs = time.Since(t0).Milliseconds() - lockMs
 	}
+	t1 := time.Now()
 	m.pushPolicies(ctx)
+	m.Log.Debug("lease top-up steps", "node", nodeID, "users", want, "lock_ms", lockMs, "collect_ms", collectMs, "policy_ms", time.Since(t1).Milliseconds())
+}
+
+// debugAsked logs, for every user a node asked a top-up for, what the pass
+// saw on each node and what it planned (VASLID_LOG_LEVEL=debug).
+func (m *Manager) debugAsked(nodes []polNode, users []store.QuotaUser, rows map[polKey]*store.PolicyRow, active map[int64]map[int64]bool, plan policyPlan, raise bool) {
+	asked := map[int64]bool{}
+	for _, n := range nodes {
+		for uid := range n.Asked {
+			asked[uid] = true
+		}
+	}
+	for _, u := range users {
+		if !asked[u.ID] {
+			continue
+		}
+		var b strings.Builder
+		for _, n := range nodes {
+			r := rows[polKey{n.ID, u.ID}]
+			if r == nil {
+				fmt.Fprintf(&b, " n%d:-", n.ID)
+				continue
+			}
+			planned := "="
+			if p := plan[n.ID]; p != nil {
+				if v, ok := p.ByteLimits[u.ID]; ok {
+					planned = strconv.FormatInt((v-r.Cum)>>10, 10) + "K"
+				}
+			}
+			ago := int64(-1)
+			if r.ActiveAt > 0 {
+				ago = policyNow() - r.ActiveAt
+			}
+			fmt.Fprintf(&b, " n%d:online=%v asked=%v lease=%dK rate=%d held=%v active_ago=%ds sess=%v plan=%s",
+				n.ID, n.Online, n.Asked[u.ID], (r.ByteLimit-r.Cum)>>10, r.Rate, r.Held, ago, active[u.ID][n.ID], planned)
+		}
+		m.Log.Debug("policy for asked user", "user", u.ID, "raise", raise, "remaining_k", (u.DataLimit-u.UsedBytes)>>10, "nodes", b.String())
+	}
 }

@@ -12,13 +12,19 @@ set -euo pipefail
 V="${1:?usage: build.sh VERSION [REPO]}"
 REPO="${2:-amindarwishorg/Vaslid-Panel}"
 [[ "$V" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "invalid version '$V'" >&2; exit 1; }
-XRAY_MODULE_VERSION="${XRAY_MODULE_VERSION:-v1.260327.0}" # Xray-core v26.3.27
+# Xray-core v26.11.9 (tag commit 676eaf66; the release tags are not valid Go
+# module versions, so the pseudo-version of that commit, as in the app engine).
+# v1.4.0: up from v26.3.27 for the security releases in between (v26.10.21:
+# compromised root certificates removed; v26.10.31: MPTCP off by default,
+# Linux IPv4 MPTCP remote root) and GO-2026-6651 (known gaps 60).
+XRAY_MODULE_VERSION="${XRAY_MODULE_VERSION:-v1.260327.1-0.20261109052709-676eaf66f8f0}"
+XRAY_RELEASE="${XRAY_RELEASE:-v26.11.9}"
 # Security updates of Xray's dependencies on top of the pinned release
 # (govulncheck, v1.3.0): gRPC server panic / HTTP/2 memory exhaustion
 # (GO-2026-6443, -6348, -6061), compress and brotli decoders (GO-2026-6865,
 # -6888), websocket mask PRNG (GO-2026-6278), golang.org/x/net, crypto and
-# text fixes. The Xray version itself stays
-# (newer releases change server defaults; see docs/engineering-decisions.md).
+# text fixes (all at or above what v26.11.9's go.mod requires: nothing is
+# downgraded).
 XDEPS="golang.org/x/net@v0.63.0 golang.org/x/crypto@v0.60.0 golang.org/x/text@v0.44.0"
 XRAY_DEP_PINS="${XRAY_DEP_PINS:-google.golang.org/grpc@v1.85.0 github.com/klauspost/compress@v1.20.5 github.com/andybalholm/brotli@v1.3.0 github.com/gorilla/websocket@v1.5.4-0.20240701034025-d67f41855da4 $XDEPS}"
 # the same for Hysteria v2.14.0 (newest release; its go.mod lags behind)
@@ -138,12 +144,15 @@ onepriv() { # private repository: the token is read from /etc/vaslid/github-toke
 PRE=""
 case "$V" in *-*) PRE="> **Pre-release** — not production-ready until every gate in docs/release-readiness.md is green." ;; esac
 # the CHANGELOG section of this version ("## [0.1.0-alpha.4] ...") up to the next version
-CHANGES="$(awk -v v="## [${V#v}]" 'index($0, v) == 1 {on=1; next} on && /^## \[/ {exit} on && !/^\[[^]]+\]: / {print}' CHANGELOG.md 2>/dev/null || true)"
+section() { awk -v v="## [$1]" 'index($0, v) == 1 {on=1; next} on && /^## \[/ {exit} on && !/^\[[^]]+\]: / {print}' CHANGELOG.md 2>/dev/null || true; }
+CHANGES="$(section "${V#v}")"
+# a pre-release without its own section shows the section of the version it leads to
+if [ -z "$CHANGES" ] && [ "${V#*-}" != "$V" ]; then CHANGES="$(section "$(echo "${V#v}" | cut -d- -f1)")"; fi
 cat > "$OUT/notes.md" <<NOTES
 # Vaslid Panel $V
 $PRE
 
-Commit: \`$C\` · Xray-core ${XRAY_MODULE_VERSION} (v26.3.27) · Hysteria ${HYSTERIA_TAG}
+Commit: \`$C\` · Xray-core ${XRAY_RELEASE} (${XRAY_MODULE_VERSION}) · Hysteria ${HYSTERIA_TAG}
 
 ## What's new
 ${CHANGES:-See CHANGELOG.md.}

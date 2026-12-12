@@ -46,6 +46,7 @@
     <string name="mock_location">هماهنگ کردن موقعیت با VPN</string>
     <string name="mock_location_desc">موقعیت تقریبی شهر IP خروجی را به‌عنوان موقعیت گوشی گزارش می‌کند. باید در «گزینه‌های توسعه‌دهنده» Vaslid VPN را به‌عنوان «برنامه موقعیت ساختگی» انتخاب کنید.</string>
     <string name="mock_location_not_allowed">اجازه داده نشده: در گزینه‌های توسعه‌دهنده، برنامه موقعیت ساختگی را Vaslid VPN بگذارید.</string>
+    <string name="mock_location_open_dev">باز کردن گزینه‌های توسعه‌دهنده</string>
     <string name="mock_location_no_geo">پنل برای این IP موقعیتی ثبت نکرده است.</string>
     <string name="mock_location_active">فعال: موقعیت گوشی روی شهر IP خروجی است.</string>
     <string name="open_developer_settings">گزینه‌های توسعه‌دهنده</string>
@@ -57,8 +58,10 @@
     <string name="delay_ms">%1$s میلی‌ثانیه</string>
     <string name="delay_failed">ناموفق</string>
     <string name="not_in_app">در این برنامه پشتیبانی نمی‌شود</string>
-    <string name="reason_legacy_vpn">L2TP و IPsec XAuth در نسخه‌های جدید اندروید برای برنامه‌ها در دسترس نیست. از برنامه‌های دیگر (مثلاً با پروفایل iOS/macOS) یا پروتکل‌های دیگر این فهرست استفاده کنید.</string>
+    <string name="reason_legacy_vpn">اندروید L2TP را در اختیار برنامه‌ها نمی‌گذارد. از پروتکل‌های دیگر این فهرست یا از پروفایل دستگاه‌های دیگر (مثلاً iOS/macOS) استفاده کنید.</string>
     <string name="reason_plain_unencrypted">این سرور بدون رمزنگاری (بدون TLS یا REALITY) کار می‌کند و ترافیک شما در اینترنت بدون رمز جابه‌جا می‌شد؛ هسته Xray نسخه‌های جدید آن را نمی‌پذیرد. یک سرور دیگر از این فهرست انتخاب کنید.</string>
+    <string name="reason_insecure_not_allowed">این سرور بدون رمزنگاری کامل یا بدون بررسی گواهی TLS کار می‌کند و در برابر شنود و جعل سرور محافظت نمی‌شود؛ مدیر سرویس استفاده از پیکربندی‌های ناامن را در برنامه مجاز نکرده است. یک سرور دیگر از این فهرست انتخاب کنید.</string>
+    <string name="reason_insecure_tls_engine">این سرور گواهی TLS قابل‌بررسی ندارد (بدون گواهی معتبر یا پین گواهی). هسته Xray برنامه چنین اتصالی را نمی‌پذیرد. یک سرور دیگر از این فهرست انتخاب کنید.</string>
     <string name="reason_ikev2_psk_eap">این سرور IKEv2 با کلید مشترک (PSK + EAP) کار می‌کند که کلاینت داخلی اندروید ندارد. از strongSwan یا پروتکل دیگر استفاده کنید.</string>
     <string name="reason_ikev2_android11">IKEv2 داخلی اندروید از اندروید ۱۱ به بعد در دسترس است.</string>
     <string name="ikev2_no_stats">آمار ترافیک برای IKEv2 در برنامه در دسترس نیست (IKEv2 داخلی اندروید آن را به برنامه نمی‌دهد)؛ مصرف شما در صفحه اشتراک و برگه حساب نمایش داده می‌شود.</string>
@@ -121,6 +124,11 @@
     <!-- errors (codes from the panel and the connection) -->
     <string name="err_generic">خطا: %1$s</string>
     <string name="err_session_limit">سقف اتصال هم‌زمان این حساب پر است. اتصال دستگاه دیگر را قطع کنید.</string>
+    <string name="err_device_limit">سقف دستگاه‌های این حساب با دستگاه‌های دیگری که الان وصل هستند (اپ یا برنامه‌های دیگر) پر است. یکی از آن‌ها را قطع کنید.</string>
+    <string name="err_ike_auth">سرور نام کاربری، رمز یا کلید مشترک را نپذیرفت. اگر حساب شما فعال است، چند دقیقه بعد دوباره امتحان کنید یا سرور دیگری انتخاب کنید.</string>
+    <string name="err_ike_peer_auth">هویت سرور تأیید نشد (کلید مشترک یا شناسه سرور مطابقت ندارد). سرور دیگری انتخاب کنید و به پشتیبانی اطلاع دهید.</string>
+    <string name="err_charon_missing">این نسخه برنامه بخش IPsec را برای این گوشی ندارد. سرور دیگری انتخاب کنید.</string>
+    <string name="err_clock_skew">ساعت این گوشی %1$s ثانیه با زمان درست اختلاف دارد. این نوع اتصال فقط با اختلاف کمتر از %2$s ثانیه کار می‌کند. در تنظیمات اندروید «تاریخ و زمان خودکار» را روشن کنید یا سرور دیگری انتخاب کنید.</string>
     <string name="err_account_limited">حجم این حساب تمام شده است.</string>
     <string name="err_account_expired">مدت این حساب تمام شده است.</string>
     <string name="err_account_disabled">این حساب غیرفعال است.</string>
@@ -131,5 +139,17 @@
     <string name="err_timeout">اتصال در زمان مقرر برقرار نشد.</string>
     <string name="err_app_disabled">دسترسی برنامه برای این حساب غیرفعال است.</string>
     <string name="licenses">مجوزهای متن‌باز</string>
+    <string name="about_legal">درباره و مجوزها</string>
+    <string name="version">نسخه</string>
+    <string name="source_code">کد منبع برنامه</string>
+    <string name="about_legal_note">Vaslid VPN متن‌باز است. موتور اتصال از Xray-core (مجوز MPL 2.0) و کتابخانه‌های متن‌باز دیگر استفاده می‌کند؛ فهرست کامل و متن مجوزها در «مجوزهای متن‌باز» است. فونت: وزیرمتن (SIL OFL 1.1).</string>
     <string name="close">بستن</string>
+    <string name="stats_ipsec_overhead">برای IPsec، حجم با سربار رمزنگاری شمرده می‌شود.</string>
+    <string name="health_checked_s">اتصال %1$s ثانیه پیش بررسی شد</string>
+    <string name="health_checked_m">اتصال %1$s دقیقه پیش بررسی شد</string>
+    <string name="unusable_show">نمایش سرورهایی که در این برنامه کار نمی‌کنند (%1$s)</string>
+    <string name="unusable_hide">پنهان کردن سرورهایی که در این برنامه کار نمی‌کنند (%1$s)</string>
+    <string name="other_servers">سرورهای دیگر</string>
+    <string name="sec_protocol">رمزنگاری پروتکل</string>
+    <string name="sec_weak">امنیت ضعیف</string>
 </resources>

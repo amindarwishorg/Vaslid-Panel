@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"strings"
 
 	"github.com/amindarwishorg/vaslid-panel/internal/contract"
 )
@@ -16,6 +17,43 @@ type PolicyRow struct {
 	ByteLimit      int64 // -1 = none confirmed
 	Speed          int   // 0 = none confirmed
 	ActiveAt       int64 // last traffic of the user on the node, 0 = none
+}
+
+// MissingUsers returns the ids, of those given, that are not users (any
+// more): a deleted user's policy rows go with it, so its byte lease and
+// speed share stay on the nodes unless they are told (ids are not reused).
+func (s *Store) MissingUsers(ctx context.Context, ids []int64) ([]int64, error) {
+	have := make(map[int64]bool, len(ids))
+	for start := 0; start < len(ids); start += 500 {
+		chunk := ids[start:min(start+500, len(ids))]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		rows, err := s.DB.QueryContext(ctx, `SELECT id FROM users WHERE id IN (?`+strings.Repeat(",?", len(chunk)-1)+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			have[id] = true
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	var out []int64
+	for _, id := range ids {
+		if !have[id] {
+			out = append(out, id)
+		}
+	}
+	return out, nil
 }
 
 // SaveCounters records a node's per-user counters. A new journal epoch
@@ -98,11 +136,14 @@ type QuotaUser struct {
 	UsedBytes  int64
 	Allowed    bool
 	SpeedLimit int
+	// SharedSpeed: the speed limit is one limit across all nodes (scope total)
+	SharedSpeed bool
 }
 
 // PolicyUsers returns users with a data limit or a speed limit.
 func (s *Store) PolicyUsers(ctx context.Context) ([]QuotaUser, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id,data_limit,used_bytes,status,speed_limit_mbps FROM users WHERE data_limit>0 OR speed_limit_mbps>0`)
+	def := s.DefaultSpeedScope(ctx)
+	rows, err := s.DB.QueryContext(ctx, `SELECT id,data_limit,used_bytes,status,speed_limit_mbps,speed_scope FROM users WHERE data_limit>0 OR speed_limit_mbps>0`)
 	if err != nil {
 		return nil, err
 	}
@@ -110,11 +151,15 @@ func (s *Store) PolicyUsers(ctx context.Context) ([]QuotaUser, error) {
 	var out []QuotaUser
 	for rows.Next() {
 		var u QuotaUser
-		var st string
-		if err := rows.Scan(&u.ID, &u.DataLimit, &u.UsedBytes, &st, &u.SpeedLimit); err != nil {
+		var st, scope string
+		if err := rows.Scan(&u.ID, &u.DataLimit, &u.UsedBytes, &st, &u.SpeedLimit, &scope); err != nil {
 			return nil, err
 		}
 		u.Allowed = Allowed(st)
+		if scope != SpeedScopeNode && scope != SpeedScopeTotal {
+			scope = def
+		}
+		u.SharedSpeed = scope == SpeedScopeTotal
 		out = append(out, u)
 	}
 	return out, rows.Err()

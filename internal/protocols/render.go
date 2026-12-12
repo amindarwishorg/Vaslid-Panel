@@ -99,10 +99,10 @@ func (sn *Snapshot) acmeDomain(ib *store.Inbound, nodeID int64) string {
 
 // Snapshot is the data a renderer needs; loaded once per render cycle.
 type Snapshot struct {
-	// SpeedShared: speed limits are shared across nodes (setting
-	// speed_limit_scope=total); ActiveNodes is then, per speed-limited user,
-	// the set of nodes the user currently has sessions on.
-	SpeedShared bool
+	// SharedSpeed: users whose speed limit is shared across nodes (scope
+	// total, v1.4.0 per user); ActiveNodes is then, per such user, the set
+	// of nodes the user currently has sessions on.
+	SharedSpeed map[int64]bool
 	ActiveNodes map[int64]map[int64]bool
 	// ProxyHeader: setting xray_proxy_header (trusted proxy/CDN), empty = none
 	ProxyHeader string
@@ -113,6 +113,15 @@ type Snapshot struct {
 	Env         Env
 	// IPs: dedicated IPs (nil = no pool anywhere: v1.0.0 behaviour)
 	IPs *IPView
+	// Tun: relay tunnels (v1.4.0)
+	Tun *TunnelView
+	// DeviceCreds (W-16): every registered app device's own credentials per
+	// user, rendered next to the user's on nodes in DevCredNodes (agents
+	// with contract.FeatureDeviceCreds); MaxUserID bounds WireGuard device
+	// addresses.
+	DeviceCreds  map[int64][]*store.DeviceCred
+	DevCredNodes map[int64]bool
+	MaxUserID    int64
 }
 
 // LoadSnapshot reads everything required to render node states.
@@ -140,8 +149,28 @@ func LoadSnapshot(ctx context.Context, s *store.Store, env Env) (*Snapshot, erro
 		return nil, err
 	}
 	sn := &Snapshot{Users: users, Hosts: hosts, Cores: cores, DNS: dns, Env: env, ProxyHeader: s.Setting(ctx, store.SetXrayProxyHeader), IPs: ipv}
-	if s.Setting(ctx, store.SetSpeedScope) == "total" {
-		sn.SpeedShared = true
+	if sn.DeviceCreds, err = s.ActiveDeviceCreds(ctx); err != nil {
+		return nil, err
+	}
+	nodes, err := s.ListNodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	sn.DevCredNodes = map[int64]bool{}
+	for _, n := range nodes {
+		sn.DevCredNodes[n.ID] = NodeHasFeature(n, contract.FeatureDeviceCreds)
+	}
+	for _, u := range users {
+		sn.MaxUserID = max(sn.MaxUserID, u.ID)
+	}
+	if sn.Tun, err = LoadTunnels(ctx, s, PanelEchoURL(ctx, s)); err != nil {
+		return nil, err
+	}
+	// v1.4.0: the scope is per user (users.speed_scope)
+	if sn.SharedSpeed, err = s.SharedSpeedUsers(ctx); err != nil {
+		return nil, err
+	}
+	if len(sn.SharedSpeed) > 0 {
 		sn.ActiveNodes, err = SpeedActiveNodes(ctx, s)
 		if err != nil {
 			return nil, err
@@ -219,6 +248,17 @@ func passUsers(us []*store.User) []contract.PassUser {
 	return out
 }
 
+// withDevicePass adds the app devices' own EAP/XAuth credentials (W-16):
+// name DeviceEmail, the device's secret. Not for L2TP (the app has no L2TP).
+func withDevicePass(out []contract.PassUser, us []*store.User, devs func(int64) []*store.DeviceCred) []contract.PassUser {
+	for _, u := range us {
+		for _, dc := range devs(u.ID) {
+			out = append(out, contract.PassUser{UserID: u.ID, Device: dc.DeviceID, Name: contract.DeviceEmail(u.ID, dc.DeviceID), Password: dc.Secret})
+		}
+	}
+	return out
+}
+
 // SSUserKey returns the per-user Shadowsocks password for an inbound.
 func SSUserKey(ib *store.Inbound, u *store.User) string {
 	if n := keys.SS2022KeyLen(ib.Config.SSMethod); n > 0 {
@@ -232,6 +272,13 @@ func (sn *Snapshot) BuildNodeState(nodeID, revision int64) *contract.NodeState {
 	st := &contract.NodeState{Revision: revision, NodeID: nodeID, SpeedLimits: map[int64]int{}}
 	auth := sn.authorized(nodeID)
 	onNode := map[int64]bool{}
+	// the user's app devices' own credentials (W-16), on agents that know them
+	devs := func(uid int64) []*store.DeviceCred {
+		if !sn.DevCredNodes[nodeID] {
+			return nil
+		}
+		return sn.DeviceCreds[uid]
+	}
 	var xs *contract.XraySpec
 	for _, c := range sn.Cores {
 		if !coreActiveOn(c, nodeID) {
@@ -274,18 +321,24 @@ func (sn *Snapshot) BuildNodeState(nodeID, revision int64) *contract.NodeState {
 				}
 				flow := VisionFlow(ib)
 				for _, u := range auth[authKey{c.ID, ib.ID}] {
-					xu := contract.XrayUser{UserID: u.ID}
-					switch ib.Protocol {
-					case "vless":
-						xu.UUID, xu.Flow = u.UUID, flow
-					case "vmess":
-						xu.UUID = u.UUID
-					case "trojan":
-						xu.Password = u.Secret
-					case "shadowsocks":
-						xu.Password = SSUserKey(ib, u)
+					cred := func(cu *store.User, device int64) contract.XrayUser {
+						xu := contract.XrayUser{UserID: u.ID, Device: device}
+						switch ib.Protocol {
+						case "vless":
+							xu.UUID, xu.Flow = cu.UUID, flow
+						case "vmess":
+							xu.UUID = cu.UUID
+						case "trojan":
+							xu.Password = cu.Secret
+						case "shadowsocks":
+							xu.Password = SSUserKey(ib, cu)
+						}
+						return xu
 					}
-					ci.Users = append(ci.Users, xu)
+					ci.Users = append(ci.Users, cred(u, 0))
+					for _, dc := range devs(u.ID) {
+						ci.Users = append(ci.Users, cred(dc.AsUser(u), dc.DeviceID))
+					}
 					onNode[u.ID] = true
 				}
 				xs.Inbounds = append(xs.Inbounds, ci)
@@ -303,6 +356,11 @@ func (sn *Snapshot) BuildNodeState(nodeID, revision int64) *contract.NodeState {
 					continue
 				}
 				spec.Peers = append(spec.Peers, contract.WGPeer{UserID: u.ID, PublicKey: u.WGPublicKey, AllowedIP: ip + "/32"})
+				for _, dc := range devs(u.ID) {
+					if dip, err := WireGuardDevicePeerIP(wc.Subnet, dc.DeviceID, sn.MaxUserID); err == nil && dc.WGPublicKey != "" {
+						spec.Peers = append(spec.Peers, contract.WGPeer{UserID: u.ID, Device: dc.DeviceID, PublicKey: dc.WGPublicKey, AllowedIP: dip + "/32"})
+					}
+				}
 				onNode[u.ID] = true
 			}
 			st.WireGuard = append(st.WireGuard, spec)
@@ -321,6 +379,9 @@ func (sn *Snapshot) BuildNodeState(nodeID, revision int64) *contract.NodeState {
 			}
 			for _, u := range auth[authKey{c.ID, 0}] {
 				spec.Users = append(spec.Users, contract.HyUser{UserID: u.ID, Password: u.Secret})
+				for _, dc := range devs(u.ID) {
+					spec.Users = append(spec.Users, contract.HyUser{UserID: u.ID, Device: dc.DeviceID, Password: dc.Secret})
+				}
 				onNode[u.ID] = true
 			}
 			st.Hysteria2 = append(st.Hysteria2, spec)
@@ -348,9 +409,9 @@ func (sn *Snapshot) BuildNodeState(nodeID, revision int64) *contract.NodeState {
 					acme = ic.ServerAddress
 				}
 				st.StrongSwan.IKEv2Cores = append(st.StrongSwan.IKEv2Cores, contract.IKEv2Spec{CoreID: c.ID, Mode: ic.AuthMode, ServerID: ic.ServerAddress, PSK: c.Secrets["psk"],
-					CertPEM: c.Secrets["cert_pem"], KeyPEM: c.Secrets["key_pem"], Pool: PoolIKEv2, DNS: sn.DNS, Users: passUsers(us), Local: local, ACMEDomain: acme})
+					CertPEM: c.Secrets["cert_pem"], KeyPEM: c.Secrets["key_pem"], Pool: PoolIKEv2, DNS: sn.DNS, Users: withDevicePass(passUsers(us), us, devs), Local: local, ACMEDomain: acme})
 			case contract.ProtoIPsec:
-				st.StrongSwan.XAuthCores = append(st.StrongSwan.XAuthCores, contract.XAuthSpec{CoreID: c.ID, PSK: c.Secrets["psk"], Pool: PoolXAuth, DNS: sn.DNS, Users: passUsers(us), Local: local})
+				st.StrongSwan.XAuthCores = append(st.StrongSwan.XAuthCores, contract.XAuthSpec{CoreID: c.ID, PSK: c.Secrets["psk"], Pool: PoolXAuth, DNS: sn.DNS, Users: withDevicePass(passUsers(us), us, devs), Local: local})
 			case contract.ProtoL2TP:
 				st.StrongSwan.L2TPCores = append(st.StrongSwan.L2TPCores, contract.L2TPSpec{CoreID: c.ID, PSK: c.Secrets["psk"], LocalIP: L2TPLocalIP, Range: L2TPRange, DNS: sn.DNS, Users: passUsers(us), Local: local})
 			}
@@ -364,6 +425,7 @@ func (sn *Snapshot) BuildNodeState(nodeID, revision int64) *contract.NodeState {
 		st.Xray = xs
 	}
 	st.IPPool = sn.poolSpec(nodeID)
+	st.Tunnels = sn.tunnelSpecs(nodeID)
 	// Speed limits cover every user with access to this node, enabled or
 	// not: cutting off a speed-limited user then only removes its clients
 	// (live xray update) instead of changing the shaped outbounds/rules,
@@ -522,7 +584,7 @@ func PortConflictsNode(cores []*store.Core, bindIP func(coreID int64) string, sh
 // until a share arrives: the full limit where the user is active only here
 // (or nowhere yet), else the floor (max(1, 5 % of the limit)).
 func (sn *Snapshot) nodeSpeed(u *store.User, nodeID int64) int {
-	if !sn.SpeedShared {
+	if !sn.SharedSpeed[u.ID] {
 		return u.SpeedLimitMbps
 	}
 	act := sn.ActiveNodes[u.ID]

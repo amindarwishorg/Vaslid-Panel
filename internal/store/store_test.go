@@ -634,3 +634,70 @@ func TestSessionReopenedAfterAFailedPoll(t *testing.T) {
 		t.Fatalf("live rejected session no longer counted: %v", act)
 	}
 }
+
+// v1.4.0 (W-10): new users get the panel's default scope (total unless an
+// administrator chose node); an update without a scope keeps the user's.
+func TestSpeedScopePerUser(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	u, err := s.CreateUser(ctx, UserInput{Username: "scope1", SpeedLimitMbps: 40}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := u.ID
+	if u.SpeedScope != SpeedScopeTotal || !s.SharedSpeed(ctx, u) {
+		t.Fatalf("new user scope %q, want total", u.SpeedScope)
+	}
+	s.SetSetting(ctx, SetSpeedScope, SpeedScopeNode)
+	u2, _ := s.CreateUser(ctx, UserInput{Username: "scope2", SpeedLimitMbps: 40}, 0)
+	id2 := u2.ID
+	if u2.SpeedScope != SpeedScopeNode {
+		t.Fatalf("with default node the new user got %q", u2.SpeedScope)
+	}
+	if _, err := s.UpdateUser(ctx, id, UserInput{Username: "scope1", SpeedLimitMbps: 50}); err != nil {
+		t.Fatal(err)
+	}
+	if u, _ = s.GetUser(ctx, id); u.SpeedScope != SpeedScopeTotal {
+		t.Fatalf("update without a scope changed it to %q", u.SpeedScope)
+	}
+	if _, err := s.UpdateUser(ctx, id, UserInput{Username: "scope1", SpeedLimitMbps: 50, SpeedScope: "global"}); err == nil {
+		t.Fatal("invalid scope accepted")
+	}
+	shared, _ := s.SharedSpeedUsers(ctx)
+	if !shared[id] || shared[id2] {
+		t.Fatalf("shared users %v", shared)
+	}
+	pu, _ := s.PolicyUsers(ctx)
+	for _, q := range pu {
+		if (q.ID == id) != q.SharedSpeed {
+			t.Fatalf("policy user %d shared=%v", q.ID, q.SharedSpeed)
+		}
+	}
+}
+
+// W-12: batches can arrive out of order inside a request, and two pulls can
+// overlap (a top-up pull and the regular poll): the later pull carries every
+// unacknowledged batch, so a stale earlier pull applied afterwards must
+// neither count twice nor lose bytes.
+func TestOutOfOrderAndOverlappingPulls(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	u, _ := s.CreateUser(ctx, UserInput{Username: "ooo"}, 0)
+	n := mustNode(t, s, "n", 1)
+	// one request, batches in reverse order
+	if _, err := s.IngestUsage(ctx, n.ID, "e", []contract.UsageBatch{batch(3, u.ID, "vless", 3, 0), batch(1, u.ID, "vless", 1, 0), batch(2, u.ID, "vless", 2, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	pullA := []contract.UsageBatch{batch(4, u.ID, "vless", 40, 0), batch(5, u.ID, "vless", 50, 0)}
+	pullB := []contract.UsageBatch{batch(4, u.ID, "vless", 40, 0), batch(5, u.ID, "vless", 50, 0), batch(6, u.ID, "vless", 600, 0)}
+	if _, err := s.IngestUsage(ctx, n.ID, "e", pullB); err != nil { // the later pull commits first
+		t.Fatal(err)
+	}
+	if _, err := s.IngestUsage(ctx, n.ID, "e", pullA); err != nil { // the stale pull arrives late
+		t.Fatal(err)
+	}
+	got, _ := s.GetUser(ctx, u.ID)
+	if got.UsedBytes != 1+2+3+40+50+600 {
+		t.Fatalf("out-of-order/overlapping pulls: used %d, want %d", got.UsedBytes, 1+2+3+40+50+600)
+	}
+}

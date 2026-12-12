@@ -50,6 +50,27 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
     /** Exit IP and location seen by the panel through the tunnel. */
     val exit = MutableStateFlow<JSONObject?>(null)
     val rates = MutableStateFlow<JSONObject?>(null)
+    /** When the tunnel last passed a connectivity check (0: not yet). */
+    val lastVerified = MutableStateFlow(0L)
+    private var uidBase: LongArray? = null
+    private var uidLast: LongArray? = null
+
+    /**
+     * Byte counts for the strongSwan helper: it runs under the app's UID, so
+     * the UID's traffic counters are the tunnel's (ESP-in-UDP, i.e. with
+     * the IPsec overhead) — plus the app's own few requests to the panel.
+     */
+    private fun uidRates(): JSONObject? {
+        val uid = android.os.Process.myUid()
+        val rx = android.net.TrafficStats.getUidRxBytes(uid)
+        val tx = android.net.TrafficStats.getUidTxBytes(uid)
+        if (rx < 0 || tx < 0) return null
+        val base = uidBase ?: longArrayOf(rx, tx).also { uidBase = it }
+        val last = uidLast ?: base
+        uidLast = longArrayOf(rx, tx)
+        return JSONObject().put("up", tx - base[1]).put("down", rx - base[0])
+            .put("up_rate", tx - last[1]).put("down_rate", rx - last[0])
+    }
 
     private var job: Job? = null
     private val generation = java.util.concurrent.atomic.AtomicLong()
@@ -64,6 +85,12 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
         _state.value = s
         VaslidVpnService.instance?.let { svc -> if (s.active) svc.foreground(s) }
         VpnTileService.refresh(ctx)
+    }
+
+    /** After a new sign-in: an error of the previous session (e.g. "signed out by the panel") no longer applies. */
+    fun clearError() {
+        val s = _state.value
+        if (s is VpnState.Disconnected && s.error != null) set(VpnState.Disconnected())
     }
 
     /** Endpoint of the stored selection from the cached config. */
@@ -112,16 +139,29 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
             dns = cfg.dns
             // the panel decides about concurrent sessions; unreachable
             // panel = allowed (the data plane enforces the account anyway)
+            val t0 = System.currentTimeMillis()
             val st = withTimeoutOrNull(8_000) {
                 try { session.reportState("connecting", cur.protocol, cur.id) } catch (e: ApiException) {
                     if (e.status == 401 || e.status == 403) JSONObject().put("allowed", false).put("reason", e.code) else null
                 } catch (_: Exception) { null }
             }
+            val t1 = System.currentTimeMillis()
             if (st != null && !st.optBoolean("allowed", true)) {
                 return@launch fail(st.optString("reason").ifEmpty { "account_" + st.optString("status") })
             }
+            // a wrong phone clock silently breaks time-checked protocols
+            // (the server just closes): say so instead of retrying forever
+            val serverMs = st?.optLong("server_time_ms", 0L) ?: 0L
+            val limit = clockLimitSeconds(cur)
+            if (serverMs > 0 && limit > 0) {
+                val skew = Math.abs(serverMs - (t0 + t1) / 2) / 1000
+                if (skew > limit) {
+                    log("phone clock off by ${skew}s (limit ${limit}s for ${cur.protocol})")
+                    return@launch fail("clock_skew", "$skew/$limit")
+                }
+            }
             when (cur.engine) {
-                "xray" -> startXray(cur)
+                "xray", "charon" -> startXray(cur)
                 "ikev2" -> startIkev2(cur)
             }
         }
@@ -141,7 +181,7 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
     /** VPN consent given: continue the pending connection. */
     fun onConsentGranted() {
         val ep = pending ?: return
-        if (ep.engine == "ikev2") scope.launch { startIkev2(ep) } else startXray(ep)
+        if (ep.engine == "ikev2") scope.launch { startIkev2(ep) } else startXray(ep) // xray and charon: VaslidVpnService
     }
 
     fun onConsentDenied() {
@@ -160,7 +200,7 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
     /** Started by Android (Always-on, boot): connect the last endpoint. */
     fun onSystemStart(svc: VaslidVpnService) {
         val ep = if (session.signedIn.value) selectedEndpoint() else null
-        if (ep == null || ep.engine != "xray") {
+        if (ep == null || (ep.engine != "xray" && ep.engine != "charon")) {
             svc.teardown(); svc.stopSelf(); return
         }
         session.wantConnected = true
@@ -191,12 +231,17 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
                 throw e
             } catch (e: Exception) {
                 if (e.message == "vpn_permission") return fail("consent_denied")
+                // the server refused the user name/password or the key: no retry loop
+                if (e.message == "ike_auth" || e.message == "ike_peer_auth") return fail(e.message!!)
+                if (e.message == "charon_missing") return fail("charon_missing")
                 false
             }
             currentCoroutineContext().ensureActive()
             if (!mine()) return
             if (ok) {
                 attempt = 0
+                lastVerified.value = System.currentTimeMillis()
+                uidBase = null; uidLast = null
                 set(VpnState.Connected(ep, System.currentTimeMillis()))
                 afterConnected(ep)
                 // watch: two failed checks in a row = connection lost
@@ -204,12 +249,16 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
                 var beat = 0
                 while (currentCoroutineContext().isActive && session.wantConnected && mine() && _state.value is VpnState.Connected) {
                     delay(5_000)
-                    rates.value = runCatching { JSONObject(Engine.stats()) }.getOrNull()
+                    rates.value = when (ep.engine) {
+                        "xray" -> runCatching { JSONObject(Engine.stats()) }.getOrNull()
+                        "charon" -> uidRates()
+                        else -> null
+                    }
                     if (++beat % 4 == 0) {
-                        misses = if (verify()) 0 else misses + 1
+                        misses = if (verify()) { lastVerified.value = System.currentTimeMillis(); 0 } else misses + 1
                         if (misses >= 2) break
                     }
-                    if (beat % 60 == 0) heartbeat(ep)
+                    if (beat % 60 == 0) { heartbeat(ep); recheckExit() }
                 }
                 currentCoroutineContext().ensureActive()
                 if (!mine()) return
@@ -272,7 +321,40 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
      * from the offline period can fail it.
      */
     private suspend fun verify(): Boolean = runInterruptible(Dispatchers.IO) {
-        CHECK_URLS.any { u -> runCatching { Engine.check(u, 6_000) }.getOrDefault(-1L) >= 0 }
+        val ep = when (val st = _state.value) { is VpnState.Connected -> st.endpoint; is VpnState.Connecting -> st.endpoint; is VpnState.Reconnecting -> st.endpoint; else -> pending }
+        if (ep?.engine == "charon") {
+            // IPsec: the app's own requests go through the tunnel (only the
+            // helper's IKE sockets are protected)
+            if (VaslidVpnService.instance?.charonStatus?.value?.let { it == "up" } == false) return@runInterruptible false
+            CHECK_URLS.any { u -> runCatching { httpCheck(u) }.getOrDefault(false) }
+        } else {
+            CHECK_URLS.any { u -> runCatching { Engine.check(u, 6_000) }.getOrDefault(-1L) >= 0 }
+        }
+    }
+
+    private fun httpCheck(u: String): Boolean {
+        val c = java.net.URL(u).openConnection() as java.net.HttpURLConnection
+        return try {
+            c.connectTimeout = 6_000; c.readTimeout = 6_000; c.useCaches = false; c.instanceFollowRedirects = false
+            c.responseCode in 200..399
+        } finally { c.disconnect() }
+    }
+
+    /**
+     * Largest clock difference the protocol accepts, in seconds (0 = not
+     * time-checked): Shadowsocks 2022 30 s, VMess (AEAD) 120 s.
+     */
+    private fun clockLimitSeconds(ep: Endpoint): Long {
+        if (ep.engine != "xray") return 0
+        val ob = runCatching { JSONObject(ep.raw).optJSONObject("outbound") }.getOrNull() ?: return 0
+        return when (ob.optString("protocol")) {
+            "vmess" -> 120
+            "shadowsocks" -> {
+                val m = ob.optJSONObject("settings")?.optJSONArray("servers")?.optJSONObject(0)?.optString("method").orEmpty()
+                if (m.startsWith("2022-")) 30 else 0
+            }
+            else -> 0
+        }
     }
 
     private suspend fun afterConnected(ep: Endpoint) {
@@ -280,12 +362,38 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
         // exit IP as the panel sees it (the request goes through the tunnel)
         val who = runCatching { session.whoami() }.getOrNull()
         exit.value = who
+        applyMock(who)
+    }
+
+    /**
+     * W-30/W-31: the mock location follows the exit IP the panel sees through
+     * the tunnel (city level, with its accuracy), only while the user has it
+     * on and the administrator allows it; otherwise the test providers are
+     * removed at once. Location.isMock stays true (never hidden).
+     */
+    private fun applyMock(who: JSONObject?) {
         val acc = session.cachedAccount()
-        val geo = who?.optJSONObject("geo")
-        if (session.mockLocation && (acc?.mockLocationAllowed != false)) {
-            if (geo != null) mock.start(geo.optDouble("lat"), geo.optDouble("lon"), geo.optDouble("accuracy_km", 5.0))
-            else { mock.stop(); mock.status.value = MockLocation.Status.NO_LOCATION }
+        if (!session.mockLocation || acc?.mockLocationAllowed == false || _state.value !is VpnState.Connected) {
+            mock.stop()
+            if (mock.status.value != MockLocation.Status.OFF) mock.status.value = MockLocation.Status.OFF
+            return
         }
+        val geo = who?.optJSONObject("geo")
+        if (geo != null) mock.start(geo.optDouble("lat"), geo.optDouble("lon"), geo.optDouble("accuracy_km", 5.0))
+        else { mock.stop(); mock.status.value = MockLocation.Status.NO_LOCATION }
+    }
+
+    /** The user switched "sync location with the VPN": apply it now. */
+    fun mockSettingChanged() = applyMock(exit.value)
+
+    /** Exit IP again (with the heartbeat): a changed exit IP or location moves the mock location. */
+    private suspend fun recheckExit() {
+        val who = runCatching { session.whoami() }.getOrNull() ?: return
+        val old = exit.value
+        if (old?.optString("ip") == who.optString("ip") && old?.optJSONObject("geo")?.toString() == who.optJSONObject("geo")?.toString()) return
+        log("exit IP or its location changed")
+        exit.value = who
+        applyMock(who)
     }
 
     private suspend fun heartbeat(ep: Endpoint) {

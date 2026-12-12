@@ -70,6 +70,7 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/hosts/bulk-access", need(auth.PermHosts, s.bulkHostAccess))
 
 	// nodes
+	s.tunnelRoutes(m)
 	m.HandleFunc("GET /api/nodes", s.listNodes)
 	m.HandleFunc("POST /api/nodes", need(auth.PermNodes, s.createNode))
 	m.HandleFunc("POST /api/nodes/takeover", ownerOnly(s.takeOverNodes))

@@ -69,6 +69,10 @@ type NetPlan struct {
 	// it leaves from (default MainIface).
 	NICs        []NICRoute
 	EgressIface map[string]string
+	// TunIfaces: exit sides of relay tunnels (v1.4.0). Their traffic to
+	// clients leaves through these interfaces, so they are shaped like the
+	// main one (a user's download through a relay keeps its speed limit).
+	TunIfaces []string
 }
 
 // egressIface is the interface traffic from local leaves through.
@@ -110,6 +114,7 @@ func (p NetPlan) clone() *NetPlan {
 	}
 	c.Pools = append([]string(nil), p.Pools...)
 	c.NICs = append([]NICRoute(nil), p.NICs...)
+	c.TunIfaces = append([]string(nil), p.TunIfaces...)
 	c.EgressIface = map[string]string{}
 	for k, v := range p.EgressIface {
 		c.EgressIface[k] = v
@@ -659,6 +664,12 @@ func (p NetPlan) shapeIfaces() []string {
 			extra = append(extra, r.Iface)
 		}
 	}
+	for _, i := range p.TunIfaces {
+		if i != "" && !seen[i] && validIface(i) {
+			seen[i] = true
+			extra = append(extra, i)
+		}
+	}
 	sort.Strings(extra)
 	return append(out, extra...)
 }
@@ -668,6 +679,7 @@ type Netfilter struct {
 	Runner Runner
 	TmpDir string
 	lastTC string
+	lastUL string // last applied shared upload limit table (ulimit.go)
 	// IFB device state: 0 unknown, 1 ready, -1 unavailable (retried later)
 	ifbState int
 	ifbTried time.Time
@@ -878,6 +890,21 @@ func (n *Netfilter) Apply(ctx context.Context, p NetPlan) error {
 		} else {
 			n.lastTC = tc
 			n.shapedIfaces = cur
+		}
+	}
+	// one upload bucket per user across every protocol (W-11, ulimit.go)
+	if ul := RenderUploadLimit(p); ul != n.lastUL {
+		f, err := os.CreateTemp(n.TmpDir, "ul-*.nft")
+		if err != nil {
+			return err
+		}
+		f.WriteString(ul)
+		f.Close()
+		defer os.Remove(f.Name())
+		if out, err := n.Runner.Run(ctx, "nft", "-f", f.Name()); err != nil {
+			errs = append(errs, "upload limit: "+lastLines(string(out), 3))
+		} else {
+			n.lastUL = ul
 		}
 	}
 	if st, err := n.Runner.Run(ctx, "ufw", "status"); err == nil && strings.Contains(string(st), "Status: active") {

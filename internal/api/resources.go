@@ -293,15 +293,25 @@ func (s *Server) listNodes(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) createNode(w http.ResponseWriter, r *http.Request) {
-	var in store.NodeInput
+	var in struct {
+		store.NodeInput
+		Role string `json:"role"` // v1.4.0: "relay" for a tunnel relay
+	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, err)
 		return
 	}
-	n, err := s.S.CreateNode(r.Context(), in)
+	n, err := s.S.CreateNode(r.Context(), in.NodeInput)
 	if err != nil {
 		writeErr(w, err)
 		return
+	}
+	if in.Role == "relay" {
+		if err := s.S.SetNodeRole(r.Context(), n.ID, "relay"); err != nil {
+			writeErr(w, err)
+			return
+		}
+		n.Role = "relay"
 	}
 	s.audit(r, "node_created", n.Name, n.Address)
 	writeJSON(w, 200, n)

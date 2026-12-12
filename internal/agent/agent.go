@@ -72,6 +72,8 @@ type Agent struct {
 	journal *Journal
 	sampler *telemetry.Sampler
 	net     *Netfilter
+	tun     *tunnelMgr
+	bench   *benchState
 	certs   *CertManager
 	hy      *HysteriaClient
 
@@ -98,6 +100,7 @@ type Agent struct {
 	lastEff        *contract.NodeState     // effective state of the last apply (applyMu)
 	cutSeen        map[int64]time.Time     // cut users still seen transferring (mu)
 	watchFull      atomic.Bool             // the lease watch re-decides its close set now
+	kqForce        map[int64]bool          // kernel thresholds to move at the next watch read (a.mu)
 	collectGen     atomic.Int64            // incremented by every collection
 	// device leases (devicelease.go), under mu
 	devLeases   map[int64]contract.DeviceLease
@@ -134,6 +137,7 @@ type Agent struct {
 	hookToken string // PPP hooks' secret (HookHeaderFile)
 
 	wg   *WGCollector
+	kq   *KQuota // kernel quota (kquota.go)
 	swan *SwanCollector
 	ppp  *PPPCollector
 	// Resolve looks up the panel host for the agent port guard (tests override).
@@ -142,8 +146,12 @@ type Agent struct {
 	certSrc   certs.CertSource // served mTLS certificate (hot-swapped on rotation)
 	held      map[int64]bool   // users blocked on this node by their byte lease
 	preHeld   map[int64]int64  // held by the lease watch: uid -> collectGen at that time
-	rates     map[int64]int64  // bytes/s per user over the last collection
-	lastColl  time.Time
+	// softHeld: exhausted leases stalled by the kernel quota (packets
+	// dropped, connections kept) while the panel is asked for more; taken
+	// out (held) only after leaseSoftHold without a raise
+	softHeld map[int64]time.Time
+	rates    map[int64]int64 // bytes/s per user over the last collection
+	lastColl time.Time
 }
 
 // New creates an agent.
@@ -166,10 +174,13 @@ func New(cfg Config, r Runner, log *slog.Logger) (*Agent, error) {
 	base := j.Baseline()
 	a := &Agent{Cfg: cfg, Runner: r, Log: log, journal: j, sampler: telemetry.New(), Resolve: defaultResolve,
 		net:      &Netfilter{Runner: r, TmpDir: cfg.DataDir},
+		tun:      newTunnelMgr(),
+		bench:    &benchState{},
 		certs:    &CertManager{Dir: filepath.Join(cfg.EtcDir, "certs"), CacheDir: filepath.Join(cfg.DataDir, "acme"), Log: log, Sync: cfg.DryRun},
 		hy:       &HysteriaClient{HTTP: &http.Client{Timeout: 5 * time.Second}, Secret: secret},
 		services: map[string]*contract.ServiceStatus{}, reshapeCh: make(chan struct{}, 1), kickedUsers: map[int64]kick{}, kickedXray: map[string]kick{}, kickedHy: map[string]kick{},
 		hyClients: map[int64]map[string]hyClient{}, held: map[int64]bool{}, rates: map[int64]int64{}, wgLive: map[string]*wgLiveState{}, xconn: newXrayConnTracker(XrayAccessLog),
+		kq:   &KQuota{Runner: r, TmpDir: cfg.DataDir},
 		wg:   &WGCollector{Runner: r, Base: filterBase(base, "wg:")},
 		swan: &SwanCollector{Runner: r, Base: filterBase(base, "swan:")},
 		ppp:  &PPPCollector{Runner: r, LiveDir: cfg.sys(PPPLiveDir), DoneDir: cfg.sys(PPPDoneDir), SysNet: cfg.sys("/sys/class/net"), Base: filterBase(base, "ppp:")},
@@ -359,6 +370,7 @@ func (a *Agent) applyLocked(ctx context.Context, orig *contract.NodeState) error
 	note("hysteria2", a.applyHysteria(ctx, st, blockedUsers, &plan))
 	note("strongswan", a.applyStrongSwan(ctx, st, blockedUsers, &plan))
 	note("ppp", a.applyPPP(ctx, st, blockedUsers, &plan))
+	note("tunnels", a.applyTunnels(ctx, st, &plan))
 	a.writeGuard(ctx, plan, poolLocals(st))
 	a.mu.Lock()
 	a.basePlan = plan.clone()
@@ -367,6 +379,7 @@ func (a *Agent) applyLocked(ctx context.Context, orig *contract.NodeState) error
 	t0 = time.Now()
 	if !a.Cfg.DryRun {
 		note("netfilter", a.net.Apply(ctx, plan))
+		note("kquota", a.kqSync(ctx, orig))
 	}
 	b, _ := json.Marshal(orig)
 	writeFileAtomic(filepath.Join(a.Cfg.DataDir, "state.json"), b, 0o600)
@@ -512,7 +525,18 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 		uidS, ip, _ := strings.Cut(k, "|")
 		uid, _ := strconv.ParseInt(uidS, 10, 64)
 		tag := XrayKickTag(uid, ip)
-		r, _ := json.Marshal(map[string]any{"type": "field", "ruleTag": tag, "user": XrayUserEmails(&spec, uid), "source": []string{ip}, "outboundTag": "block"})
+		rule := map[string]any{"type": "field", "ruleTag": tag, "user": XrayUserEmails(&spec, uid), "source": []string{ip}, "outboundTag": "block"}
+		if d, isDev := strings.CutPrefix(ip, "dev:"); isDev {
+			// an app device credential beyond the limit (W-16): only its
+			// own emails, from any address
+			did, _ := strconv.ParseInt(d, 10, 64)
+			emails := xrayDeviceEmails(&spec, did)
+			if len(emails) == 0 {
+				continue
+			}
+			rule = map[string]any{"type": "field", "ruleTag": tag, "user": emails, "outboundTag": "block"}
+		}
+		r, _ := json.Marshal(rule)
 		kicks[tag] = r
 		kickRules = append(kickRules, r)
 	}
@@ -526,7 +550,8 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 		}
 		return c, k
 	}
-	cfg, err := RenderXray(&withKicks, st.SpeedLimits, certFor)
+	marks := a.xrayMarks(st)
+	cfg, err := RenderXray(&withKicks, marks, certFor)
 	if err != nil {
 		a.setService("xray", nil, false, err, nil)
 		return err
@@ -535,7 +560,7 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 	// removing a user's speed limit is applied live (ado/adrules/rmo) instead
 	// of restarting xray and dropping every user's sessions.
 	skeleton, err := XraySkeleton(&spec, nil, certFor)
-	shaped := shapedIDs(st.SpeedLimits)
+	shaped := shapedIDs(marks)
 	userOut := XrayUserOutbounds(cfg)
 	if err != nil {
 		return err
@@ -594,8 +619,10 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 		// read their live source IPs first and close those sockets after
 		gone := xrayUsersGone(&prev.Spec, &spec)
 		scoped := xrayInboundsLeft(&prev.Spec, &spec)
+		devGone, devEmails := xrayDevicesGone(&prev.Spec, &spec)
 		a.xconn.read() // connections accepted since the last read
 		live := a.xrayLiveIPs(ctx, &contract.NodeState{Xray: &prev.Spec}, gone)
+		devLive := a.xrayEmailsLiveIPs(ctx, devEmails)
 		if err := a.xrayLive(ctx, rt, prev, &spec, kicks, userOut, cfg, certFor); err != nil {
 			a.Log.Warn("xray live update failed, restarting", "err", err)
 			runErr = a.systemctl(ctx, "restart", "vaslid-xray")
@@ -605,6 +632,7 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 			a.mu.Unlock()
 			a.killXrayUsers(ctx, &prev.Spec, gone, "", live)
 			a.killXrayScoped(ctx, &prev.Spec, scoped)
+			a.killXrayDevices(ctx, &prev.Spec, devGone, devLive)
 		}
 	default:
 		a.systemctl(ctx, "enable", "vaslid-xray")
@@ -644,13 +672,25 @@ func (a *Agent) applyWireGuard(ctx context.Context, st *contract.NodeState, bloc
 		iface := WGIface(w.CoreID)
 		want[iface] = true
 		bk := map[string]bool{}
+		kickedDev := a.kickedDeviceIDs()
 		for _, p := range w.Peers {
-			if blocked[p.UserID] {
+			if blocked[p.UserID] || (p.Device > 0 && kickedDev[p.Device]) {
 				bk[p.PublicKey] = true
 			}
 		}
 		path := filepath.Join(dir, iface+".conf")
 		changed, err := writeFileAtomic(path, []byte(RenderWireGuard(w, bk)), 0o600)
+		if (err != nil || changed) && !a.Cfg.DryRun && a.active(ctx, "wg-quick@"+iface) {
+			// peers about to leave the running interface: their bytes since
+			// the last collection (counters are gone once removed)
+			keep := map[string]bool{}
+			for _, p := range w.Peers {
+				if !bk[p.PublicKey] {
+					keep[p.PublicKey] = true
+				}
+			}
+			a.wg.Capture(ctx, iface, w.Peers, keep)
+		}
 		if err != nil {
 			// cannot write (disk full): remove unwanted peers live so held and
 			// cut-off users still leave the interface
@@ -1073,7 +1113,7 @@ func (a *Agent) swanTerminateHeld(ctx context.Context, sas []IKESA) {
 			why = "not authorized on this core"
 		case a.isHeld(uid):
 			why = "held by its byte lease"
-		case !a.deviceAdmit(uid, contract.DeviceIdentity(swanProto(sa.Conn), fmt.Sprintf("ike:%d", sa.ID), sa.RemoteIP)):
+		case !a.deviceAdmit(uid, swanDeviceIdentity(sa)):
 			why = "device limit"
 		default:
 			continue
@@ -1289,7 +1329,11 @@ func (a *Agent) CollectOnce(ctx context.Context) error {
 			}
 			for uid, ons := range rt.OnlineIPs(ctx) {
 				for _, o := range ons {
-					sessions = append(sessions, contract.Session{UserID: uid, Protocol: firstNonEmpty(o.Proto, proto[uid], "vless"), DeviceKey: "ip:" + o.IP, RemoteIP: o.IP})
+					dk := "ip:" + o.IP
+					if o.Device > 0 {
+						dk = contract.DeviceKeyOf(o.Device)
+					}
+					sessions = append(sessions, contract.Session{UserID: uid, Protocol: firstNonEmpty(o.Proto, proto[uid], "vless"), DeviceKey: dk, RemoteIP: o.IP})
 				}
 			}
 		} else {
@@ -1342,7 +1386,7 @@ func (a *Agent) CollectOnce(ctx context.Context) error {
 		return entries[i].Protocol < entries[j].Protocol
 	})
 	base := map[string][2]int64{}
-	for k, v := range a.wg.Base {
+	for k, v := range a.wg.BaseCopy() {
 		base["wg:"+k] = v
 	}
 	for k, v := range a.swan.Base {
@@ -1374,6 +1418,13 @@ func (a *Agent) CollectOnce(ctx context.Context) error {
 	}
 	err := a.journal.Record(entries, base, now)
 	a.collectGen.Add(1)
+	// kernel quota: right after a collection the journal holds every byte
+	// (pending ~0), the most consistent moment to move thresholds; near the
+	// ceiling the loop collects instead of running the lease watch
+	if a.kq.Active() {
+		_, kc, kl := a.journal.CumSnapshot()
+		a.kqArm(kc, kl, nil, true, nil, a.takeKQForce())
+	}
 	a.mu.Lock()
 	if err != nil {
 		a.collectErr = "usage journal not saved (usage is kept and sent later; free disk space): " + err.Error()
@@ -1550,6 +1601,9 @@ func (a *Agent) Status() *contract.Status {
 	st := &contract.Status{AgentVersion: version.Version, ContractVersion: version.ContractVersion, AppliedRevision: a.applied, ApplyError: joinErr(a.applyErr, a.collectErr),
 		XrayVersion: a.xrayVersion, PublicIP: a.publicIP, System: a.sampler.Last(), Services: []contract.ServiceStatus{}, Warnings: append(append([]string(nil), a.warnings...), a.poolWarn...),
 		Features: Features(), IPs: append([]contract.IPObservation(nil), a.poolObs...)}
+	if a.tun != nil {
+		st.Tunnels = a.tunStatus() // own lock (a.mu is never taken under it)
+	}
 	names := make([]string, 0, len(a.services))
 	for n := range a.services {
 		names = append(names, n)
@@ -1590,15 +1644,46 @@ func (a *Agent) Kick(ctx context.Context, k contract.KickRequest) error {
 			a.kickedHy[strconv.FormatInt(k.UserID, 10)+"|"+ip] = kick{until: until}
 			a.mu.Unlock()
 		}
-		for _, h := range st.Hysteria2 {
-			a.hy.Kick(ctx, h.CoreID, []int64{k.UserID})
+		if d, ok := strings.CutPrefix(k.DeviceKey, "dev:"); ok {
+			// one app device credential (W-16): refuse and drop only it
+			did, _ := strconv.ParseInt(d, 10, 64)
+			a.mu.Lock()
+			a.kickedHy[strconv.FormatInt(k.UserID, 10)+"|dev:"+d] = kick{until: until}
+			a.mu.Unlock()
+			for _, h := range st.Hysteria2 {
+				a.hy.Kick(ctx, h.CoreID, nil, contract.DeviceEmail(k.UserID, did))
+			}
+			return nil
 		}
+		for _, h := range st.Hysteria2 {
+			a.hy.Kick(ctx, h.CoreID, []int64{k.UserID}, hyDeviceNames(h, []int64{k.UserID})...)
+		}
+	case k.Protocol == contract.ProtoWireGuard && strings.HasPrefix(k.DeviceKey, "dev:"):
+		// an app device's own key (W-16): remove only that peer for a while
+		a.mu.Lock()
+		a.kickedXray[strconv.FormatInt(k.UserID, 10)+"|"+k.DeviceKey] = kick{until: until}
+		a.mu.Unlock()
+		reapply = true
 	case k.Protocol == contract.ProtoWireGuard:
 		// A wireguard key is one device: remove the peer temporarily.
 		a.mu.Lock()
 		a.kickedUsers[k.UserID] = kick{until: until}
 		a.mu.Unlock()
 		reapply = true
+	case strings.HasPrefix(k.DeviceKey, "dev:"):
+		// one app device credential (W-16): block its emails in routing,
+		// close its connections; the user's other devices stay
+		did, err := strconv.ParseInt(strings.TrimPrefix(k.DeviceKey, "dev:"), 10, 64)
+		if err != nil || did <= 0 {
+			return nil
+		}
+		a.mu.Lock()
+		a.kickedXray[strconv.FormatInt(k.UserID, 10)+"|dev:"+strconv.FormatInt(did, 10)] = kick{until: until}
+		a.mu.Unlock()
+		err = a.reapply(ctx)
+		a.xconn.read()
+		a.killXrayDevices(ctx, st.Xray, map[int64]bool{did: true}, nil)
+		return err
 	case strings.HasPrefix(k.DeviceKey, "ip:"):
 		ip := NormalizeIP(strings.TrimPrefix(k.DeviceKey, "ip:"))
 		a.mu.Lock()
@@ -1627,11 +1712,11 @@ func (a *Agent) Kick(ctx context.Context, k contract.KickRequest) error {
 		a.killXrayUsers(ctx, st.Xray, []int64{k.UserID}, "", ips)
 		a.ppp.Kick(ctx, k.UserID, "", "")
 		for _, h := range st.Hysteria2 {
-			a.hy.Kick(ctx, h.CoreID, []int64{k.UserID})
+			a.hy.Kick(ctx, h.CoreID, []int64{k.UserID}, hyDeviceNames(h, []int64{k.UserID})...)
 		}
 		if sas, err := a.swan.ListSAs(ctx); err == nil {
 			for _, sa := range sas {
-				if sa.Identity == contract.UserEmail(k.UserID) {
+				if uid, ok := contract.ParseUserEmail(sa.Identity); ok && uid == k.UserID {
 					a.Runner.Run(ctx, "swanctl", "--terminate", "--ike-id", strconv.Itoa(sa.ID), "--force")
 				}
 			}
@@ -1688,6 +1773,7 @@ func (a *Agent) Loop(ctx context.Context) {
 	if !a.Cfg.DryRun {
 		a.xconn.path = a.Cfg.sys(XrayAccessLog)
 		go a.runXrayConnTracker(ctx)
+		go a.tunLoop(ctx)
 		go a.swan.Monitor(ctx, func() bool {
 			a.mu.Lock()
 			defer a.mu.Unlock()
@@ -1719,7 +1805,9 @@ func (a *Agent) Loop(ctx context.Context) {
 			if fastN%int(leaseWatchEvery/leaseLandEvery) != 0 {
 				// between the 100 ms ticks: only users whose lease is ending
 				if a.leaseLand(ctx) {
-					a.evalHolds(ctx)
+					if !a.kq.Active() {
+						a.evalHolds(ctx) // cut first (see below)
+					}
 					if err := a.CollectOnce(ctx); err != nil {
 						a.Log.Error("collect", "err", err)
 					}
@@ -1729,17 +1817,27 @@ func (a *Agent) Loop(ctx context.Context) {
 			if a.reshapePending.Load() {
 				a.reshape(ctx)
 			}
+			if a.softHoldDue() {
+				a.evalHolds(ctx) // no raise came: take the user out
+			}
 			if time.Since(a.devCheckAt) >= deviceCheckEvery {
 				a.devCheckAt = time.Now()
 				a.xrayDeviceCheck(ctx)
 			}
 			near := a.nearLimit()
 			hit := !near && a.leaseWatch(ctx)
-			if hit {
+			if hit && !a.kq.Active() {
 				// cut first, collect after: the collection (every data
 				// plane, journal fsync) took ~100-200 ms at line rate in
 				// which the user kept transferring (real test, dev.101:
-				// +17..20 MB before and +14..27 MB after the hold per node)
+				// +17..20 MB before and +14..27 MB after the hold per node).
+				// With the kernel quota the kernel stops the user at its
+				// threshold anyway, so the hold (a soft hold that asks the
+				// panel) comes from the collection: the panel's top-up
+				// then reads the bytes just spent and their rate. Held
+				// first, it read the counters of the last collection and
+				// saw an idle node (real nodes, dev.266: a switch in the
+				// last 256 MiB cut after the 2 MiB seed in 2 of 4 runs).
 				a.evalHolds(ctx)
 			}
 			if near || hit {
@@ -1841,6 +1939,9 @@ func (a *Agent) reshape(ctx context.Context) {
 	a.mu.Lock()
 	st, base := a.state, a.basePlan
 	a.mu.Unlock()
+	if err := a.kqSync(ctx, st); err != nil {
+		a.Log.Warn("kernel quota", "err", err)
+	}
 	st = a.effectiveState(st)
 	if st == nil || base == nil || (len(st.SpeedLimits) == 0 && !a.poolActive()) {
 		return
@@ -1920,4 +2021,20 @@ func (a *Agent) wgRemoveLive(ctx context.Context, iface string, w contract.WireG
 			a.Runner.Run(ctx, "wg", "set", iface, "peer", k, "remove")
 		}
 	}
+}
+
+// kickedDeviceIDs: app device credentials (W-16) currently kicked by the
+// device limit ("uid|dev:N" entries).
+func (a *Agent) kickedDeviceIDs() map[int64]bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := map[int64]bool{}
+	for key, k := range a.kickedXray {
+		if _, d, ok := strings.Cut(key, "|dev:"); ok && time.Now().Before(k.until) {
+			if did, err := strconv.ParseInt(d, 10, 64); err == nil {
+				out[did] = true
+			}
+		}
+	}
+	return out
 }

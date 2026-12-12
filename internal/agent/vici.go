@@ -296,6 +296,30 @@ func viciCommandAny(conn net.Conn, cmd string, args map[string]any) (viciMsg, er
 	defer conn.SetDeadline(time.Time{})
 	pkt := []byte{viciCmdRequest, byte(len(cmd))}
 	pkt = append(pkt, cmd...)
+	pkt = viciEncode(pkt, args)
+	var hdr [4]byte
+	binary.BigEndian.PutUint32(hdr[:], uint32(len(pkt)))
+	if _, err := conn.Write(append(hdr[:], pkt...)); err != nil {
+		return nil, err
+	}
+	r := bufio.NewReader(conn)
+	for {
+		typ, _, body, err := viciRead(r)
+		if err != nil {
+			return nil, err
+		}
+		switch typ {
+		case viciCmdResponse:
+			return viciDecode(body)
+		case viciCmdUnknown:
+			return nil, fmt.Errorf("vici: command %s unknown", cmd)
+		}
+	}
+}
+
+// viciEncode appends the elements of a message: string values, []string
+// lists and map[string]any sections (nested), keys in sorted order.
+func viciEncode(pkt []byte, args map[string]any) []byte {
 	keys := make([]string, 0, len(args))
 	for k := range args {
 		keys = append(keys, k)
@@ -319,26 +343,14 @@ func viciCommandAny(conn net.Conn, cmd string, args map[string]any) (viciMsg, er
 				val(it)
 			}
 			pkt = append(pkt, viciListEnd)
+		case map[string]any:
+			pkt = append(pkt, viciSectionStart, byte(len(k)))
+			pkt = append(pkt, k...)
+			pkt = viciEncode(pkt, v)
+			pkt = append(pkt, viciSectionEnd)
 		}
 	}
-	var hdr [4]byte
-	binary.BigEndian.PutUint32(hdr[:], uint32(len(pkt)))
-	if _, err := conn.Write(append(hdr[:], pkt...)); err != nil {
-		return nil, err
-	}
-	r := bufio.NewReader(conn)
-	for {
-		typ, _, body, err := viciRead(r)
-		if err != nil {
-			return nil, err
-		}
-		switch typ {
-		case viciCmdResponse:
-			return viciDecode(body)
-		case viciCmdUnknown:
-			return nil, fmt.Errorf("vici: command %s unknown", cmd)
-		}
-	}
+	return pkt
 }
 
 // UnloadShared removes shared secrets (EAP/XAuth passwords) from charon's

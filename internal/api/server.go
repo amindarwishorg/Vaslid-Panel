@@ -321,6 +321,7 @@ func (s *Server) Handler() http.Handler {
 	root.HandleFunc("POST /api/agent/enroll", s.enroll)
 	root.HandleFunc("POST /api/agent/install-report", s.installReport)
 	s.appRoutes(root)
+	root.HandleFunc("GET /api/echo-ip", s.echoIP) // tunnels: exit IP verification
 	root.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
 	root.Handle("/api/", authed)
 	root.HandleFunc("/", s.front)

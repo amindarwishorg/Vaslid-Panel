@@ -1,4 +1,5 @@
 <script setup>
+import Icon from './Icon.vue'
 // Vaslid app access of one user: login code (hidden until revealed, every
 // reveal is audited), limits, app devices and downloads.
 import { ref, onMounted } from 'vue'
@@ -77,7 +78,7 @@ const confLabel = (c) => ({ strongbox: 'StrongBox', tee: 'TEE', software: t('ن�
             {{ !d.access.has_code ? t('بدون کد') : d.access.code_expired ? t('منقضی') : d.access.code_enabled ? t('فعال') : t('غیرفعال') }}</span></div>
         <div class="row">
           <code class="box mono" style="font-size:20px;letter-spacing:4px;margin:0" data-testid="app-code">{{ code || (d.access.has_code ? '••••••' : '—') }}</code>
-          <button class="sm" v-if="d.access.has_code && !code" data-testid="app-reveal" @click="reveal">👁 {{ t('نمایش') }}</button>
+          <button class="sm" v-if="d.access.has_code && !code" data-testid="app-reveal" @click="reveal"><Icon name="eye" />{{ t('نمایش') }}</button>
           <Copy v-if="code" :text="code" small />
         </div>
         <div class="muted small" v-if="d.access.code_created_at">{{ t('ساخته شده در') }}: {{ toFa(formatJalali(d.access.code_created_at, true)) }} — {{ t('ورودها') }}: {{ toFa(d.access.login_count) }} / {{ eff(d.access.effective_login_limit) }}</div>
@@ -119,7 +120,7 @@ const confLabel = (c) => ({ strongbox: 'StrongBox', tee: 'TEE', software: t('ن�
                 <td class="wide">
                   <span v-if="dv.revoked_at" class="badge b-error">{{ t('حذف شده') }}</span>
                   <div v-else class="row" style="gap:4px">
-                    <button class="sm" @click="device(dv, 'rename')">✎</button>
+                    <button class="sm" @click="device(dv, 'rename')" :aria-label="t('ویرایش')"><Icon name="edit" /></button>
                     <button class="sm" @click="device(dv, 'logout')">{{ t('خروج') }}</button>
                     <button class="sm danger" @click="device(dv, 'revoke')">{{ t('حذف') }}</button>
                   </div>

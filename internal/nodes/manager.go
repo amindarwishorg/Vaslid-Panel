@@ -42,6 +42,8 @@ type Manager struct {
 	Dial func(n *store.Node) string
 	// GeoLookup resolves IP -> country/provider ("" disables).
 	GeoURL string
+	// GeoURL2: fallback lookup service, {ip} replaced (v1.4.0)
+	GeoURL2 string
 
 	mu sync.Mutex
 	// speedKey is the last shared speed-limit split (checkSpeedShare).
@@ -56,8 +58,12 @@ type Manager struct {
 	// abandoned by the panel while the agent still ran them.
 	syncMu  map[int64]*sync.Mutex
 	devSent map[int64]string // device leases last confirmed per node (JSON)
-	kick    chan struct{}
-	geoDone map[int64]string
+	// relay tunnels (tunnels.go): ports the relay cannot carry, last auto recovery
+	tunSkipped map[int64]string
+	tunRecover map[int64]time.Time
+	kick       chan struct{}
+	geoDone    map[int64]string
+	geoFail    map[string]time.Time // address -> last failed lookup (v1.4.0)
 	// instance is this panel's fencing identity (store.PanelInstance),
 	// sent on every agent request
 	instance atomic.Value
@@ -118,7 +124,7 @@ func (m *Manager) TakeOver(ctx context.Context) (string, error) {
 // NewManager creates a manager.
 func NewManager(s *store.Store, ca *certs.CA, env func() protocols.Env, log *slog.Logger) *Manager {
 	return &Manager{S: s, CA: ca, Env: env, Log: log, clients: map[int64]*http.Client{}, busy: map[int64]bool{}, syncMu: map[int64]*sync.Mutex{}, devSent: map[int64]string{}, noPolicy: map[int64]bool{}, agentVers: map[int64]string{}, kick: make(chan struct{}, 1), geoDone: map[int64]string{},
-		GeoURL: "https://ipwho.is/"}
+		GeoURL: "https://ipwho.is/", GeoURL2: "https://ipapi.co/{ip}/json/"}
 }
 
 func (m *Manager) client(id int64) *http.Client {
@@ -176,6 +182,12 @@ func (m *Manager) call(ctx context.Context, n *store.Node, method, path string, 
 	if v, ok := ctx.Value(clientKey{}).(*http.Client); ok {
 		c = v
 	}
+	if c.Timeout > 0 && timeout > c.Timeout {
+		// the client's default limit would end a longer call first
+		cc := *c
+		cc.Timeout = timeout
+		c = &cc
+	}
 	resp, err := c.Do(req)
 	if err != nil {
 		return humanNetErr(err)
@@ -232,12 +244,14 @@ func (m *Manager) Changed(ctx context.Context) {
 
 // Run polls nodes until ctx ends.
 func (m *Manager) Run(ctx context.Context) {
+	m.rerenderAfterUpdate(ctx)
 	t := time.NewTicker(PollInterval)
 	defer t.Stop()
 	statusTick := time.NewTicker(30 * time.Second)
 	defer statusTick.Stop()
 	certTick := time.NewTicker(time.Hour)
 	defer certTick.Stop()
+	go m.geoLoop(ctx)
 	for {
 		m.cycle(ctx)
 		select {
@@ -262,6 +276,7 @@ func (m *Manager) Run(ctx context.Context) {
 const syncWait = 2 * PollInterval
 
 func (m *Manager) cycle(ctx context.Context) {
+	m.tunnelPorts(ctx) // before the states are rendered
 	ns, err := m.S.ListNodes(ctx)
 	if err != nil {
 		m.Log.Error("list nodes", "err", err)
@@ -302,6 +317,7 @@ func (m *Manager) cycle(ctx context.Context) {
 	m.pushPolicies(ctx)
 	m.enforceDevices(ctx)
 	m.startLeaseWaiters(ctx, ns)
+	m.tunnelHealth(ctx)
 }
 
 // SyncResult is shown after pressing "همگام سازی".
@@ -314,6 +330,9 @@ type SyncResult struct {
 
 // SyncNow synchronises one node immediately.
 func (m *Manager) SyncNow(ctx context.Context, id int64) (*SyncResult, error) {
+	// "push state now": a node already at its desired revision gets the
+	// state again (rendered by this panel), not only a poll
+	m.S.BumpRevisions(ctx, []int64{id})
 	n, err := m.S.GetNode(ctx, id)
 	if err != nil {
 		return nil, err
@@ -379,7 +398,11 @@ func (m *Manager) SyncNode(ctx context.Context, n *store.Node) *SyncResult {
 		// stayed held off because the state was not re-rendered.
 		m.S.UpdateNodeHealth(ctx, n.ID, store.NodeHealthUpdate{Status: n.Status, Error: n.LastError, AgentVersion: st.AgentVersion, XrayVersion: st.XrayVersion,
 			PublicIP: st.PublicIP, AppliedRevision: st.AppliedRevision, Health: st, Seen: true})
-		m.S.BumpRevisions(ctx, []int64{n.ID})
+		// the other side of a tunnel renders it only while both agents have
+		// the tunnel feature: render the tunnel peers again too (found on a
+		// real relay: after its exit node was rolled back and upgraded again,
+		// the relay never got the tunnel back)
+		m.S.BumpRevisions(ctx, append([]int64{n.ID}, m.tunnelPeers(ctx, n.ID)...))
 		if fresh, err := m.S.GetNode(ctx, n.ID); err == nil {
 			n = fresh
 		}
@@ -540,6 +563,18 @@ func (m *Manager) collectUsage(ctx context.Context, n *store.Node) {
 		if err := m.S.SaveCounters(ctx, n.ID, u.Epoch, u.Counters); err != nil {
 			m.Log.Error("counters", "node", n.Name, "err", err)
 		}
+		// leases of deleted users: their policy rows went with them, so no
+		// pass removes the lease — the node kept it (journal, kernel quota
+		// object, top-up requests) for good (real node, session 16)
+		ids := make([]int64, 0, len(u.Counters))
+		for uid := range u.Counters {
+			ids = append(ids, uid)
+		}
+		if gone, err := m.S.MissingUsers(ctx, ids); err == nil && len(gone) > 0 {
+			sort.Slice(gone, func(i, j int) bool { return gone[i] < gone[j] })
+			m.Log.Info("removing leases of deleted users", "node", n.Name, "users", gone)
+			m.sendPolicy(ctx, n, &contract.Policy{Epoch: u.Epoch, Remove: gone, SpeedRemove: gone})
+		}
 	}
 	if len(u.Batches) > 0 || u.Epoch != fresh.UsageEpoch {
 		res, err := m.S.IngestUsageCum(ctx, n.ID, u.Epoch, u.Batches, u.BatchCum)
@@ -564,15 +599,23 @@ func (m *Manager) collectUsage(ctx context.Context, n *store.Node) {
 // shaper rates change on the nodes (xray's routing depends on which users
 // are limited, not on their rates), so this never restarts a data plane.
 func (m *Manager) checkSpeedShare(ctx context.Context) {
-	if m.S.Setting(ctx, store.SetSpeedScope) != "total" {
+	shared, err := m.S.SharedSpeedUsers(ctx)
+	if err != nil {
+		return
+	}
+	if len(shared) == 0 {
 		m.mu.Lock()
 		m.speedKey = ""
 		m.mu.Unlock()
 		return
 	}
-	limits, err := m.S.SpeedLimits(ctx)
-	if err != nil || len(limits) == 0 {
+	all, err := m.S.SpeedLimits(ctx)
+	if err != nil {
 		return
+	}
+	limits := map[int64]int{}
+	for uid := range shared {
+		limits[uid] = all[uid]
 	}
 	active, err := protocols.SpeedActiveNodes(ctx, m.S)
 	if err != nil {
@@ -1083,5 +1126,20 @@ func (m *Manager) syncL2TPHosts(ctx context.Context, nodeID int64) {
 		if res, err := protocols.SyncAutoHosts(ctx, m.S, ids, true); err == nil && res.Created > 0 {
 			m.Log.Info("automatic L2TP hosts for dedicated IPs", "node", nodeID, "created", res.Created)
 		}
+	}
+}
+
+// rerenderAfterUpdate: the node states are rendered by the panel; after a
+// panel update (another version than the one that rendered them last) every
+// node gets a fresh state, so render fixes of the new version apply without
+// waiting for a configuration change (found: the Shadowsocks UDP ingress fix
+// stayed unapplied on a node at its desired revision).
+func (m *Manager) rerenderAfterUpdate(ctx context.Context) {
+	if m.S.Setting(ctx, store.SetStateRenderer) == version.Version {
+		return
+	}
+	m.S.BumpRevisions(ctx, nil)
+	if err := m.S.SetSetting(ctx, store.SetStateRenderer, version.Version); err != nil {
+		m.Log.Warn("state renderer version", "err", err)
 	}
 }

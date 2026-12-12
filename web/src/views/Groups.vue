@@ -1,4 +1,5 @@
 <script setup>
+import Icon from '../components/Icon.vue'
 import { ref, computed, onMounted, watch } from 'vue'
 import { get, post, put, del, act, confirmBox } from '../lib/api.js'
 import { t } from '../lib/i18n.js'
@@ -78,8 +79,8 @@ async function remove(g) {
         <div class="muted small" style="margin:6px 0" data-testid="group-access">{{ t('دسترسی به') }} {{ toFa(g.core_count) }} {{ t('هسته') }} — {{ toFa(g.host_ids.length) }} {{ t('هاست') }}</div>
         <div class="small" data-testid="group-note" v-if="g.note">{{ g.note }}</div>
         <div class="row" style="margin-top:10px">
-          <button class="sm" data-testid="group-edit" @click="open(g)">✎ {{ t('ویرایش') }}</button>
-          <button class="sm danger" data-testid="group-delete" @click="remove(g)">🗑 {{ t('حذف') }}</button>
+          <button class="sm" data-testid="group-edit" @click="open(g)"><Icon name="edit" />{{ t('ویرایش') }}</button>
+          <button class="sm danger" data-testid="group-delete" @click="remove(g)"><Icon name="trash" />{{ t('حذف') }}</button>
         </div>
       </div>
       <div class="card" style="border-style:dashed" data-testid="group-none">
@@ -87,7 +88,7 @@ async function remove(g) {
         <div class="muted small" style="margin-top:6px" data-testid="group-none-access">{{ t('موارد عمومی') }}: {{ toFa(data.ungrouped.public_host_ids.length) }} {{ t('هاست') }} — {{ toFa(data.ungrouped.core_count) }} {{ t('هسته') }}</div>
         <div class="small warn-text" style="margin-top:4px" data-testid="group-ungrouped-hosts" v-if="(data.ungrouped.ungrouped_host_ids || []).length">{{ t('هاست بدون گروه (غیرقابل استفاده)') }}: {{ toFa(data.ungrouped.ungrouped_host_ids.length) }}</div>
       </div>
-      <button class="card" data-testid="group-add" style="min-height:120px;justify-content:center;border-style:dashed;font-size:15px" @click="open()">＋ {{ t('افزودن گروه جدید') }}</button>
+      <button class="card" data-testid="group-add" style="min-height:120px;justify-content:center;border-style:dashed;font-size:15px" @click="open()"><Icon name="plus" />{{ t('افزودن گروه جدید') }}</button>
     </div>
 
     <Modal v-if="form" data-testid="group-form" :title="form.id ? t('ویرایش گروه') : t('افزودن گروه جدید')" size="wide" @close="form = null">

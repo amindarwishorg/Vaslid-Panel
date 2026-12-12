@@ -41,6 +41,10 @@ func Load(ctx context.Context, s *store.Store, u *store.User) (*Context, error) 
 		byID[co.ID] = co
 	}
 	hosts = ipv.FilterHosts(u, hosts, byID)
+	// relay tunnels: endpoints of tunnelled IPs become the relay's
+	if tv, err := protocols.LoadTunnels(ctx, s, ""); err == nil {
+		hosts = tv.ApplyToHosts(hosts, byID, ipv)
+	}
 	var dedicated []string
 	if s.Setting(ctx, store.SetSubShowIP) != "0" {
 		if ips, err := s.UserNodeIPs(ctx, u.ID); err == nil {
@@ -129,6 +133,37 @@ type PageOptions struct {
 	AssetBase string // URL path of the brand files, e.g. /sub/_/brand/<version>
 	// App: the Vaslid VPN app section (v1.3.0); nil = not shown
 	App *AppSection
+	// Meta: node and IP location per host ID (v1.4.0, W-34); nil = no
+	// locations shown
+	Meta map[int64]HostMeta
+}
+
+// Location is one server location on the page: flag, "city · country" and
+// how many of the user's configs are there.
+type Location struct {
+	Flag  string
+	Place string
+	Count int
+}
+
+// flagEmoji turns an ISO 3166-1 alpha-2 code into its flag ("" if invalid).
+func flagEmoji(cc string) string {
+	cc = strings.ToUpper(strings.TrimSpace(cc))
+	if len(cc) != 2 || cc[0] < 'A' || cc[0] > 'Z' || cc[1] < 'A' || cc[1] > 'Z' {
+		return ""
+	}
+	return string([]rune{0x1F1E6 + rune(cc[0]-'A'), 0x1F1E6 + rune(cc[1]-'A')})
+}
+
+// placeOf is "city · country" (either may be missing).
+func placeOf(m HostMeta) string {
+	var p []string
+	for _, v := range []string{m.City, m.Country} {
+		if v = strings.TrimSpace(v); v != "" {
+			p = append(p, v)
+		}
+	}
+	return strings.Join(p, " · ")
 }
 
 // AppSection is what the subscription page shows about the Vaslid app.
@@ -178,6 +213,7 @@ type PageData struct {
 	SubURL string
 	// Dedicated: the user's own dedicated IPs (when the admin shows them)
 	Dedicated []string
+	Locations []Location // where the user's servers are (v1.4.0)
 	AppName   string
 	Apps      []App
 	Platform  string
@@ -211,6 +247,8 @@ type PageItem struct {
 	TextEn  string
 	NotesL  []L
 	AddrStr string
+	Flag    string // location of the server (v1.4.0)
+	Place   string
 	SecL    L      // honest security label
 	SecLvl  string // ok|warn|bad
 }
@@ -395,6 +433,7 @@ func (c *Context) RenderPage(subURL, nonce, csrf string, opts ...PageOptions) ([
 	// Configs: only while the account may connect (as before).
 	if d.Allowed {
 		items := c.Build()
+		locIdx := map[string]int{}
 		for _, g := range groupOrder {
 			grp := Group{Protocol: g.proto, Title: g.title, Kind: g.kind}
 			for _, it := range items {
@@ -407,6 +446,18 @@ func (c *Context) RenderPage(subURL, nonce, csrf string, opts ...PageOptions) ([
 				}
 				if it.Port > 0 {
 					pi.AddrStr = net.JoinHostPort(it.Address, strconv.Itoa(it.Port))
+				}
+				if m, ok := o.Meta[it.HostID]; ok {
+					pi.Flag, pi.Place = flagEmoji(m.CountryCode), placeOf(m)
+					if pi.Place != "" {
+						key := pi.Flag + "|" + pi.Place
+						if i, seen := locIdx[key]; seen {
+							d.Locations[i].Count++
+						} else {
+							locIdx[key] = len(d.Locations)
+							d.Locations = append(d.Locations, Location{Flag: pi.Flag, Place: pi.Place, Count: 1})
+						}
+					}
 				}
 				for _, n := range it.Notes {
 					en := noteEn[n]

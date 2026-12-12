@@ -40,6 +40,11 @@ fun Section(title: String? = null, modifier: Modifier = Modifier, content: @Comp
 @Composable
 fun errorText(code: String, detail: String = ""): String = when (code) {
     "session_limit" -> stringResource(R.string.err_session_limit)
+    "device_limit" -> stringResource(R.string.err_device_limit)
+    "ike_auth" -> stringResource(R.string.err_ike_auth)
+    "ike_peer_auth" -> stringResource(R.string.err_ike_peer_auth)
+    "charon_missing" -> stringResource(R.string.err_charon_missing)
+    "clock_skew" -> detail.split("/").let { stringResource(R.string.err_clock_skew, it.getOrElse(0) { "?" }, it.getOrElse(1) { "?" }) }
     "account_limited" -> stringResource(R.string.err_account_limited)
     "account_expired" -> stringResource(R.string.err_account_expired)
     "account_disabled", "account_on_hold" -> stringResource(R.string.err_account_disabled)
@@ -47,9 +52,17 @@ fun errorText(code: String, detail: String = ""): String = when (code) {
     "consent_denied" -> stringResource(R.string.err_consent_denied)
     "connection_lost" -> stringResource(R.string.err_connection_lost)
     "revoked" -> stringResource(R.string.err_revoked)
+    "device_revoked" -> stringResource(R.string.signed_out_revoked)
     "timeout" -> stringResource(R.string.err_timeout)
     "app_disabled" -> stringResource(R.string.err_app_disabled)
     "ikev2_android11" -> stringResource(R.string.reason_ikev2_android11)
     "ikev2_server_id" -> stringResource(R.string.reason_ikev2_server_id)
     else -> stringResource(R.string.err_generic, (code + " " + detail).trim())
+}
+
+/** Flag emoji for an ISO 3166-1 alpha-2 code ("" for anything else). */
+fun flag(cc: String): String {
+    val c = cc.trim().uppercase()
+    if (c.length != 2 || c.any { it !in 'A'..'Z' }) return ""
+    return String(Character.toChars(0x1F1E6 + (c[0] - 'A'))) + String(Character.toChars(0x1F1E6 + (c[1] - 'A')))
 }

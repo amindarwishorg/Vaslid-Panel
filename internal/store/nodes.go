@@ -53,6 +53,9 @@ type Node struct {
 	// instead of "a session leaves from the IP it connected to". Set by the
 	// upgrade on nodes that already had dedicated owners.
 	OwnerEgress bool `json:"owner_egress"`
+	// Role (v1.4.0): "exit" (a VPN node, every node before v1.4.0) or
+	// "relay" (forwards tunnels to exit IPs; no cores, no users).
+	Role string `json:"role"`
 }
 
 // NodeInput is the editable part of a node.
@@ -87,14 +90,14 @@ func (in *NodeInput) validate() error {
 }
 
 const nodeCols = `id,name,address,agent_port,usage_ratio,status,last_error,last_sync_at,last_seen_at,agent_version,xray_version,public_ip,country,country_code,provider,cert_pem,next_cert_pem,desired_revision,applied_revision,last_usage_seq,usage_epoch,health_json,created_at,updated_at,
-	EXISTS(SELECT 1 FROM node_ssh s WHERE s.node_id=nodes.id),install_error,install_error_at,owner_egress`
+	EXISTS(SELECT 1 FROM node_ssh s WHERE s.node_id=nodes.id),install_error,install_error_at,owner_egress,role`
 
 func scanNode(r scanner) (*Node, error) {
 	var n Node
 	var ls, lse sql.NullInt64
 	var health string
 	if err := r.Scan(&n.ID, &n.Name, &n.Address, &n.AgentPort, &n.UsageRatio, &n.Status, &n.LastError, &ls, &lse, &n.AgentVersion, &n.XrayVersion,
-		&n.PublicIP, &n.Country, &n.CountryCode, &n.Provider, &n.CertPEM, &n.NextCertPEM, &n.DesiredRevision, &n.AppliedRevision, &n.LastUsageSeq, &n.UsageEpoch, &health, &n.CreatedAt, &n.UpdatedAt, &n.HasSSH, &n.InstallError, &n.InstallErrorAt, &n.OwnerEgress); err != nil {
+		&n.PublicIP, &n.Country, &n.CountryCode, &n.Provider, &n.CertPEM, &n.NextCertPEM, &n.DesiredRevision, &n.AppliedRevision, &n.LastUsageSeq, &n.UsageEpoch, &health, &n.CreatedAt, &n.UpdatedAt, &n.HasSSH, &n.InstallError, &n.InstallErrorAt, &n.OwnerEgress, &n.Role); err != nil {
 		return nil, mapErr(err)
 	}
 	n.LastSyncAt, n.LastSeenAt = ptrInt(ls), ptrInt(lse)

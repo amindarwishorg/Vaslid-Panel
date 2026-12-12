@@ -290,3 +290,67 @@ removes only a Vaslid-managed pptpd.
   GO-2026-6651 (known gaps 60).
 - Client/server compatibility (app 26.11.9 ⇄ node 26.3.27) is checked on
   real nodes from the emulator (test evidence session 12).
+
+## v1.4.0: kernel quota (D3/E2)
+
+**What it is.** An nftables table `inet vaslid_quota` with one named quota
+object per leased user and maps from every plane to it: Xray outbounds by
+socket mark (`0x10000000|uid`, replies by conntrack mark), WireGuard and
+IKEv2 by tunnel address (forward chain), L2TP/PPTP by `ppp` interface,
+Hysteria2 by client address and port. The quota object drops the user's
+packets once its threshold is passed; it counts in the kernel, per packet,
+independently of the engines' counters and of the agent's read interval.
+Thresholds are moved over netlink (`google/nftables`, the counter is kept).
+Off (and the engine lease alone enforces, as before) when `nft` is missing.
+
+**Threshold.** `used(kernel) + allowed × ratio × 1.02 + 256 KiB`, where
+`allowed` = lease ceiling − engine counter (collected + pending, read
+consistently under the collection lock) and `ratio` the user's measured
+kernel/engine bytes since its first move (bounded to [0.8, 1.5]: XAuth
+measures ~0.98 and WireGuard ~0.92, and a floor of 1 let the engine pass
+the lease by the difference; 1.05, or 1.15
+for Hysteria2, before a measurement; 1.0 for a user only on IKEv2, XAuth,
+L2TP or PPTP on the node, whose engine counters count the same inner packets
+as the kernel — those planes are not peeked by the lease watch, so a burst
+inside one collection interval meets the first threshold alone). With the ratio at least 1 and the 2 %
+margin plus slack the kernel never passes the threshold before the engine's
+ceiling: **the lease alone decides when a user is cut; the kernel only
+bounds the overshoot.** (With a measured ratio below 1 the kernel may stall a
+user just before the ceiling: a pause until the next collection re-arms the
+threshold from the exact engine total, never a cut. Moves keep the kernel
+counter that goes with the engine total they use — the anchor — so a move
+between two collections of an IPsec/PPP user cannot hand a running burst out
+again.) Thresholds are moved after each collection, on every
+watch read once the allowance fell below 3/4 of the last move, on lease
+changes and every 30 s. A spent allowance never moves a threshold up.
+
+**Bound (W-07).** overshoot ≤ in-flight buffer + 2 % × last allowance +
+256 KiB, where the in-flight buffer is the data already accepted by the
+kernel into the proxy's sockets before the drop (download: the destination
+socket's receive queue; upload: what the proxy already read from the client
+into its send queue). It is not recallable by a packet filter; measured
+(single TCP stream, Hetzner → AWS Stockholm): ≤ 7 MiB at a 500 Mbit/s user
+limit, ≤ 14 MiB at ~1 Gbit/s unlimited, ≤ 2 MiB for quotas ≤ 100 MiB
+(test-evidence, session 13). Before (engine + lease watch only, rc.8):
+≤ 30 MiB.
+
+**Soft hold.** With the kernel quota in front of the user, an exhausted
+lease first stalls the user (connections stay open) and the user is
+reported held, so the panel moves the rest of the quota to this node at
+once; the user is taken out (removed, connections closed) only after 3 s
+without a raise. A lease that ends before the quota no longer cuts the
+connection.
+
+## v1.4.0: what is counted per plane
+
+| Plane | Counted bytes |
+|---|---|
+| Xray (all transports) | proxied payload, both directions (Xray user stats) |
+| Hysteria2 | proxied payload (Hysteria2 traffic API) |
+| WireGuard | encrypted tunnel bytes (peer counters): ~6–10 % above payload for bulk TCP |
+| IKEv2 / IPsec | inner IP packets of the SA (ESP counters) |
+| L2TP / PPTP | inner IP packets on the ppp interface |
+
+WireGuard bytes of a peer removed between two collections (hold, kick,
+apply) are captured right before the removal and charged at the next
+collection (v1.4.0; before, they were lost).

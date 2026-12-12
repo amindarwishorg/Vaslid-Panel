@@ -1,4 +1,5 @@
 <script setup>
+import Icon from './Icon.vue'
 // Form for non-Xray cores (IKEv2, L2TP, IPsec, Hysteria2, WireGuard).
 // Used in the "add" popup and inline (same page) when editing.
 import { ref, computed } from 'vue'
@@ -62,7 +63,7 @@ async function save() {
       </div>
       <label class="f">{{ t('دامنه یا IP سرور') }}<input v-model.trim="f.server_address" class="ltr" required></label>
       <label class="f">{{ t('کلید مشترک IPsec (PSK)') }}
-        <div class="row" style="flex-wrap:nowrap"><input v-model="f.psk" class="ltr" :required="f.auth_mode === 'psk'"><button type="button" class="sm" @click="f.psk = rnd()">🎲</button></div>
+        <div class="row" style="flex-wrap:nowrap"><input v-model="f.psk" class="ltr" :required="f.auth_mode === 'psk'"><button type="button" class="sm" @click="f.psk = rnd()" :aria-label="t('مقدار تصادفی')"><Icon name="dice" /></button></div>
         <span class="hint" v-if="f.auth_mode === 'cert'">{{ t('اختیاری: برای کلاینت‌هایی که فقط PSK + نام کاربری پشتیبانی می‌کنند') }}</span></label>
       <div class="full card" style="background:var(--soft)" v-if="f.auth_mode === 'cert'">
         <div class="small" style="margin-bottom:6px">{{ t('گواهی سرور') }}</div>
@@ -80,11 +81,11 @@ async function save() {
       </div>
     </template>
     <label class="f full" v-if="p === 'l2tp' || p === 'ipsec'">{{ t('کلید مشترک IPsec (PSK)') }}
-      <div class="row" style="flex-wrap:nowrap"><input data-testid="cf-psk" v-model="f.psk" class="ltr" required><button type="button" class="sm" @click="f.psk = rnd()">🎲</button></div></label>
+      <div class="row" style="flex-wrap:nowrap"><input data-testid="cf-psk" v-model="f.psk" class="ltr" required><button type="button" class="sm" @click="f.psk = rnd()" :aria-label="t('مقدار تصادفی')"><Icon name="dice" /></button></div></label>
     <div class="full hint small" v-if="p === 'l2tp' || p === 'ipsec'">{{ t('XAuth و L2TP روی یک IP یک PSK مشترک دارند (محدودیت IKEv1): تغییر PSK اینجا، هسته دیگرِ همان IP را هم تغییر می‌دهد. IPهای مختلف PSK مستقل دارند.') }}</div>
     <template v-if="p === 'hysteria2'">
       <label class="f">{{ t('پورت UDP') }}<input data-testid="cf-port" v-model="f.port" type="number" min="1" max="65535" class="ltr" required></label>
-      <label class="f">{{ t('رمز استتار (obfs)') }}<div class="row" style="flex-wrap:nowrap"><input v-model="f.obfs" class="ltr"><button type="button" class="sm" @click="f.obfs = rnd()">🎲</button></div></label>
+      <label class="f">{{ t('رمز استتار (obfs)') }}<div class="row" style="flex-wrap:nowrap"><input v-model="f.obfs" class="ltr"><button type="button" class="sm" @click="f.obfs = rnd()" :aria-label="t('مقدار تصادفی')"><Icon name="dice" /></button></div></label>
       <label class="f">{{ t('سقف نرخ (Mbps)') }}<input v-model="f.bw" type="number" min="0" class="ltr" :placeholder="t('بدون سقف')"><span class="hint">{{ t('خالی = بدون سقف؛ این سقف برای هر کلاینت اعمال می‌شود') }}</span></label>
       <div class="full">
         <div class="small" style="margin-bottom:6px">{{ t('گواهی TLS') }}</div>

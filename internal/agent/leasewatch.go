@@ -115,7 +115,19 @@ func (a *Agent) leaseWatch(ctx context.Context) bool {
 		full = true
 		pending = a.pendingUsage(ctx, st, true)
 	}
+	// the journal as of these pending bytes: a collection (which holds
+	// collectMu) moves bytes from pending into the journal, so a snapshot
+	// taken outside this lock could count them twice
+	_, kqCum, kqLim := a.journal.CumSnapshot()
 	a.collectMu.Unlock()
+	// kernel quota: thresholds from the counters just read (engine first,
+	// then the kernel's counter in Arm)
+	force := a.takeKQForce()
+	if full {
+		a.kqArm(kqCum, kqLim, pending, true, nil, force)
+	} else {
+		a.kqArm(kqCum, kqLim, pending, true, w.closeSet, force)
+	}
 	hit := false
 	for uid, ceiling := range lim {
 		if !held[uid] && pending[uid] > 0 && cum[uid]+pending[uid] >= ceiling {
@@ -217,10 +229,12 @@ func (a *Agent) leaseLand(ctx context.Context) bool {
 	}
 	a.collectMu.Lock()
 	pending := a.pendingFor(ctx, st, w.landSet)
+	_, kqCum, kqLim := a.journal.CumSnapshot() // consistent with pending (see leaseWatch)
 	a.collectMu.Unlock()
 	if pending == nil {
 		return false
 	}
+	a.kqArm(kqCum, kqLim, pending, true, w.landSet, nil)
 	hit := false
 	for uid := range w.landSet {
 		if ceiling, ok := lim[uid]; ok && !held[uid] && pending[uid] > 0 && cum[uid]+pending[uid] >= ceiling {
@@ -345,6 +359,11 @@ func (w *WGCollector) Pending(ctx context.Context, s contract.WireGuardSpec) map
 		byKey[p.PublicKey] = p.UserID
 	}
 	iface := WGIface(s.CoreID)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for uid, c := range w.carry[iface] { // captured before peers left
+		out[uid] += c[0] + c[1]
+	}
 	_, known := w.Base[iface+"/@"]
 	for _, p := range ParseWGDump(raw) {
 		uid, ok := byKey[p.PublicKey]

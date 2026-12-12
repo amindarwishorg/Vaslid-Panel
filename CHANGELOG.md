@@ -5,6 +5,83 @@ All notable changes of Vaslid Panel. Versions follow [semver](https://semver.org
 [docs/release-readiness.md](docs/release-readiness.md)). Every release on GitHub
 carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
 
+## [1.4.0] — 2026-12-12
+
+Upgrade from v1.0.0 … v1.3.0: update the panel first, then the nodes.
+Database schema 16; new agent features `tunnel` and `device-creds`. Guide:
+[docs/upgrade-1.4.0.md](docs/upgrade-1.4.0.md). Companion: **Vaslid VPN
+for Android 1.1.0**.
+
+### Relay tunnels (new, optional — docs/tunnel.md)
+- **Path:** a client connects to a relay server; its traffic reaches the selected exit IP through an encrypted tunnel and leaves the internet from exactly that IP.
+- **Engines:**
+  - WireGuard: carries every protocol.
+  - IKEv2/IPsec (AES-GCM): carries Xray, Hysteria2 and WireGuard. IKEv2/XAuth/L2TP clients of the exit IP stay direct, a Linux limitation shown in the panel.
+  - GRE/IPIP are not offered.
+- **Fail-closed by default:**
+  - clients move to the relay only after a healthy check (handshake, probes, egress = the selected IP);
+  - strict mode refuses direct connections to the exit IP;
+  - a fallback mode is available.
+  - Statuses: pending … recovering. Self-repair every 10 s, automatic re-apply.
+- **Relay hygiene:** the relay is never an open proxy and never carries management traffic. The exit sees the real client address, so accounting, speed limits and device limits are unchanged.
+- **Panel:** Tunnels page, with these actions:
+  - add relay; create, edit, enable, disable, delete;
+  - test, reconnect, rotate keys;
+  - benchmark with an engine recommendation and admin override;
+  - events, health, connections and the client → relay → exit path.
+- **Other panel views:** relay badge on Nodes, tunnel badge in the IP pool. API: `/api/tunnels…`, public rate-limited `/api/echo-ip`.
+- **WireGuard through a relay:** clients get an MTU that fits through the tunnel (1360 with the WireGuard engine, 1340 with IPsec). With the core's 1420, full-size packets were fragmented on the relay and lost on the client network, as measured in the app.
+- **Rollback:** an agent rolled back to v1.3.0 or older removes every tunnel rule at start (rollback guard).
+- **Fixed (new in 1.4.0):** after an exit node's agent was rolled back and upgraded again, its tunnel stayed "provisioning": the relay was not rendered again and never got the tunnel back. An agent version change now renders the node's tunnel peers too, and a tunnel whose side does not apply its configuration for 5 minutes fails, so the automatic recovery applies it again.
+
+### Accounting and limits
+
+- **Per-device VPN credentials for the app** (W-16): every app device gets its own credentials (Xray, Hysteria2, WireGuard, IKEv2/XAuth), counted as its user everywhere. Revoking or signing out one device ends that device's sessions within seconds, without resetting the user's links; the user's other devices and external clients stay connected. App devices are counted by their credential for the device limit (two phones behind one NAT address are two devices). A link reset also rotates device credentials. Agent feature `device-creds`; older agents keep the user's credentials.
+- **Shared upload limit** (W-11): one upload bucket per user on a node for every protocol (before: Xray, Hysteria2 and tunnels could each use the full rate at the same time).
+- Fixed: Hysteria2 traffic of two client ids of one user overwrote instead of adding up (only reachable with device credentials).
+- Restore: a restored backup no longer keeps the app devices' own VPN credentials (a device revoked after the backup would otherwise have got them back); new ones are issued at the panel's start and devices fetch them after signing in again.
+- Subscription: VMess links name the cipher `aes-128-gcm` instead of `auto` (Hiddify and other sing-box based clients chose no VMess encryption with `auto` over TLS, which Xray 26 refuses; VMess WS TLS failed there). Existing links keep working.
+- Security: built with Go 1.27.5 and golang.org/x/net v0.64.0 (advisories GO-2026-7037, -7038, -7039, -7049, -7051, -7052 in net/http, HTTP/2, encoding/json, mime/multipart).
+- Kernel quota backstop: per leased user, an nftables quota over every plane, with the threshold taken from the measured kernel/engine ratio, and a soft hold before the lease hold. The aim is minimal overshoot and no early cut.
+- Byte lease v2 follow-up: sessions count as demand; no cut after a node switch near the end of a quota.
+- **Fixed (v1.3.0 affected):** in the last 256 MiB of a quota, an idle node held a zero lease, so the user was taken out of it and could connect only to the node it used last (other nodes refused the login: no session, so nothing asked for a lease). Idle nodes now keep a 2 MiB connection seed; the session it lets in is demand. Found on the test panel: IKEv2 with 100 MiB left. The lease simulation now models refused connections (23 of 72 scenarios failed before the fix).
+- Kernel quota: a user only on IKEv2, XAuth, L2TP or PPTP on a node (no live Xray connection, no Hysteria2 client) starts at a kernel/engine ratio of 1.0 instead of 1.05. These planes count the same inner packets on both sides, and the lease watch does not read them, so a fast first burst was stopped by the threshold alone. Real node: IKEv2, 96 MiB lease, +3.77 MiB before the fix. A user whose class changes (the SA or ppp session comes up after the lease) is re-armed.
+- **Fixed (kernel quota, new in 1.4.0):** a threshold move between two collections anchored the threshold at the kernel's current count, and measured the ratio from it, while the engine total of IKEv2/XAuth/L2TP/PPTP was still the last collected one. A move in the middle of a burst handed the burst's bytes out again (real node: +38.6 and +40.1 MiB on a 100 MiB quota). Thresholds and ratios now use the kernel count that goes with the engine total. A measured kernel/engine ratio below 1 (XAuth ~0.98, WireGuard ~0.92) is now used down to 0.8 instead of being raised to 1 (XAuth: +2.72 MiB before).
+- **Fixed:** with the kernel quota, a node that runs out of its lease now collects its counters before asking the panel for more. Before, the panel could read the previous counters, see an idle node and leave the rest of the quota on the node used last: a switch near the end of the quota was cut after the connection seed (real nodes, 4 of 7 runs).
+- **Fixed (released versions affected):** the leases of deleted users stayed on the nodes: journal entries, kernel quota objects and top-up requests. The panel now removes them.
+- Panel: `VASLID_LOG_LEVEL=debug` in `panel.env` logs lease top-up timings and what each pass sees for users that asked.
+- Speed limit scope per user. New users default to `total`, a limit shared across nodes; existing users keep the scope they had.
+- **Fixed (released versions affected):**
+  - WireGuard bytes of peers removed between two collections were not charged (F-140-01).
+  - The Xray device limit did not refuse new connections of a device over the limit on cores bound to a pool IP, because the kick rule came after the IP's egress rule (F-140-03).
+- One device limit for the app and every other client.
+- **Fixed (released versions affected):** Shadowsocks UDP (DNS, QUIC, games) on a dedicated or pool IP was dropped by the IP's input filter, which opened only the TCP port of Xray inbounds; Shadowsocks TCP worked. Found through the relay tests.
+
+### Backup and restore
+- **Fixed (security, restore):** restoring an older backup revived app sessions: a device revoked after the backup was valid again with the backup's tokens, and "allow insecure configurations" switched off after it was on again. A restore now ends every app session (devices stay registered; users sign in again with their login code) and resets the insecure setting to off.
+
+### Node state delivery
+- After a panel update, every node receives a state rendered by the new version. Fixes in how the panel renders node state now apply without waiting for a configuration change.
+- **Sync** on the Nodes page pushes the state again; before, it only polled a node that was already at its revision.
+
+### Panel
+- Automatic location of every node IP (GeoIP with cache and fallback; a manual entry always wins); Nodes map.
+- Design system: one icon set, a page title, light/dark/auto theme, a focus ring, list + detail layout, and no horizontal overflow from 320 px.
+- Subscription page: server locations with flags; a pin for the dedicated IP.
+
+### Nodes and dependencies
+- Xray-core v26.11.9 on nodes. Go and web dependency updates: x/crypto, x/net, sqlite, Vite 8, Vue 3.5, Playwright.
+
+### Vaslid VPN for Android 1.1.0
+- IKEv2 PSK + EAP and IPsec XAuth through strongSwan's charon. L2TP stays a panel-only protocol.
+- An "Allow insecure Xray configurations" setting, off by default.
+- Wrong-clock detection before Shadowsocks 2022 / VMess.
+- Servers grouped by node, with flag, place and security badges.
+- Vazirmatn typeface; About and legal section with the licences.
+- Mock location follows the exit IP during the session and stops at once when switched off.
+- A device revoked in the panel is signed out at its next check (within about 5 minutes) with a translated message, and the message no longer stays on the connection tab after signing in again. To cut a lost phone's VPN at once, also reset the user's links (docs/known-gaps.md item 66).
+- Updates between pre-releases: a device on a release candidate is offered the next candidate and the final release, which share its version code (from 1.1.0-rc.2; a device on 1.1.0-rc.1 installs the next build once by hand).
+
 ## [1.3.0] — 2026-12-05
 
 Upgrade from v1.0.0 … v1.2.0: update the panel first, then the nodes.

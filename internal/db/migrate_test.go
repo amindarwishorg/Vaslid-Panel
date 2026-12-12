@@ -207,3 +207,67 @@ func TestMigrationV110SplitsIPsecCores(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// v1.3.0 (schema 13) -> v1.4.0: every existing user keeps the speed scope
+// the panel applied to it (the panel-wide setting, "node" when unset); the
+// setting becomes the default for new users and is "total" afterwards.
+func TestMigrationV140SpeedScopePerUser(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct{ stored, want string }{{"node", "node"}, {"total", "total"}, {"", "node"}} {
+		d := openAt(t, filepath.Join(t.TempDir(), "v130.db"), 13)
+		if tc.stored != "" {
+			d.ExecContext(ctx, `INSERT INTO settings(key,value) VALUES('speed_limit_scope',?)`, tc.stored)
+		}
+		if _, err := d.ExecContext(ctx, `INSERT INTO users(id,username,status,sub_token,uuid,secret,wg_private_key,wg_public_key,created_at,updated_at,speed_limit_mbps) VALUES(1,'a','active','t1','u1','s','k','p',0,0,40),(2,'b','active','t2','u2','s','k','p',0,0,0)`); err != nil {
+			t.Fatal(err)
+		}
+		if err := Migrate(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+		var s1, s2, def string
+		d.QueryRowContext(ctx, `SELECT speed_scope FROM users WHERE id=1`).Scan(&s1)
+		d.QueryRowContext(ctx, `SELECT speed_scope FROM users WHERE id=2`).Scan(&s2)
+		d.QueryRowContext(ctx, `SELECT value FROM settings WHERE key='speed_limit_scope'`).Scan(&def)
+		if s1 != tc.want || s2 != tc.want || def != "total" {
+			t.Fatalf("stored %q: users %q/%q (want %q), new-user default %q (want total)", tc.stored, s1, s2, tc.want, def)
+		}
+		d.Close()
+	}
+}
+
+// v1.3.0 (schema 13) -> v1.4.0 (0014, 0015): every existing node is
+// an exit node, no tunnel exists, nothing is routed through a relay; one
+// tunnel per exit IP and ingress address/port is enforced by the schema.
+func TestMigrationV140TunnelsAdditive(t *testing.T) {
+	ctx := context.Background()
+	d := openAt(t, filepath.Join(t.TempDir(), "v130.db"), 13)
+	defer d.Close()
+	if _, err := d.ExecContext(ctx, `INSERT INTO nodes(id,name,address,created_at,updated_at) VALUES(1,'aws','n.example.test',0,0),(2,'hz','h.example.test',0,0)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ExecContext(ctx, `INSERT INTO node_ips(id,node_id,public_ip,local_ip,created_at,updated_at) VALUES(11,1,'198.51.100.7','10.0.0.7',0,0)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	var exits, tunnels int
+	d.QueryRowContext(ctx, `SELECT COUNT(*) FROM nodes WHERE role='exit'`).Scan(&exits)
+	d.QueryRowContext(ctx, `SELECT COUNT(*) FROM tunnels`).Scan(&tunnels)
+	if exits != 2 || tunnels != 0 {
+		t.Fatalf("after the upgrade: %d exit nodes (want 2), %d tunnels (want 0)", exits, tunnels)
+	}
+	// one tunnel per exit IP
+	d.ExecContext(ctx, `UPDATE nodes SET role='relay' WHERE id=2`)
+	ins := `INSERT INTO tunnels(name,relay_node_id,exit_node_id,exit_ip_id,slot,port,created_at,updated_at) VALUES(?,2,1,11,?,?,0,0)`
+	if _, err := d.ExecContext(ctx, ins, "t1", 1, 40001); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ExecContext(ctx, ins, "t2", 2, 40002); err == nil {
+		t.Fatal("a second tunnel to the same exit IP was accepted")
+	}
+	// an exit IP in use by a tunnel cannot be deleted
+	if _, err := d.ExecContext(ctx, `DELETE FROM node_ips WHERE id=11`); err == nil {
+		t.Fatal("exit IP of a tunnel deleted")
+	}
+}

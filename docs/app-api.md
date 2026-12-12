@@ -66,8 +66,39 @@ signer_sha256, min_sdk, notes_fa, notes_en, released_at}`.
 `{"version": "<hash>", "dns": [...], "endpoints": [AppEndpoint]}` — see
 `internal/subscription/appconfig.go`. `engine` is `xray` (with `outbound`,
 optional `extra_outbounds`), `ikev2` (with `ikev2{server, remote_id,
-username, password, ca_cert}`) or `none` (with `reason`: `ikev2_psk_eap`, `legacy_vpn`, `plain_unencrypted`, `unsupported link`). Contains the
+username, password, ca_cert}`: Android's own IKEv2 with a certificate),
+`charon` (v1.4.0, with `charon{mode, server, port, remote_id, username,
+password, psk}`) or `none` (with `reason`: `ikev2_server_id`, `ikev2_cert_ecdsa`, `plain_unencrypted`, `insecure_not_allowed`, `insecure_tls_engine`, `unsupported link`; panels before v1.4.0 also sent `ikev2_psk_eap` and `legacy_vpn`). Contains the
 user's proxy credentials: the app keeps it only in its encrypted store.
+
+`charon` endpoints run on the app's strongSwan helper (`android/charon`,
+GPLv2+): `mode` is `ikev2-psk-eap` (IKEv2, server authenticated with the
+PSK, user with EAP-MSCHAPv2) or `ikev1-xauth-psk` (IPsec XAuth: IKEv1 main
+mode PSK + XAuth). IKEv2 cores in `psk` mode use it with `remote_id` =
+the core's `server_address`; `cert` cores whose certificate path does not
+work on Android (server ID other than the address dialed, ECDSA
+certificate) use their PSK + EAP connection with `remote_id`
+`psk.<server_address>` when the core has a PSK, otherwise they stay `none`
+with the reason. `username` is the user's IPsec name (`u<id>`). App
+versions without the helper (before v1.1.0, or a build for another ABI)
+treat `charon` as unusable.
+
+v1.4.0: each endpoint has `security_class`, how its traffic is really
+protected: `reality`, `tls` (certificate verified or pinned), `tls_noverify`
+(TLS without verification and without a pin), `protocol` (the protocol's own
+encryption, no TLS: VMess, Shadowsocks AEAD, VLESS encryption, WireGuard),
+`ipsec`, `none`. `tls_noverify` and `none` endpoints are `engine: none`
+with `insecure_not_allowed` unless the panel setting `app_allow_insecure`
+is `1`; with it, `none` endpoints the engine accepts are offered and
+`tls_noverify` ones still get `insecure_tls_engine` (Xray 26 removed
+`allowInsecure`). Subscription links for other clients are unchanged. L2TP connections are
+not listed at all (v1.4.0): they stay on the subscription page and in the
+device profiles.
+v1.4.0 (W-16): on nodes whose agent has `device-creds`, the endpoints carry
+the device's own credentials (Xray UUID/password, Hysteria2 password,
+WireGuard key and address, EAP/XAuth name `u<user>.d<device>`); on older
+nodes the user's. The device's credentials are counted as its user's
+(traffic, quota, speed, access to dedicated/selected IPs).
 A user who may not connect (limited, expired, disabled, on hold) gets
 `{"version": "blocked-<status>", "blocked": "<status>", "endpoints": []}`.
 
@@ -77,7 +108,22 @@ A user who may not connect (limited, expired, disabled, on hold) gets
 `allowed` is false when the account may not connect (`status` says why) or,
 for `connecting`/`connected`, with `"reason": "session_limit"` when other
 devices of the user reported a connection in the last 10 minutes and the
-session limit is reached.
+session limit is reached, or (v1.4.0, `connecting` only) with
+`"reason": "device_limit"` when the account's device limit is already used
+by other devices online on the nodes — the app and every other client
+(V2Box, WireGuard, IKEv2, …) count against the same limit. How the nodes
+count a device (v1.4.0, W-16): an app device connects with its **own VPN
+credentials** (sent in `/config` on nodes whose agent has `device-creds`)
+and is one device wherever it connects from (`dev:<id>`; two phones behind
+one NAT address are two devices, an address change stays one); any other
+client uses the user's subscription credentials and is counted by its
+client address (clients behind one NAT address count once — a physical
+device cannot be told apart from the protocol data). Revoking or signing
+out an app device removes its credentials from every node and closes its
+connections at once.
+v1.4.0: the answer has `server_time_ms` (the panel's clock); before a
+Shadowsocks 2022 (limit 30 s) or VMess (120 s) connection the app compares
+the phone's clock with it and reports `clock_skew` instead of retrying.
 
 ### `GET /whoami` (bearer)
 `{"ip": "…", "geo": {country, country_code, region, city, postal, lat, lon, accuracy_km, source, manual}}`

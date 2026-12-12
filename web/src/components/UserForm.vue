@@ -18,6 +18,8 @@ const f = ref({
   expire: u ? (u.expire_at ?? (u.on_hold && u.on_hold_days ? Math.floor(Date.now() / 1000) + u.on_hold_days * 86400 : null)) : null,
   devices: u?.device_limit || '',
   speed: u?.speed_limit_mbps || '',
+  // v1.4.0: per-user scope; '' on creation = the panel's default for new users
+  scope: u?.speed_scope || '',
   note: u?.note || '',
   onHold: !!u?.on_hold,
   groups: [...(u?.group_ids || [])],
@@ -43,7 +45,7 @@ async function save() {
   const gb = parseGB(f.value.gb)
   if (Number.isNaN(gb)) { err.value = t('حجم نامعتبر است'); return }
   const body = { username: f.value.username, data_limit_gb: gb, expire_at: f.value.expire, device_limit: Number(f.value.devices) || 0,
-    speed_limit_mbps: Number(f.value.speed) || 0, note: f.value.note, on_hold: f.value.onHold && !!f.value.expire, group_ids: f.value.groups }
+    speed_limit_mbps: Number(f.value.speed) || 0, speed_scope: f.value.scope, note: f.value.note, on_hold: f.value.onHold && !!f.value.expire, group_ids: f.value.groups }
   if (!u && f.value.newGroup !== 'none') {
     const name = f.value.newGroup === 'same' ? f.value.username : f.value.groupName.trim()
     if (!name) { err.value = t('نام گروه جدید را وارد کنید'); return }
@@ -67,6 +69,13 @@ async function save() {
       <label class="f">{{ t('تاریخ انقضا') }}<JalaliDate v-model="f.expire" /><span class="hint">{{ t('خالی = بدون انقضا') }}</span></label>
       <label class="f">{{ t('محدودیت دستگاه') }}<input data-testid="uf-devices" v-model="f.devices" type="number" min="0" class="ltr" :placeholder="t('نامحدود')"><span class="hint">{{ t('مجموع دستگاه‌های همزمان در همه پروتکل‌ها') }}</span></label>
       <label class="f">{{ t('محدودیت سرعت (Mbps)') }}<input data-testid="uf-speed" v-model="f.speed" type="number" min="0" class="ltr" :placeholder="t('نامحدود')"><span class="hint">{{ t('خالی = سرعت نامحدود') }}</span></label>
+      <label v-if="Number(f.speed) > 0" class="f">{{ t('دامنه محدودیت سرعت') }}
+        <select data-testid="uf-speed-scope" v-model="f.scope">
+          <option v-if="!u" value="">{{ t('پیش‌فرض پنل برای کاربران جدید') }}</option>
+          <option value="total">{{ t('سقف مشترک در کل سیستم') }}</option>
+          <option value="node">{{ t('سقف جداگانه در هر نود') }}</option>
+        </select>
+        <span class="hint">{{ f.scope === 'node' ? t('هر نود جداگانه تا این سرعت اجازه می‌دهد؛ با دو نود هم‌زمان تا دو برابر.') : t('یک سقف برای مجموع همه نودها، IPها، پروتکل‌ها و دستگاه‌های کاربر؛ بین نودهای فعال بر اساس مصرف تقسیم می‌شود.') }}</span></label>
       <div class="full"><Switch v-model="f.onHold" :label="t('شروع انقضا از اولین اتصال')" /><div class="hint muted small" v-if="f.onHold && !f.expire">{{ t('برای این گزینه تاریخ انقضا را انتخاب کنید؛ مدت آن از اولین اتصال حساب می‌شود') }}</div></div>
       <label class="f full">{{ t('یادداشت') }}<textarea data-testid="uf-note" v-model="f.note" maxlength="1000" style="min-height:60px"></textarea></label>
       <div class="full">

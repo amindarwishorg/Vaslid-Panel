@@ -33,7 +33,16 @@ type Context struct {
 	// DedicatedIPs: the user's own dedicated IPs ("ip (domain)"), shown on
 	// the page when the admin allows it
 	DedicatedIPs []string
+	// AllowInsecureApp: the app may use Xray configs with an unverified TLS
+	// certificate (panel setting, default off; v1.4.0)
+	AllowInsecureApp bool
+	// DeviceID (W-16): User carries this app device's own credentials
+	// (AppConfigFor); 0 = the user's.
+	DeviceID int64
 }
+
+// vpnName is the EAP/XAuth name of the credentials in use.
+func (c *Context) vpnName() string { return contract.DeviceEmail(c.User.ID, c.DeviceID) }
 
 // Item is one rendered connection of the user.
 type Item struct {
@@ -290,7 +299,12 @@ func (c *Context) XrayLink(h *store.Host, ib *store.Inbound) string {
 	case "trojan":
 		return "trojan://" + url.PathEscape(u.Secret) + "@" + joinHostPort(h.Address, e.port) + "?" + q.Encode() + "#" + url.PathEscape(remark)
 	case "vmess":
-		v := map[string]any{"v": "2", "ps": remark, "add": h.Address, "port": strconv.Itoa(e.port), "id": u.UUID, "aid": "0", "scy": "auto",
+		v := map[string]any{"v": "2", "ps": remark, "add": h.Address, "port": strconv.Itoa(e.port), "id": u.UUID, "aid": "0",
+			// explicit cipher (v1.4.0): with "auto" sing-box based clients
+			// (Hiddify, NekoBox, …) pick no VMess encryption ("zero") on
+			// a TLS transport, which Xray 26 refuses (real test: Hiddify core
+			// 5.9.15/6.0.0, VMess WS TLS failed, aes-128-gcm works)
+			"scy": "aes-128-gcm",
 			"net": ib.Transport, "type": "none", "host": e.host, "path": e.path, "tls": "", "sni": "", "alpn": "", "fp": ""}
 		if ib.Transport == "grpc" {
 			v["path"], v["type"] = e.svc, "gun"
@@ -363,6 +377,9 @@ func (c *Context) Build() []Item {
 		case contract.ProtoHysteria2:
 			var hc protocols.HysteriaConfig
 			json.Unmarshal(core.Config, &hc)
+			if h.TunnelPort > 0 { // relay tunnel: the relay's port
+				hc.Port = h.TunnelPort
+			}
 			it.Port = hc.Port
 			q := url.Values{}
 			if o := core.Secrets["obfs_password"]; o != "" {
@@ -389,6 +406,12 @@ func (c *Context) Build() []Item {
 		case contract.ProtoWireGuard:
 			var wc protocols.WireGuardConfig
 			json.Unmarshal(core.Config, &wc)
+			if h.TunnelPort > 0 {
+				wc.Port = h.TunnelPort
+			}
+			if h.TunnelMTU > 0 && (wc.MTU == 0 || wc.MTU > h.TunnelMTU) {
+				wc.MTU = h.TunnelMTU
+			}
 			ip, err := protocols.WireGuardPeerIP(wc.Subnet, u.ID)
 			if err != nil {
 				continue

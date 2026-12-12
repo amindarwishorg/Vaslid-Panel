@@ -51,8 +51,9 @@ type hyAuthResp struct {
 
 // hyClient is one authenticated hysteria connection source.
 type hyClient struct {
-	Addr string // ip:port as seen by hysteria
-	At   time.Time
+	Addr   string // ip:port as seen by hysteria
+	At     time.Time
+	Device int64 // app device credential (W-16), 0 = the user's own
 }
 
 // splitHyAuth parses the client auth string: "u7:password" (URL userinfo
@@ -106,14 +107,21 @@ func (a *Agent) hyAuthenticate(coreID int64, req hyAuthReq) hyAuthResp {
 			if k, ok := a.kickedHy[strconv.FormatInt(uid, 10)+"|"+ip]; ok && time.Now().Before(k.until) {
 				return hyAuthResp{}
 			}
-			if !a.deviceAdmitLocked(uid, contract.DeviceIdentity(contract.ProtoHysteria2, "hy2ip:"+ip, ip)) {
+			devKey := contract.DeviceIdentity(contract.ProtoHysteria2, "hy2ip:"+ip, ip)
+			if u.Device > 0 { // an app device credential (W-16): one device wherever it is
+				devKey = contract.DeviceKeyOf(u.Device)
+				if k, ok := a.kickedHy[strconv.FormatInt(uid, 10)+"|"+devKey]; ok && time.Now().Before(k.until) {
+					return hyAuthResp{}
+				}
+			}
+			if !a.deviceAdmitLocked(uid, devKey) {
 				return hyAuthResp{} // device limit: refused before any traffic
 			}
 			if a.hyClients[uid] == nil {
 				a.hyClients[uid] = map[string]hyClient{}
 			}
 			_, seen := a.hyClients[uid][req.Addr]
-			a.hyClients[uid][req.Addr] = hyClient{Addr: req.Addr, At: time.Now()}
+			a.hyClients[uid][req.Addr] = hyClient{Addr: req.Addr, At: time.Now(), Device: u.Device}
 			// a new client address of a speed-limited user is shaped by
 			// address (tc u32): reshape now, not at the next 5 s tick. Real
 			// AWS node (v1.3.0-rc.3, 40 Mbit/s): Hysteria2 sent 150–200 MB
@@ -122,7 +130,7 @@ func (a *Agent) hyAuthenticate(coreID int64, req hyAuthReq) hyAuthResp {
 			if !seen && a.state.SpeedLimits[uid] > 0 {
 				a.triggerReshape()
 			}
-			return hyAuthResp{OK: true, ID: contract.UserEmail(uid)}
+			return hyAuthResp{OK: true, ID: contract.DeviceEmail(uid, u.Device)}
 		}
 	}
 	return hyAuthResp{}
@@ -261,11 +269,15 @@ func (a *Agent) hySessions(online map[int64]int) []contract.Session {
 		seen := map[string]bool{}
 		for _, c := range list {
 			ip := hostOf(c.Addr)
-			if seen[ip] {
+			dk := "hy2ip:" + ip
+			if c.Device > 0 {
+				dk = contract.DeviceKeyOf(c.Device)
+			}
+			if seen[dk] {
 				continue
 			}
-			seen[ip] = true
-			out = append(out, contract.Session{UserID: uid, Protocol: contract.ProtoHysteria2, DeviceKey: "hy2ip:" + ip, RemoteIP: ip, StartedAt: c.At.Unix()})
+			seen[dk] = true
+			out = append(out, contract.Session{UserID: uid, Protocol: contract.ProtoHysteria2, DeviceKey: dk, RemoteIP: ip, StartedAt: c.At.Unix()})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {

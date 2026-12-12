@@ -97,8 +97,12 @@ class VaslidVpnService : VpnService(), Platform {
         return pfd
     }
 
+    private var charon: CharonHelper? = null
+
     /** Starts (or restarts) the engine on the TUN. Blocking: call off the main thread. */
     fun startEngine(ep: Endpoint, dns: List<String>) {
+        if (ep.engine == "charon") return startCharon(ep, dns)
+        charon?.stop()
         val pfd = ensureTun(ep)
         Engine.stop()
         BootstrapDns.apply(this, underlying)
@@ -113,17 +117,94 @@ class VaslidVpnService : VpnService(), Platform {
 
     fun stopEngine() {
         try { Engine.stop() } catch (_: Exception) {}
+        charon?.stop()
+    }
+
+    private var charonDns: List<String> = emptyList()
+
+    /**
+     * IKEv2 PSK + EAP / IKEv1 XAuth through the strongSwan helper. The
+     * server name is resolved here on the real network (the helper cannot
+     * use DNS outside the tunnel). Returns when the tunnel is up; throws
+     * with the helper's failure otherwise.
+     */
+    private fun startCharon(ep: Endpoint, dns: List<String>) {
+        Engine.stop()
+        val o = JSONObject(ep.raw).optJSONObject("charon") ?: throw IllegalStateException("charon_config")
+        val host = o.optString("server")
+        val net = underlying
+        val addr = (if (net != null) net.getAllByName(host) else java.net.InetAddress.getAllByName(host))
+            .firstOrNull { it is java.net.Inet4Address }?.hostAddress ?: throw java.io.IOException("lookup")
+        charonDns = dns
+        val h = charon ?: CharonHelper(this).also { charon = it }
+        h.start(CharonHelper.Config(o.optString("mode"), addr, o.optInt("port", 500), o.optString("remote_id"),
+            o.optString("username"), o.optString("password"), o.optString("psk"), o.optString("ca_cert")))
+        val deadline = System.currentTimeMillis() + 30_000
+        while (true) {
+            when (val st = h.status.value) {
+                "up" -> { watchNetworks(); return }
+                "", "down" -> {}
+                else -> { h.stop(); throw java.io.IOException(if (st == "auth" || st == "peer_auth") "ike_$st" else "ike_failed") }
+            }
+            if (System.currentTimeMillis() > deadline) { h.stop(); throw java.io.IOException("ike_timeout") }
+            Thread.sleep(100)
+        }
+    }
+
+    /** The helper's state while connected ("" when not on the helper). */
+    val charonStatus get() = charon?.status
+
+    /**
+     * The TUN device the helper asked for: its virtual IP, DNS servers and
+     * routes. IPv6 is routed into the TUN as well (the tunnel carries IPv4
+     * only: IPv6 is dropped there, not leaked). Replaces the previous TUN
+     * (the new interface is up before the old one is closed).
+     */
+    fun establishCharonTun(m: CharonHelper.Frame): ParcelFileDescriptor {
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val b = Builder().setSession("Vaslid").setConfigureIntent(open)
+            .setMtu(m.first("mtu")?.toIntOrNull()?.coerceIn(1280, 1500) ?: 1400)
+        val addrs = m.all("addr")
+        if (addrs.isEmpty()) throw IllegalStateException("no address")
+        for (a in addrs) { val (ip, len) = a.split('/'); b.addAddress(ip, len.toInt()) }
+        b.addAddress("fdfe:dcba:9876::1", 126)
+        var routes = 0
+        for (r in m.all("route")) {
+            val (ip, len) = r.split('/')
+            if (len.toInt() == 0) { b.addRoute("0.0.0.0", 0) } else b.addRoute(ip, len.toInt())
+            routes++
+        }
+        if (routes == 0) b.addRoute("0.0.0.0", 0)
+        b.addRoute("::", 0)
+        val dns = m.all("dns").ifEmpty { charonDns }
+        for (d in dns) runCatching { b.addDnsServer(d) }
+        if (Build.VERSION.SDK_INT >= 29) b.setMetered(false)
+        underlying?.let { b.setUnderlyingNetworks(arrayOf(it)) }
+        val pfd = b.establish() ?: throw IllegalStateException("vpn_permission")
+        val old = tun
+        tun = pfd
+        if (old != null && old !== pfd) runCatching { old.close() }
+        return pfd
     }
 
     fun teardown() {
         stopEngine()
+        charon = null
         netCallback?.let { runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) } }
         netCallback = null
         try { tun?.close() } catch (_: Exception) {}
         tun = null
     }
 
-    /** Follows the real (non-VPN) networks: a change restarts the engine. */
+    /**
+     * Follows the real (non-VPN) network the system would use: a change
+     * restarts the engine. A phone often has Wi-Fi and mobile data up at the
+     * same time; only the best one counts (a plain network callback reports
+     * every matching network, and switching between them restarted the
+     * engine for nothing). Android 12+: the system's best match; older
+     * versions: keep the current network until it is lost, Wi-Fi/Ethernet
+     * before mobile data.
+     */
     private fun watchNetworks() {
         if (netCallback != null) return
         val cm = getSystemService(ConnectivityManager::class.java)
@@ -131,22 +212,41 @@ class VaslidVpnService : VpnService(), Platform {
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
-        val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                val prev = underlying
-                underlying = network
-                setUnderlyingNetworks(arrayOf(network))
-                if (prev != null && prev != network) VaslidApp.get(this@VaslidVpnService).connection.onNetworkChanged("network changed")
+        val candidates = LinkedHashMap<Network, Boolean>() // network -> unmetered transport (Wi-Fi/Ethernet)
+        fun switchTo(network: Network?, reason: String) {
+            val prev = underlying
+            if (network == prev) return
+            underlying = network
+            setUnderlyingNetworks(network?.let { arrayOf(it) })
+            if (prev != null || network == null) VaslidApp.get(this@VaslidVpnService).connection.onNetworkChanged(reason)
+        }
+        val cb = if (Build.VERSION.SDK_INT >= 31) {
+            object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) = switchTo(network, "network changed")
+                override fun onLost(network: Network) { if (network == underlying) switchTo(null, "network lost") }
             }
-
-            override fun onLost(network: Network) {
-                if (network == underlying) {
-                    underlying = null
-                    VaslidApp.get(this@VaslidVpnService).connection.onNetworkChanged("network lost")
+        } else {
+            object : ConnectivityManager.NetworkCallback() {
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    val fixed = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                    candidates[network] = fixed
+                    val cur = underlying
+                    when {
+                        cur == null -> switchTo(network, "network changed")
+                        cur != network && fixed && candidates[cur] != true -> switchTo(network, "network changed")
+                    }
+                }
+                override fun onLost(network: Network) {
+                    candidates.remove(network)
+                    if (network != underlying) return
+                    val next = candidates.entries.sortedByDescending { it.value }.firstOrNull()?.key
+                    switchTo(next, if (next == null) "network lost" else "network changed")
                 }
             }
         }
-        cm.registerNetworkCallback(req, cb)
+        val main = android.os.Handler(mainLooper)
+        if (Build.VERSION.SDK_INT >= 31) cm.registerBestMatchingNetworkCallback(req, cb, main)
+        else cm.registerNetworkCallback(req, cb, main)
         netCallback = cb
     }
 

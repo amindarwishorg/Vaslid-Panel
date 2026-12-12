@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/amindarwishorg/vaslid-panel/internal/attest"
+	"github.com/amindarwishorg/vaslid-panel/internal/contract"
+	"github.com/amindarwishorg/vaslid-panel/internal/protocols"
 	"github.com/amindarwishorg/vaslid-panel/internal/store"
 	"github.com/amindarwishorg/vaslid-panel/internal/subscription"
 	"github.com/amindarwishorg/vaslid-panel/internal/version"
@@ -319,6 +321,7 @@ func (s *Server) appEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.S.AppEvent(ctx, "login.ok", dev.UserID, dev.ID, ip, "confidence "+att.Confidence)
+	s.changed(r) // the new device's own VPN credentials go to the nodes (W-16)
 	writeJSON(w, 200, map[string]any{"device_id": dev.ID, "confidence": att.Confidence, "tokens": tok})
 }
 
@@ -451,7 +454,10 @@ func (s *Server) appConfig(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, 200, sc.AppConfig(s.hostMeta(ctx, sc)))
+	sc.AllowInsecureApp = s.S.Setting(ctx, store.SetAppAllowInsecure) == "1"
+	// W-16: this device's own VPN credentials (nil: none yet / revoked)
+	dev, _ := s.S.DeviceCredOf(ctx, d.ID)
+	writeJSON(w, 200, sc.AppConfigFor(s.hostMeta(ctx, sc), dev))
 }
 
 // hostMeta adds node name, country and IP access mode to endpoints.
@@ -466,13 +472,34 @@ func (s *Server) hostMeta(ctx context.Context, sc *subscription.Context) map[int
 		m := subscription.HostMeta{NodeID: *h.NodeID}
 		if n != nil {
 			m.NodeName, m.Country = n.Name, n.Country
+			m.DevCreds = protocols.NodeHasFeature(n, contract.FeatureDeviceCreds)
 		}
 		if _, ok := ipsByNode[*h.NodeID]; !ok {
 			ipsByNode[*h.NodeID], _ = s.S.ListNodeIPs(ctx, *h.NodeID)
 		}
+		// v1.4.0 (W-36): country code and city for the app's flags and
+		// groups, from the geo of the host's own IP, else the node's
+		// primary IP
+		var geoIP, primary *store.NodeIP
 		for _, ip := range ipsByNode[*h.NodeID] {
 			if ip.PublicIP == h.Address || (ip.Domain != "" && strings.EqualFold(ip.Domain, h.Address)) {
 				m.Access = ip.Access
+				geoIP = ip
+			}
+			if h.IPID != nil && ip.ID == *h.IPID {
+				geoIP = ip
+			}
+			if ip.IsMain() && primary == nil {
+				primary = ip
+			}
+		}
+		if geoIP == nil || geoIP.Geo == nil {
+			geoIP = primary
+		}
+		if geoIP != nil && geoIP.Geo != nil {
+			m.CountryCode, m.City = strings.ToUpper(geoIP.Geo.CountryCode), geoIP.Geo.City
+			if m.Country == "" {
+				m.Country = geoIP.Geo.Country
 			}
 		}
 		out[h.ID] = m
@@ -509,12 +536,29 @@ func (s *Server) appState(w http.ResponseWriter, r *http.Request) {
 		appErr(w, 401, "account_deleted", "این حساب حذف شده است", "this account was deleted")
 		return
 	}
-	resp := map[string]any{"allowed": store.Allowed(u.Status), "status": u.Status, "settings_version": s.S.AppSettings(ctx).Version}
+	resp := map[string]any{"allowed": store.Allowed(u.Status), "status": u.Status, "settings_version": s.S.AppSettings(ctx).Version,
+		// v1.4.0: the app checks the phone's clock against it (Shadowsocks
+		// 2022 refuses more than 30 s difference, VMess more than 120 s)
+		"server_time_ms": time.Now().UnixMilli()}
 	if req.State == "connecting" || req.State == "connected" {
 		a, _ := s.S.GetAppAccess(ctx, u.ID, false)
 		if lim := a.EffMaxSessions; lim > 0 && s.S.ActiveAppSessions(ctx, u.ID, d.ID, 600) >= lim {
 			resp["allowed"] = false
 			resp["reason"] = "session_limit"
+			writeJSON(w, 200, resp)
+			return
+		}
+	}
+	// v1.4.0 (W-14): the account's device limit is one limit for the app
+	// and every other client: on "connecting" (the tunnel is not up yet, so
+	// this request comes from the address the nodes will see) the devices
+	// online on any node — other than this one — must leave room. The nodes
+	// enforce the same union (device leases); this gives the app the reason
+	// instead of a connection that silently fails.
+	if req.State == "connecting" && u.DeviceLimit > 0 {
+		if n := s.otherOnlineDevices(ctx, u.ID, clientIP(r)); n >= u.DeviceLimit {
+			resp["allowed"] = false
+			resp["reason"] = "device_limit"
 			writeJSON(w, 200, resp)
 			return
 		}
@@ -525,6 +569,24 @@ func (s *Server) appState(w http.ResponseWriter, r *http.Request) {
 	}
 	s.S.TouchAppDevice(ctx, d.ID, clientIP(r), "", 0, st, clipStr(req.Protocol, 20), req.HostID)
 	writeJSON(w, 200, resp)
+}
+
+// otherOnlineDevices counts the user's devices online on the nodes (one
+// per client address, as the nodes' device leases count them) other than
+// the address ip.
+func (s *Server) otherOnlineDevices(ctx context.Context, uid int64, ip string) int {
+	sessions, err := s.S.ActiveSessions(ctx, uid)
+	if err != nil {
+		return 0
+	}
+	self := contract.DeviceIdentity("", "", ip)
+	seen := map[string]bool{}
+	for _, se := range sessions {
+		if id := contract.DeviceIdentity(se.Protocol, se.DeviceKey, se.RemoteIP); id != self {
+			seen[id] = true
+		}
+	}
+	return len(seen)
 }
 
 func clipStr(s string, n int) string {
@@ -552,6 +614,7 @@ func (s *Server) appLogout(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	s.changed(r) // the device's own VPN credentials leave the nodes (W-16)
 	s.S.AppEvent(r.Context(), "logout", d.UserID, d.ID, clientIP(r), "")
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }

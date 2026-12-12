@@ -1,4 +1,5 @@
 <script setup>
+import Icon from './Icon.vue'
 // User popup: status, usage, days left, device/speed limits, created at,
 // groups, subscription link + buttons (links, devices, edit, reset, disable, delete).
 import { ref, onMounted, computed } from 'vue'
@@ -90,7 +91,7 @@ const protoTitle = { vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan', shadowsoc
           <div class="row"><Copy :text="it.text" small :label="t('کپی متن')" /></div>
         </template>
         <div class="row" v-if="it.files?.length" style="margin-top:6px">
-          <button class="sm" v-for="f in it.files" :key="f.kind" @click="download(it, f)">⬇ {{ f.name }}</button>
+          <button class="sm" v-for="f in it.files" :key="f.kind" @click="download(it, f)"><Icon name="download" />{{ f.name }}</button>
         </div>
         <div class="muted small" v-for="n in it.notes || []" :key="n">⚠ {{ n }}</div>
       </div>
@@ -129,7 +130,7 @@ const protoTitle = { vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan', shadowsoc
             <div class="muted small" v-if="d.hwid">HWID: <span class="ltr">{{ d.hwid }}</span></div>
             <div class="muted small">IP: <span class="ltr">{{ d.ip }}</span> — {{ t('اولین') }}: {{ toFa(formatJalali(d.first_seen, true)) }} — {{ t('آخرین') }}: {{ ago(d.last_seen) }} — {{ t('دریافت اشتراک') }}: {{ toFa(d.fetches) }}</div></div>
           <div class="row" style="gap:4px">
-            <button class="sm" @click="renameDevice(d)" data-testid="dev-rename">✎</button>
+            <button class="sm" @click="renameDevice(d)" data-testid="dev-rename" :aria-label="t('ویرایش')"><Icon name="edit" /></button>
             <button class="sm" v-if="d.online" @click="disconnectDevice(d)" data-testid="dev-disconnect">{{ t('قطع اتصال') }}</button>
             <button class="danger sm" @click="delDevice(d)">{{ t('حذف') }}</button>
           </div>
@@ -164,12 +165,12 @@ const protoTitle = { vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan', shadowsoc
       </div>
     </div>
     <template #footer v-if="u">
-      <button data-testid="ud-links" @click="openLinks">🔗 {{ t('لینک‌ها') }}</button>
-      <button data-testid="ud-devices-btn" @click="openDevices">📱 {{ t('دستگاه‌ها') }}</button>
-      <button data-testid="ud-app" @click="view = 'app'">📲 {{ t('اپلیکیشن') }}</button>
-      <button data-testid="ud-edit" @click="view = 'edit'">✎ {{ t('ویرایش') }}</button>
-      <button data-testid="ud-reset-usage" @click="resetUsage">↺ {{ t('صفر کردن مصرف') }}</button>
-      <button data-testid="ud-reset-links" @click="resetLinks">⟳ {{ t('ریست لینک‌ها') }}</button>
+      <button data-testid="ud-links" @click="openLinks"><Icon name="link" />{{ t('لینک‌ها') }}</button>
+      <button data-testid="ud-devices-btn" @click="openDevices"><Icon name="phone" />{{ t('دستگاه‌ها') }}</button>
+      <button data-testid="ud-app" @click="view = 'app'"><Icon name="app" />{{ t('اپلیکیشن') }}</button>
+      <button data-testid="ud-edit" @click="view = 'edit'"><Icon name="edit" />{{ t('ویرایش') }}</button>
+      <button data-testid="ud-reset-usage" @click="resetUsage"><Icon name="reset" />{{ t('صفر کردن مصرف') }}</button>
+      <button data-testid="ud-reset-links" @click="resetLinks"><Icon name="refresh" />{{ t('ریست لینک‌ها') }}</button>
       <button data-testid="ud-toggle-status" :class="u.status === 'disabled' ? '' : 'danger'" @click="toggleDisable">{{ u.status === 'disabled' ? t('فعال کردن') : t('غیرفعال کردن') }}</button>
       <button class="danger solid" data-testid="ud-delete" @click="remove">{{ t('حذف کاربر') }}</button>
     </template>

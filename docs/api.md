@@ -135,6 +135,26 @@ unless the field name says `_gb` / `_mbps`.
 | POST | /api/nodes/{id}/ips/{ipid}/{action} | nodes | `assign` `{user_id}` (available/reserved only; 409 on a concurrent assignment; one IP per user per node), `access` `{access: selected\|public, user_ids[]}` (v1.1.0: free IP or an IP that already is selected/public; removed users' sessions are closed; a dedicated IP must be released first), `release` (→ releasing until the node applied it, then available), `disable`, `enable`, `reserve` |
 | GET | /api/users/{id}/ips | users | dedicated IPs the user owns |
 | PUT | /api/nodes/{id}/ips/{ipid}/geo | nodes | v1.3.0: approximate location of the IP `{country, country_code, region, city, postal, lat, lon, accuracy_km}` (stored as manual; a lookup never overwrites it), `null` clears it. Used by the app's optional location sync |
+| POST | /api/nodes/ips/geo/refresh | nodes | v1.4.0: looks up the location of every node address now (ipwho.is, then ipapi.co, then the provider's data centre; manual entries stay) → `{updated}`. The panel also does this on its own every 10 minutes for missing or 30-day-old locations (GeoIP setting on) |
+
+### Relay tunnels (v1.4.0, docs/tunnel.md)
+A relay is a node with role `relay` (`POST /api/nodes` with `"role": "relay"`, installed with the node SSH install or the node install command); it serves no cores. A tunnel joins a relay to ONE exit IP of a pool.
+
+| Method | Path | Perm | Body / notes |
+|---|---|---|---|
+| PUT | /api/nodes/{id}/role | nodes | `{role: exit\|relay}` — refused while the node has cores or tunnels |
+| GET | /api/tunnels | nodes | `{tunnels[], relays[]}`: every tunnel with `relay_name`, `exit_name`, `exit_ip`, `endpoint` (what clients dial), `routes` (clients are sent to the relay now), `ports[{proto, ingress_port, exit_port, kind}]`, `status` (pending\|provisioning\|active\|degraded\|reconnecting\|unreachable\|failed\|disabled\|recovering), `health{relay, exit, expected_egress, egress_ok, skipped}`; every relay with its load (`cpu_percent`, memory, `rx_rate`/`tx_rate`, forwarded connections `conns`). Keys are never returned |
+| POST | /api/tunnels | nodes | `{name, relay_node_id, exit_ip_id, engine: wireguard\|ipsec, ingress_ip?, ingress_domain?, mode: strict\|fallback, scope: all\|selected, core_ids[]}` → the tunnel (disabled). One tunnel per exit IP |
+| PUT / DELETE | /api/tunnels/{id} | nodes | edit (the exit IP cannot change) / delete (only the tunnel: nodes, IPs, cores, hosts, users untouched) |
+| POST | /api/tunnels/{id}/enable | nodes | assigns the relay ports (400 on a port conflict or an IP without cores) and starts provisioning; clients move to the relay after the first healthy check (handshake, probes through the tunnel, the exit IP's egress verified) |
+| POST | /api/tunnels/{id}/disable | nodes | clients back to the exit IP at once; both nodes remove the tunnel |
+| POST | /api/tunnels/{id}/rotate-keys | nodes | new WireGuard keys / IPsec PSK; both sides renegotiate |
+| POST | /api/tunnels/{id}/restart | nodes | both nodes apply the tunnel again |
+| POST | /api/tunnels/{id}/test | nodes | syncs both nodes now and returns the tunnel after a fresh health check |
+| GET | /api/tunnels/{id}/events | nodes | `{events[{at, kind, detail}]}` (status changes, key rotations, admin actions) |
+| POST | /api/tunnels/benchmark | nodes | `{relay_node_id, exit_ip_id, seconds?}` → `{job_id}`: measures the direct path and every engine on temporary tunnels (RTT, jitter, loss, MTU, upload/download/both-ways Mbit/s, CPU of both nodes, handshake time) and recommends an engine |
+| GET | /api/tunnels/benchmark | nodes | `?relay_node_id&exit_ip_id` → `{benchmark{results[], recommended, created_at}}` (the latest) |
+| GET | /api/echo-ip | public | the caller's address as text (exit IP verification; rate limited) |
 
 ### Cores (protocols), inbounds, routing
 | Method | Path | Perm | Body / notes |
@@ -158,7 +178,7 @@ unless the field name says `_gb` / `_mbps`.
 | Method | Path | Perm | Body / notes |
 |---|---|---|---|
 | GET | /api/settings | settings | |
-| PUT | /api/settings | settings | any of `panel_domain, panel_path, sub_domain, sub_path, acme_email, geoip_enabled, server_name, vpn_dns, speed_limit_scope (node\|total), xray_proxy_header, sub_show_dedicated_ip (0\|1), device_expiry_days (0–3650, v1.1.0: subscription devices not seen for that many days are removed; 0 = never)` |
+| PUT | /api/settings | settings | any of `panel_domain, panel_path, sub_domain, sub_path, acme_email, geoip_enabled, server_name, vpn_dns, speed_limit_scope (node\|total), xray_proxy_header, sub_show_dedicated_ip (0\|1), device_expiry_days (0–3650, v1.1.0: subscription devices not seen for that many days are removed; 0 = never), app_allow_insecure (0\|1, v1.4.0: the app may use Xray configs whose TLS certificate is not verified; default 0)`; v1.4.0: speed_limit_scope is the scope of NEW users (default total), each user has its own `speed_scope` |
 | POST | /api/settings/ssl | settings | obtain the panel certificate now |
 | GET | /api/settings/backup | owner | downloads a `.tar.gz` (DB snapshot + master key + CA key: owner only since v1.0.0) |
 | POST | /api/settings/restore | owner | multipart upload of a backup |
@@ -233,6 +253,7 @@ another node's certificate is refused.
 | POST | /v1/cert/csr | new node key (kept on the node, 0600) → `{csr}` |
 | POST | /v1/cert/install | `{cert_pem}` — must be issued by the panel CA for this node and match the pending key; served at once |
 | GET | /v1/ping | `?target=host:port` TCP latency from the node |
+| POST | /v1/tunnel/bench | v1.4.0: `contract.TunnelBenchRequest` `{action: listen\|run\|result\|stop, spec, seconds, direct_addr?}` — temporary benchmark tunnel (slots 16001+); `run` starts the measurement on the relay and returns at once, `result` → `{done, result}` |
 
 Types: `internal/contract/contract.go`. A breaking change bumps
 `version.ContractVersion`; agents report it and the panel refuses mismatches.

@@ -28,6 +28,9 @@ mkdir -p android/app/libs
 (cd android/engine && go test ./... && GOFLAGS=-mod=mod gomobile bind -target=android/arm64,android/arm,android/amd64 \
   -androidapi 26 -javapkg com.vaslid -trimpath -ldflags="-s -w -buildid= -checklinkname=0" -o ../app/libs/vaslid-engine.aar .)
 
+# IPsec helper (strongSwan charon, GPLv2+): IKEv2 PSK + EAP and IPsec XAuth
+bash android/charon/build.sh arm64-v8a armeabi-v7a x86_64
+
 # app
 # third-party notices shown in the app (Account -> Open-source licences)
 mkdir -p android/app/src/main/assets
@@ -38,6 +41,26 @@ OUT="$ROOT/dist/android"
 rm -rf "$OUT"; mkdir -p "$OUT"
 cp android/app/build/outputs/apk/direct/release/app-direct-release.apk "$OUT/Vaslid-VPN-$V.apk"
 cp android/app/build/outputs/bundle/playRelease/app-play-release.aab "$OUT/Vaslid-VPN-$V-play.aab"
+# the helper must be in every release (an APK without it would silently
+# offer fewer protocols)
+# (the listings are read whole first: under pipefail, `unzip | grep -q`
+# fails when grep exits at the first match and unzip gets SIGPIPE)
+apk_list=$(unzip -Z1 "$OUT/Vaslid-VPN-$V.apk")
+aab_list=$(unzip -Z1 "$OUT/Vaslid-VPN-$V-play.aab")
+for abi in arm64-v8a armeabi-v7a; do
+  grep -qx "lib/$abi/libvaslidcharon.so" <<<"$apk_list" || { echo "APK without the IPsec helper ($abi)" >&2; exit 1; }
+done
+for abi in arm64-v8a armeabi-v7a x86_64; do
+  grep -qx "base/lib/$abi/libvaslidcharon.so" <<<"$aab_list" || { echo "AAB without the IPsec helper ($abi)" >&2; exit 1; }
+done
+# GPL: the complete corresponding source of the helper binaries (bridge,
+# build script, pinned upstream archives) next to the APK
+CS="$OUT/Vaslid-VPN-$V-ipsec-helper-source"
+mkdir -p "$CS/upstream"
+git archive --format=tar HEAD android/charon | tar -x -C "$CS"
+cp android/charon/build/dl/strongswan-*.tar.bz2 android/charon/build/dl/openssl-*.tar.gz "$CS/upstream/"
+tar -C "$OUT" -czf "$CS.tar.gz" "$(basename "$CS")"
+rm -rf "$CS"
 BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
 "$BT/apksigner" verify --print-certs "$OUT/Vaslid-VPN-$V.apk" | grep -E 'SHA-256' | head -1 > "$OUT/Vaslid-VPN-SIGNER.txt"
 # SBOM (engine modules compiled in + release runtime classpath) and the
@@ -48,5 +71,5 @@ T=$(mktemp -d)
 python3 -I scripts/android/sbom.py "$V" "$T/go.json" "$T/gradle.txt" > "$OUT/Vaslid-VPN-$V.sbom.cdx.json"
 rm -rf "$T"
 cp android/app/src/main/assets/third_party_notices.txt "$OUT/Vaslid-VPN-$V-THIRD_PARTY_NOTICES.txt"
-(cd "$OUT" && sha256sum -- *.apk *.aab *.json *.txt > Vaslid-VPN-SHA256SUMS)
+(cd "$OUT" && sha256sum -- *.apk *.aab *.json *.txt *.tar.gz > Vaslid-VPN-SHA256SUMS)
 echo "built $OUT:"; ls -la "$OUT"; cat "$OUT/Vaslid-VPN-SIGNER.txt"

@@ -1,0 +1,333 @@
+package agent
+
+import (
+	"context"
+	"encoding/binary"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/amindarwishorg/vaslid-panel/internal/contract"
+)
+
+const (
+	tkA = "YH3t0k4qZ4p7nQ8V5h6Gx1x3Yb0c9u2w1v4r6s8t0kE="
+	tkB = "gHYdmy3q2D4tHn8Fq7W3l0b6b0eM7fJ4xE9u6pP0lW0="
+)
+
+func tunPair() (relay, exit contract.TunnelSpec) {
+	relay = contract.TunnelSpec{ID: 3, Slot: 7, Version: 2, Role: "relay", Engine: contract.TunnelWireGuard, PeerAddr: "98.84.45.65", Port: 40007,
+		PrivateKey: tkA, PeerPublicKey: tkB, PSK: tkA, MTU: 1420, InnerLocal: "100.100.0.29", InnerPeer: "100.100.0.30", ExitLocal: "172.31.15.132",
+		IngressIP: "91.107.246.197", Ports: []contract.TunnelPort{{Proto: "tcp", Ingress: 443, Exit: 443}, {Proto: "udp", Ingress: 500, Exit: 500}, {Proto: "udp", Ingress: 20000, Exit: 51820}}}
+	exit = relay
+	exit.Role, exit.PeerAddr, exit.InnerLocal, exit.InnerPeer, exit.IngressIP, exit.Strict = "exit", "91.107.246.197", "100.100.0.30", "100.100.0.29", "", true
+	return
+}
+
+func TestValidTunnel(t *testing.T) {
+	r, e := tunPair()
+	for _, s := range []contract.TunnelSpec{r, e} {
+		if err := validTunnel(s, false); err != nil {
+			t.Fatalf("valid spec refused: %v", err)
+		}
+	}
+	bad := []func(*contract.TunnelSpec){
+		func(s *contract.TunnelSpec) { s.Slot = 16001 }, // benchmark slot in a state
+		func(s *contract.TunnelSpec) { s.ExitLocal = "1.2.3.4; reboot" },
+		func(s *contract.TunnelSpec) { s.PeerAddr = "a b" },
+		func(s *contract.TunnelSpec) { s.PrivateKey = "x" },
+		func(s *contract.TunnelSpec) { s.Ports = []contract.TunnelPort{{Proto: "icmp", Ingress: 1, Exit: 1}} },
+		func(s *contract.TunnelSpec) { s.Engine = "gre" }, // never an unencrypted engine
+		func(s *contract.TunnelSpec) { s.IngressIP = "" },
+		func(s *contract.TunnelSpec) { s.MTU = 9000 },
+		func(s *contract.TunnelSpec) {
+			s.Engine, s.PSK, s.LocalID, s.PeerID = contract.TunnelIPsec, "short", "relay-7.tunnel.vaslid", "exit-7.tunnel.vaslid"
+		},
+		func(s *contract.TunnelSpec) {
+			s.Engine, s.PSK, s.LocalID, s.PeerID = contract.TunnelIPsec, strings.Repeat("a", 40)+"\"", "relay-7.tunnel.vaslid", "exit-7.tunnel.vaslid"
+		},
+	}
+	for i, f := range bad {
+		s := r
+		f(&s)
+		if validTunnel(s, false) == nil {
+			t.Errorf("bad spec %d accepted", i)
+		}
+	}
+}
+
+func TestRenderTunnelIPTables(t *testing.T) {
+	r, e := tunPair()
+	rel := RenderTunnelIPTables([]contract.TunnelSpec{r})
+	for _, want := range []string{
+		// clients' packets to the ingress ports are marked and DNATed, never SNATed
+		"-A VASLID-TUN-PRE -d 91.107.246.197/32 -p udp --dport 20000 -j MARK --set-xmark 0x40000007/0xf000ffff",
+		"-A VASLID-TUN-NAT -d 91.107.246.197/32 -p tcp --dport 443 -j DNAT --to-destination 172.31.15.132:443",
+		"-A VASLID-TUN-NAT -d 91.107.246.197/32 -p udp --dport 20000 -j DNAT --to-destination 172.31.15.132:51820",
+		// only DNATed traffic to the exit address goes in; only its replies come out
+		"-A VASLID-TUN-FWD -o vt7 -d 172.31.15.132/32 -m mark --mark 0x40000007/0xf000ffff -m conntrack --ctstate DNAT -j ACCEPT",
+		"-A VASLID-TUN-FWD -i vt7 -s 172.31.15.132/32 -m conntrack --ctstate RELATED,ESTABLISHED -m conntrack --ctstate DNAT -j ACCEPT",
+		"-A VASLID-TUN-FWD -i vt7 -j DROP", "-A VASLID-TUN-FWD -o vt7 -j DROP",
+		"-A VASLID-TUN-IN -i vt7 -j DROP",
+		"-A VASLID-TUN-MSS -o vt7 -p tcp -m tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu",
+	} {
+		if !strings.Contains(rel, want+"\n") {
+			t.Errorf("relay rules miss %q:\n%s", want, rel)
+		}
+	}
+	if strings.Contains(rel, "SNAT") || strings.Contains(rel, "MASQUERADE") {
+		t.Error("the relay must keep the client's address (no SNAT/MASQUERADE)")
+	}
+	ex := RenderTunnelIPTables([]contract.TunnelSpec{e})
+	for _, want := range []string{
+		"-A VASLID-TUN-PRE -i vt7 -m policy --dir in --pol none -j CONNMARK --set-xmark 0x40000007/0xf000ffff",
+		"-A VASLID-TUN-OUT -m connmark --mark 0x40000007/0xf000ffff -j MARK --set-xmark 0x40000007/0xf000ffff",
+		"-A VASLID-TUN-IN -i vt7 -d 172.31.15.132/32 -p udp --dport 51820 -j RETURN",
+		"-A VASLID-TUN-IN -i vt7 -j DROP",
+		// strict: the forwarded ports refuse new direct clients
+		"-A VASLID-TUN-IN ! -i vt7 -d 172.31.15.132/32 -p tcp --dport 443 -m conntrack --ctstate NEW -j DROP",
+		"-A VASLID-TUN-IN -s 91.107.246.197/32 -p udp --dport 40007 -j ACCEPT",
+	} {
+		if !strings.Contains(ex, want+"\n") {
+			t.Errorf("exit rules miss %q:\n%s", want, ex)
+		}
+	}
+	if strings.Contains(ex, "DNAT") {
+		t.Error("the exit side has no DNAT")
+	}
+	// IPsec clients through the tunnel: only decrypted traffic passes, and
+	// only when the tunnel carries NAT-T (found on the real exit: the
+	// decrypted inner packets of an IKEv2 client were dropped as "from vt7")
+	if strings.Contains(ex, "--pol ipsec") {
+		t.Error("ipsec exception without NAT-T ports")
+	}
+	e4 := e
+	e4.Ports = append(append([]contract.TunnelPort{}, e.Ports...), contract.TunnelPort{Proto: "udp", Ingress: 4500, Exit: 4500})
+	ex4 := RenderTunnelIPTables([]contract.TunnelSpec{e4})
+	for _, want := range []string{"-A VASLID-TUN-IN -i vt7 -d 172.31.15.132/32 -m policy --dir in --pol ipsec -j RETURN",
+		"-A VASLID-TUN-FWD -i vt7 -m policy --dir in --pol ipsec -j RETURN"} {
+		if !strings.Contains(ex4, want+"\n") {
+			t.Errorf("exit with NAT-T misses %q:\n%s", want, ex4)
+		}
+	}
+	if strings.Index(ex4, "-A VASLID-TUN-FWD -i vt7 -m policy") > strings.Index(ex4, "-A VASLID-TUN-FWD -i vt7 -j DROP") {
+		t.Error("ipsec exception after the drop")
+	}
+	// IPsec engine: the relay's traffic is what exactly the tunnel SA
+	// decrypted; clients' inner traffic is a client SA inside it
+	e5 := e4
+	e5.Engine = contract.TunnelIPsec
+	ex5 := RenderTunnelIPTables([]contract.TunnelSpec{e5})
+	for _, want := range []string{
+		"-A VASLID-TUN-PRE -i vt7 -m policy --dir in --pol ipsec --strict --reqid 20007 -j CONNMARK --set-xmark 0x40000007/0xf000ffff",
+		"-A VASLID-TUN-IN -i vt7 -d 172.31.15.132/32 -m policy --dir in --pol ipsec --strict --proto esp --next --reqid 20007 -j RETURN",
+		"-A VASLID-TUN-FWD -i vt7 -m policy --dir in --pol ipsec --strict --proto esp --next --reqid 20007 -j RETURN",
+	} {
+		if !strings.Contains(ex5, want+"\n") {
+			t.Errorf("ipsec-engine exit misses %q:\n%s", want, ex5)
+		}
+	}
+	if strings.Contains(ex5, "--pol none") || strings.Contains(ex5, "--pol ipsec -j") {
+		t.Errorf("ipsec-engine exit uses a match that cannot tell the tunnel SA from a client SA:\n%s", ex5)
+	}
+	e.Strict = false
+	if strings.Contains(RenderTunnelIPTables([]contract.TunnelSpec{e}), "! -i vt7") {
+		t.Error("non-strict exit must accept direct clients")
+	}
+	// the agent API / SSH are never reachable from a tunnel: no ACCEPT for them
+	if strings.Contains(ex, "--dport 62050") || strings.Contains(ex, "--dport 22 ") {
+		t.Error("management ports in tunnel rules")
+	}
+}
+
+func TestRenderTunSwan(t *testing.T) {
+	r, e := tunPair()
+	for _, s := range []*contract.TunnelSpec{&r, &e} {
+		s.Engine, s.PSK, s.PrivateKey, s.PeerPublicKey = contract.TunnelIPsec, strings.Repeat("k", 43), "", ""
+	}
+	r.LocalID, r.PeerID, e.LocalID, e.PeerID = "relay-7.tunnel.vaslid", "exit-7.tunnel.vaslid", "exit-7.tunnel.vaslid", "relay-7.tunnel.vaslid"
+	rc := RenderTunSwan([]contract.TunnelSpec{r})
+	for _, want := range []string{"remote_addrs = 98.84.45.65", "remote_port = 51501", "encap = yes", "if_id_in = 7", "reqid = 20007",
+		"remote_ts = 172.31.15.132/32,100.100.0.30/32", "start_action = start", "aes256gcm16-x25519"} {
+		if !strings.Contains(rc, want) {
+			t.Errorf("relay swanctl misses %q:\n%s", want, rc)
+		}
+	}
+	if strings.Contains(rc, strings.Repeat("k", 43)) {
+		t.Error("the PSK must never be part of the rendered configuration")
+	}
+	ec := RenderTunSwan([]contract.TunnelSpec{e})
+	for _, want := range []string{"local_ts = 172.31.15.132/32,100.100.0.30/32", "remote_ts = 0.0.0.0/0", "start_action = none"} {
+		if !strings.Contains(ec, want) {
+			t.Errorf("exit swanctl misses %q:\n%s", want, ec)
+		}
+	}
+}
+
+// TestRealTunnelRulesAccepted: the tunnel chains are accepted by the real
+// iptables-restore (root CI, VASLID_REAL_NETFILTER=1).
+func TestRealTunnelRulesAccepted(t *testing.T) {
+	if os.Getenv("VASLID_REAL_NETFILTER") != "1" || os.Geteuid() != 0 {
+		t.Skip("set VASLID_REAL_NETFILTER=1 and run as root")
+	}
+	bin, err := exec.LookPath("iptables-restore")
+	if err != nil {
+		t.Skip("iptables-restore not installed")
+	}
+	r, e := tunPair()
+	r2 := r
+	r2.Slot, r2.Engine = 8, contract.TunnelIPsec
+	e.Ports = append(e.Ports, contract.TunnelPort{Proto: "udp", Ingress: 4500, Exit: 4500})
+	e2 := e
+	e2.Slot, e2.Engine = 9, contract.TunnelIPsec
+	f := filepath.Join(t.TempDir(), "rules")
+	doc := RenderTunnelIPTables([]contract.TunnelSpec{r, r2, e, e2})
+	os.WriteFile(f, []byte(doc), 0o600)
+	if out, err := exec.Command(bin, "--test", "--noflush", f).CombinedOutput(); err != nil {
+		t.Fatalf("iptables-restore rejected the tunnel rules: %v\n%s\n%s", err, out, doc)
+	}
+}
+
+// TestTunSrcRules: the exit routes WireGuard replies by source port into
+// the tunnel (found on the first real tunnel: kernel WireGuard answered a
+// handshake that came through the relay from the primary address, out of
+// the main interface); strict adds the unreachable rule; stale ones go.
+func TestTunSrcRules(t *testing.T) {
+	_, e := tunPair()
+	e.Ports[2].Kernel = true // udp 51820
+	r := &FakeRunner{Outputs: map[string][]byte{"ip -4 rule show": []byte("0:\tfrom all lookup local\n" +
+		"1298:\tfrom 172.31.15.132 ipproto udp sport 51820 lookup 3007\n" + // wanted, kept
+		"1298:\tfrom 172.31.9.9 ipproto udp sport 51821 lookup 3009\n" + // stale
+		"1300:\tfrom all fwmark 0x40000007/0xf000ffff lookup 3007\n32766:\tfrom all lookup main\n")}}
+	a := &Agent{Runner: r}
+	if err := a.tunSrcRules(context.Background(), map[int]contract.TunnelSpec{7: e}); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(r.Calls, "\n")
+	for _, want := range []string{
+		"ip -4 rule del pref 1298 from 172.31.9.9 ipproto udp sport 51821 lookup 3009",
+		"ip -4 rule add pref 1299 from 172.31.15.132 ipproto udp sport 51820 unreachable",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in\n%s", want, got)
+		}
+	}
+	for _, bad := range []string{"rule add pref 1298", "sport 443", "sport 500", "del pref 1300"} {
+		if strings.Contains(got, bad) {
+			t.Errorf("unexpected %q in\n%s", bad, got)
+		}
+	}
+	// not strict: no unreachable rule; relay side: no source rules at all
+	e.Strict = false
+	r2 := &FakeRunner{}
+	(&Agent{Runner: r2}).tunSrcRules(context.Background(), map[int]contract.TunnelSpec{7: e})
+	if g := strings.Join(r2.Calls, "\n"); strings.Contains(g, "unreachable") || !strings.Contains(g, "rule add pref 1298 from 172.31.15.132 ipproto udp sport 51820 lookup 3007") {
+		t.Errorf("non-strict exit:\n%s", g)
+	}
+	rel, _ := tunPair()
+	rel.Ports[2].Kernel = true
+	r3 := &FakeRunner{}
+	(&Agent{Runner: r3}).tunSrcRules(context.Background(), map[int]contract.TunnelSpec{7: rel})
+	if g := strings.Join(r3.Calls, "\n"); strings.Contains(g, "rule add") {
+		t.Errorf("relay got source rules:\n%s", g)
+	}
+}
+
+// TestTunHeal: an applied tunnel whose interface is down is rebuilt by the
+// 10 s loop (found on the real relay: `ip link set vt1 down` stayed down).
+func TestTunHeal(t *testing.T) {
+	r, _ := tunPair()
+	sys := t.TempDir()
+	os.MkdirAll(filepath.Join(sys, "sys/class/net/vt7"), 0o755)
+	os.WriteFile(filepath.Join(sys, "sys/class/net/vt7/flags"), []byte("0x1090\n"), 0o644) // down
+	fr := &FakeRunner{}
+	a := &Agent{Runner: fr, Cfg: Config{SysRoot: sys, DataDir: t.TempDir()}, tun: newTunnelMgr()}
+	a.tun.applied[7] = r
+	a.tun.status[r.ID] = &contract.TunnelStatus{ID: r.ID}
+	a.tunHeal(context.Background())
+	got := strings.Join(fr.Calls, "\n")
+	for _, want := range []string{"wg syncconf vt7", "ip link set vt7 mtu 1420 up", "ip -4 route replace default dev vt7 table 3007"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("heal misses %q:\n%s", want, got)
+		}
+	}
+	if a.tun.status[r.ID].Repairs != 1 {
+		t.Errorf("repairs = %d", a.tun.status[r.ID].Repairs)
+	}
+	// up: nothing to do
+	os.WriteFile(filepath.Join(sys, "sys/class/net/vt7/flags"), []byte("0x1091\n"), 0o644)
+	fr.Calls = nil
+	a.tunHeal(context.Background())
+	if len(fr.Calls) != 0 {
+		t.Errorf("healthy tunnel touched: %v", fr.Calls)
+	}
+}
+
+// TestViciLoadConnEncoding: a load-conn message with nested sections
+// decodes back to the same structure (the tunnel daemon is configured over
+// VICI because AppArmor confines swanctl to the standard paths).
+func TestViciLoadConnEncoding(t *testing.T) {
+	r, _ := tunPair()
+	r.Engine, r.LocalID, r.PeerID = contract.TunnelIPsec, "relay-7.tunnel.vaslid", "exit-7.tunnel.vaslid"
+	cli, srv := net.Pipe()
+	defer cli.Close()
+	got := make(chan viciMsg, 1)
+	go func() {
+		defer srv.Close()
+		typ, name, body, err := viciRead(srv)
+		if err != nil || typ != viciCmdRequest || name != "load-conn" {
+			got <- nil
+			return
+		}
+		m, _ := viciDecode(body)
+		got <- m
+		resp := viciEncode([]byte{viciCmdResponse}, map[string]any{"success": "yes"})
+		var hdr [4]byte
+		binary.BigEndian.PutUint32(hdr[:], uint32(len(resp)))
+		srv.Write(append(hdr[:], resp...))
+	}()
+	resp, err := viciCommandAny(cli, "load-conn", tunSwanConn(r))
+	if err != nil || resp.str("success") != "yes" {
+		t.Fatalf("response %v %v", resp, err)
+	}
+	m := <-got
+	c := m.sec("tun7")
+	if c == nil || c.str("remote_port") != "51501" || c.sec("local").str("id") != "relay-7.tunnel.vaslid" {
+		t.Fatalf("decoded %v", m)
+	}
+	ch := c.sec("children").sec("tun7")
+	if ch.str("if_id_in") != "7" || ch.str("reqid") != "20007" || ch.str("start_action") != "start" {
+		t.Fatalf("child %v", ch)
+	}
+	if ts, _ := ch["remote_ts"].([]string); len(ts) != 2 || ts[0] != "172.31.15.132/32" {
+		t.Fatalf("remote_ts %v", ch["remote_ts"])
+	}
+}
+
+// TestTunSwanConfPlugins: the tunnel daemon loads a fixed minimal plugin
+// list (farp with an exit's 0.0.0.0/0 selector answered ARP for the
+// node's own gateway on the real AWS exit and cut every address).
+func TestTunSwanConfPlugins(t *testing.T) {
+	var load string
+	for _, l := range strings.Split(tunSwanConf, "\n") {
+		if f := strings.Fields(l); len(f) > 2 && f[0] == "load" && f[1] == "=" {
+			load = " " + strings.Join(f[2:], " ") + " "
+		}
+	}
+	if load == "" {
+		t.Fatal("no explicit plugin list")
+	}
+	for _, need := range []string{"kernel-netlink", "socket-default", "vici", "curve25519", "gcm", "chapoly", "kdf", "nonce", "random"} {
+		if !strings.Contains(load, " "+need+" ") {
+			t.Errorf("plugin %s missing", need)
+		}
+	}
+	for _, bad := range []string{"farp", "forecast", "connmark", "dhcp", "bypass-lan", "updown", "attr", "resolve", "eap", "xauth"} {
+		if strings.Contains(load, bad) {
+			t.Errorf("plugin %s must not load in the tunnel daemon", bad)
+		}
+	}
+}

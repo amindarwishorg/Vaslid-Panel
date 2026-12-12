@@ -51,6 +51,26 @@ def gradle_modules(path):
     return mods
 
 
+def native_components():
+    """The IPsec helper's C libraries (android/charon), pinned in its build.sh."""
+    import os, re
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "android", "charon", "build.sh")
+    pins = dict(re.findall(r"^([A-Z0-9_]+)=([0-9A-Za-z.]+)$", open(path).read(), re.M))
+    out = []
+    for name, key, purl, lic, url in [
+        ("strongswan", "SWAN", "pkg:generic/strongswan@{v}", "GPL-2.0-or-later",
+         "https://download.strongswan.org/strongswan-{v}.tar.bz2"),
+        ("openssl", "OSSL", "pkg:generic/openssl@{v}", "Apache-2.0",
+         "https://github.com/openssl/openssl/releases/download/openssl-{v}/openssl-{v}.tar.gz"),
+    ]:
+        v, h = pins[key + "_VERSION"], pins[key + "_SHA256"]
+        out.append({"type": "library", "name": name, "version": v, "purl": purl.format(v=v),
+                    "bom-ref": f"native:{name}@{v}", "licenses": [{"license": {"id": lic}}],
+                    "externalReferences": [{"type": "distribution", "url": url.format(v=v),
+                                            "hashes": [{"alg": "SHA-256", "content": h}]}]})
+    return out
+
+
 def main():
     version, go_json, gradle_txt = sys.argv[1:4]
     comps = []
@@ -61,6 +81,7 @@ def main():
         g, a = ga.split(":", 1)
         comps.append({"type": "library", "group": g, "name": a, "version": v,
                       "purl": f"pkg:maven/{g}/{a}@{v}", "bom-ref": f"maven:{ga}@{v}"})
+    comps += native_components()
     bom = {
         "bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1,
         "serialNumber": f"urn:uuid:{uuid.uuid4()}",

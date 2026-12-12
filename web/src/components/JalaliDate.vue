@@ -1,4 +1,5 @@
 <script setup>
+import Icon from './Icon.vue'
 // Jalali (Shamsi) date input: type YYYY/MM/DD or pick from the calendar.
 // Empty means "no expiry". v-model is a unix timestamp (end of day) or null.
 import { ref, computed, watch } from 'vue'
@@ -37,8 +38,8 @@ function quick(days) { model.value = Math.floor(Date.now() / 1000) + days * 8640
   <div class="picker">
     <div class="row" style="flex-wrap:nowrap">
       <input class="ltr" data-testid="date-input" v-model="text" @input="onInput" :placeholder="t('خالی = بدون انقضا') + ' — 1405/09/30'" :style="bad ? 'border-color:var(--bad)' : ''">
-      <button type="button" class="icon" @click="open = !open" aria-label="calendar">📅</button>
-      <button type="button" class="icon" v-if="model" @click="model = null; text = ''" aria-label="clear">✕</button>
+      <button type="button" class="icon" @click="open = !open" :aria-label="t('تقویم')"><Icon name="calendar" /></button>
+      <button type="button" class="icon" v-if="model" @click="model = null; text = ''" :aria-label="t('پاک کردن')"><Icon name="close" /></button>
     </div>
     <div class="cal" v-if="open">
       <div class="row between" style="margin-bottom:6px">

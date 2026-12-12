@@ -1,4 +1,5 @@
 <script setup>
+import Icon from '../components/Icon.vue'
 import { ref, onMounted, computed } from 'vue'
 import { get, post, put, del, act, confirmBox, session, can, streamJob, api, toast } from '../lib/api.js'
 import { t } from '../lib/i18n.js'
@@ -46,7 +47,7 @@ async function delAdmin(a) { if (await confirmBox(t('ادمین') + ' ' + a.user
 function togglePerm(list, p) { const i = list.indexOf(p); i >= 0 ? list.splice(i, 1) : list.push(p) }
 async function saveAddress() {
   const s = st.value.settings
-  await act(() => put('/settings', { panel_domain: s.panel_domain || '', panel_path: s.panel_path || '/', sub_domain: s.sub_domain || '', sub_path: s.sub_path || '/sub', server_name: s.server_name || '', vpn_dns: s.vpn_dns || '', geoip_enabled: s.geoip_enabled || '1', acme_email: s.acme_email || '', speed_limit_scope: s.speed_limit_scope || 'node', xray_proxy_header: s.xray_proxy_header || '', sub_show_dedicated_ip: s.sub_show_dedicated_ip || '1', device_expiry_days: String(s.device_expiry_days || '0') }), t('تنظیمات ذخیره شد'))
+  await act(() => put('/settings', { panel_domain: s.panel_domain || '', panel_path: s.panel_path || '/', sub_domain: s.sub_domain || '', sub_path: s.sub_path || '/sub', server_name: s.server_name || '', vpn_dns: s.vpn_dns || '', geoip_enabled: s.geoip_enabled || '1', acme_email: s.acme_email || '', speed_limit_scope: s.speed_limit_scope || 'total', xray_proxy_header: s.xray_proxy_header || '', sub_show_dedicated_ip: s.sub_show_dedicated_ip || '1', app_allow_insecure: s.app_allow_insecure || '0', device_expiry_days: String(s.device_expiry_days || '0') }), t('تنظیمات ذخیره شد'))
   loadSettings()
 }
 async function obtainSSL() {
@@ -107,7 +108,7 @@ const certInfo = computed(() => Object.values(st.value?.tls || {}))
 </script>
 
 <template>
-  <div class="grid" style="grid-template-columns:minmax(200px,240px) 1fr;align-items:start">
+  <div class="grid split" style="--split-min:200px;--split-max:240px">
     <div class="card stack" style="gap:4px">
       <button v-for="s in sections" :key="s.id" class="ghost" :data-testid="'settings-sec-' + s.id" :class="{ primary: sec === s.id }" style="justify-content:flex-start" @click="sec = s.id">{{ t(s.label) }}</button>
       <div class="muted small" style="margin-top:8px" data-testid="settings-version" v-if="st">{{ st.version.startsWith("v") ? st.version : "v" + st.version }}</div>
@@ -182,14 +183,17 @@ const certInfo = computed(() => Object.values(st.value?.tls || {}))
             <label class="f">{{ t('مسیر لینک اشتراک') }}<input v-model.trim="st.settings.sub_path" class="ltr" placeholder="/sub"></label>
             <label class="f">{{ t('نام سرور (متغیر نام نمایشی)') }}<input data-testid="set-server-name" v-model="st.settings.server_name"></label>
             <label class="f">{{ t('DNS کاربران VPN') }}<input v-model.trim="st.settings.vpn_dns" class="ltr" placeholder="1.1.1.1,8.8.8.8"></label>
-            <label class="f">{{ t('محدودیت سرعت کاربر در چند نود') }}
+            <label class="f">{{ t('دامنه پیش‌فرض محدودیت سرعت برای کاربران جدید') }}
               <select data-testid="set-speed-scope" v-model="st.settings.speed_limit_scope">
                 <option value="node">{{ t('مستقل در هر نود') }}</option>
                 <option value="total">{{ t('مجموع مشترک بین نودها') }}</option>
               </select>
-              <span class="hint">{{ t('«مجموع مشترک»: سقف سرعت بین نودهایی که کاربر هم‌زمان به آن‌ها وصل است تقسیم می‌شود.') }}</span></label>
+              <span class="hint">{{ t('«مجموع مشترک»: یک سقف برای همه نودها، IPها، پروتکل‌ها و دستگاه‌های کاربر که بین نودهای فعال تقسیم می‌شود. هر کاربر دامنه خودش را دارد (فرم کاربر)؛ این گزینه فقط کاربران جدید را تعیین می‌کند.') }}</span></label>
             <label class="f">{{ t('نمایش IP اختصاصی در صفحه اشتراک') }}
               <select data-testid="set-sub-show-ip" v-model="st.settings.sub_show_dedicated_ip"><option value="1">{{ t('نمایش به همان کاربر') }}</option><option value="0">{{ t('عدم نمایش') }}</option></select></label>
+            <label class="f">{{ t('اجازه پیکربندی‌های ناامن Xray در برنامه') }}
+              <select data-testid="set-app-insecure" v-model="st.settings.app_allow_insecure"><option value="0">{{ t('خیر (پیشنهادی)') }}</option><option value="1">{{ t('بله') }}</option></select>
+              <span class="hint">{{ t('برنامه Vaslid VPN به‌طور پیش‌فرض اتصال بدون رمزنگاری یا TLS بدون بررسی گواهی را استفاده نمی‌کند. لینک‌های اشتراک برای کلاینت‌های دیگر تغییری نمی‌کند.') }}</span></label>
             <label class="f">{{ t('حذف خودکار دستگاه‌های بدون فعالیت (روز)') }}
               <input data-testid="set-device-expiry" v-model.trim="st.settings.device_expiry_days" type="number" min="0" max="3650" class="ltr" placeholder="0">
               <span class="hint">{{ t('۰ = هرگز. دستگاهی که در این مدت لینک اشتراک را باز نکرده حذف می‌شود و جای آن در سقف دستگاه آزاد می‌شود.') }}</span></label>
@@ -198,7 +202,7 @@ const certInfo = computed(() => Object.values(st.value?.tls || {}))
                 <button type="button" class="sm" @click="st.settings.xray_proxy_header = 'X-Vaslid-' + Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('')">{{ t('ساخت نام تصادفی') }}</button></span>
               <span class="hint">{{ t('فقط وقتی کاربران از طریق CDN یا پراکسی معکوس به WebSocket وصل می‌شوند: پراکسی شما باید این هدر مخفی را همراه IP واقعی کاربر بفرستد. Xray آدرس واقعی را فقط از درخواست‌هایی می‌پذیرد که این هدر را دارند؛ هدر X-Forwarded-For جعلی از کلاینت‌ها نادیده گرفته می‌شود. نام را مثل رمز نگه دارید.') }}</span></label>
             <label class="f">{{ t('ایمیل Let\'s Encrypt (اختیاری)') }}<input v-model.trim="st.settings.acme_email" class="ltr"></label>
-            <label class="f">{{ t('شناسایی کشور و ارائه‌دهنده IP نودها') }}<select v-model="st.settings.geoip_enabled"><option value="1">{{ t('فعال') }} (ipwho.is)</option><option value="0">{{ t('غیرفعال') }}</option></select></label>
+            <label class="f">{{ t('شناسایی کشور و ارائه‌دهنده IP نودها') }}<select v-model="st.settings.geoip_enabled"><option value="1">{{ t('فعال') }} (ipwho.is, ipapi.co)</option><option value="0">{{ t('غیرفعال') }}</option></select></label>
             <div class="full row" style="justify-content:flex-end"><button class="primary" data-testid="set-address-save" @click="saveAddress">{{ t('ذخیره') }}</button></div>
           </div>
         </div>
@@ -229,15 +233,15 @@ const certInfo = computed(() => Object.values(st.value?.tls || {}))
       <div class="card" v-if="sec === 'backup'">
         <h2 style="margin-bottom:10px">{{ t('بکاپ و بازیابی') }}</h2>
         <p class="small">{{ t('فایل بکاپ شامل کل دیتابیس (کاربران، هاست‌ها، نودها، هسته‌ها، گروه‌ها و تنظیمات)، کلید رمزنگاری اسرار و گواهی‌های اتصال نودهاست. آن را مانند رمز عبور محرمانه نگه دارید.') }}</p>
-        <button class="primary" @click="downloadBackup">⬇ {{ t('دانلود بکاپ') }}</button>
+        <button class="primary" @click="downloadBackup"><Icon name="download" />{{ t('دانلود بکاپ') }}</button>
       </div>
 
       <div class="card" v-if="sec === 'security' && panelKey">
         <h2 style="margin-bottom:10px">{{ t('کلید SSH پنل') }}</h2>
         <p class="small muted">{{ t('این خط را یک بار در /root/.ssh/authorized_keys سرور نود قرار دهید (فقط از IP پنل قابل استفاده است):') }}</p>
         <pre class="box ltr" style="white-space:pre-wrap;word-break:break-all">{{ panelKey.authorized_line }}</pre>
-        <div class="row"><Copy :text="panelKey.authorized_line" small /><span class="small ltr">{{ panelKey.fingerprint }}</span>
-          <button v-if="session.admin?.is_owner" :disabled="pk.running" data-testid="panel-key-rotate" @click="rotatePanelKey">🔁 {{ t('تعویض کلید SSH پنل') }}</button></div>
+        <div class="row"><Copy :text="panelKey.authorized_line" small /><span class="small ltr mono break">{{ panelKey.fingerprint }}</span>
+          <button v-if="session.admin?.is_owner" :disabled="pk.running" data-testid="panel-key-rotate" @click="rotatePanelKey"><Icon name="rotate" />{{ t('تعویض کلید SSH پنل') }}</button></div>
         <div class="small muted">{{ t('کلید جدید روی همه نودهایی که با کلید پنل مدیریت می‌شوند جایگزین می‌شود.') }}</div>
         <pre class="box term" v-if="pk.lines.length">{{ pk.lines.join('\n') }}</pre>
         <div v-if="pk.done" class="alert" :class="pk.done.status === 'success' ? 'ok' : 'bad'">{{ pk.done.status === 'success' ? '✔ ' + t('تمام شد') : '✖ ' + pk.done.error }}</div>
@@ -267,7 +271,7 @@ const certInfo = computed(() => Object.values(st.value?.tls || {}))
           <label class="f full" v-else>{{ t('کلید خصوصی') }}<textarea v-model="mig.private_key" class="ltr mono"></textarea></label>
           <label class="f full">{{ t('اثرانگشت کلید میزبان (الزامی)') }}<input v-model.trim="mig.host_key_fingerprint" class="ltr mono" placeholder="SHA256:..." autocomplete="off"></label>
           <label class="full row" style="gap:6px"><input type="checkbox" v-model="mig.accept_unverified"> {{ t('بدون اثرانگشت، اولین کلید میزبان را بپذیر (توصیه نمی‌شود)') }}</label>
-          <div class="full row" style="justify-content:flex-end"><button class="primary" :disabled="mig.running || !mig.host" @click="migrate">▶ {{ t('شروع انتقال') }}</button></div>
+          <div class="full row" style="justify-content:flex-end"><button class="primary" :disabled="mig.running || !mig.host" @click="migrate"><Icon name="play" />{{ t('شروع انتقال') }}</button></div>
         </div>
         <pre class="box term" v-if="mig.lines.length || mig.running">{{ mig.lines.join('\n') }}</pre>
         <div v-if="mig.done" class="alert" :class="mig.done.status === 'success' ? 'ok' : 'bad'">{{ mig.done.status === 'success' ? '✔ ' + t('تمام شد') : '✖ ' + mig.done.error }}</div>
@@ -286,6 +290,3 @@ const certInfo = computed(() => Object.values(st.value?.tls || {}))
   </div>
 </template>
 
-<style scoped>
-@media (max-width: 900px) { .grid[style] { grid-template-columns: 1fr !important; } }
-</style>

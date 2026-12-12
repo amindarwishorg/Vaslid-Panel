@@ -26,10 +26,13 @@ revoke() { # curl options for the path...
 xfer() { # curl options for the path...
   [ -n "${XFER:-}" ] || return 0
   set -- "$@"; local d=${XFER% *} u=${XFER#* } got sent
-  got=$(curl -s --max-time 300 "$@" -o /dev/null -w '%{size_download}' "http://$ECHO:18080/bytes?n=$d")
+  local gt st
+  read -r got gt < <(curl -s --max-time 300 "$@" -o /dev/null -w '%{size_download} %{time_total}' "http://$ECHO:18080/bytes?n=$d")
   head -c "$u" /dev/urandom > /tmp/vt-up.bin
-  sent=$(curl -s --max-time 300 "$@" -X POST --data-binary @/tmp/vt-up.bin "http://$ECHO:18080/sink" | tr -d '\n'); rm -f /tmp/vt-up.bin
+  read -r sent st < <(curl -s --max-time 300 "$@" -X POST --data-binary @/tmp/vt-up.bin -w ' %{time_total}' "http://$ECHO:18080/sink" | tr -s '\n' ' '); rm -f /tmp/vt-up.bin
   printf '   XFER down=%s up=%s\n' "${got:-0}" "${sent:-0}"
+  # rates: the download as received, the upload as acknowledged by the observer (full body read)
+  python3 -I -c 'import sys; f=lambda b,t: float(b or 0)*8/max(float(t or 0),0.001)/1e6; print("   XFERT down %.2f Mbit/s (%s s) up %.2f Mbit/s (%s s)" % (f(sys.argv[1],sys.argv[2]), sys.argv[2], f(sys.argv[3],sys.argv[4]), sys.argv[4]))' "${got:-0}" "${gt:-0}" "${sent:-0}" "${st:-0}"
 }
 n=$1 sub=$2 hid=$3 addr=$4; ECHO=${ECHO:?set ECHO to an observer host that is not the node under test (finding 106: tunnel clients cannot reach the node itself)}; umask 077
 prof=$(curl -fsS "$sub/file/$hid/mobileconfig" 2>/dev/null)

@@ -71,6 +71,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 session.login(p, c)
+                connection.clearError()
                 refresh()
             } catch (e: ApiException) {
                 loginError.value = e.message(fa)
@@ -153,7 +154,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setGregorian(v: Boolean) { gregorian.value = v; session.gregorian = v }
     fun setAutoReconnect(v: Boolean) { autoReconnect.value = v; session.autoReconnect = v }
-    fun setMockLocation(v: Boolean) { mockLocation.value = v; session.mockLocation = v }
+    fun setMockLocation(v: Boolean) { mockLocation.value = v; session.mockLocation = v; connection.mockSettingChanged() }
 
     fun toggleConnection() {
         val st = connection.state.value

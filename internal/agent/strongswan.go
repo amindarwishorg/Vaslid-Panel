@@ -366,14 +366,14 @@ func swanUserSecretsOf(ss *contract.StrongSwanSpec, blocked map[int64]bool) map[
 	for _, k := range ss.IKEv2Cores {
 		for _, u := range k.Users {
 			if !blocked[u.UserID] {
-				out[SwanSecretID("eap", u.UserID)] = SwanSecret{Type: "EAP", Owner: u.Name, Secret: u.Password}
+				out[SwanSecretIDOf("eap", u)] = SwanSecret{Type: "EAP", Owner: u.Name, Secret: u.Password}
 			}
 		}
 	}
 	for _, x := range ss.XAuthCores {
 		for _, u := range x.Users {
 			if !blocked[u.UserID] {
-				out[SwanSecretID("xauth", u.UserID)] = SwanSecret{Type: "XAUTH", Owner: u.Name, Secret: u.Password}
+				out[SwanSecretIDOf("xauth", u)] = SwanSecret{Type: "XAUTH", Owner: u.Name, Secret: u.Password}
 			}
 		}
 	}
@@ -417,6 +417,15 @@ func swanCoreUsers(s *contract.StrongSwanSpec) map[int64]map[int64]bool {
 // SwanSecretID is the swanctl section name (= charon's unique id) of a
 // user's EAP or XAuth secret.
 func SwanSecretID(kind string, uid int64) string { return kind + "-u" + strconv.FormatInt(uid, 10) }
+
+// SwanSecretIDOf is SwanSecretID of a credential: an app device's own
+// ("eap-u7-d12", W-16) next to the user's, never replacing it.
+func SwanSecretIDOf(kind string, u contract.PassUser) string {
+	if u.Device > 0 {
+		return SwanSecretID(kind, u.UserID) + "-d" + strconv.FormatInt(u.Device, 10)
+	}
+	return SwanSecretID(kind, u.UserID)
+}
 
 func sortedUsers(us []contract.PassUser) []contract.PassUser {
 	out := append([]contract.PassUser(nil), us...)
@@ -720,7 +729,11 @@ func (s *SwanCollector) Collect(ctx context.Context, now time.Time) (map[string]
 			continue
 		}
 		if sa.State == "ESTABLISHED" {
-			sessions = append(sessions, contract.Session{UserID: uid, Protocol: proto, DeviceKey: fmt.Sprintf("ike:%d", sa.ID), RemoteIP: sa.RemoteIP, StartedAt: now.Unix() - sa.Age})
+			dk := fmt.Sprintf("ike:%d", sa.ID)
+			if _, _, did, _ := contract.ParseCred(sa.Identity); did > 0 {
+				dk = contract.DeviceKeyOf(did) // an app device credential (W-16)
+			}
+			sessions = append(sessions, contract.Session{UserID: uid, Protocol: proto, DeviceKey: dk, RemoteIP: sa.RemoteIP, StartedAt: now.Unix() - sa.Age})
 		}
 		// Counters are charged in every state (REKEYING, DELETING...): a child
 		// skipped for one poll lost its baseline and was counted twice.
@@ -759,4 +772,37 @@ func (s *SwanCollector) Collect(ctx context.Context, now time.Time) (map[string]
 		}
 	}
 	return deltas, sessions, sas, nil
+}
+
+// swanDeviceIdentity is the device identity of an IKE SA: an app device
+// credential ("u7.d12", W-16) is that device; any other client its address.
+func swanDeviceIdentity(sa IKESA) string {
+	if _, _, did, ok := contract.ParseCred(sa.Identity); ok && did > 0 {
+		return contract.DeviceKeyOf(did)
+	}
+	return contract.DeviceIdentity(swanProto(sa.Conn), fmt.Sprintf("ike:%d", sa.ID), sa.RemoteIP)
+}
+
+// swanDeviceNames: the EAP/XAuth names of app device credentials (W-16) in
+// the IKEv2 and XAuth cores of a spec.
+func swanDeviceNames(ss *contract.StrongSwanSpec) map[string]bool {
+	out := map[string]bool{}
+	if ss == nil {
+		return out
+	}
+	for _, c := range ss.IKEv2Cores {
+		for _, u := range c.Users {
+			if u.Device > 0 {
+				out[u.Name] = true
+			}
+		}
+	}
+	for _, c := range ss.XAuthCores {
+		for _, u := range c.Users {
+			if u.Device > 0 {
+				out[u.Name] = true
+			}
+		}
+	}
+	return out
 }

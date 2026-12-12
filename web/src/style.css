@@ -62,7 +62,7 @@ pre.term { background: #0b0f17; color: #d1fadf; border-color: #0b0f17; min-heigh
 .g2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .g3 { grid-template-columns: repeat(3, minmax(0, 1fr)); } .g4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .auto { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
 @media (max-width: 1100px) { .g4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .g3 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 640px) { .g2 { grid-template-columns: 1fr; } .g3, .g4 { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; } .card { padding: 12px; } .stat .value { font-size: 18px; } }
+@media (max-width: 640px) { .g2 { grid-template-columns: minmax(0, 1fr); } .g3, .g4 { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; } .card { padding: 12px; } .stat .value { font-size: 18px; } }
 .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .between { justify-content: space-between; }
 .stack { display: flex; flex-direction: column; gap: 10px; }
@@ -112,8 +112,8 @@ table.t tr.click { cursor: pointer; } table.t tr.click:hover td { background: va
 .table-wrap { overflow-x: auto; }
 @media (max-width: 720px) {
   table.t.resp thead { display: none; }
-  table.t.resp tr { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
-  table.t.resp td { border: 0; padding: 2px 4px; }
+  table.t.resp tr { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  table.t.resp td { border: 0; padding: 2px 4px; overflow-wrap: anywhere; min-width: 0; }
   table.t.resp td.wide { grid-column: 1 / -1; }
 }
 
@@ -173,3 +173,34 @@ table.t tr.click { cursor: pointer; } table.t tr.click:hover td { background: va
   :root:not([data-theme="light"]) .logo-light { display: none !important; }
   :root:not([data-theme="light"]) .logo-dark { display: block !important; }
 }
+
+/* v1.4.0 design system (W-32) */
+:root { --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 24px; --radius-sm: 10px; --focus: 0 0 0 3px var(--brand-soft); }
+.ic { flex: none; vertical-align: -0.2em; }
+.nav a { color: var(--muted); }
+.nav a .ic { opacity: .9; }
+.nav a:hover { color: var(--fg); }
+.nav a.router-link-active { font-weight: 700; }
+.page-title { font-size: 17px; font-weight: 800; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.user-chip { padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; font-size: 13px; }
+.theme-btn { justify-content: flex-start; color: var(--muted); }
+:where(button, .btn, a, input, select, textarea, [tabindex]):focus-visible { outline: none; box-shadow: var(--focus); border-color: var(--brand); }
+.ellipsis { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list-item { width: 100%; flex-direction: column; align-items: stretch; gap: 2px; text-align: start; padding: 8px 10px; min-height: 0; height: auto; white-space: normal; }
+.list-item > * { max-width: 100%; }
+.list-item.sel { background: var(--brand-soft); border-color: transparent; }
+.list-item.sel b { color: var(--brand); }
+.card { transition: border-color .15s; }
+table.t th { position: sticky; top: 0; background: var(--card); z-index: 1; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+@media (max-width: 720px) {
+  /* users: name + status on one line, usage and days left below it */
+  table.t.resp.users-t tr { grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; }
+  table.t.resp.users-t td.wide { grid-column: 2; min-width: 0 !important; }
+  table.t.resp.users-t td:last-child { grid-column: 3; text-align: end; }
+}
+/* list + detail layout (Nodes, Settings): one column below 900 px; minmax(0, …)
+   so a long value never widens the page */
+.split { grid-template-columns: minmax(var(--split-min, 200px), var(--split-max, 280px)) minmax(0, 1fr); align-items: start; }
+@media (max-width: 900px) { .split { grid-template-columns: minmax(0, 1fr); } .split > .card[style*="sticky"] { position: static !important; } }
+.break { overflow-wrap: anywhere; min-width: 0; }

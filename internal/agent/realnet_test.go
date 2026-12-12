@@ -62,8 +62,8 @@ func TestRealTCAcceptsRenderedShaper(t *testing.T) {
 	if _, err := exec.LookPath("tc"); err != nil {
 		t.Skip("tc not installed")
 	}
-	dev, wg, ppp, nic := "vsltc0", "vsltc1", "vsltc2", "vsltc3"
-	for _, d := range []string{dev, wg, ppp, nic} {
+	dev, wg, ppp, nic, tun := "vsltc0", "vsltc1", "vsltc2", "vsltc3", "vsltc4"
+	for _, d := range []string{dev, wg, ppp, nic, tun} {
 		exec.Command("ip", "link", "del", d).Run()
 		if out, err := exec.Command("ip", "link", "add", d, "type", "dummy").CombinedOutput(); err != nil {
 			t.Skipf("no dummy interfaces: %v %s", err, out)
@@ -89,7 +89,9 @@ func TestRealTCAcceptsRenderedShaper(t *testing.T) {
 		// (user 8 also has Hysteria2); 10.66.0.3 keeps its own class
 		VIPUser: map[string]int64{"10.73.0.2": 8}, WGUser: map[string]int64{"10.66.0.2": 8}, PPPUser: map[string]int64{ppp: 8},
 		// a pool address on a second interface (AWS second ENI) is shaped too
-		NICs: []NICRoute{{Iface: nic, Index: 9, Locals: []string{"172.31.18.246"}}}}
+		NICs: []NICRoute{{Iface: nic, Index: 9, Locals: []string{"172.31.18.246"}}},
+		// v1.4.0: the exit side of a relay tunnel is shaped like the main interface
+		TunIfaces: []string{tun}}
 	// Without the leading "del" lines (they fail on a fresh device) every
 	// remaining command must succeed: run without -force so tc stops at the
 	// first error.
@@ -120,6 +122,9 @@ func TestRealTCAcceptsRenderedShaper(t *testing.T) {
 	}
 	if show, _ := exec.Command("tc", "filter", "show", "dev", nic).CombinedOutput(); !shaped(show) {
 		t.Fatalf("second interface not shaped:\n%s", show)
+	}
+	if show, _ := exec.Command("tc", "filter", "show", "dev", tun).CombinedOutput(); !shaped(show) {
+		t.Fatalf("tunnel interface not shaped:\n%s", show)
 	}
 	if ifb != "" {
 		in, _ := exec.Command("tc", "filter", "show", "dev", dev, "ingress").CombinedOutput()
@@ -318,5 +323,34 @@ func TestRealRollbackGuard(t *testing.T) {
 	guard("#!/bin/sh\n[ \"$1\" = features ] && printf 'ippool\\nl2tp-pool\\n" + FeatureAgentGuard + "\\n' && exit 0\necho 'vaslid-agent v1.0.2 (x) contract v1'\n")
 	if all := run("iptables", "-S") + run("iptables", "-t", "nat", "-S"); strings.Contains(all, "VASLID-GUARD") {
 		t.Fatalf("guard left with a current agent:\n%s", all)
+	}
+	// v1.4.0 tunnels: an agent without them (v1.3.0 has the guard feature
+	// but not "tunnel") must not inherit a relay or an exit's tunnel rules
+	tunLeft := func() {
+		run("ip", "link", "add", "vt5", "type", "dummy")
+		run("ip", "-4", "rule", "add", "pref", "1300", "fwmark", "0x40000005/0xf000ffff", "lookup", "3005")
+		run("ip", "-4", "rule", "add", "pref", "1298", "from", "192.0.2.18", "ipproto", "udp", "sport", "51820", "lookup", "3005")
+		run("iptables", "-t", "nat", "-N", "VASLID-TUN-NAT")
+		run("iptables", "-t", "nat", "-I", "PREROUTING", "1", "-j", "VASLID-TUN-NAT")
+		run("iptables", "-t", "mangle", "-N", "VASLID-TUN-MSS")
+		run("iptables", "-t", "mangle", "-A", "FORWARD", "-j", "VASLID-TUN-MSS")
+		run("iptables", "-t", "mangle", "-A", "POSTROUTING", "-j", "VASLID-TUN-MSS")
+	}
+	tunLeft()
+	guard("#!/bin/sh\n[ \"$1\" = features ] && printf 'ippool\\n" + FeatureAgentGuard + "\\nip-cores\\n' && exit 0\necho 'vaslid-agent v1.3.0 (x) contract v1'\n")
+	all := run("iptables", "-t", "nat", "-S") + run("iptables", "-t", "mangle", "-S") + run("ip", "-4", "rule", "show") + run("ip", "-o", "link")
+	for _, bad := range []string{"VASLID-TUN", "lookup 3005", " vt5:"} {
+		if strings.Contains(all, bad) {
+			t.Fatalf("tunnel leftover %q kept for an agent without tunnels:\n%s", bad, all)
+		}
+	}
+	// a tunnel-capable agent keeps them
+	tunLeft()
+	guard("#!/bin/sh\n[ \"$1\" = features ] && printf '" + FeatureAgentGuard + "\\ntunnel\\n' && exit 0\necho 'vaslid-agent v1.4.0 (x) contract v1'\n")
+	all = run("iptables", "-t", "nat", "-S") + run("ip", "-4", "rule", "show") + run("ip", "-o", "link")
+	for _, want := range []string{"VASLID-TUN-NAT", "lookup 3005", " vt5:"} {
+		if !strings.Contains(all, want) {
+			t.Fatalf("tunnel state %q removed for a tunnel-capable agent:\n%s", want, all)
+		}
 	}
 }

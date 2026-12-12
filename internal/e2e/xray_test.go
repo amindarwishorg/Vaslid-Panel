@@ -104,7 +104,12 @@ func setup(t *testing.T) *env {
 	return &env{s: s, node: n, user: u, dir: dir, bin: bin, certs: &agent.CertManager{Dir: filepath.Join(dir, "certs"), CacheDir: filepath.Join(dir, "acme")}}
 }
 
-func (e *env) renderServer(t *testing.T) string {
+// renderServer renders the node's Xray config as the agent does. allow
+// lists the test's own target addresses (CIDR): Xray ≥ 26.11 refuses
+// private and loopback targets on proxy inbounds by default, and the local
+// test servers can only listen on loopback; the allow is added to the
+// freedom outbounds of the test copy only (never in the agent).
+func (e *env) renderServer(t *testing.T, allow ...string) string {
 	ctx := context.Background()
 	sn, err := protocols.LoadSnapshot(ctx, e.s, protocols.Env{})
 	if err != nil {
@@ -121,6 +126,9 @@ func (e *env) renderServer(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(allow) > 0 {
+		cfg = allowTargets(t, cfg, allow)
+	}
 	p := filepath.Join(e.dir, "server.json")
 	os.WriteFile(p, cfg, 0o600)
 	out, err := exec.Command(e.bin, "run", "-test", "-c", p).CombinedOutput()
@@ -128,6 +136,31 @@ func (e *env) renderServer(t *testing.T) string {
 		t.Fatalf("xray rejected rendered server config: %v\n%s\n%s", err, out, cfg)
 	}
 	return p
+}
+
+func allowTargets(t *testing.T, cfg []byte, allow []string) []byte {
+	var m map[string]any
+	if err := json.Unmarshal(cfg, &m); err != nil {
+		t.Fatal(err)
+	}
+	obs, _ := m["outbounds"].([]any)
+	for _, o := range obs {
+		ob := o.(map[string]any)
+		if ob["protocol"] != "freedom" {
+			continue
+		}
+		st, _ := ob["settings"].(map[string]any)
+		if st == nil {
+			st = map[string]any{}
+			ob["settings"] = st
+		}
+		st["finalRules"] = []any{map[string]any{"action": "allow", "ip": allow}}
+	}
+	out, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 const forgedXFF = "203.0.113.77"
@@ -208,7 +241,7 @@ func TestXrayEndToEndAllInboundsAccountingAndQuota(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	serverCfg := e.renderServer(t)
+	serverCfg := e.renderServer(t, "127.0.0.1/32")
 	startXray(t, e.bin, serverCfg, agent.XrayAPIPort)
 	for _, in := range inputs {
 		waitPort(in.Port, 5*time.Second)
@@ -295,4 +328,145 @@ func TestXrayEndToEndAllInboundsAccountingAndQuota(t *testing.T) {
 	}
 	t.Log("quota enforcement: limited user removed from every inbound")
 	_ = slog.Default()
+}
+
+// Xray ≥ 26.11 on the nodes (v1.4.0): a user cannot reach the node's
+// loopback or private addresses through a proxy inbound, even before the
+// kernel rules (VASLID-OUT) apply: the config the agent renders, without
+// the test-only allow, refuses the loopback target the other test reaches.
+func TestXrayRefusesPrivateTargets(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("private")) }))
+	defer origin.Close()
+	core, _ := e.s.SaveCore(ctx, &store.Core{Name: "xray-private", Protocol: "xray"})
+	e.s.SetCoreNodes(ctx, core.ID, []int64{e.node.ID})
+	in := protocols.InboundInput{Tag: "vless-ws", Protocol: "vless", Transport: "ws", Security: "none", Port: freePort(t), Path: "/ws"}
+	ib, err := protocols.NormalizeInbound(core.ID, in, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib, err = e.s.SaveInbound(ctx, ib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := ib.ID
+	if _, err := e.s.SaveHost(ctx, &store.Host{Remark: "{USERNAME}-p", Address: "127.0.0.1", Protocol: "vless", CoreID: core.ID, InboundID: &id, NodeID: &e.node.ID, Public: true}); err != nil {
+		t.Fatal(err)
+	}
+	startXray(t, e.bin, e.renderServer(t), agent.XrayAPIPort)
+	waitPort(in.Port, 5*time.Second)
+	sc, _ := subscription.Load(ctx, e.s, e.user)
+	items := sc.Build()
+	if len(items) != 1 {
+		t.Fatalf("expected 1 link, got %d", len(items))
+	}
+	port := freePort(t)
+	cp := filepath.Join(e.dir, "client-private.json")
+	os.WriteFile(cp, clientConfig(t, items[0].Link, port), 0o600)
+	startXray(t, e.bin, cp, port)
+	if n, err := fetchVia(port, origin.URL); err == nil && n > 0 {
+		t.Fatalf("loopback target reached through the tunnel (%d bytes)", n)
+	}
+}
+
+// W-16 against a real Xray: an app device's own credentials carry real
+// traffic on every Xray protocol, the bytes are the user's (split by
+// protocol), and once the device is revoked its credentials stop working
+// while the user's own links keep working.
+func TestXrayDeviceCredentialsEndToEnd(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	payload := make([]byte, 128*1024)
+	rand.Read(payload)
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(payload) }))
+	defer origin.Close()
+	cover := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("cover")) }))
+	cover.EnableHTTP2 = true
+	cover.StartTLS()
+	defer cover.Close()
+	coverAddr := strings.TrimPrefix(cover.URL, "https://")
+	e.s.UpdateNodeHealth(ctx, e.node.ID, store.NodeHealthUpdate{Status: "online", Health: contract.Status{Features: []string{contract.FeatureDeviceCreds}}, Seen: true})
+	core, _ := e.s.SaveCore(ctx, &store.Core{Name: "xray-dev", Protocol: "xray"})
+	e.s.SetCoreNodes(ctx, core.ID, []int64{e.node.ID})
+	r := protocols.GenerateReality("example.com")
+	inputs := []protocols.InboundInput{
+		{Tag: "vless-reality", Protocol: "vless", Transport: "tcp", Security: "reality", Port: freePort(t), SNI: "example.com", RealityDest: coverAddr, RealityPriv: r.PrivateKey},
+		{Tag: "vmess-ws", Protocol: "vmess", Transport: "ws", Security: "none", Port: freePort(t), Path: "/vm"},
+		{Tag: "trojan-grpc-tls", Protocol: "trojan", Transport: "grpc", Security: "tls", Port: freePort(t), SNI: "localhost", ServiceName: "tg", TLSMode: "self"},
+		{Tag: "ss2022", Protocol: "shadowsocks", Port: freePort(t), SSMethod: "2022-blake3-aes-128-gcm"},
+		{Tag: "ss-classic", Protocol: "shadowsocks", Port: freePort(t), SSMethod: "aes-256-gcm"},
+	}
+	for _, in := range inputs {
+		ib, err := protocols.NormalizeInbound(core.ID, in, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", in.Tag, err)
+		}
+		ib, _ = e.s.SaveInbound(ctx, ib)
+		id := ib.ID
+		e.s.SaveHost(ctx, &store.Host{Remark: in.Tag, Address: "127.0.0.1", Protocol: in.Protocol, CoreID: core.ID, InboundID: &id, NodeID: &e.node.ID, Public: true})
+	}
+	if _, err := e.s.DB.ExecContext(ctx, `INSERT INTO app_devices(user_id,key_id,public_key,created_at) VALUES(?,?,?,?)`, e.user.ID, "k-e2e", "pk", 1); err != nil {
+		t.Fatal(err)
+	}
+	e.s.EnsureAppDeviceCreds(ctx)
+	creds, _ := e.s.ActiveDeviceCreds(ctx)
+	dev := creds[e.user.ID][0]
+	links := func(asDevice bool) []subscription.Item {
+		sc, _ := subscription.Load(ctx, e.s, e.user)
+		if asDevice {
+			sc.User, sc.DeviceID = dev.AsUser(e.user), dev.DeviceID
+		}
+		return sc.Build()
+	}
+	devLinks, userLinks := links(true), links(false)
+	run := func(name string) *exec.Cmd {
+		cfg := e.renderServer(t, "127.0.0.1/32")
+		cmd := startXray(t, e.bin, cfg, agent.XrayAPIPort)
+		for _, in := range inputs {
+			waitPort(in.Port, 5*time.Second)
+		}
+		return cmd
+	}
+	fetch := func(it subscription.Item) (int, error) {
+		port := freePort(t)
+		cp := filepath.Join(e.dir, fmt.Sprintf("c-%d-%d.json", it.HostID, port))
+		os.WriteFile(cp, clientConfig(t, it.Link, port), 0o600)
+		cmd := startXray(t, e.bin, cp, port)
+		defer cmd.Process.Kill()
+		return fetchVia(port, origin.URL)
+	}
+	srv := run("with device")
+	for _, it := range devLinks {
+		if n, err := fetch(it); err != nil || n != len(payload) {
+			t.Fatalf("%s: device credential carried no traffic: n=%d err=%v", it.Remark, n, err)
+		}
+	}
+	rt := &agent.XrayRuntime{Bin: e.bin, Runner: agent.ExecRunner{}}
+	stats, err := rt.Collect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range devLinks {
+		if stats[e.user.ID][it.Protocol][1] < int64(len(payload)) {
+			t.Errorf("%s: device bytes not charged to the user: %v", it.Protocol, stats[e.user.ID])
+		}
+	}
+	// revoke: the re-rendered state has no device credentials
+	srv.Process.Kill()
+	srv.Wait()
+	if err := e.s.RevokeAppDevice(ctx, dev.DeviceID, "e2e"); err != nil {
+		t.Fatal(err)
+	}
+	run("revoked")
+	for _, it := range devLinks {
+		if n, err := fetch(it); err == nil && n == len(payload) {
+			t.Errorf("%s: revoked device credential still works", it.Remark)
+		}
+	}
+	for _, it := range userLinks {
+		if n, err := fetch(it); err != nil || n != len(payload) {
+			t.Errorf("%s: the user's own link stopped with the device: n=%d err=%v", it.Remark, n, err)
+		}
+	}
 }

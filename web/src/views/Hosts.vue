@@ -1,4 +1,5 @@
 <script setup>
+import Icon from '../components/Icon.vue'
 // status levels of a host (v1.2.0, §21): each from its own evidence
 const LEVELS = [['configured', 'پیکربندی‌شده'], ['listening', 'در حال گوش دادن'], ['reachable', 'قابل دسترس'], ['authenticated', 'احراز هویت شده'], ['traffic_verified', 'ترافیک تأییدشده']]
 import { ref, computed, onMounted } from 'vue'
@@ -114,7 +115,7 @@ const pingClass = (ms) => (ms == null ? 'b-offline' : ms < 150 ? 'b-online' : ms
     <div class="card">
       <div class="card-h">
         <h2>{{ t('هاست‌ها') }}</h2>
-        <button class="primary" data-testid="host-add" @click="open()">＋ {{ t('افزودن هاست جدید') }}</button>
+        <button class="primary" data-testid="host-add" @click="open()"><Icon name="plus" />{{ t('افزودن هاست جدید') }}</button>
       </div>
       <div class="tabs">
         <button data-testid="host-tab-all" :class="{ on: tab === '' }" @click="tab = ''">{{ t('همه') }} <span class="n" data-testid="tab-count">{{ toFa(total) }}</span></button>
@@ -143,7 +144,7 @@ const pingClass = (ms) => (ms == null ? 'b-offline' : ms < 150 ? 'b-online' : ms
         <span v-if="bulkRes.error" class="bad-text">{{ bulkRes.error }}</span>
         <span v-else>{{ t('انجام شد') }}: {{ toFa(bulkRes.ok) }}<span v-for="b in bulkRes.bad" :key="b.id" class="bad-text"> — #{{ b.id }}: {{ b.error }}</span></span>
         <span class="hint"> {{ t('هاست‌های IP اختصاصی/اشتراکی فقط برای کاربران مجاز همان IP نمایش داده می‌شوند، صرف‌نظر از گروه.') }}</span>
-        <button class="sm" @click="bulkRes = null">✕</button>
+        <button class="sm" @click="bulkRes = null" :aria-label="t('بستن')"><Icon name="close" /></button>
       </div>
       <div v-if="!shown.length" class="empty" data-testid="hosts-empty">{{ t('هاستی وجود ندارد. ابتدا نود و هسته بسازید، سپس هاست اضافه کنید.') }}</div>
       <div class="grid auto">
@@ -172,10 +173,10 @@ const pingClass = (ms) => (ms == null ? 'b-offline' : ms < 150 ? 'b-online' : ms
               <li v-for="(i, k) in checks[h.id].levels?.notes || []" :key="'n' + k" class="ltr muted" style="text-align:start">{{ i }}</li></ul>
           </div>
           <div class="row" style="margin-top:8px">
-            <button class="sm" data-testid="host-copy" @click="copyText(h.address)" :title="t('کپی آدرس')">⧉ {{ t('کپی آدرس') }}</button>
-            <button class="sm" data-testid="host-check" @click="check(h)" :disabled="checks[h.id]?.busy">🔍 {{ t('بررسی اتصال') }}</button>
-            <button class="sm" data-testid="host-edit" @click="open(h)">✎ {{ t('ویرایش') }}</button>
-            <button class="sm danger" data-testid="host-delete" @click="remove(h)">🗑 {{ t('حذف') }}</button>
+            <button class="sm" data-testid="host-copy" @click="copyText(h.address)" :title="t('کپی آدرس')"><Icon name="copy" />{{ t('کپی آدرس') }}</button>
+            <button class="sm" data-testid="host-check" @click="check(h)" :disabled="checks[h.id]?.busy"><Icon name="search" />{{ t('بررسی اتصال') }}</button>
+            <button class="sm" data-testid="host-edit" @click="open(h)"><Icon name="edit" />{{ t('ویرایش') }}</button>
+            <button class="sm danger" data-testid="host-delete" @click="remove(h)"><Icon name="trash" />{{ t('حذف') }}</button>
           </div>
         </div>
       </div>

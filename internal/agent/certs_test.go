@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 )
 
 // IKEv2 asks for an RSA Let's Encrypt certificate (Android's built-in IKEv2
@@ -20,6 +21,19 @@ func TestACMEKeyTypesAreSeparate(t *testing.T) {
 		}
 	}
 	c := &CertManager{Dir: t.TempDir(), CacheDir: t.TempDir(), ACMEDirectory: "http://127.0.0.1:1/directory", OnObtained: func() {}}
+	// the queued order runs in the background and writes into the cache
+	// directory: wait for it before the temporary directories are removed
+	// (CI flake: "TempDir RemoveAll cleanup: directory not empty")
+	t.Cleanup(func() {
+		for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			c.mu.Lock()
+			busy := c.working
+			c.mu.Unlock()
+			if !busy {
+				return
+			}
+		}
+	})
 	cp, _, err := c.EnsureACMERSA(context.Background(), "vpn.example.com")
 	if err == nil || !strings.Contains(cp, "self-") {
 		t.Fatalf("before issuance: %q %v (want self-signed and the reason)", cp, err)

@@ -1,5 +1,52 @@
 # Progress log
 
+## Session 16 (2026-12-06): v1.4.0 relay tunnels (branch dev/v1.4.0)
+
+New AWS account (profile ebrahim-test, us-east-1); the Stockholm account is
+retired (historical evidence only). Relay tunnels (docs/tunnel.md, RTM
+T-01…T-19 in docs/v1.4.0-plan.md):
+- **Panel:** tunnels, ports, status machine, subscription rewrite, `/api/echo-ip`, benchmark job and recommendation, Tunnels page, IP pool / Nodes badges.
+- **Agent:** WireGuard and IKEv2/IPsec engines (own charon via VICI), fail-closed policy routing, self-repair, rollback guard.
+
+Tested on the real Hetzner relay (tun.vaslid.com) → AWS us-east-1 exit IP
+3.225.79.57:
+- every protocol;
+- both engines and both failure modes;
+- outages, rotation and limits;
+- a tc netem simulation (labelled).
+
+Findings:
+- F-140-03: device-limit kicks after the pool egress rule; released versions are affected; fixed.
+- F-140-04 and F-140-05: development builds only; fixed.
+- The IPsec engine cannot carry the node's own IPsec clients (kernel limitation). Those stay direct and WireGuard is recommended.
+
+Later in session 16:
+- **Found through the app-through-relay test (T-14) and fixed:**
+  - WireGuard behind a relay gets a tunnel-sized MTU (bd8745e).
+  - Shadowsocks UDP on pool IPs was dropped by `VASLID-IPIN`; released versions are affected (9e60619).
+  - A panel update now re-renders every node's state, and Sync pushes it (8103812).
+  - The app's strongSwan helper has an IKEv2 certificate + EAP mode for identity ≠ address (0717a3e).
+- **T-17:** a real backup and restore with a tunnel passes (`tests/real/backupcheck`).
+- **IPsec data in the app through the relay:** NOT TESTED. The test Mac's VPN drops zero-checksum ESP-in-UDP.
+- **W-09 real:** switch in the last 256 MiB verified on dev.268 (5/5). Two defects fixed on the way: zero end-game seed (v1.3.0 affected); ask before collect.
+- **W-05 real:** IKEv2, XAuth and L2TP within the 2 % + 256 KiB bound. Five kernel quota defects fixed on the way: initial ratio, re-arm, anchor, stale-ratio, ratio floor.
+- **Deleted users' leases** are now removed from the nodes.
+- **Panel debug:** `VASLID_LOG_LEVEL=debug`.
+- **CI:** guarded Gradle retry.
+
+CI fixes: dashboard select width, an ACME test race. Evidence:
+~/.vaslid-test/evidence/tunnel-session.md (to be merged into
+docs/test-evidence.md).
+
+## Session 13 (2026-12-05): v1.4.0 (branch dev/v1.4.0)
+
+Done: per-user speed scope with migration 0014 (existing users keep their
+scope, new users default to total; verified on the test panel), kernel
+quota (nftables quota objects per user over every plane, thresholds from
+the measured kernel/engine ratio, soft hold before the lease hold), fix of
+WireGuard bytes lost when a peer was removed between collections (billing;
+released versions affected). Real tests: test-evidence session 13.
+
 ## Session 12 (2026-12-04): v1.3.0 + Vaslid VPN 1.0.0 (branch dev/v1.3.0)
 
 Done: byte lease v2 (a4db5d4), App backend (login codes, enrolment with

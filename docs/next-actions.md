@@ -1,50 +1,26 @@
-# Next actions (in order)
+# Next actions (resume point, 2026-12-12, session 17)
 
-## v1.3.0 + Vaslid VPN 1.0.0 — released (2026-12-05)
+Environment rebuilt (owner deleted the old Hetzner test servers; AWS us-east-1/Virginia is now the
+owner's PRODUCTION and out of scope, like eu-north-1 and the old account). New test environment
+(private details: ~/.vaslid-test/STATE.md): Hetzner Panel/Node/Tunnel test servers (nbg1) + Floating IP,
+AWS us-west-1 (North California) one EC2 with main IP + 2 EIPs; DNS paneltest, nodetest, tun,
+fip1.hztest, node/ip1/ip2.californiatest. Helpers: vt (SSH, pinned keys; `va` refused), awsca
+(us-west-1 only), cf.sh (allowlist without virginiatest), rel_run.sh (published installers), seed-v130.sh.
 
-Released from PR #9 (dev/v1.3.0 → main), tag v1.3.0 (a799adc); the app
-files are attached to the same release. Test panel and both nodes run
-v1.3.0; the test panel serves the final app 1.0.0. Status per requirement:
-docs/v1.3.0-plan.md. Open:
-1. AWS: `aws login --profile vaslid-test`, then remove the observer rules
-   TCP 18080 / UDP 18054 from the test security group (nothing listens on
-   them any more).
-2. Owner: Google developer verification and Play submission
-   (docs/android-play.md, known-gaps 58); physical-phone tests of the app
-   (only the emulator was used); an external penetration test; a 1000
-   Mbit/s path (known gap 55).
-3. Later scope: kernel quota backstop (plan D3, known-gaps 63); panel
-   redesign (Z-16); L2TP tunnel test for finding 106 (known-gaps 65).
+Done this session:
+- Owner prompts recovered to ~/.vaslid-test/prompts/ (600): main-53.md, tunnel-50.md, final-mission.
+- Test panel + 2 nodes installed from the PUBLISHED v1.3.0 (realistic v1.3.0 environment for the
+  upgrade test): 10 synthetic users, 5 IPs (public main IPs, dedicated FIP own1, selected EIP1
+  shared1/2, dedicated EIP2 ded1), 52 automatic cores/hosts, real usage generated (v130-traffic.txt).
+- W-16 per-device VPN credentials (c22537e): unit, render, config API, agent and real-Xray e2e tests.
+- W-11 shared upload bucket per user (9c854f9): unit + real-kernel test on the relay host.
 
-## v1.2.0 — released (2026-12-04)
-
-Released from PR #7 (dev/v1.2.0 → main); test panel and both nodes run
-v1.2.0 (final smoke in test-evidence session 11). Open:
-1. AWS (needs `aws login --profile vaslid-test`): remove the observer
-   rules TCP 18080 / UDP 18054 from the test security group.
-2. Physical phones (iOS On Demand, Android Always-on, kill switch, leaks);
-   IKEv2 in PSK mode next to per-IP IKEv1 keys on a real charon
-   (known-gaps 54); a 1000 Mbit/s path for the speed/overshoot test
-   (known-gaps 55); an external penetration test.
-3. Later scope: Ubuntu 26.04, dedicated IPv6, provider API integration.
-
-## v1.1.0 — released (resume point)
-
-Released from PR dev/v1.1.0 → main. Open for later: physical-phone tests
-(iOS On Demand, Android Always-on, leaks on phones); an external
-penetration test; Ubuntu 26.04; provider API integration (Hetzner/AWS
-credentials in the panel) only if the owner wants it.
-
-1. v1.0.0 is released (stable, from `main`). New features and UI changes on
-   separate branches, following docs/developer-guide.md (sections 12–14:
-   coding standards, v1 compatibility rules, changing the look of the panel).
-2. Physical client devices: Android (v2rayNG/Hiddify, WireGuard, strongSwan),
-   Windows (L2TP/PPTP/IKEv2), macOS, IKEv2 PSK mode — only the owner's iPhone
-   was tested; every other result comes from Linux clients.
-3. End IKEv2/PPP/Hysteria2 sessions of revoked users at the apply (today: at
-   the next collection when the panel had not seen them, ≤ ~6 s).
-4. Measured limits to improve if needed (docs/known-gaps.md): quota overshoot
-   under heavy load without a speed limit (≤ 35 MiB measured), very large bulk
-   operations (7–16 s applies).
-5. Later scope: Ubuntu 26.04, more than 5000 users / 2 nodes, an external
-   penetration test, per-key scopes for API keys.
+Remaining, in order:
+1. Pre-upgrade snapshot of the v1.3.0 test panel (users, usage, expiry, IPs, cores, hosts, sub hashes).
+2. Docs for W-16/W-11 (plan rows, known gaps 1 and 66, app-api.md, CHANGELOG, upgrade-1.4.0.md).
+3. CI green → tag v1.4.0-rc.2 (+ app 1.1.0-rc.2 assets) → official update-panel/update-node v1.3.0 → rc.2
+   on the test panel/nodes; compare with the snapshot (W-56 from v1.3.0, owner's priority).
+4. Relay install from the release (T-18) on Vaslid-Tunnel-Test, tunnel to a California IP (T-14/T-19).
+5. Real tests on rc.2: W-11 (Xray+Hy2 upload, two nodes), W-16/W-17 revoke latency, W-14 (app +
+   V2Box/Hiddify + third device), W-49..W-54, W-47/W-53 (emulator), installers on a temp server + arm64.
+6. Stable v1.4.0 + app 1.1.0, smoke from GitHub assets, HANDOVER.md, final Persian report.

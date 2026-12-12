@@ -43,22 +43,100 @@ func UserEmail(userID int64) string { return "u" + strconv.FormatInt(userID, 10)
 // what lets the panel attribute usage to the right protocol.
 func XrayEmail(userID int64, proto string) string { return UserEmail(userID) + "." + proto }
 
-// ParseXrayEmail is the inverse of XrayEmail; it also accepts the plain
-// UserEmail form used by agents before 0.1.0 (proto is then "").
+// DeviceEmail (v1.4.0, FeatureDeviceCreds) is the identity of one app
+// device's own VPN credential: "u7.d12" (Hysteria2 id, EAP/XAuth name). Every
+// counter, quota, speed limit and lease of it belongs to user 7: the agent
+// parses it back to the user; only revocation and device counting see the
+// device.
+func DeviceEmail(userID, deviceID int64) string {
+	if deviceID <= 0 {
+		return UserEmail(userID)
+	}
+	return UserEmail(userID) + ".d" + strconv.FormatInt(deviceID, 10)
+}
+
+// XrayDeviceEmail is the xray email of a device credential on one protocol
+// ("u7.vless.d12"); deviceID 0 gives XrayEmail.
+func XrayDeviceEmail(userID, deviceID int64, proto string) string {
+	if deviceID <= 0 {
+		return XrayEmail(userID, proto)
+	}
+	return XrayEmail(userID, proto) + ".d" + strconv.FormatInt(deviceID, 10)
+}
+
+// ParseCred parses every identity form: "u7", "u7.vless", "u7.d12",
+// "u7.vless.d12" → user, protocol ("" if none), device (0 if none).
+func ParseCred(s string) (uid int64, proto string, did int64, ok bool) {
+	parts := strings.Split(s, ".")
+	if len(parts) > 3 {
+		return 0, "", 0, false
+	}
+	if uid, ok = ParseUserEmail(parts[0]); !ok {
+		return 0, "", 0, false
+	}
+	rest := parts[1:]
+	if n := len(rest); n > 0 {
+		if d, isDev := parseDeviceTag(rest[n-1]); isDev {
+			did, rest = d, rest[:n-1]
+		}
+	}
+	switch len(rest) {
+	case 0:
+	case 1:
+		if rest[0] == "" {
+			return 0, "", 0, false
+		}
+		proto = rest[0]
+	default:
+		return 0, "", 0, false
+	}
+	return uid, proto, did, true
+}
+
+func parseDeviceTag(s string) (int64, bool) {
+	if len(s) < 2 || s[0] != 'd' {
+		return 0, false
+	}
+	v, err := strconv.ParseInt(s[1:], 10, 64)
+	return v, err == nil && v > 0
+}
+
+// DeviceKeyOf is the device identity of a device credential ("dev:12"):
+// one app installation, whatever its address (devices behind one NAT
+// address count apart; an address change is the same device).
+func DeviceKeyOf(deviceID int64) string { return "dev:" + strconv.FormatInt(deviceID, 10) }
+
+// ParseXrayEmail is the inverse of XrayEmail (and XrayDeviceEmail: the
+// device is dropped); it also accepts the plain UserEmail form used by
+// agents before 0.1.0 (proto is then "").
 func ParseXrayEmail(s string) (int64, string, bool) {
-	base, proto, _ := strings.Cut(s, ".")
-	uid, ok := ParseUserEmail(base)
+	uid, proto, _, ok := ParseCred(s)
 	return uid, proto, ok
 }
 
-// ParseUserEmail is the inverse of UserEmail.
+// ParseUserEmail is the inverse of UserEmail; it also accepts a device
+// identity ("u7.d12" → 7): a device credential is the user's for every
+// purpose but revocation.
 func ParseUserEmail(s string) (int64, bool) {
+	if base, dev, found := strings.Cut(s, "."); found {
+		if _, ok := parseDeviceTag(dev); !ok {
+			return 0, false
+		}
+		s = base
+	}
 	if len(s) < 2 || s[0] != 'u' {
 		return 0, false
 	}
 	v, err := strconv.ParseInt(s[1:], 10, 64)
 	return v, err == nil && v > 0
 }
+
+// FeatureDeviceCreds (v1.4.0 agents): users may come with extra credentials
+// of their app devices (XrayUser/HyUser/WGPeer/PassUser.Device > 0, identity
+// DeviceEmail/XrayDeviceEmail). The agent counts them as the user, ends the
+// sessions of a credential the state no longer has (device revoked) and
+// identifies their sessions as DeviceKeyOf(device).
+const FeatureDeviceCreds = "device-creds"
 
 // NodeState is the full desired state of a node (PUT /v1/state).
 type NodeState struct {
@@ -76,6 +154,9 @@ type NodeState struct {
 	// IPPool: the node's dedicated IPs (v1.0.1, agent feature "ippool").
 	// Absent on nodes without a pool: behaviour is exactly v1.0.0's.
 	IPPool *IPPoolSpec `json:"ip_pool,omitempty"`
+	// Tunnels (v1.4.0, agent feature "tunnel"): this node's sides of the
+	// relay tunnels (tunnel.go). Absent: no tunnel rules on the node.
+	Tunnels []TunnelSpec `json:"tunnels,omitempty"`
 }
 
 // ---- Xray ----
@@ -153,10 +234,14 @@ type TLSSource struct {
 // XrayUser is a client credential.
 type XrayUser struct {
 	UserID   int64  `json:"user_id"`
+	Device   int64  `json:"device,omitempty"` // app device credential (FeatureDeviceCreds)
 	UUID     string `json:"uuid,omitempty"`
 	Password string `json:"password,omitempty"`
 	Flow     string `json:"flow,omitempty"`
 }
+
+// Email is the xray email of the credential on one protocol.
+func (u XrayUser) Email(proto string) string { return XrayDeviceEmail(u.UserID, u.Device, proto) }
 
 // ---- WireGuard ----
 
@@ -177,6 +262,7 @@ type WireGuardSpec struct {
 // WGPeer is a user's peer.
 type WGPeer struct {
 	UserID    int64  `json:"user_id"`
+	Device    int64  `json:"device,omitempty"` // app device credential (FeatureDeviceCreds)
 	PublicKey string `json:"public_key"`
 	AllowedIP string `json:"allowed_ip"` // /32
 }
@@ -202,6 +288,7 @@ type Hysteria2Spec struct {
 // HyUser is a hysteria2 credential.
 type HyUser struct {
 	UserID   int64  `json:"user_id"`
+	Device   int64  `json:"device,omitempty"` // app device credential (FeatureDeviceCreds)
 	Password string `json:"password"`
 }
 
@@ -356,6 +443,7 @@ type PPTPSpec struct {
 // PassUser is a username/password credential (username = UserEmail(id)).
 type PassUser struct {
 	UserID   int64  `json:"user_id"`
+	Device   int64  `json:"device,omitempty"` // app device credential: Name = DeviceEmail
 	Name     string `json:"name"`
 	Password string `json:"password"`
 }
@@ -377,6 +465,8 @@ type Status struct {
 	Features []string `json:"features,omitempty"`
 	// IPs: the node's view of its pool addresses (feature "ippool").
 	IPs []IPObservation `json:"ips,omitempty"`
+	// Tunnels: one entry per TunnelSpec of the applied state (v1.4.0).
+	Tunnels []TunnelStatus `json:"tunnels,omitempty"`
 }
 
 // ServiceStatus describes a data-plane daemon.
@@ -475,7 +565,7 @@ type DeviceLease struct {
 // is one device across protocols and nodes; a PPP session (whose address is a
 // tunnel address) is one device on its own.
 func DeviceIdentity(protocol, deviceKey, remoteIP string) string {
-	if strings.HasPrefix(deviceKey, "ip:") {
+	if strings.HasPrefix(deviceKey, "ip:") || strings.HasPrefix(deviceKey, "dev:") {
 		return deviceKey
 	}
 	if remoteIP != "" && protocol != ProtoL2TP && protocol != ProtoPPTP {

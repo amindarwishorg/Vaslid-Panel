@@ -153,7 +153,7 @@ func TestParseOutboundLinks(t *testing.T) {
 		"vmess":  "vmess://" + base64.StdEncoding.EncodeToString([]byte(`{"v":"2","add":"ex.com","port":"443","id":"3c4a1a2e-1111-4222-8333-123456789abc","net":"ws","tls":"tls","path":"/v","host":"ex.com"}`)),
 		"ss":     "ss://" + base64.RawURLEncoding.EncodeToString([]byte("aes-256-gcm:pw")) + "@1.2.3.4:8388#s",
 		"ss-old": "ss://" + base64.StdEncoding.EncodeToString([]byte("aes-256-gcm:pw@1.2.3.4:8388")),
-		"wg":     "[Interface]\nPrivateKey = eK8z0+5ePcEuRHq8D9FrLTuRgmG87ufoCbKgFsjjSHE=\nAddress = 172.16.0.2/32, 2606:4700::2/128\nMTU = 1280\n[Peer]\nPublicKey = bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=\nEndpoint = engage.cloudflareclient.com:2408\n",
+		"wg":     "[Interface]\nPrivateKey = 8HaOGslm7fcWV/lTMt4IK63a1vVQec9XSqja2WziMmo=\nAddress = 172.16.0.2/32, 2606:4700::2/128\nMTU = 1280\n[Peer]\nPublicKey = bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=\nEndpoint = engage.cloudflareclient.com:2408\n",
 	}
 	for name, l := range links {
 		o, err := ParseOutboundLink("out-"+strings.ReplaceAll(name, "-", ""), l)

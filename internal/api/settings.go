@@ -30,7 +30,7 @@ var editableSettings = map[string]bool{
 	store.SetPanelDomain: true, store.SetPanelPath: true, store.SetSubDomain: true, store.SetSubPath: true,
 	store.SetACMEEmail: true, store.SetGeoIP: true, store.SetServerName: true, store.SetDNS: true,
 	store.SetSpeedScope: true, store.SetXrayProxyHeader: true, store.SetSubShowIP: true,
-	store.SetDeviceExpiryDays: true,
+	store.SetDeviceExpiryDays: true, store.SetAppAllowInsecure: true,
 }
 
 // proxyHeaderRe: an HTTP header name (token) long enough to be a secret.
@@ -129,7 +129,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-		case store.SetSubShowIP:
+		case store.SetSubShowIP, store.SetAppAllowInsecure:
 			if v != "0" && v != "1" {
 				badRequest(w, "نمایش IP اختصاصی باید 0 یا 1 باشد")
 				return

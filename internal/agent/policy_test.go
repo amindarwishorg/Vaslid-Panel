@@ -760,3 +760,59 @@ func TestLeaseLandingReadsOnlyEndingUsers(t *testing.T) {
 		t.Fatal("landing hit did not hold the user")
 	}
 }
+
+// With the kernel quota covering the user, an exhausted lease first only
+// stalls the user (no removal, no kick) while the panel is asked; a raise
+// within leaseSoftHold ends the stall, no raise holds the user as before.
+func TestSoftHoldWithKernelQuota(t *testing.T) {
+	a, r := testAgent(t)
+	ctx := context.Background()
+	if err := a.Apply(ctx, sampleState()); err != nil {
+		t.Fatal(err)
+	}
+	a.kq.K = &fakeKQ{q: map[string][2]uint64{"u7": {2000, 0}}}
+	a.kq.loaded, a.kq.have = true, map[string]uint64{"u7": 2000}
+	a.kq.start, a.kq.armed = map[string]bool{}, map[int64]kqArm{}
+	epoch, _, _ := a.journal.CumSnapshot()
+	if err := a.SetPolicy(ctx, contract.Policy{Full: true, Epoch: epoch, ByteLimits: map[int64]int64{7: 1000}}); err != nil {
+		t.Fatal(err)
+	}
+	a.journal.Record([]contract.UsageEntry{{UserID: 7, Protocol: "vless", Up: 100, Down: 950}}, nil, time.Now())
+	n := len(r.Calls)
+	a.evalHolds(ctx)
+	if a.isHeld(7) {
+		t.Fatal("covered user taken out at once (no soft hold)")
+	}
+	for _, c := range r.Calls[n:] {
+		if strings.HasPrefix(c, "ss -K") || strings.Contains(c, "/kick") {
+			t.Fatalf("soft hold closed connections: %s", c)
+		}
+	}
+	if a.softHoldDue() {
+		t.Fatal("soft hold due at once")
+	}
+	// the panel raises the lease: the stall ends, nothing was cut
+	if err := a.SetPolicy(ctx, contract.Policy{Epoch: epoch, ByteLimits: map[int64]int64{7: 5000}}); err != nil {
+		t.Fatal(err)
+	}
+	a.evalHolds(ctx)
+	if a.isHeld(7) || len(a.softHeld) != 0 {
+		t.Fatalf("raised lease: held %v soft %v", a.isHeld(7), a.softHeld)
+	}
+	// spent again and no raise within leaseSoftHold: held as before
+	a.journal.Record([]contract.UsageEntry{{UserID: 7, Protocol: "vless", Down: 4000}}, nil, time.Now())
+	a.evalHolds(ctx)
+	if a.isHeld(7) {
+		t.Fatal("held before the soft hold ran out")
+	}
+	a.mu.Lock()
+	a.softHeld[7] = time.Now().Add(-leaseSoftHold)
+	a.mu.Unlock()
+	if !a.softHoldDue() {
+		t.Fatal("expired soft hold not due")
+	}
+	a.evalHolds(ctx)
+	if !a.isHeld(7) {
+		t.Fatal("no raise within the soft hold: user not held")
+	}
+}

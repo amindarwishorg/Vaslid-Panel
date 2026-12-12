@@ -30,6 +30,18 @@ func (s *Server) appAdminRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/users/{id}/app/revoke-all", need(auth.PermUsers, s.apiUserAppRevokeAll))
 	m.HandleFunc("POST /api/users/{id}/app/reset-downloads", need(auth.PermUsers, s.apiUserAppResetDownloads))
 	m.HandleFunc("PUT /api/nodes/{id}/ips/{ipid}/geo", need(auth.PermNodes, s.apiSetIPGeo))
+	m.HandleFunc("POST /api/nodes/ips/geo/refresh", need(auth.PermNodes, s.apiRefreshIPGeo))
+}
+
+// apiRefreshIPGeo looks up the location of every node address now (manual
+// entries stay) — v1.4.0, W-28.
+func (s *Server) apiRefreshIPGeo(w http.ResponseWriter, r *http.Request) {
+	n := 0
+	if s.Nodes != nil {
+		n = s.Nodes.RefreshIPGeo(r.Context(), true)
+	}
+	s.audit(r, "ip_geo_refresh", "", strconv.Itoa(n))
+	writeJSON(w, 200, map[string]int{"updated": n})
 }
 
 func (s *Server) apiAppSettings(w http.ResponseWriter, r *http.Request) {
@@ -97,6 +109,9 @@ func (s *Server) apiAppDeviceAction(w http.ResponseWriter, r *http.Request) {
 	switch r.PathValue("action") {
 	case "revoke":
 		err = s.S.RevokeAppDevice(ctx, id, "admin")
+		if err == nil {
+			s.changed(r) // its VPN credentials leave the nodes now (W-16)
+		}
 	case "logout":
 		err = s.S.ForceLogoutAppDevice(ctx, id)
 	case "rename":
@@ -206,6 +221,7 @@ func (s *Server) apiUserAppRevokeAll(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	s.changed(r) // W-16
 	s.audit(r, "app_devices_revoke_all", strconv.FormatInt(uid, 10), strconv.Itoa(n)+" devices")
 	writeJSON(w, 200, map[string]int{"revoked": n})
 }

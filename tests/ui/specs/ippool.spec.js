@@ -68,6 +68,28 @@ test('IPP-01b location of an IP for the app: invalid refused, saved, shown, clea
   expect((await api.get(`/nodes/${fx.node.id}/ips`)).ips.find((x) => x.public_ip === fx.pub).geo).toBeNull()
 })
 
+test('IPP-01c location source, map and back to the automatic location (v1.4.0)', async ({ page, api }) => {
+  await openNode(page)
+  const row = page.getByTestId('ippool-row').filter({ hasText: fx.pub })
+  await expect(row.getByTestId('ippool-geo-none')).toBeVisible()
+  await expect(page.getByTestId('ippool-geo-refresh')).toBeVisible()
+  await row.getByTestId('ippool-geo-edit').click()
+  await page.getByTestId('ippool-geo-form').getByLabel('کد کشور').fill('de')
+  await page.getByTestId('ippool-geo-lat').fill('49.4521')
+  await page.getByTestId('ippool-geo-lon').fill('11.0767')
+  await page.getByTestId('ippool-geo-save').click()
+  await expect(row.getByTestId('ippool-geo-source')).toContainText('دستی')
+  await expect(row.getByTestId('ippool-geo')).toContainText('🇩🇪')
+  await row.getByTestId('ippool-geo-edit').click()
+  await expect(page.getByTestId('ippool-geo-map')).toBeVisible()
+  await expect(page.getByTestId('ippool-geo-map').getByRole('link')).toHaveAttribute('href', /openstreetmap\.org\/\?mlat=49\.4521&mlon=11\.0767/)
+  // back to automatic: the manual entry goes; a documentation address has
+  // no automatic location, so the row shows "not found yet"
+  await page.getByTestId('ippool-geo-auto').click()
+  await expect(row.getByTestId('ippool-geo-none')).toBeVisible()
+  expect((await api.get(`/nodes/${fx.node.id}/ips`)).ips.find((x) => x.public_ip === fx.pub).geo).toBeNull()
+})
+
 test('IPP-02 assignment is refused while the node agent does not support the pool (fail-closed)', async ({ api }) => {
   await expect(api.post(`/nodes/${fx.node.id}/ips/${fx.ip.id}/assign`, { user_id: fx.user.id })).rejects.toThrow(/آپدیت/)
   expect((await api.get(`/nodes/${fx.node.id}/ips`)).ips.find((x) => x.id === fx.ip.id).status).toBe('available')

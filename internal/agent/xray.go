@@ -110,12 +110,7 @@ func RenderXray(spec *contract.XraySpec, limits map[int64]int, certFor func(ib c
 	shaped := []int64{}
 	for _, uid := range uids {
 		tag := "shaped-" + contract.UserEmail(uid)
-		o := map[string]any{"tag": tag, "protocol": "freedom", "settings": map[string]any{"domainStrategy": "UseIPv4v6"},
-			"streamSettings": map[string]any{"sockopt": map[string]any{"mark": ShapedMark(uid)}}}
-		if net.ParseIP(spec.SharedSource) != nil {
-			o["sendThrough"], o["settings"] = spec.SharedSource, map[string]any{"domainStrategy": "UseIPv4"}
-		}
-		outbounds = append(outbounds, o)
+		outbounds = append(outbounds, freedomOut(tag, spec.SharedSource, ShapedMark(uid)))
 		shaped = append(shaped, uid)
 	}
 	// Dedicated IPs: the owner's traffic leaves through an outbound bound to
@@ -139,8 +134,7 @@ func RenderXray(spec *contract.XraySpec, limits map[int64]int, certFor func(ib c
 		if isShaped[uid] {
 			mark = ShapedMark(uid)
 		}
-		outbounds = append(outbounds, map[string]any{"tag": XrayEgressTag(uid, spec.Egress[uid]), "protocol": "freedom", "sendThrough": spec.Egress[uid],
-			"settings": map[string]any{"domainStrategy": "UseIPv4"}, "streamSettings": map[string]any{"sockopt": map[string]any{"mark": mark}}})
+		outbounds = append(outbounds, freedomOut(XrayEgressTag(uid, spec.Egress[uid]), spec.Egress[uid], mark))
 	}
 	blackholes := map[string]bool{"block": true}
 	for _, o := range spec.Outbounds {
@@ -161,7 +155,15 @@ func RenderXray(spec *contract.XraySpec, limits map[int64]int, certFor func(ib c
 		if _, ok := m["type"]; !ok {
 			m["type"] = "field"
 		}
-		if tag, _ := m["outboundTag"].(string); len(egressUIDs) > 0 && blackholes[tag] {
+		tag, _ := m["outboundTag"].(string)
+		rt, _ := m["ruleTag"].(string)
+		// device-limit kicks precede every route, the pool addresses' egress
+		// rules included: routing is first match, and after those rules a
+		// kicked device of a per-IP core still had its new connections
+		// routed (F-140-03, real exit: a second device over the limit kept
+		// 21 of 23 requests). Pool blocks keep their place: on a per-IP core
+		// the traffic leaves from that core's own address.
+		if blackholes[tag] && (len(egressUIDs) > 0 || strings.HasPrefix(rt, "vaslid-kick-")) {
 			blocking = append(blocking, m) // kicks and admin blocks still apply to owners
 			continue
 		}
@@ -205,7 +207,7 @@ func RenderXray(spec *contract.XraySpec, limits map[int64]int, certFor func(ib c
 				}
 				for _, u := range ib.Users {
 					if u.UserID == uid {
-						emails = append(emails, contract.XrayEmail(uid, ib.Protocol))
+						emails = append(emails, u.Email(ib.Protocol))
 					}
 				}
 			}
@@ -214,12 +216,10 @@ func RenderXray(spec *contract.XraySpec, limits map[int64]int, certFor func(ib c
 			}
 			emails = uniqStr(emails)
 			t := XrayIPOutTag(l) + "-" + contract.UserEmail(uid)
-			outbounds = append(outbounds, map[string]any{"tag": t, "protocol": "freedom", "sendThrough": l,
-				"settings": map[string]any{"domainStrategy": "UseIPv4"}, "streamSettings": map[string]any{"sockopt": map[string]any{"mark": ShapedMark(uid)}}})
+			outbounds = append(outbounds, freedomOut(t, l, ShapedMark(uid)))
 			rules = append(rules, map[string]any{"type": "field", "inboundTag": tags, "user": emails, "outboundTag": t})
 		}
-		outbounds = append(outbounds, map[string]any{"tag": XrayIPOutTag(l), "protocol": "freedom", "sendThrough": l,
-			"settings": map[string]any{"domainStrategy": "UseIPv4"}, "streamSettings": map[string]any{"sockopt": map[string]any{"mark": XrayProxyMark}}})
+		outbounds = append(outbounds, freedomOut(XrayIPOutTag(l), l, XrayProxyMark))
 		rules = append(rules, map[string]any{"type": "field", "inboundTag": tags, "outboundTag": XrayIPOutTag(l)})
 	}
 	// owners before the admin's other rules: a route to WARP or another
@@ -243,11 +243,20 @@ func RenderXray(spec *contract.XraySpec, limits map[int64]int, certFor func(ib c
 // directOutbound is the shared freedom outbound; on a node with an IP pool
 // it is bound to the node's main address (never a dedicated one).
 func directOutbound(shared string) map[string]any {
-	o := map[string]any{"tag": "direct", "protocol": "freedom", "settings": map[string]any{"domainStrategy": "UseIPv4v6"},
-		"streamSettings": map[string]any{"sockopt": map[string]any{"mark": XrayProxyMark}}}
-	if net.ParseIP(shared) != nil {
-		o["sendThrough"] = shared
-		o["settings"] = map[string]any{"domainStrategy": "UseIPv4"} // the bound address is IPv4
+	return freedomOut("direct", shared, XrayProxyMark)
+}
+
+// freedomOut is a freedom outbound with a socket mark; bound to an address
+// (sendThrough, IPv4 only: no dedicated IPv6) it resolves to IPv4 only.
+// The strategy is in sockopt (v1.4.0): Xray 26.11 deprecates
+// freedom.domainStrategy and older releases accept sockopt.domainStrategy.
+func freedomOut(tag, source string, mark any) map[string]any {
+	sockopt := map[string]any{"mark": mark, "domainStrategy": "UseIPv4v6"}
+	o := map[string]any{"tag": tag, "protocol": "freedom", "settings": map[string]any{},
+		"streamSettings": map[string]any{"sockopt": sockopt}}
+	if net.ParseIP(source) != nil {
+		o["sendThrough"] = source
+		sockopt["domainStrategy"] = "UseIPv4"
 	}
 	return o
 }
@@ -288,7 +297,7 @@ func xrayInboundTrusting(ib contract.XrayInbound, certFor func(contract.XrayInbo
 	clients := []any{}
 	settings := map[string]any{}
 	for _, u := range ib.Users {
-		email := contract.XrayEmail(u.UserID, ib.Protocol)
+		email := u.Email(ib.Protocol)
 		switch ib.Protocol {
 		case "vless":
 			c := map[string]any{"id": u.UUID, "email": email, "level": 0}
@@ -399,13 +408,28 @@ func XrayProtocols(spec *contract.XraySpec) []string {
 }
 
 // XrayUserEmails returns the emails a user has (or would have) on this node:
-// one per xray protocol of the spec.
+// one per xray protocol of the spec, plus the emails of the user's app
+// device credentials in the spec (W-16) — routing rules (speed, egress,
+// blocks) must match every credential of the user.
 func XrayUserEmails(spec *contract.XraySpec, uid int64) []string {
 	out := []string{}
 	for _, p := range XrayProtocols(spec) {
 		out = append(out, contract.XrayEmail(uid, p))
 	}
-	return out
+	seen := map[string]bool{}
+	var dev []string
+	for _, ib := range spec.Inbounds {
+		for _, u := range ib.Users {
+			if u.UserID == uid && u.Device > 0 {
+				if e := u.Email(ib.Protocol); !seen[e] {
+					seen[e] = true
+					dev = append(dev, e)
+				}
+			}
+		}
+	}
+	sort.Strings(dev)
+	return append(out, dev...)
 }
 
 // XrayEmails returns every xray client email of each user in the spec
@@ -415,7 +439,7 @@ func XrayEmails(spec *contract.XraySpec) map[int64][]string {
 	out := map[int64][]string{}
 	for _, ib := range spec.Inbounds {
 		for _, u := range ib.Users {
-			e := contract.XrayEmail(u.UserID, ib.Protocol)
+			e := u.Email(ib.Protocol)
 			if !seen[e] {
 				seen[e] = true
 				out[u.UserID] = append(out[u.UserID], e)
@@ -487,8 +511,27 @@ func (x *XrayRuntime) Collect(ctx context.Context) (XrayUsage, error) {
 
 // XrayOnline is one online source IP of a user on one xray protocol.
 type XrayOnline struct {
-	IP    string
-	Proto string
+	IP     string
+	Proto  string
+	Device int64 // app device credential (W-16), 0 = the user's own
+}
+
+// xrayDeviceEmails: every xray email of one app device credential in spec.
+func xrayDeviceEmails(spec *contract.XraySpec, did int64) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, ib := range spec.Inbounds {
+		for _, u := range ib.Users {
+			if u.Device == did {
+				if e := u.Email(ib.Protocol); !seen[e] {
+					seen[e] = true
+					out = append(out, e)
+				}
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // NormalizeIP strips the brackets xray puts around IPv6 addresses
@@ -523,7 +566,7 @@ func (x *XrayRuntime) OnlineIPs(ctx context.Context) map[int64][]XrayOnline {
 		if len(p) < 2 {
 			continue
 		}
-		uid, proto, ok := contract.ParseXrayEmail(p[1])
+		uid, proto, did, ok := contract.ParseCred(p[1])
 		if !ok {
 			continue
 		}
@@ -543,11 +586,11 @@ func (x *XrayRuntime) OnlineIPs(ctx context.Context) map[int64][]XrayOnline {
 	next:
 		for _, ip := range keys {
 			for _, o := range res[uid] {
-				if o.IP == ip {
+				if o.IP == ip && o.Device == did {
 					continue next
 				}
 			}
-			res[uid] = append(res[uid], XrayOnline{IP: ip, Proto: proto})
+			res[uid] = append(res[uid], XrayOnline{IP: ip, Proto: proto, Device: did})
 		}
 	}
 	return res

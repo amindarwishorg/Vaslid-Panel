@@ -389,3 +389,23 @@ func TestLegacyAgentKeepsMainIPMode(t *testing.T) {
 		t.Error("public ip4 must stay usable")
 	}
 }
+
+// A Shadowsocks inbound on a dedicated IP accepts UDP on its port as well
+// (found on the real exit: the IP's input filter dropped every Shadowsocks
+// UDP datagram, so DNS and QUIC through Shadowsocks failed on pool IPs).
+func TestIPIngressShadowsocksUDP(t *testing.T) {
+	ctx := context.Background()
+	f := newCores(t, FeatureIPPool, FeatureL2TPPool, FeatureIPAccess, contract.FeatureIPCores)
+	f.assign(t)
+	in, err := NormalizeInbound(f.x["ip2"].ID, InboundInput{Tag: "ss-ip2", Protocol: "shadowsocks", Port: 8880, SSMethod: "2022-blake3-aes-128-gcm"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.SaveInbound(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	p2 := poolIP(f.state(t), f.ip2.LocalIP)
+	if got := strings.Join(p2.Ingress, ","); got != "1701/udp,443/tcp,4500/udp,500/udp,8880/tcp,8880/udp" {
+		t.Fatalf("ingress of IP2 %s", got)
+	}
+}

@@ -220,7 +220,7 @@ func TestRenderXrayDedicatedEgress(t *testing.T) {
 			// fine to exist (unused), but the user's rule must be the egress one
 		}
 	}
-	if eg == nil || eg["sendThrough"] != "172.31.0.10" || eg["settings"].(map[string]any)["domainStrategy"] != "UseIPv4" {
+	if eg == nil || eg["sendThrough"] != "172.31.0.10" || eg["streamSettings"].(map[string]any)["sockopt"].(map[string]any)["domainStrategy"] != "UseIPv4" {
 		t.Fatalf("egress outbound: %v", eg)
 	}
 	if mark := eg["streamSettings"].(map[string]any)["sockopt"].(map[string]any)["mark"].(float64); uint32(mark) != ShapedMark(7) {
@@ -697,5 +697,91 @@ func TestSharedListenerMovesToMainAddress(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(Features(), " "), FeatureSharedMainListen) {
 		t.Fatal("feature not announced")
+	}
+}
+
+// v1.4.0 (Xray 26.11 on nodes): no freedom outbound uses the deprecated
+// freedom.domainStrategy; every one carries its strategy in sockopt
+// (IPv4 only when bound to an address, else IPv4 and IPv6) next to its mark.
+func TestRenderXrayFreedomStrategyInSockopt(t *testing.T) {
+	spec := &contract.XraySpec{
+		Inbounds: []contract.XrayInbound{{Tag: "s", Protocol: "vless", Port: 8443, Transport: "tcp", Security: "none",
+			Users: []contract.XrayUser{{UserID: 7, UUID: "11111111-1111-1111-1111-111111111111"}, {UserID: 8, UUID: "22222222-2222-2222-2222-222222222222"}}}},
+		Egress: map[int64]string{7: "172.31.0.10"},
+	}
+	b, err := RenderXray(spec, map[int64]int{7: 10, 8: 5}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Outbounds []map[string]any `json:"outbounds"`
+	}
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, o := range cfg.Outbounds {
+		if o["protocol"] != "freedom" {
+			continue
+		}
+		n++
+		if st, _ := o["settings"].(map[string]any); st != nil && st["domainStrategy"] != nil {
+			t.Fatalf("%v: deprecated freedom.domainStrategy", o["tag"])
+		}
+		so := o["streamSettings"].(map[string]any)["sockopt"].(map[string]any)
+		want := "UseIPv4v6"
+		if o["sendThrough"] != nil {
+			want = "UseIPv4"
+		}
+		if so["domainStrategy"] != want || so["mark"] == nil {
+			t.Fatalf("%v: sockopt %v, want strategy %s and a mark", o["tag"], so, want)
+		}
+	}
+	if n < 3 { // direct, two shaped users, the egress outbound
+		t.Fatalf("only %d freedom outbounds", n)
+	}
+}
+
+// F-140-03 (real exit, v1.4.0 session): a device-limit kick of a user on a
+// core bound to a pool address came after that address's egress rule, so
+// the kicked device's new connections were still routed. Kicks precede
+// every route; an admin's rules keep their place.
+func TestXrayKickBeforePoolEgress(t *testing.T) {
+	spec := &contract.XraySpec{
+		Inbounds: []contract.XrayInbound{
+			{Tag: "ip1", Protocol: "vless", Port: 443, Transport: "tcp", Security: "none", Listen: "172.31.0.11", Users: []contract.XrayUser{{UserID: 4, UUID: "u4"}}},
+		},
+		InboundEgress: map[string]string{"ip1": "172.31.0.11"},
+		Outbounds:     []json.RawMessage{json.RawMessage(`{"tag":"direct","protocol":"freedom"}`), json.RawMessage(`{"tag":"block","protocol":"blackhole"}`)},
+	}
+	kick, _ := json.Marshal(map[string]any{"type": "field", "ruleTag": XrayKickTag(4, "167.233.177.86"), "user": []string{"u4.vless"}, "source": []string{"167.233.177.86"}, "outboundTag": "block"})
+	admin, _ := json.Marshal(map[string]any{"type": "field", "ruleTag": "admin-ads", "domain": []string{"geosite:category-ads"}, "outboundTag": "block"})
+	spec.Rules = []json.RawMessage{admin, kick}
+	b, err := RenderXray(spec, nil, func(contract.XrayInbound) (string, string) { return "", "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Routing struct {
+			Rules []map[string]any `json:"rules"`
+		} `json:"routing"`
+	}
+	json.Unmarshal(b, &cfg)
+	at := map[string]int{}
+	for i, r := range cfg.Routing.Rules {
+		if tag, _ := r["ruleTag"].(string); tag != "" {
+			at[tag] = i
+		} else if o, _ := r["outboundTag"].(string); o == XrayIPOutTag("172.31.0.11") {
+			at["ipout"] = i
+		}
+	}
+	k, ok1 := at[XrayKickTag(4, "167.233.177.86")]
+	e, ok2 := at["ipout"]
+	if !ok1 || !ok2 || k > e {
+		t.Fatalf("kick %d must precede the pool egress rule %d: %v", k, e, cfg.Routing.Rules)
+	}
+	// an admin rule keeps its place after the pool routes (unchanged)
+	if a := at["admin-ads"]; a < e {
+		t.Fatalf("admin rule moved before the pool egress: %d < %d", a, e)
 	}
 }

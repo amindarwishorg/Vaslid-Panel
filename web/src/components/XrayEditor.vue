@@ -1,4 +1,5 @@
 <script setup>
+import Icon from './Icon.vue'
 // Inline (same page) editor of an Xray core: name/note, inbounds, outbounds
 // (share link / [Interface] / WARP), routing rules and JSON import.
 import { ref, onMounted } from 'vue'
@@ -59,7 +60,7 @@ const desc = (ib) => `${ib.protocol.toUpperCase()} · ${ib.transport}${ib.securi
 </script>
 <template>
   <div class="card" style="border-color:var(--brand)" v-if="core">
-    <div class="card-h"><h2>✎ {{ core.name }}</h2><button class="icon ghost" @click="emit('close')">✕</button></div>
+    <div class="card-h"><h2><Icon name="edit" />{{ core.name }}</h2><button class="icon ghost" @click="emit('close')" :aria-label="t('بستن')"><Icon name="close" /></button></div>
     <div class="form" style="margin-bottom:12px">
       <label class="f">{{ t('نام هسته') }}<input v-model.trim="name"></label>
       <label class="f">{{ t('یادداشت') }}<input v-model="note"></label>
@@ -76,26 +77,26 @@ const desc = (ib) => `${ib.protocol.toUpperCase()} · ${ib.transport}${ib.securi
     <div v-if="tab === 'inbounds'" class="stack">
       <div v-for="ib in core.inbounds" :key="ib.id" class="row between" style="border-bottom:1px solid var(--line);padding:6px 0">
         <div><b class="ltr">{{ ib.tag }}</b> <span class="muted small">{{ desc(ib) }}</span> <span class="small ltr" v-if="ib.config.sni">sni={{ ib.config.sni }}</span></div>
-        <div class="row"><button class="sm" @click="ibForm = { inbound: ib }">✎</button><button class="sm danger" @click="delInbound(ib)">🗑</button></div>
+        <div class="row"><button class="sm" @click="ibForm = { inbound: ib }" :aria-label="t('ویرایش')"><Icon name="edit" /></button><button class="sm danger" @click="delInbound(ib)" :aria-label="t('حذف')"><Icon name="trash" /></button></div>
       </div>
       <div v-if="!core.inbounds.length && !ibForm" class="empty">{{ t('هنوز اینباندی ساخته نشده است') }}</div>
       <div class="card" style="background:var(--soft)" v-if="ibForm">
         <InboundForm :core-id="coreId" :inbound="ibForm.inbound" :secrets="ibForm.inbound ? ibSecrets[ibForm.inbound.id] : null" :meta="meta" @cancel="ibForm = null" @saved="ibForm = null; changed()" />
       </div>
-      <button v-else class="primary" @click="ibForm = {}">＋ {{ t('ساخت اینباند') }}</button>
+      <button v-else class="primary" @click="ibForm = {}"><Icon name="plus" />{{ t('ساخت اینباند') }}</button>
     </div>
 
     <div v-if="tab === 'outbounds'" class="stack">
       <div v-for="o in core.outbounds" :key="o.id" class="row between" style="border-bottom:1px solid var(--line);padding:6px 0">
         <div><b class="ltr">{{ o.tag }}</b> <span class="badge">{{ o.kind }}</span> <span class="muted small">{{ o.note }}</span></div>
-        <button class="sm danger" @click="delOutbound(o)">🗑 {{ t('حذف') }}</button>
+        <button class="sm danger" @click="delOutbound(o)"><Icon name="trash" />{{ t('حذف') }}</button>
       </div>
       <div class="form">
         <label class="f">{{ t('تگ') }}<input v-model.trim="ob.tag" class="ltr" placeholder="out-de"></label>
         <div></div>
         <label class="f full">{{ t('لینک یا کانفیگ') }}<textarea v-model="ob.link" class="ltr mono" placeholder="vless://...  vmess://...  trojan://...  ss://...  [Interface]..."></textarea></label>
-        <div class="full row"><button class="primary" @click="addOutbound">＋ {{ t('افزودن خروجی') }}</button>
-          <button @click="addWarp">☁ {{ t('ساخت WARP خودکار') }} (IPv4/IPv6)</button></div>
+        <div class="full row"><button class="primary" @click="addOutbound"><Icon name="plus" />{{ t('افزودن خروجی') }}</button>
+          <button @click="addWarp"><Icon name="cloud" />{{ t('ساخت WARP خودکار') }} (IPv4/IPv6)</button></div>
       </div>
       <div class="muted small">{{ t('WARP شامل: تگ، پروتکل WireGuard، endpoint، آدرس، MTU، کلید خصوصی و کلید عمومی') }}</div>
     </div>
@@ -105,7 +106,7 @@ const desc = (ib) => `${ib.protocol.toUpperCase()} · ${ib.transport}${ib.securi
         <select v-model="rb.type" style="width:auto"><option value="domain">domain / geosite</option><option value="ip">ip / geoip</option><option value="port">port</option><option value="protocol">protocol</option></select>
         <input v-model="rb.value" class="ltr" style="flex:1;min-width:180px" placeholder="geosite:category-ads-all, example.com">
         <select v-model="rb.outbound" style="width:auto"><option v-for="tg in outboundTags()" :key="tg" :value="tg">{{ tg }}</option></select>
-        <button @click="addRule">＋ {{ t('افزودن قانون') }}</button>
+        <button @click="addRule"><Icon name="plus" />{{ t('افزودن قانون') }}</button>
       </div>
       <textarea v-model="rulesText" class="ltr mono" style="min-height:220px"></textarea>
       <div class="row" style="justify-content:flex-end"><button class="primary" @click="saveRules">{{ t('ذخیره مسیریابی') }}</button></div>

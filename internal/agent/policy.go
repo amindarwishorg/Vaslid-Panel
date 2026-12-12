@@ -41,6 +41,7 @@ func (a *Agent) SetPolicy(ctx context.Context, p contract.Policy) error {
 	}
 	if bytesChanged {
 		a.watchFull.Store(true)
+		a.kqLeasesChanged(ctx, p)
 		a.evalHolds(ctx)
 	}
 	if speedChanged {
@@ -102,6 +103,7 @@ func (a *Agent) evalHolds(ctx context.Context) {
 	_, cum, lim := a.journal.CumSnapshot()
 	gen := a.collectGen.Load()
 	next := map[int64]bool{}
+	covered := a.kq.Covered() // before a.mu (lock order)
 	a.mu.Lock()
 	for uid, ceiling := range lim {
 		if cum[uid] >= ceiling {
@@ -116,6 +118,41 @@ func (a *Agent) evalHolds(ctx context.Context) {
 		} else {
 			delete(a.preHeld, uid)
 		}
+	}
+	// soft hold: with the kernel quota in front of every plane of the user,
+	// an exhausted lease first only stalls the user (the kernel drops its
+	// packets at the threshold, connections stay open) while the panel is
+	// asked for more — at the end of a lease that is not the end of the
+	// quota the transfer continues instead of being cut (real node,
+	// dev.192: trojan, 300 MiB in 3 s, cut at 297 MiB with the rest
+	// granted 1.9 s later). No raise within leaseSoftHold: held as before.
+	var softNew []int64
+	now := time.Now()
+	if a.softHeld == nil {
+		a.softHeld = map[int64]time.Time{}
+	}
+	for uid := range a.softHeld {
+		if !next[uid] {
+			delete(a.softHeld, uid) // raised (or lease gone)
+		}
+	}
+	for uid := range next {
+		if a.held[uid] || !covered[uid] {
+			continue
+		}
+		at, ok := a.softHeld[uid]
+		if !ok {
+			a.softHeld[uid] = now
+			softNew = append(softNew, uid)
+		}
+		if !ok || now.Sub(at) < leaseSoftHold {
+			delete(next, uid)
+		}
+	}
+	if len(softNew) > 0 {
+		defer a.noteWants(nil, nil)
+		sort.Slice(softNew, func(i, j int) bool { return softNew[i] < softNew[j] })
+		a.Log.Info("byte lease exhausted: user stalled by the kernel quota while the panel is asked for more", "users", softNew)
 	}
 	var added []int64
 	changed := len(next) != len(a.held)
@@ -174,6 +211,23 @@ func (a *Agent) evalHolds(ctx context.Context) {
 	}
 }
 
+// leaseSoftHold: how long an exhausted lease only stalls a user in the
+// kernel quota before the user is taken out (a top-up from the panel takes
+// ~1-2 s: poll, policy, push).
+const leaseSoftHold = 3 * time.Second
+
+// softHoldDue reports a soft hold that ran out (the user is to be held).
+func (a *Agent) softHoldDue() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, at := range a.softHeld {
+		if time.Since(at) >= leaseSoftHold {
+			return true
+		}
+	}
+	return false
+}
+
 // isHeld reports whether a user is blocked by its byte lease.
 func (a *Agent) isHeld(uid int64) bool {
 	a.mu.Lock()
@@ -222,13 +276,21 @@ func (a *Agent) counters() map[int64]contract.UserCounter {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	out := map[int64]contract.UserCounter{}
+	// a soft-held user (stalled by the kernel quota) is held for the panel:
+	// it boosts the node's share and raises at once
+	held := func(uid int64) bool { _, soft := a.softHeld[uid]; return a.held[uid] || soft }
 	for uid, c := range cum {
-		if a.held[uid] || a.rates[uid] > 0 || recent[uid] {
-			out[uid] = contract.UserCounter{Cum: c, Rate: a.rates[uid], Held: a.held[uid]}
+		if held(uid) || a.rates[uid] > 0 || recent[uid] {
+			out[uid] = contract.UserCounter{Cum: c, Rate: a.rates[uid], Held: held(uid)}
 		}
 	}
 	for uid := range a.held {
 		if _, ok := out[uid]; !ok && a.held[uid] {
+			out[uid] = contract.UserCounter{Cum: cum[uid], Held: true}
+		}
+	}
+	for uid := range a.softHeld {
+		if _, ok := out[uid]; !ok {
 			out[uid] = contract.UserCounter{Cum: cum[uid], Held: true}
 		}
 	}
@@ -358,7 +420,7 @@ func (a *Agent) fastRemove(ctx context.Context, uids []int64) {
 			var emails []string
 			for _, u := range ib.Users {
 				if want[u.UserID] {
-					emails = append(emails, contract.XrayEmail(u.UserID, ib.Protocol))
+					emails = append(emails, u.Email(ib.Protocol))
 				}
 			}
 			if len(emails) == 0 {
@@ -378,6 +440,20 @@ func (a *Agent) fastRemove(ctx context.Context, uids []int64) {
 	}
 	if st != nil {
 		for _, w := range st.WireGuard {
+			// the leaving peers' bytes since the last collection: their
+			// counters are gone once removed
+			keep := map[string]bool{}
+			leaving := false
+			for _, p := range w.Peers {
+				if want[p.UserID] {
+					leaving = true
+				} else {
+					keep[p.PublicKey] = true
+				}
+			}
+			if leaving {
+				a.wg.Capture(ctx, WGIface(w.CoreID), w.Peers, keep)
+			}
 			for _, p := range w.Peers {
 				if want[p.UserID] {
 					wg.Add(1)

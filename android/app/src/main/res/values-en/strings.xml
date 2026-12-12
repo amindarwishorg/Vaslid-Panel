@@ -39,6 +39,7 @@
     <string name="mock_location">Sync location with VPN</string>
     <string name="mock_location_desc">Reports the approximate city of the exit IP as the phone\'s location. Select Vaslid VPN as "mock location app" in Developer options.</string>
     <string name="mock_location_not_allowed">Not allowed: select Vaslid VPN as mock location app in Developer options.</string>
+    <string name="mock_location_open_dev">Open Developer options</string>
     <string name="mock_location_no_geo">The panel has no location for this IP.</string>
     <string name="mock_location_active">Active: the phone reports the exit IP\'s city.</string>
     <string name="open_developer_settings">Developer options</string>
@@ -48,8 +49,10 @@
     <string name="delay_ms">%1$s ms</string>
     <string name="delay_failed">Failed</string>
     <string name="not_in_app">Not supported in this app</string>
-    <string name="reason_legacy_vpn">Android no longer lets apps use L2TP or IPsec XAuth. Use another protocol from this list or another device profile.</string>
+    <string name="reason_legacy_vpn">Android does not let apps use L2TP. Use another protocol from this list or another device\'s profile (e.g. iOS/macOS).</string>
     <string name="reason_plain_unencrypted">This server works without encryption (no TLS or REALITY): your traffic would cross the internet unencrypted, and current Xray versions refuse it. Pick another server from this list.</string>
+    <string name="reason_insecure_not_allowed">This server works without full encryption or without TLS certificate verification and is not protected against eavesdropping or a fake server; your administrator has not allowed insecure configurations in the app. Pick another server from this list.</string>
+    <string name="reason_insecure_tls_engine">This server has no verifiable TLS certificate (no valid certificate or certificate pin). The app\'s Xray engine refuses such a connection. Pick another server from this list.</string>
     <string name="reason_ikev2_psk_eap">This IKEv2 server uses a pre-shared key with EAP, which Android\'s built-in client lacks. Use strongSwan or another protocol.</string>
     <string name="reason_ikev2_android11">Android\'s built-in IKEv2 needs Android 11 or later.</string>
     <string name="ikev2_no_stats">Traffic counters are not available for IKEv2 in the app (Android\'s built-in IKEv2 does not report them to apps); your usage is shown on the subscription page and in the Account tab.</string>
@@ -106,6 +109,11 @@
     <string name="update_play">This build updates through Google Play.</string>
     <string name="err_generic">Error: %1$s</string>
     <string name="err_session_limit">This account reached its concurrent connection limit. Disconnect another device.</string>
+    <string name="err_device_limit">This account reached its device limit with other devices online now (this app or other VPN apps). Disconnect one of them.</string>
+    <string name="err_ike_auth">The server did not accept the user name, password or shared key. If your account is active, try again in a few minutes or pick another server.</string>
+    <string name="err_ike_peer_auth">The server\'s identity could not be verified (shared key or server ID does not match). Pick another server and tell support.</string>
+    <string name="err_charon_missing">This build of the app has no IPsec component for this phone. Pick another server.</string>
+    <string name="err_clock_skew">This phone\'s clock is %1$s seconds off. This kind of connection works only within %2$s seconds. Turn on automatic date and time in Android settings, or pick another server.</string>
     <string name="err_account_limited">This account has used all its data.</string>
     <string name="err_account_expired">This account has expired.</string>
     <string name="err_account_disabled">This account is disabled.</string>
@@ -116,5 +124,17 @@
     <string name="err_timeout">The connection timed out.</string>
     <string name="err_app_disabled">App access is disabled for this account.</string>
     <string name="licenses">Open-source licences</string>
+    <string name="about_legal">About and legal</string>
+    <string name="version">Version</string>
+    <string name="source_code">Source code</string>
+    <string name="about_legal_note">Vaslid VPN is open source. The connection engine uses Xray-core (MPL 2.0) and other open-source libraries; the full list and licence texts are under \"Open-source licences\". Font: Vazirmatn (SIL OFL 1.1).</string>
     <string name="close">Close</string>
+    <string name="stats_ipsec_overhead">For IPsec, traffic is counted with the encryption overhead.</string>
+    <string name="health_checked_s">Connection checked %1$s s ago</string>
+    <string name="health_checked_m">Connection checked %1$s min ago</string>
+    <string name="unusable_show">Show servers this app cannot use (%1$s)</string>
+    <string name="unusable_hide">Hide servers this app cannot use (%1$s)</string>
+    <string name="other_servers">Other servers</string>
+    <string name="sec_protocol">Protocol encryption</string>
+    <string name="sec_weak">Weak security</string>
 </resources>
