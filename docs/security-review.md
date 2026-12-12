@@ -92,6 +92,20 @@ are transactional with the node's confirmation before an address can change
 owner; selected/public IPs are inactive on agents without `ip-access`
 (fail-closed, `TestIPAccessFailClosedOnOldAgent`).
 
+## v1.5.0 findings (2026-12-12, internal; not an external penetration test)
+
+Review of the v1.5.0 changes (external device links, App About settings,
+IPsec clients through the IPsec tunnel engine, mark clearing and MSS rules,
+app ping/refresh) by the agent that implemented them; black-box checks only on
+the test panel and nodes (test-evidence session 18).
+
+| ID | Finding | Severity | Fix | Verified |
+|---|---|---|---|---|
+| F-150-01 | Device limit: refusing an extra device by its address also blocked and cut a device credential of the same user behind that address (the routing block named every email of the user, device emails included; Hysteria2 refused device credentials there too). Availability, not access: the wrong device lost service | Medium | an `ip:` kick names and cuts only the user's own credential; Hysteria2 applies the address refusal to it only | `TestIPKickSparesDeviceCredentialsBehindTheAddress`; real 3-device test |
+| F-150-02 | External device links: the token is the only credential of the link (32 random alphanumerics, unique index, never logged); it must not reach the app API or the link reset of the user | — (design check) | an external link answers 404 on `/app` and `/reset`, does no fetch-based device registration and gets no app section; revocation → 404 and the node drops its credential (≈1 s); a user link reset rotates every external token | `TestExternalDeviceLinks`; real revoke test |
+| F-150-03 | About texts from the panel are shown in the app: links could carry arbitrary schemes, texts markup | Low | panel: titles ≤ 60 runes, single line, no `<>`; website/source https only, support https/tg/mailto; app: links filtered by scheme again; the legal section (licences, official source) cannot be hidden | `TestAppAboutSettings`, app parser |
+| F-150-04 | IPsec clients of a strict IPsec tunnel: binding their children to the tunnel's XFRM interface must not let them leave by the relay or the main address | — (design check) | `if_id_in` only for exits whose tunnel is strict and whose agent reports `tun_ipsec_clients`; otherwise the protocols stay "not carried" (fail-closed) | `TestSwanctlTunnelIfID`; real: exit IP verified at an independent sink (no separate leak test) |
+
 ## v1.4.0 findings (2026-12-06, internal; not an external penetration test)
 
 | ID | Finding | Affected | Fix | Verification |
