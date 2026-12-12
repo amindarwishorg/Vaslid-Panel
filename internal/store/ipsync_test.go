@@ -212,3 +212,39 @@ func TestDeviceRenameAndExpiry(t *testing.T) {
 		t.Fatalf("expired devices removed: %d", n)
 	}
 }
+
+// Real finding (v1.4.0, AWS us-west-1): after a stop/start the node's own
+// auto-assigned address changed; sync only reported a mismatch and the pool
+// kept the released address (location, expected egress and the IP page then
+// show an address the node no longer has). The main address now follows the
+// provider; an automatic location is dropped (looked up again), a manual one
+// kept; owned/selected main IPs also get a visible note.
+func TestSyncFollowsChangedMainAddress(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	n, _ := s.CreateNode(ctx, NodeInput{Name: "ec2", Address: "node.example.com"})
+	rep := []SyncAddr{{LocalIP: "172.31.0.5", PublicIP: "198.51.100.1", Primary: true, Provider: "aws"}}
+	s.SyncNodeIPs(ctx, n.ID, rep, "admin")
+	ips, _ := s.ListNodeIPs(ctx, n.ID)
+	main := ips[0]
+	s.SetIPGeo(ctx, main.ID, &IPGeo{Country: "United States", CountryCode: "US", Lat: 37.3, Lon: -121.9, Source: "ipwho.is"})
+	rep[0].PublicIP = "198.51.100.77"
+	r, _ := s.SyncNodeIPs(ctx, n.ID, rep, "admin")
+	m, _ := s.GetNodeIP(ctx, main.ID)
+	if m.PublicIP != "198.51.100.77" || len(r.Errors) != 0 {
+		t.Fatalf("main address not followed: %s %+v", m.PublicIP, r)
+	}
+	if m.Geo != nil {
+		t.Fatalf("automatic location of the old address kept: %+v", m.Geo)
+	}
+	if m.LastError != "" {
+		t.Fatalf("public main IP without users needs no note: %q", m.LastError)
+	}
+	// a manual location stays
+	s.SetIPGeo(ctx, main.ID, &IPGeo{Country: "X", Lat: 1, Lon: 1, Manual: true, Source: "manual"})
+	rep[0].PublicIP = "198.51.100.78"
+	s.SyncNodeIPs(ctx, n.ID, rep, "admin")
+	if m, _ = s.GetNodeIP(ctx, main.ID); m.Geo == nil || !m.Geo.Manual || m.PublicIP != "198.51.100.78" {
+		t.Fatalf("manual location: %+v %s", m.Geo, m.PublicIP)
+	}
+}

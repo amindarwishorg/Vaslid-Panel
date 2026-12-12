@@ -129,6 +129,24 @@ at boot; the agent also adds a missing pool address to the main interface
 IPs* in the panel. The security group must allow the cores' ports and TCP 80
 (Let's Encrypt HTTP-01 for the IPs' domains).
 
+**Stop/start and the main IP (measured, v1.4.0 test, us-west-1).** The
+instance's own public IP (auto-assigned, not an Elastic IP) is released when
+the instance is stopped. While Elastic IPs are associated with the primary
+network interface, AWS does **not** assign a new one at start: the node then
+has only its Elastic IPs, the main IP's hosts stop working and a DNS name
+that pointed to it now points to an address you no longer own (another
+customer may get it). Prefer a reboot (keeps the IP) over stop/start. If a
+stop/start is needed and the main IP must stay a separate address: give it
+an Elastic IP of its own, or recover as tested: disassociate the Elastic
+IPs, stop, start (a new auto IP is assigned), associate the Elastic IPs with
+their secondary private IPs again, **update** (do not delete: resolvers then
+cache the missing name for up to the zone's negative TTL, 30 min here) the
+DNS record of the node and the main IP's hosts, wait until the node is
+online and run *Detect node IPs*. Since v1.4.1 *Detect node IPs* follows the node's
+new main address in the pool (before, it only reported a mismatch and kept
+the released one); an automatic location is looked up again, a manual one
+kept, and a main IP with an owner or selected users gets a visible note.
+
 **Capacity** is not fixed in the code. It depends on: the account's Elastic
 IP quota (`aws service-quotas get-service-quota --service-code ec2 --quota-code L-0263D0A3`),
 IPv4 addresses per ENI and ENIs per instance type

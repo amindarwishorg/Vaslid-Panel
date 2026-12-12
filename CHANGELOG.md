@@ -5,6 +5,17 @@ All notable changes of Vaslid Panel. Versions follow [semver](https://semver.org
 [docs/release-readiness.md](docs/release-readiness.md)). Every release on GitHub
 carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
 
+## [1.4.1] — 2026-12-12
+
+Patch release; no schema change (16). Update the panel (nodes optional: no agent change).
+
+- **IP sync follows a changed main address.** When the provider gives the node a new
+  primary public address (measured: AWS stop/start, where the auto-assigned IP is released),
+  *Detect node IPs* now updates the main IP in the pool instead of only reporting a mismatch;
+  its automatic location is looked up again (a manual one is kept), and a main IP with an
+  owner or selected users gets a visible note. Elastic/Floating IPs in use are still never
+  changed silently. docs/ip-pool.md §4 describes the AWS behaviour and the recovery.
+
 ## [1.4.0] — 2026-12-12
 
 Upgrade from v1.0.0 … v1.3.0: update the panel first, then the nodes.
