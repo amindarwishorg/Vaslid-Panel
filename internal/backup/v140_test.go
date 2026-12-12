@@ -135,6 +135,12 @@ func TestRestoreEndsAppSessionsAndInsecureMode(t *testing.T) {
 		t.Fatalf("token must work before the backup: %v", err)
 	}
 	s.SetSetting(ctx, store.SetAppAllowInsecure, "1")
+	// W-16: the device's own VPN credentials, as the backup holds them
+	s.EnsureAppDeviceCreds(ctx)
+	old, err := s.DeviceCredOf(ctx, devID)
+	if err != nil || old.UUID == "" {
+		t.Fatalf("device credentials before the backup: %v", err)
+	}
 	var buf bytes.Buffer
 	if err := Create(ctx, d, p, &buf); err != nil {
 		t.Fatal(err)
@@ -177,5 +183,18 @@ func TestRestoreEndsAppSessionsAndInsecureMode(t *testing.T) {
 	}
 	if v := s2.Setting(ctx, store.SetAppAllowInsecure); v == "1" {
 		t.Fatalf("insecure mode revived by the restore: %q", v)
+	}
+	// W-16: the stolen phone's VPN credentials from the backup are not
+	// rendered to the nodes again: none right after the restore, new ones
+	// once the panel starts (EnsureDefaults)
+	if c, err := s2.DeviceCredOf(ctx, devID); err == nil {
+		t.Fatalf("device credentials of the backup revived: %+v", c.DeviceID)
+	}
+	if err := s2.EnsureDefaults(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := s2.DeviceCredOf(ctx, devID)
+	if err != nil || fresh.UUID == old.UUID || fresh.Secret == old.Secret || fresh.WGPublicKey == old.WGPublicKey {
+		t.Fatalf("new credentials expected after the start: %v", err)
 	}
 }

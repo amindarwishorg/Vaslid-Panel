@@ -536,6 +536,20 @@ func resetAfterRestoreTx(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE app_devices SET session_version=session_version+1`); err != nil {
 			return err
 		}
+		// W-16: the devices' own VPN credentials of the backup are dropped:
+		// a device revoked after the backup was taken would otherwise get its
+		// credentials back on every node. The panel issues new ones at its
+		// next start (store.EnsureAppDeviceCreds); devices fetch them after
+		// signing in again (their tokens are gone anyway).
+		var hasCreds int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('app_devices') WHERE name='vpn_uuid'`).Scan(&hasCreds); err != nil {
+			return err
+		}
+		if hasCreds == 1 {
+			if _, err := tx.ExecContext(ctx, `UPDATE app_devices SET vpn_uuid='', vpn_secret='', wg_private_key='', wg_public_key=''`); err != nil {
+				return err
+			}
+		}
 	}
 	_, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key=?`, store.SetAppAllowInsecure)
 	return err
