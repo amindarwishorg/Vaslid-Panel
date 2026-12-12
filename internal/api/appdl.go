@@ -445,11 +445,24 @@ func (s *Server) addRelease(ctx context.Context, data []byte, flavor, notesFa, n
 	}
 	rel := &store.AppRelease{VersionName: info.VersionName, VersionCode: info.VersionCode, Flavor: flavor, SHA256: info.SHA256, Size: info.Size,
 		SignerSHA256: info.SignerSHA256, MinSDK: info.MinSDK, NotesFa: notesFa, NotesEn: notesEn, FileName: filepath.Base(p), Mandatory: mandatory}
+	// a final release replaces its own pre-release (same version code):
+	// remember the pre-release's file to remove it afterwards
+	var replaced string
+	if list, err := s.S.ListAppReleases(ctx); err == nil {
+		for _, old := range list {
+			if old.Flavor == flavor && old.VersionCode == info.VersionCode && old.FileName != rel.FileName {
+				replaced = old.FileName
+			}
+		}
+	}
 	if err := s.S.AddAppRelease(ctx, rel); err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			return nil, &store.ValidationError{Msg: "این نسخه (version code) قبلاً بارگذاری شده است"}
 		}
 		return nil, err
+	}
+	if replaced != "" && replaced == filepath.Base(replaced) {
+		os.Remove(filepath.Join(s.appDir(), "releases", replaced))
 	}
 	return rel, nil
 }

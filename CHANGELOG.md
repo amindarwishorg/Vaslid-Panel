@@ -5,6 +5,16 @@ All notable changes of Vaslid Panel. Versions follow [semver](https://semver.org
 [docs/release-readiness.md](docs/release-readiness.md)). Every release on GitHub
 carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
 
+## [1.4.2] — 2026-12-12
+
+Patch release; no schema change (16). Update the panel (no agent change).
+
+- **App releases: the final version replaces its pre-release.** Pre-releases share the
+  version code of the version they lead to (1.1.0-rc.3 = 1.1.0); uploading the final APK was
+  refused ("version code already uploaded") and the active pre-release could not be deleted.
+  The final release now replaces its own pre-release in place (an active pre-release becomes
+  the active final release; its old file is removed). Other duplicate codes are still refused.
+
 ## [1.4.1] — 2026-12-12
 
 Patch release; no schema change (16). Update the panel (nodes optional: no agent change).
