@@ -5,6 +5,49 @@ All notable changes of Vaslid Panel. Versions follow [semver](https://semver.org
 [docs/release-readiness.md](docs/release-readiness.md)). Every release on GitHub
 carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
 
+## [1.5.0] — 2026-12-12
+
+Minor release; schema 16 → 17 (additive). Update the panel, then every node (the
+IKEv2 fixes are in the agent). Vaslid VPN Android 1.2.0 ships with this release.
+Upgrade notes: [docs/upgrade-1.5.0.md](docs/upgrade-1.5.0.md).
+
+- **IKEv2 fixed on every path found failing** (real tests, test-evidence session 18):
+  - `.sswan` / `.mobileconfig` for ACME (Let's Encrypt) cores pinned the panel's
+    placeholder certificate: every strongSwan/iOS import failed authentication. No pin
+    for publicly trusted certificates; verified with the official strongSwan client.
+  - Through a WireGuard relay tunnel the IKE SA came up but no data passed: decrypted
+    packets inherited the tunnel's mark on the exit node. The mark is cleared.
+  - ESP-in-UDP did not fit the tunnel: IPsec clients behind a relay get the tunnel MTU
+    − 88 (app helper, `.sswan`), and the exit clamps their MSS.
+  - The IPsec tunnel engine now carries IKEv2, XAuth and L2TP (strict mode, exit agent
+    1.5.0): client children are bound to the tunnel's XFRM interface. Before they were
+    not carried (XfrmInNoPols).
+  - Direct on a path below 1464 bytes without ICMP (common behind filtering, PPPoE or
+    another VPN) TCP stalled after the first ~1300 bytes: the node clamps IPsec clients
+    to MSS 1320 (was 1360) and the app's helper uses Android's IKEv2 MTU (1360).
+- **External devices**: optional per-device subscription links with their own
+  credentials for V2Box and other clients (user → App). Each counts as one device for
+  the device limit wherever it connects from, is revoked on its own (≈1 s on the nodes,
+  the link answers 404) and gets a new link with a link reset. The user's main link is
+  unchanged. An address refused as an extra device no longer cuts a device credential
+  behind the same address (Xray and Hysteria2).
+- **Relay tunnels**: only one tunnel per relay address can hold UDP 500/4500; the
+  tunnel page names the holder. Changing, disabling or rotating one tunnel leaves the
+  others untouched (verified with two tunnels on one relay, relay reboot included).
+- **App settings → About**: title, brand text, website, support and source link of the
+  app's About section, each optional; the legal section (licences, official source) is
+  always shown.
+- **Vaslid VPN 1.2.0** (Android): server and protocol tabs (Xray first; empty groups
+  hidden; switching tabs never disconnects), real ping with setup time and round trip
+  shown apart (the old single value was the first connection, e.g. 3238 ms, against a
+  ~300 ms RTT), group test with progress and cancel, refresh with last-refresh time,
+  error and retry that keeps the selection and reconnects only when the endpoint's
+  connection data changed, About from the panel, IPsec traffic counters.
+- Measured, unchanged: shared upload limit across Xray and Hysteria2 within +2 % over
+  40 s at 20/40/100 Mbit/s (a 10 s window shows the 2 s burst); quota overshoot
+  +0.2…0.6 MiB at 100 Mbit/s, ≤ 4.4 MiB at ~1 Gbit/s.
+- Known: TCP half-close is lost inside Xray-core for every protocol (known gap 59).
+
 ## [1.4.2] — 2026-12-12
 
 Patch release; no schema change (16). Update the panel (no agent change).
