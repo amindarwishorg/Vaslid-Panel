@@ -578,8 +578,9 @@ func (s *Store) Enroll(ctx context.Context, in EnrollInput) (*AppDevice, error) 
 		default:
 			conf = "software"
 		}
-		res, err := tx.ExecContext(ctx, `INSERT INTO app_devices(user_id, key_id, public_key, name, os_version, app_version, app_build, flavor, confidence, attestation, created_at, last_seen_at, last_ip)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, uid, in.KeyID, in.PublicKey, name, clipText(in.OSVersion, 40), clipText(in.AppVersion, 40), in.AppBuild, clipText(in.Flavor, 16), conf, clipText(in.Attestation, 200), now, now, clipText(in.IP, 64))
+		vu, vs, wpriv, wpub := s.newDeviceCredCols() // the device's own VPN credentials (W-16)
+		res, err := tx.ExecContext(ctx, `INSERT INTO app_devices(user_id, key_id, public_key, name, os_version, app_version, app_build, flavor, confidence, attestation, created_at, last_seen_at, last_ip, vpn_uuid, vpn_secret, wg_private_key, wg_public_key)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, uid, in.KeyID, in.PublicKey, name, clipText(in.OSVersion, 40), clipText(in.AppVersion, 40), in.AppBuild, clipText(in.Flavor, 16), conf, clipText(in.Attestation, 200), now, now, clipText(in.IP, 64), vu, vs, wpriv, wpub)
 		if err != nil {
 			return err
 		}
@@ -641,6 +642,10 @@ func (s *Store) ListAppDevices(ctx context.Context, uid int64, limit int) ([]*Ap
 
 // RevokeAppDevice revokes a device and every token of it.
 func (s *Store) RevokeAppDevice(ctx context.Context, id int64, reason string) error {
+	// the device's own VPN credentials leave every node (W-16): re-render
+	// at the next poll even when no API handler triggers a push (refresh
+	// token reuse)
+	defer s.BumpRevisions(ctx, nil)
 	return mapErr(s.Tx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `UPDATE app_devices SET revoked_at=COALESCE(revoked_at, ?), revoke_reason=?, session_version=session_version+1 WHERE id=?`, s.now(), clipText(reason, 120), id)
 		if err != nil {
@@ -657,6 +662,7 @@ func (s *Store) RevokeAppDevice(ctx context.Context, id int64, reason string) er
 // RevokeUserAppDevices revokes every device of a user (code change with
 // "sign out everywhere", user deleted/disabled by the admin).
 func (s *Store) RevokeUserAppDevices(ctx context.Context, uid int64, reason string) (int, error) {
+	defer s.BumpRevisions(ctx, nil) // W-16, see RevokeAppDevice
 	var n int64
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `UPDATE app_devices SET revoked_at=?, revoke_reason=?, session_version=session_version+1 WHERE user_id=? AND revoked_at IS NULL`, s.now(), clipText(reason, 120), uid)

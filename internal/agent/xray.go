@@ -207,7 +207,7 @@ func RenderXray(spec *contract.XraySpec, limits map[int64]int, certFor func(ib c
 				}
 				for _, u := range ib.Users {
 					if u.UserID == uid {
-						emails = append(emails, contract.XrayEmail(uid, ib.Protocol))
+						emails = append(emails, u.Email(ib.Protocol))
 					}
 				}
 			}
@@ -297,7 +297,7 @@ func xrayInboundTrusting(ib contract.XrayInbound, certFor func(contract.XrayInbo
 	clients := []any{}
 	settings := map[string]any{}
 	for _, u := range ib.Users {
-		email := contract.XrayEmail(u.UserID, ib.Protocol)
+		email := u.Email(ib.Protocol)
 		switch ib.Protocol {
 		case "vless":
 			c := map[string]any{"id": u.UUID, "email": email, "level": 0}
@@ -408,13 +408,28 @@ func XrayProtocols(spec *contract.XraySpec) []string {
 }
 
 // XrayUserEmails returns the emails a user has (or would have) on this node:
-// one per xray protocol of the spec.
+// one per xray protocol of the spec, plus the emails of the user's app
+// device credentials in the spec (W-16) — routing rules (speed, egress,
+// blocks) must match every credential of the user.
 func XrayUserEmails(spec *contract.XraySpec, uid int64) []string {
 	out := []string{}
 	for _, p := range XrayProtocols(spec) {
 		out = append(out, contract.XrayEmail(uid, p))
 	}
-	return out
+	seen := map[string]bool{}
+	var dev []string
+	for _, ib := range spec.Inbounds {
+		for _, u := range ib.Users {
+			if u.UserID == uid && u.Device > 0 {
+				if e := u.Email(ib.Protocol); !seen[e] {
+					seen[e] = true
+					dev = append(dev, e)
+				}
+			}
+		}
+	}
+	sort.Strings(dev)
+	return append(out, dev...)
 }
 
 // XrayEmails returns every xray client email of each user in the spec
@@ -424,7 +439,7 @@ func XrayEmails(spec *contract.XraySpec) map[int64][]string {
 	out := map[int64][]string{}
 	for _, ib := range spec.Inbounds {
 		for _, u := range ib.Users {
-			e := contract.XrayEmail(u.UserID, ib.Protocol)
+			e := u.Email(ib.Protocol)
 			if !seen[e] {
 				seen[e] = true
 				out[u.UserID] = append(out[u.UserID], e)
@@ -496,8 +511,27 @@ func (x *XrayRuntime) Collect(ctx context.Context) (XrayUsage, error) {
 
 // XrayOnline is one online source IP of a user on one xray protocol.
 type XrayOnline struct {
-	IP    string
-	Proto string
+	IP     string
+	Proto  string
+	Device int64 // app device credential (W-16), 0 = the user's own
+}
+
+// xrayDeviceEmails: every xray email of one app device credential in spec.
+func xrayDeviceEmails(spec *contract.XraySpec, did int64) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, ib := range spec.Inbounds {
+		for _, u := range ib.Users {
+			if u.Device == did {
+				if e := u.Email(ib.Protocol); !seen[e] {
+					seen[e] = true
+					out = append(out, e)
+				}
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // NormalizeIP strips the brackets xray puts around IPv6 addresses
@@ -532,7 +566,7 @@ func (x *XrayRuntime) OnlineIPs(ctx context.Context) map[int64][]XrayOnline {
 		if len(p) < 2 {
 			continue
 		}
-		uid, proto, ok := contract.ParseXrayEmail(p[1])
+		uid, proto, did, ok := contract.ParseCred(p[1])
 		if !ok {
 			continue
 		}
@@ -552,11 +586,11 @@ func (x *XrayRuntime) OnlineIPs(ctx context.Context) map[int64][]XrayOnline {
 	next:
 		for _, ip := range keys {
 			for _, o := range res[uid] {
-				if o.IP == ip {
+				if o.IP == ip && o.Device == did {
 					continue next
 				}
 			}
-			res[uid] = append(res[uid], XrayOnline{IP: ip, Proto: proto})
+			res[uid] = append(res[uid], XrayOnline{IP: ip, Proto: proto, Device: did})
 		}
 	}
 	return res

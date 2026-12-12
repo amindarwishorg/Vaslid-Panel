@@ -420,7 +420,7 @@ func (a *Agent) fastRemove(ctx context.Context, uids []int64) {
 			var emails []string
 			for _, u := range ib.Users {
 				if want[u.UserID] {
-					emails = append(emails, contract.XrayEmail(u.UserID, ib.Protocol))
+					emails = append(emails, u.Email(ib.Protocol))
 				}
 			}
 			if len(emails) == 0 {

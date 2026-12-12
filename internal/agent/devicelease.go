@@ -175,11 +175,12 @@ func (a *Agent) xrayDeviceCheck(ctx context.Context) {
 		uid   int64
 		email string
 		ip    string
+		did   int64
 		seen  int64
 	}
 	var devs []dev
 	for _, email := range online {
-		uid, _, ok := contract.ParseXrayEmail(email)
+		uid, _, did, ok := contract.ParseCred(email)
 		if !ok || !limited[uid] {
 			continue
 		}
@@ -188,16 +189,22 @@ func (a *Agent) xrayDeviceCheck(ctx context.Context) {
 			continue
 		}
 		for ip, at := range ips {
-			devs = append(devs, dev{uid, email, NormalizeIP(ip), at})
+			devs = append(devs, dev{uid, email, NormalizeIP(ip), did, at})
 		}
 	}
 	// oldest first, so a device that was already there keeps its place
 	sort.Slice(devs, func(i, j int) bool { return devs[i].seen < devs[j].seen })
 	for _, d := range devs {
-		if !a.deviceAdmit(d.uid, "ip:"+d.ip) {
-			a.Log.Info("device limit: rejecting xray device", "user", d.uid, "ip", d.ip)
+		// an app device credential is one device wherever it connects from
+		// (W-16); other clients are counted by source address
+		key := "ip:" + d.ip
+		if d.did > 0 {
+			key = contract.DeviceKeyOf(d.did)
+		}
+		if !a.deviceAdmit(d.uid, key) {
+			a.Log.Info("device limit: rejecting xray device", "user", d.uid, "device", key)
 			_, proto, _ := contract.ParseXrayEmail(d.email)
-			a.Kick(ctx, contract.KickRequest{UserID: d.uid, Protocol: proto, DeviceKey: "ip:" + d.ip})
+			a.Kick(ctx, contract.KickRequest{UserID: d.uid, Protocol: proto, DeviceKey: key})
 		}
 	}
 }

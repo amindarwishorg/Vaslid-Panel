@@ -525,7 +525,18 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 		uidS, ip, _ := strings.Cut(k, "|")
 		uid, _ := strconv.ParseInt(uidS, 10, 64)
 		tag := XrayKickTag(uid, ip)
-		r, _ := json.Marshal(map[string]any{"type": "field", "ruleTag": tag, "user": XrayUserEmails(&spec, uid), "source": []string{ip}, "outboundTag": "block"})
+		rule := map[string]any{"type": "field", "ruleTag": tag, "user": XrayUserEmails(&spec, uid), "source": []string{ip}, "outboundTag": "block"}
+		if d, isDev := strings.CutPrefix(ip, "dev:"); isDev {
+			// an app device credential beyond the limit (W-16): only its
+			// own emails, from any address
+			did, _ := strconv.ParseInt(d, 10, 64)
+			emails := xrayDeviceEmails(&spec, did)
+			if len(emails) == 0 {
+				continue
+			}
+			rule = map[string]any{"type": "field", "ruleTag": tag, "user": emails, "outboundTag": "block"}
+		}
+		r, _ := json.Marshal(rule)
 		kicks[tag] = r
 		kickRules = append(kickRules, r)
 	}
@@ -608,8 +619,10 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 		// read their live source IPs first and close those sockets after
 		gone := xrayUsersGone(&prev.Spec, &spec)
 		scoped := xrayInboundsLeft(&prev.Spec, &spec)
+		devGone, devEmails := xrayDevicesGone(&prev.Spec, &spec)
 		a.xconn.read() // connections accepted since the last read
 		live := a.xrayLiveIPs(ctx, &contract.NodeState{Xray: &prev.Spec}, gone)
+		devLive := a.xrayEmailsLiveIPs(ctx, devEmails)
 		if err := a.xrayLive(ctx, rt, prev, &spec, kicks, userOut, cfg, certFor); err != nil {
 			a.Log.Warn("xray live update failed, restarting", "err", err)
 			runErr = a.systemctl(ctx, "restart", "vaslid-xray")
@@ -619,6 +632,7 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 			a.mu.Unlock()
 			a.killXrayUsers(ctx, &prev.Spec, gone, "", live)
 			a.killXrayScoped(ctx, &prev.Spec, scoped)
+			a.killXrayDevices(ctx, &prev.Spec, devGone, devLive)
 		}
 	default:
 		a.systemctl(ctx, "enable", "vaslid-xray")
@@ -658,8 +672,9 @@ func (a *Agent) applyWireGuard(ctx context.Context, st *contract.NodeState, bloc
 		iface := WGIface(w.CoreID)
 		want[iface] = true
 		bk := map[string]bool{}
+		kickedDev := a.kickedDeviceIDs()
 		for _, p := range w.Peers {
-			if blocked[p.UserID] {
+			if blocked[p.UserID] || (p.Device > 0 && kickedDev[p.Device]) {
 				bk[p.PublicKey] = true
 			}
 		}
@@ -1098,7 +1113,7 @@ func (a *Agent) swanTerminateHeld(ctx context.Context, sas []IKESA) {
 			why = "not authorized on this core"
 		case a.isHeld(uid):
 			why = "held by its byte lease"
-		case !a.deviceAdmit(uid, contract.DeviceIdentity(swanProto(sa.Conn), fmt.Sprintf("ike:%d", sa.ID), sa.RemoteIP)):
+		case !a.deviceAdmit(uid, swanDeviceIdentity(sa)):
 			why = "device limit"
 		default:
 			continue
@@ -1314,7 +1329,11 @@ func (a *Agent) CollectOnce(ctx context.Context) error {
 			}
 			for uid, ons := range rt.OnlineIPs(ctx) {
 				for _, o := range ons {
-					sessions = append(sessions, contract.Session{UserID: uid, Protocol: firstNonEmpty(o.Proto, proto[uid], "vless"), DeviceKey: "ip:" + o.IP, RemoteIP: o.IP})
+					dk := "ip:" + o.IP
+					if o.Device > 0 {
+						dk = contract.DeviceKeyOf(o.Device)
+					}
+					sessions = append(sessions, contract.Session{UserID: uid, Protocol: firstNonEmpty(o.Proto, proto[uid], "vless"), DeviceKey: dk, RemoteIP: o.IP})
 				}
 			}
 		} else {
@@ -1625,15 +1644,46 @@ func (a *Agent) Kick(ctx context.Context, k contract.KickRequest) error {
 			a.kickedHy[strconv.FormatInt(k.UserID, 10)+"|"+ip] = kick{until: until}
 			a.mu.Unlock()
 		}
-		for _, h := range st.Hysteria2 {
-			a.hy.Kick(ctx, h.CoreID, []int64{k.UserID})
+		if d, ok := strings.CutPrefix(k.DeviceKey, "dev:"); ok {
+			// one app device credential (W-16): refuse and drop only it
+			did, _ := strconv.ParseInt(d, 10, 64)
+			a.mu.Lock()
+			a.kickedHy[strconv.FormatInt(k.UserID, 10)+"|dev:"+d] = kick{until: until}
+			a.mu.Unlock()
+			for _, h := range st.Hysteria2 {
+				a.hy.Kick(ctx, h.CoreID, nil, contract.DeviceEmail(k.UserID, did))
+			}
+			return nil
 		}
+		for _, h := range st.Hysteria2 {
+			a.hy.Kick(ctx, h.CoreID, []int64{k.UserID}, hyDeviceNames(h, []int64{k.UserID})...)
+		}
+	case k.Protocol == contract.ProtoWireGuard && strings.HasPrefix(k.DeviceKey, "dev:"):
+		// an app device's own key (W-16): remove only that peer for a while
+		a.mu.Lock()
+		a.kickedXray[strconv.FormatInt(k.UserID, 10)+"|"+k.DeviceKey] = kick{until: until}
+		a.mu.Unlock()
+		reapply = true
 	case k.Protocol == contract.ProtoWireGuard:
 		// A wireguard key is one device: remove the peer temporarily.
 		a.mu.Lock()
 		a.kickedUsers[k.UserID] = kick{until: until}
 		a.mu.Unlock()
 		reapply = true
+	case strings.HasPrefix(k.DeviceKey, "dev:"):
+		// one app device credential (W-16): block its emails in routing,
+		// close its connections; the user's other devices stay
+		did, err := strconv.ParseInt(strings.TrimPrefix(k.DeviceKey, "dev:"), 10, 64)
+		if err != nil || did <= 0 {
+			return nil
+		}
+		a.mu.Lock()
+		a.kickedXray[strconv.FormatInt(k.UserID, 10)+"|dev:"+strconv.FormatInt(did, 10)] = kick{until: until}
+		a.mu.Unlock()
+		err = a.reapply(ctx)
+		a.xconn.read()
+		a.killXrayDevices(ctx, st.Xray, map[int64]bool{did: true}, nil)
+		return err
 	case strings.HasPrefix(k.DeviceKey, "ip:"):
 		ip := NormalizeIP(strings.TrimPrefix(k.DeviceKey, "ip:"))
 		a.mu.Lock()
@@ -1662,11 +1712,11 @@ func (a *Agent) Kick(ctx context.Context, k contract.KickRequest) error {
 		a.killXrayUsers(ctx, st.Xray, []int64{k.UserID}, "", ips)
 		a.ppp.Kick(ctx, k.UserID, "", "")
 		for _, h := range st.Hysteria2 {
-			a.hy.Kick(ctx, h.CoreID, []int64{k.UserID})
+			a.hy.Kick(ctx, h.CoreID, []int64{k.UserID}, hyDeviceNames(h, []int64{k.UserID})...)
 		}
 		if sas, err := a.swan.ListSAs(ctx); err == nil {
 			for _, sa := range sas {
-				if sa.Identity == contract.UserEmail(k.UserID) {
+				if uid, ok := contract.ParseUserEmail(sa.Identity); ok && uid == k.UserID {
 					a.Runner.Run(ctx, "swanctl", "--terminate", "--ike-id", strconv.Itoa(sa.ID), "--force")
 				}
 			}
@@ -1971,4 +2021,20 @@ func (a *Agent) wgRemoveLive(ctx context.Context, iface string, w contract.WireG
 			a.Runner.Run(ctx, "wg", "set", iface, "peer", k, "remove")
 		}
 	}
+}
+
+// kickedDeviceIDs: app device credentials (W-16) currently kicked by the
+// device limit ("uid|dev:N" entries).
+func (a *Agent) kickedDeviceIDs() map[int64]bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := map[int64]bool{}
+	for key, k := range a.kickedXray {
+		if _, d, ok := strings.Cut(key, "|dev:"); ok && time.Now().Before(k.until) {
+			if did, err := strconv.ParseInt(d, 10, 64); err == nil {
+				out[did] = true
+			}
+		}
+	}
+	return out
 }

@@ -66,7 +66,7 @@ func (a *Agent) endSessions(ctx context.Context, prev *contract.NodeState, gone 
 		}
 		sort.Slice(uids, func(i, j int) bool { return uids[i] < uids[j] })
 		for _, h := range prev.Hysteria2 {
-			a.hy.Kick(ctx, h.CoreID, uids)
+			a.hy.Kick(ctx, h.CoreID, uids, hyDeviceNames(h, uids)...)
 		}
 	}
 	if n > 0 {
@@ -118,6 +118,27 @@ func (a *Agent) endScoped(ctx context.Context, prev, next *contract.NodeState, g
 			}
 		}
 	}
+	// IPsec: SAs of app device credentials the new state no longer has
+	// (device revoked, W-16); the user's other SAs stay
+	if prev.StrongSwan != nil {
+		before, after := swanDeviceNames(prev.StrongSwan), swanDeviceNames(next.StrongSwan)
+		removed := map[string]bool{}
+		for name := range before {
+			if !after[name] {
+				removed[name] = true
+			}
+		}
+		if len(removed) > 0 {
+			if sas, err := a.swan.ListSAs(ctx); err == nil {
+				for _, sa := range sas {
+					if removed[sa.Identity] {
+						a.Runner.Run(ctx, "swanctl", "--terminate", "--ike-id", strconv.Itoa(sa.ID), "--force")
+						n++
+					}
+				}
+			}
+		}
+	}
 	// L2TP: a live session whose daemon no longer admits its user
 	if len(l2tpCores(prev)) > 0 {
 		for _, s := range a.ppp.Live() {
@@ -140,17 +161,32 @@ func (a *Agent) endScoped(ctx context.Context, prev, next *contract.NodeState, g
 		}
 		nextHy[h.CoreID] = m
 	}
-	for _, h := range prev.Hysteria2 {
-		var uids []int64
+	nextHyDev := map[int64]map[int64]bool{}
+	for _, h := range next.Hysteria2 {
+		m := map[int64]bool{}
 		for _, u := range h.Users {
-			if !nextHy[h.CoreID][u.UserID] && !keepOut(u.UserID) {
-				uids = append(uids, u.UserID)
+			if u.Device > 0 {
+				m[u.Device] = true
 			}
 		}
-		if len(uids) > 0 {
+		nextHyDev[h.CoreID] = m
+	}
+	for _, h := range prev.Hysteria2 {
+		var uids []int64
+		var devs []string
+		for _, u := range h.Users {
+			switch {
+			case u.Device == 0 && !nextHy[h.CoreID][u.UserID] && !keepOut(u.UserID):
+				uids = append(uids, u.UserID)
+			case u.Device > 0 && !nextHyDev[h.CoreID][u.Device] && !keepOut(u.UserID):
+				// one app device revoked (W-16): only its client
+				devs = append(devs, contract.DeviceEmail(u.UserID, u.Device))
+			}
+		}
+		if len(uids) > 0 || len(devs) > 0 {
 			sort.Slice(uids, func(i, j int) bool { return uids[i] < uids[j] })
-			a.hy.Kick(ctx, h.CoreID, uids)
-			n += len(uids)
+			a.hy.Kick(ctx, h.CoreID, uids, append(hyDeviceNames(h, uids), devs...)...)
+			n += len(uids) + len(devs)
 		}
 	}
 	if n > 0 {

@@ -339,7 +339,7 @@ func (a *Agent) xrayLiveIPs(ctx context.Context, st *contract.NodeState, uids []
 	asked := map[string]bool{}
 	for _, ib := range st.Xray.Inbounds {
 		for _, u := range ib.Users {
-			email := contract.XrayEmail(u.UserID, ib.Protocol)
+			email := u.Email(ib.Protocol)
 			if !want[u.UserID] || asked[email] || (online != nil && !online[email]) {
 				continue
 			}

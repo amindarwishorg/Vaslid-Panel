@@ -115,6 +115,13 @@ type Snapshot struct {
 	IPs *IPView
 	// Tun: relay tunnels (v1.4.0)
 	Tun *TunnelView
+	// DeviceCreds (W-16): every registered app device's own credentials per
+	// user, rendered next to the user's on nodes in DevCredNodes (agents
+	// with contract.FeatureDeviceCreds); MaxUserID bounds WireGuard device
+	// addresses.
+	DeviceCreds  map[int64][]*store.DeviceCred
+	DevCredNodes map[int64]bool
+	MaxUserID    int64
 }
 
 // LoadSnapshot reads everything required to render node states.
@@ -142,6 +149,20 @@ func LoadSnapshot(ctx context.Context, s *store.Store, env Env) (*Snapshot, erro
 		return nil, err
 	}
 	sn := &Snapshot{Users: users, Hosts: hosts, Cores: cores, DNS: dns, Env: env, ProxyHeader: s.Setting(ctx, store.SetXrayProxyHeader), IPs: ipv}
+	if sn.DeviceCreds, err = s.ActiveDeviceCreds(ctx); err != nil {
+		return nil, err
+	}
+	nodes, err := s.ListNodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	sn.DevCredNodes = map[int64]bool{}
+	for _, n := range nodes {
+		sn.DevCredNodes[n.ID] = NodeHasFeature(n, contract.FeatureDeviceCreds)
+	}
+	for _, u := range users {
+		sn.MaxUserID = max(sn.MaxUserID, u.ID)
+	}
 	if sn.Tun, err = LoadTunnels(ctx, s, PanelEchoURL(ctx, s)); err != nil {
 		return nil, err
 	}
@@ -227,6 +248,17 @@ func passUsers(us []*store.User) []contract.PassUser {
 	return out
 }
 
+// withDevicePass adds the app devices' own EAP/XAuth credentials (W-16):
+// name DeviceEmail, the device's secret. Not for L2TP (the app has no L2TP).
+func withDevicePass(out []contract.PassUser, us []*store.User, devs func(int64) []*store.DeviceCred) []contract.PassUser {
+	for _, u := range us {
+		for _, dc := range devs(u.ID) {
+			out = append(out, contract.PassUser{UserID: u.ID, Device: dc.DeviceID, Name: contract.DeviceEmail(u.ID, dc.DeviceID), Password: dc.Secret})
+		}
+	}
+	return out
+}
+
 // SSUserKey returns the per-user Shadowsocks password for an inbound.
 func SSUserKey(ib *store.Inbound, u *store.User) string {
 	if n := keys.SS2022KeyLen(ib.Config.SSMethod); n > 0 {
@@ -240,6 +272,13 @@ func (sn *Snapshot) BuildNodeState(nodeID, revision int64) *contract.NodeState {
 	st := &contract.NodeState{Revision: revision, NodeID: nodeID, SpeedLimits: map[int64]int{}}
 	auth := sn.authorized(nodeID)
 	onNode := map[int64]bool{}
+	// the user's app devices' own credentials (W-16), on agents that know them
+	devs := func(uid int64) []*store.DeviceCred {
+		if !sn.DevCredNodes[nodeID] {
+			return nil
+		}
+		return sn.DeviceCreds[uid]
+	}
 	var xs *contract.XraySpec
 	for _, c := range sn.Cores {
 		if !coreActiveOn(c, nodeID) {
@@ -282,18 +321,24 @@ func (sn *Snapshot) BuildNodeState(nodeID, revision int64) *contract.NodeState {
 				}
 				flow := VisionFlow(ib)
 				for _, u := range auth[authKey{c.ID, ib.ID}] {
-					xu := contract.XrayUser{UserID: u.ID}
-					switch ib.Protocol {
-					case "vless":
-						xu.UUID, xu.Flow = u.UUID, flow
-					case "vmess":
-						xu.UUID = u.UUID
-					case "trojan":
-						xu.Password = u.Secret
-					case "shadowsocks":
-						xu.Password = SSUserKey(ib, u)
+					cred := func(cu *store.User, device int64) contract.XrayUser {
+						xu := contract.XrayUser{UserID: u.ID, Device: device}
+						switch ib.Protocol {
+						case "vless":
+							xu.UUID, xu.Flow = cu.UUID, flow
+						case "vmess":
+							xu.UUID = cu.UUID
+						case "trojan":
+							xu.Password = cu.Secret
+						case "shadowsocks":
+							xu.Password = SSUserKey(ib, cu)
+						}
+						return xu
 					}
-					ci.Users = append(ci.Users, xu)
+					ci.Users = append(ci.Users, cred(u, 0))
+					for _, dc := range devs(u.ID) {
+						ci.Users = append(ci.Users, cred(dc.AsUser(u), dc.DeviceID))
+					}
 					onNode[u.ID] = true
 				}
 				xs.Inbounds = append(xs.Inbounds, ci)
@@ -311,6 +356,11 @@ func (sn *Snapshot) BuildNodeState(nodeID, revision int64) *contract.NodeState {
 					continue
 				}
 				spec.Peers = append(spec.Peers, contract.WGPeer{UserID: u.ID, PublicKey: u.WGPublicKey, AllowedIP: ip + "/32"})
+				for _, dc := range devs(u.ID) {
+					if dip, err := WireGuardDevicePeerIP(wc.Subnet, dc.DeviceID, sn.MaxUserID); err == nil && dc.WGPublicKey != "" {
+						spec.Peers = append(spec.Peers, contract.WGPeer{UserID: u.ID, Device: dc.DeviceID, PublicKey: dc.WGPublicKey, AllowedIP: dip + "/32"})
+					}
+				}
 				onNode[u.ID] = true
 			}
 			st.WireGuard = append(st.WireGuard, spec)
@@ -329,6 +379,9 @@ func (sn *Snapshot) BuildNodeState(nodeID, revision int64) *contract.NodeState {
 			}
 			for _, u := range auth[authKey{c.ID, 0}] {
 				spec.Users = append(spec.Users, contract.HyUser{UserID: u.ID, Password: u.Secret})
+				for _, dc := range devs(u.ID) {
+					spec.Users = append(spec.Users, contract.HyUser{UserID: u.ID, Device: dc.DeviceID, Password: dc.Secret})
+				}
 				onNode[u.ID] = true
 			}
 			st.Hysteria2 = append(st.Hysteria2, spec)
@@ -356,9 +409,9 @@ func (sn *Snapshot) BuildNodeState(nodeID, revision int64) *contract.NodeState {
 					acme = ic.ServerAddress
 				}
 				st.StrongSwan.IKEv2Cores = append(st.StrongSwan.IKEv2Cores, contract.IKEv2Spec{CoreID: c.ID, Mode: ic.AuthMode, ServerID: ic.ServerAddress, PSK: c.Secrets["psk"],
-					CertPEM: c.Secrets["cert_pem"], KeyPEM: c.Secrets["key_pem"], Pool: PoolIKEv2, DNS: sn.DNS, Users: passUsers(us), Local: local, ACMEDomain: acme})
+					CertPEM: c.Secrets["cert_pem"], KeyPEM: c.Secrets["key_pem"], Pool: PoolIKEv2, DNS: sn.DNS, Users: withDevicePass(passUsers(us), us, devs), Local: local, ACMEDomain: acme})
 			case contract.ProtoIPsec:
-				st.StrongSwan.XAuthCores = append(st.StrongSwan.XAuthCores, contract.XAuthSpec{CoreID: c.ID, PSK: c.Secrets["psk"], Pool: PoolXAuth, DNS: sn.DNS, Users: passUsers(us), Local: local})
+				st.StrongSwan.XAuthCores = append(st.StrongSwan.XAuthCores, contract.XAuthSpec{CoreID: c.ID, PSK: c.Secrets["psk"], Pool: PoolXAuth, DNS: sn.DNS, Users: withDevicePass(passUsers(us), us, devs), Local: local})
 			case contract.ProtoL2TP:
 				st.StrongSwan.L2TPCores = append(st.StrongSwan.L2TPCores, contract.L2TPSpec{CoreID: c.ID, PSK: c.Secrets["psk"], LocalIP: L2TPLocalIP, Range: L2TPRange, DNS: sn.DNS, Users: passUsers(us), Local: local})
 			}

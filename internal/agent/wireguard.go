@@ -23,7 +23,7 @@ func RenderWireGuard(s contract.WireGuardSpec, blocked map[string]bool) string {
 		if blocked[p.PublicKey] {
 			continue
 		}
-		fmt.Fprintf(&b, "\n[Peer]\n# %s\nPublicKey = %s\nAllowedIPs = %s\n", contract.UserEmail(p.UserID), p.PublicKey, p.AllowedIP)
+		fmt.Fprintf(&b, "\n[Peer]\n# %s\nPublicKey = %s\nAllowedIPs = %s\n", contract.DeviceEmail(p.UserID, p.Device), p.PublicKey, p.AllowedIP)
 	}
 	return b.String()
 }
@@ -164,8 +164,10 @@ func (w *WGCollector) Collect(ctx context.Context, s contract.WireGuardSpec, now
 		return nil, nil, err
 	}
 	byKey := map[string]int64{}
+	devOf := map[string]int64{}
 	for _, p := range s.Peers {
 		byKey[p.PublicKey] = p.UserID
+		devOf[p.PublicKey] = p.Device
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -230,7 +232,11 @@ func (w *WGCollector) Collect(ctx context.Context, s contract.WireGuardSpec, now
 			if strings.HasPrefix(p.Endpoint, "[") {
 				ip = strings.Trim(strings.SplitN(p.Endpoint, "]", 2)[0], "[")
 			}
-			sessions = append(sessions, contract.Session{UserID: uid, Protocol: contract.ProtoWireGuard, DeviceKey: "wg:" + p.PublicKey[:12], RemoteIP: ip, StartedAt: p.Handshake})
+			dk := "wg:" + p.PublicKey[:12]
+			if d := devOf[p.PublicKey]; d > 0 {
+				dk = contract.DeviceKeyOf(d) // an app device's own key (W-16)
+			}
+			sessions = append(sessions, contract.Session{UserID: uid, Protocol: contract.ProtoWireGuard, DeviceKey: dk, RemoteIP: ip, StartedAt: p.Handshake})
 		}
 	}
 	// Forget peers that left the interface: if they come back their counters

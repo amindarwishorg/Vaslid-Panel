@@ -707,6 +707,9 @@ func (s *Store) ResetUserCredentials(ctx context.Context, id int64) (*User, erro
 		return nil, ErrNotFound
 	}
 	s.DB.ExecContext(ctx, `DELETE FROM sub_devices WHERE user_id=?`, id)
+	if err := s.RotateUserDeviceCreds(ctx, id); err != nil {
+		return nil, err
+	}
 	return s.GetUser(ctx, id)
 }
 

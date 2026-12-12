@@ -139,6 +139,10 @@ func (s *Store) EnsureDefaults(ctx context.Context) error {
 			return err
 		}
 	}
+	// W-16: devices enrolled before v1.4.0 get their own VPN credentials
+	if _, err := s.EnsureAppDeviceCreds(ctx); err != nil {
+		return err
+	}
 	return nil
 }
 

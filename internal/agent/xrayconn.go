@@ -48,6 +48,7 @@ var xrayAccessTagRe = regexp.MustCompile(`\[([A-Za-z0-9_.:-]+) (?:>>|->) `)
 
 type xrayConn struct {
 	uid  int64
+	did  int64  // app device credential (0 = the user's own credential)
 	tag  string // inbound tag ("" = unknown)
 	seen time.Time
 }
@@ -90,7 +91,7 @@ func parseXrayAccess(b []byte, now time.Time, into map[string]xrayConn) {
 		if m == nil || m[2] == "0" {
 			continue
 		}
-		uid, _, ok := contract.ParseXrayEmail(m[3])
+		uid, _, did, ok := contract.ParseCred(m[3])
 		if !ok {
 			continue
 		}
@@ -98,7 +99,7 @@ func parseXrayAccess(b []byte, now time.Time, into map[string]xrayConn) {
 		if t := xrayAccessTagRe.FindStringSubmatch(line); t != nil {
 			tag = t[1]
 		}
-		into[canonIP(m[1])+"|"+m[2]] = xrayConn{uid: uid, tag: tag, seen: now}
+		into[canonIP(m[1])+"|"+m[2]] = xrayConn{uid: uid, did: did, tag: tag, seen: now}
 	}
 }
 
@@ -181,6 +182,34 @@ func (t *xrayConnTracker) ofTags(uids map[int64]bool, onlyIP string, tags map[st
 	}
 	sort.Strings(out)
 	return out
+}
+
+// ofDevices returns the connections of the given device credentials.
+func (t *xrayConnTracker) ofDevices(dids map[int64]bool) []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var out []string
+	for k, c := range t.conns {
+		if c.did > 0 && dids[c.did] {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// otherCredFrom reports a known connection from ip of a credential other
+// than the given devices (another user, or the user's own or another
+// device's credential).
+func (t *xrayConnTracker) otherCredFrom(ip string, dids map[int64]bool) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for k, c := range t.conns {
+		if strings.HasPrefix(k, ip+"|") && (c.did == 0 || !dids[c.did]) {
+			return true
+		}
+	}
+	return false
 }
 
 // owners returns the users with a known connection from ip.
@@ -341,6 +370,123 @@ func (a *Agent) killXrayUsers(ctx context.Context, spec *contract.XraySpec, uids
 		a.Log.Info("xray cut by source IP (connection not in the access log)", "ips", len(fb))
 		a.KillXraySockets(ctx, spec, fb)
 	}
+}
+
+// xrayDevicesGone: app device credentials (W-16) that before had and after
+// no longer has (device revoked or signed out), whose user after still
+// serves; a user leaving entirely is cut by killXrayUsers.
+func xrayDevicesGone(before, after *contract.XraySpec) (dids map[int64]bool, emails []string) {
+	keep := map[int64]bool{}
+	served := map[int64]bool{}
+	for _, ib := range after.Inbounds {
+		for _, u := range ib.Users {
+			served[u.UserID] = true
+			if u.Device > 0 {
+				keep[u.Device] = true
+			}
+		}
+	}
+	seen := map[string]bool{}
+	for _, ib := range before.Inbounds {
+		for _, u := range ib.Users {
+			if u.Device > 0 && !keep[u.Device] && served[u.UserID] {
+				if dids == nil {
+					dids = map[int64]bool{}
+				}
+				dids[u.Device] = true
+				if e := u.Email(ib.Protocol); !seen[e] {
+					seen[e] = true
+					emails = append(emails, e)
+				}
+			}
+		}
+	}
+	sort.Strings(emails)
+	return dids, emails
+}
+
+// xrayEmailsLiveIPs: the online source IPs of the given xray emails (read
+// before the credentials leave the inbounds).
+func (a *Agent) xrayEmailsLiveIPs(ctx context.Context, emails []string) []string {
+	var out []string
+	for _, e := range emails {
+		ips, err := xrayOnlineIPs(ctx, XrayAPIPort, e)
+		if err != nil {
+			continue
+		}
+		for ip := range ips {
+			out = append(out, NormalizeIP(ip))
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// killXrayDevices closes the connections of revoked app device credentials
+// (W-16): by client ip:port from the access log, then by source IP for a
+// connection whose log line was lost — only when no other credential (the
+// user's own link, another device, another user) has a known connection
+// from that IP. The user's other devices and links stay up.
+func (a *Agent) killXrayDevices(ctx context.Context, spec *contract.XraySpec, dids map[int64]bool, liveIPs []string) {
+	if a.Cfg.DryRun || spec == nil || len(dids) == 0 {
+		return
+	}
+	conns := a.xconn.ofDevices(dids)
+	covered := map[string]bool{}
+	ports := []int{}
+	seenPort := map[int]bool{}
+	for _, ib := range spec.Inbounds {
+		if !seenPort[ib.Port] {
+			seenPort[ib.Port] = true
+			ports = append(ports, ib.Port)
+		}
+	}
+	sort.Ints(ports)
+	n0 := len(conns)
+	for len(conns) > 0 {
+		n := min(len(conns), xrayKillBatch)
+		args := []string{"-K", "-t", "("}
+		for i, k := range conns[:n] {
+			if i > 0 {
+				args = append(args, "or")
+			}
+			j := strings.LastIndexByte(k, '|')
+			ip, port := k[:j], k[j+1:]
+			covered[ip] = true
+			if strings.Contains(ip, ":") {
+				ip = "[" + ip + "]"
+			}
+			args = append(args, "(", "dst", ip, "and", "dport", "=", ":"+port, ")")
+		}
+		args = append(args, ")", "and", "(")
+		for i, p := range ports {
+			if i > 0 {
+				args = append(args, "or")
+			}
+			args = append(args, "sport", "=", ":"+strconv.Itoa(p))
+		}
+		args = append(args, ")")
+		a.Runner.Run(ctx, "ss", args...)
+		conns = conns[n:]
+	}
+	var fb []string
+	seen := map[string]bool{}
+	for _, ip := range liveIPs {
+		ip = canonIP(ip)
+		if ip == "" || covered[ip] || seen[ip] {
+			continue
+		}
+		seen[ip] = true
+		if a.xconn.otherCredFrom(ip, dids) {
+			a.Log.Info("xray device cut: no known connection of the device from a shared IP; other credentials kept", "ip", ip)
+			continue
+		}
+		fb = append(fb, ip)
+	}
+	if len(fb) > 0 {
+		a.KillXraySockets(ctx, spec, fb)
+	}
+	a.Log.Info("xray: connections of revoked app devices closed", "devices", len(dids), "connections", n0, "by_ip", len(fb))
 }
 
 // killXrayScoped closes the connections of users that a new state removed

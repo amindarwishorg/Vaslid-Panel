@@ -9,7 +9,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
-	"github.com/amindarwishorg/vaslid-panel/internal/contract"
 	"net"
 	"net/http"
 	"strconv"
@@ -18,6 +17,8 @@ import (
 	"time"
 
 	"github.com/amindarwishorg/vaslid-panel/internal/attest"
+	"github.com/amindarwishorg/vaslid-panel/internal/contract"
+	"github.com/amindarwishorg/vaslid-panel/internal/protocols"
 	"github.com/amindarwishorg/vaslid-panel/internal/store"
 	"github.com/amindarwishorg/vaslid-panel/internal/subscription"
 	"github.com/amindarwishorg/vaslid-panel/internal/version"
@@ -320,6 +321,7 @@ func (s *Server) appEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.S.AppEvent(ctx, "login.ok", dev.UserID, dev.ID, ip, "confidence "+att.Confidence)
+	s.changed(r) // the new device's own VPN credentials go to the nodes (W-16)
 	writeJSON(w, 200, map[string]any{"device_id": dev.ID, "confidence": att.Confidence, "tokens": tok})
 }
 
@@ -453,7 +455,9 @@ func (s *Server) appConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sc.AllowInsecureApp = s.S.Setting(ctx, store.SetAppAllowInsecure) == "1"
-	writeJSON(w, 200, sc.AppConfig(s.hostMeta(ctx, sc)))
+	// W-16: this device's own VPN credentials (nil: none yet / revoked)
+	dev, _ := s.S.DeviceCredOf(ctx, d.ID)
+	writeJSON(w, 200, sc.AppConfigFor(s.hostMeta(ctx, sc), dev))
 }
 
 // hostMeta adds node name, country and IP access mode to endpoints.
@@ -468,6 +472,7 @@ func (s *Server) hostMeta(ctx context.Context, sc *subscription.Context) map[int
 		m := subscription.HostMeta{NodeID: *h.NodeID}
 		if n != nil {
 			m.NodeName, m.Country = n.Name, n.Country
+			m.DevCreds = protocols.NodeHasFeature(n, contract.FeatureDeviceCreds)
 		}
 		if _, ok := ipsByNode[*h.NodeID]; !ok {
 			ipsByNode[*h.NodeID], _ = s.S.ListNodeIPs(ctx, *h.NodeID)
@@ -609,6 +614,7 @@ func (s *Server) appLogout(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	s.changed(r) // the device's own VPN credentials leave the nodes (W-16)
 	s.S.AppEvent(r.Context(), "logout", d.UserID, d.ID, clientIP(r), "")
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }

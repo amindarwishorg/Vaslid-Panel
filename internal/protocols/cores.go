@@ -396,6 +396,26 @@ func WireGuardPeerIP(subnet string, userID int64) (string, error) {
 	return fmt.Sprintf("%d.%d.%d.%d", v>>24, (v>>16)&255, (v>>8)&255, v&255), nil
 }
 
+// WireGuardDevicePeerIP is the tunnel address of an app device's own
+// WireGuard key (W-16): allocated from the top of the subnet down (users
+// from the bottom up), refused where the two would meet.
+func WireGuardDevicePeerIP(subnet string, deviceID, maxUserID int64) (string, error) {
+	_, n, err := net.ParseCIDR(subnet)
+	if err != nil {
+		return "", err
+	}
+	ones, bits := n.Mask.Size()
+	max := int64(1)<<(bits-ones) - 2 // last host offset
+	off := max - deviceID + 1
+	if deviceID <= 0 || off <= maxUserID+1 {
+		return "", fmt.Errorf("device %d does not fit in %s", deviceID, subnet)
+	}
+	ip := n.IP.To4()
+	v := uint32(ip[0])<<24 | uint32(ip[1])<<16 | uint32(ip[2])<<8 | uint32(ip[3])
+	v += uint32(off)
+	return fmt.Sprintf("%d.%d.%d.%d", v>>24, (v>>16)&255, (v>>8)&255, v&255), nil
+}
+
 // WireGuardServerIP returns the server address (with prefix) of a subnet.
 func WireGuardServerIP(subnet string) string {
 	_, n, _ := net.ParseCIDR(subnet)

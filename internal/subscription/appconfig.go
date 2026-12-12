@@ -101,6 +101,8 @@ type HostMeta struct {
 	CountryCode string // ISO 3166-1 alpha-2 (v1.4.0)
 	City        string
 	Access      string
+	// DevCreds: the node's agent knows app device credentials (W-16)
+	DevCreds bool
 }
 
 // AppConfig builds the app configuration from the user's items.
@@ -204,6 +206,9 @@ func (c *Context) AppConfig(meta map[int64]HostMeta) AppConfig {
 				wc.MTU = h.TunnelMTU
 			}
 			ip, err := protocols.WireGuardPeerIP(wc.Subnet, c.User.ID)
+			if c.DeviceID > 0 {
+				ip, err = protocols.WireGuardDevicePeerIP(wc.Subnet, c.DeviceID, 0)
+			}
 			if err != nil {
 				continue
 			}
@@ -220,7 +225,7 @@ func (c *Context) AppConfig(meta map[int64]HostMeta) AppConfig {
 			pskEAP := func(remoteID string) {
 				e.Engine, e.Reason, e.Variant, e.SecurityClass = "charon", "", "ikev2 · psk + eap", "ipsec"
 				e.Charon = &AppCharon{Mode: "ikev2-psk-eap", Server: h.Address, Port: 500, RemoteID: remoteID,
-					Username: contract.UserEmail(c.User.ID), Password: c.User.Secret, PSK: core.Secrets["psk"]}
+					Username: c.vpnName(), Password: c.User.Secret, PSK: core.Secrets["psk"]}
 			}
 			// v1.4.0: a certificate core that Android's built-in client
 			// cannot use (server identity ≠ address dialed, e.g. through a
@@ -229,7 +234,7 @@ func (c *Context) AppConfig(meta map[int64]HostMeta) AppConfig {
 			certEAP := func() {
 				e.Engine, e.Reason, e.Variant, e.SecurityClass = "charon", "", "ikev2 · eap-mschapv2", "ipsec"
 				e.Charon = &AppCharon{Mode: "ikev2-cert-eap", Server: h.Address, Port: 500, RemoteID: strings.TrimSuffix(strings.TrimSpace(ic.ServerAddress), "."),
-					Username: contract.UserEmail(c.User.ID), Password: c.User.Secret}
+					Username: c.vpnName(), Password: c.User.Secret}
 				if ic.CertSource != "panel" && ic.CertSource != "acme" {
 					e.Charon.CACert = core.Secrets["cert_pem"]
 				}
@@ -265,7 +270,7 @@ func (c *Context) AppConfig(meta map[int64]HostMeta) AppConfig {
 				}
 				break
 			}
-			ik := &AppIKEv2{Server: h.Address, RemoteID: ic.ServerAddress, Username: contract.UserEmail(c.User.ID), Password: c.User.Secret}
+			ik := &AppIKEv2{Server: h.Address, RemoteID: ic.ServerAddress, Username: c.vpnName(), Password: c.User.Secret}
 			if ic.CertSource != "panel" && ic.CertSource != "acme" {
 				ik.CACert = core.Secrets["cert_pem"]
 			}
@@ -279,7 +284,7 @@ func (c *Context) AppConfig(meta map[int64]HostMeta) AppConfig {
 			// v1.4.0: IKEv1 PSK + XAuth through the app's strongSwan helper
 			e.Engine, e.Variant, e.SecurityClass = "charon", "ipsec xauth psk", "ipsec"
 			e.Charon = &AppCharon{Mode: "ikev1-xauth-psk", Server: h.Address, Port: 500,
-				Username: contract.UserEmail(c.User.ID), Password: c.User.Secret, PSK: core.Secrets["psk"]}
+				Username: c.vpnName(), Password: c.User.Secret, PSK: core.Secrets["psk"]}
 		default:
 			continue
 		}
@@ -293,6 +298,35 @@ func (c *Context) AppConfig(meta map[int64]HostMeta) AppConfig {
 	h := sha256.Sum256(b)
 	out.Version = hex.EncodeToString(h[:8])
 	return out
+}
+
+// AppConfigFor is AppConfig for one app device (W-16): endpoints on nodes
+// whose agent knows device credentials use the device's own (revoking the
+// device ends them at once, the user's links and other devices stay);
+// endpoints on older nodes keep the user's (staged upgrades).
+func (c *Context) AppConfigFor(meta map[int64]HostMeta, dev *store.DeviceCred) AppConfig {
+	base := c.AppConfig(meta)
+	if dev == nil || dev.UserID != c.User.ID {
+		return base
+	}
+	dc := *c
+	dc.User, dc.DeviceID = dev.AsUser(c.User), dev.DeviceID
+	mine := map[int64]AppEndpoint{}
+	for _, e := range dc.AppConfig(meta).Endpoints {
+		mine[e.ID] = e
+	}
+	for i, e := range base.Endpoints {
+		if m, ok := meta[e.ID]; ok && m.DevCreds {
+			if d, ok := mine[e.ID]; ok {
+				base.Endpoints[i] = d
+			}
+		}
+	}
+	base.Version = ""
+	b, _ := json.Marshal(base)
+	h := sha256.Sum256(b)
+	base.Version = hex.EncodeToString(h[:8])
+	return base
 }
 
 func engineRank(e string) int {

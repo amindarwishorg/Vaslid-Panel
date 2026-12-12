@@ -36,7 +36,13 @@ type Context struct {
 	// AllowInsecureApp: the app may use Xray configs with an unverified TLS
 	// certificate (panel setting, default off; v1.4.0)
 	AllowInsecureApp bool
+	// DeviceID (W-16): User carries this app device's own credentials
+	// (AppConfigFor); 0 = the user's.
+	DeviceID int64
 }
+
+// vpnName is the EAP/XAuth name of the credentials in use.
+func (c *Context) vpnName() string { return contract.DeviceEmail(c.User.ID, c.DeviceID) }
 
 // Item is one rendered connection of the user.
 type Item struct {

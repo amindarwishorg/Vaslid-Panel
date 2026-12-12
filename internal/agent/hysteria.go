@@ -116,8 +116,10 @@ func (h *HysteriaClient) Collect(ctx context.Context, coreID int64, now time.Tim
 		if uid, ok := contract.ParseUserEmail(name); ok {
 			// Measured on a real node: a client downloading 20 MB shows up as
 			// rx≈20 MB, tx≈3 KB, i.e. hysteria reports from the client's side:
-			// tx is the client's upload and rx its download.
-			deltas[uid] = [2]int64{t.TX, t.RX}
+			// tx is the client's upload and rx its download. A user's app
+			// device credentials ("u7.d12", W-16) add to the user.
+			d := deltas[uid]
+			deltas[uid] = [2]int64{d[0] + t.TX, d[1] + t.RX}
 		}
 	}
 	var online map[string]int
@@ -132,11 +134,16 @@ func (h *HysteriaClient) Collect(ctx context.Context, coreID int64, now time.Tim
 	return deltas, counts, nil
 }
 
-// Kick disconnects users from a hysteria core.
-func (h *HysteriaClient) Kick(ctx context.Context, coreID int64, userIDs []int64) error {
+// Kick disconnects users (and the given extra client ids: app device
+// credentials, W-16) from a hysteria core.
+func (h *HysteriaClient) Kick(ctx context.Context, coreID int64, userIDs []int64, extra ...string) error {
 	names := []string{}
 	for _, u := range userIDs {
 		names = append(names, contract.UserEmail(u))
+	}
+	names = append(names, extra...)
+	if len(names) == 0 {
+		return nil
 	}
 	body, _ := json.Marshal(names)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(HysteriaStatsPort(coreID))+"/kick", strings.NewReader(string(body)))
@@ -184,5 +191,21 @@ next:
 		}
 	}
 	sort.Strings(out)
+	return out
+}
+
+// hyDeviceNames: the hysteria client ids of the users' app device
+// credentials on one core (kicked together with the users).
+func hyDeviceNames(h contract.Hysteria2Spec, uids []int64) []string {
+	want := map[int64]bool{}
+	for _, u := range uids {
+		want[u] = true
+	}
+	var out []string
+	for _, u := range h.Users {
+		if u.Device > 0 && want[u.UserID] {
+			out = append(out, contract.DeviceEmail(u.UserID, u.Device))
+		}
+	}
 	return out
 }
