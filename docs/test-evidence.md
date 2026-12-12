@@ -1,5 +1,52 @@
 # Test evidence
 
+## Session 17 — v1.4.0-rc.2 (2026-12-12): new test environment, upgrade from v1.3.0, W-16, W-11
+
+**Environment (rebuilt).** The owner removed the session-16 Hetzner test servers; AWS us-east-1
+(Virginia, incl. the former test node) is now the owner's production and was not contacted in any
+way (no API, SSH, DNS change). New, test-only: Hetzner nbg1 cx23 × 3 (Vaslid-Panel-Test
+`paneltest`, Vaslid-Node-Test `nodetest` + Floating IP `fip1.hztest`, Vaslid-Tunnel-Test `tun`),
+AWS us-west-1 (North California, account checked on every call) one c7i-flex.large with the main
+public IP and two Elastic IPs on secondary private IPs of eth0 (main IP kept), DNS
+`node/ip1/ip2.californiatest`. SSH host keys verified on first contact (Hetzner: server name;
+EC2: fingerprint from the console output). Protected DNS: 15 records, hash unchanged before and
+after every change. The Virginia evidence of session 16 stays as a historical environment.
+
+**Realistic v1.3.0 environment from the published release.** `install.sh` / node install
+commands of **v1.3.0** (sha256 pinned in the release notes); 2 nodes (Hetzner, California), 5 IPs:
+Hetzner main (public), Floating IP (dedicated own1), California main (public), EIP1 (selected
+shared1+shared2), EIP2 (dedicated ded1); 52 automatic cores/hosts (all Xray variants,
+Shadowsocks, Hysteria2, WireGuard, IKEv2, XAuth, L2TP per IP); 10 synthetic users (quota,
+expiry, speed 40/100, device limit 2, app user). Real traffic through each IP kind, egress =
+the user's IP every time (v130-traffic): quota1 300 MiB (91.107.255.138), own1 200 MiB
+(Floating IP), ded1 150 MiB (EIP2), shared1 100 MiB (EIP1), pub1 100 MiB (California main).
+Vaslid VPN **1.0.0** (published APK, sha256 + signer f9d8b662… checked) signed in as app1 on
+the emulator (AVD vaslid-test; an adb install, not a Play Protect test) and connected
+(egress 91.107.255.138).
+
+**Upgrade v1.3.0 → v1.4.0-rc.2 with the published updaters (W-56, owner's priority).**
+`update-panel.sh` (pinned): pre-update backup, schema 13 → 16, healthy. Snapshot before vs after
+(panel only, then panel + both nodes updated with `update-node.sh`): cores, hosts, IPs (kind,
+access, owner, users, domains), every user's subscription content (sha256) **identical**;
+usage, quota, expiry, device and speed limits identical; only difference: the new per-user
+`speed_scope` = `node` (migration 0014, documented) and the app user's own traffic in between.
+The app 1.0.0 device got its own VPN credentials at the panel's first start (W-16 backfill);
+its VPN stayed connected through the panel and node updates. After the upgrade: 50 MiB per IP
+kind again, each charged +52.5 MB on top of the old counter, egress = the same IPs.
+
+**W-16 (per-device credentials)**: unit/render/config tests and a real-Xray e2e
+(`TestXrayDeviceCredentialsEndToEnd`: VLESS REALITY, VMess WS, Trojan gRPC TLS, SS-2022,
+SS AEAD through the device's credentials, bytes charged to the user per protocol; after the
+revoke the device's links fail, the user's own links work). Real node test below.
+
+**W-11 (shared upload bucket)**: `TestRealUploadLimitAccepted` and the existing real netfilter,
+tc and kernel-quota tests pass on Ubuntu 24.04 (nft 1.0.9) on the relay test host.
+
+**Security**: govulncheck found new Go advisories (GO-2026-7037/7038/7039/7049/7051/7052);
+fixed with Go 1.27.5 and x/net v0.64.0 (panel, agent and the app engine → app 1.1.0-rc.3).
+Incident: the app1 login code appeared in a UI dump in this session's tool output; rotated at
+once (the enrolled device stays signed in).
+
 ## Session 16 — v1.4.0 relay tunnels (2026-12-06)
 
 Environment: relay = Hetzner test server 91.107.246.197 (`tun.vaslid.com`,
