@@ -44,7 +44,7 @@ Upgrade notes: [docs/upgrade-1.6.0.md](docs/upgrade-1.6.0.md).
 - **Live changes without stalls**: enabling or disabling a pool IP is applied to
   Xray live; before, the restart stalled every REALITY client of the node 5–10 s.
 - **Limits react faster**: a node that admits a new device wakes the panel, so the
-  device limit holds across nodes within about a second; a shared (total) speed
+  device limit holds across nodes within seconds (often at once); a shared (total) speed
   cap is re-split within seconds when a user starts on another node.
 - **Restore**: a device revoked after the backup stays revoked (its link too).
 - **App settings**: Legal section with operator information, optional "hide the

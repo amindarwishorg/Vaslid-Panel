@@ -53,7 +53,7 @@ wg-hysteria2)، افزودن IP بدون ری‌استارت و مدیریت ن�
     `xray run -test`, smoke test, switch back on failure; a systemd drop-in that
     node and panel updates keep);
   - enabling or disabling a pool IP is applied to Xray live (no restart);
-  - device limit and shared speed limit react within about a second (the node
+  - device limit and shared speed limit react within seconds (the node
     wakes the panel).
   Older agents keep working with the new panel; the new features stay hidden or
   refused for them.
