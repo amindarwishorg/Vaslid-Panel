@@ -181,7 +181,10 @@ func TestRealCarrier(t *testing.T) {
 				for p, c := range files {
 					os.WriteFile(p, []byte(c), 0o600)
 				}
-				cfg := filepath.Join(dir, name)
+				cfg := filepath.Join(dir, name+".json")
+				if e == contract.TunnelWGHysteria {
+					cfg = filepath.Join(dir, name+".yaml")
+				}
 				os.WriteFile(cfg, []byte(body), 0o600)
 				var cmd *exec.Cmd
 				if e == contract.TunnelWGHysteria {
