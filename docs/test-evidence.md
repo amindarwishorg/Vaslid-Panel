@@ -51,6 +51,33 @@ After deploying the dev agent (v1.6.0-dev.354, 27a8f84) on the relay only:
 | IKEv2 EAP kernel client, tunnel 2 | path default | no | 54.193.133.191 | 8 000 000 B, 4.x s | 20 MB, 5.4 s | 200 |
 | XAuth kernel client, tunnel 2 | path default | no | 54.193.133.191 | 8 000 000 B, 4.6 s | 20 MB | 200 |
 
+### V-04 L2TP/IPsec through a tunnel; V-01 IKEv2 through the WireGuard engine
+
+L2TP/IPsec (kernel transport-mode SA + xl2tpd + pppd in the client netns, ICMP filtered),
+user ded1, EIP2 via tunnel 2 (IPsec engine), relay with the fix:
+
+| PPP MTU | Exit IP | DNS | Upload 8 MB | Download 20 MB | HTTPS POST |
+|---|---|---|---|---|---|
+| 1400 | 54.193.133.191 | ok | 8 000 000 B, 4.x s | 20 MB, 6.x s | 200 |
+| 1500 | 54.193.133.191 | ok | 8 000 000 B, 4.3 s | 20 MB, 6.x s | 200 |
+
+First data transfer of L2TP through the IPsec engine (v1.5.0: rendered only).
+
+Bug found while moving UDP 500/4500 to the WireGuard engine: a **disabled** tunnel kept
+its relay ports (query and the unique index of `tunnel_ports`), so tunnel 1 logged
+"port 500/udp held by another tunnel" every cycle and never carried IPsec. Fixed: only
+enabled tunnels hold ports, an enabled tunnel takes a port kept by a disabled one
+(`TestRelayPortsOfDisabledTunnelFree`; panel v1.6.0-dev.356). After the fix, tunnel 1
+(WireGuard engine, scope all, tunnel 2 disabled), user shared1, IKEv2 EAP kernel client:
+
+| ICMP | Exit IP | Upload 8 MB | Download 20 MB | HTTPS POST |
+|---|---|---|---|---|
+| no | 50.18.100.223 | 8 000 000 B, 4.65 s | 20 MB | 200 |
+| yes | 50.18.100.223 | 8 000 000 B, 4.61 s | 20 MB, 5.3 s | 200 |
+| WireGuard MTU 1420, no ICMP (regression) | 50.18.100.223 | 8 000 000 B, 4.26 s | 20 MB, 5.3 s | 200 |
+
+Then restored: tunnel 1 selected cores 41–45, tunnel 2 enabled again (took 500/4500 back).
+
 ## Session 18 — v1.5.0 / Vaslid VPN 1.2.0 development (2026-12-12)
 
 Test environment only (California `us-west-1` node, Hetzner test panel,
