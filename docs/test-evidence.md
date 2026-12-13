@@ -3350,8 +3350,16 @@ reported assigned, both configured on eth0.
   limitation of the test machine's network, not a 1.4.0 change. IPsec in
   1.4.0 and the ping protection while IPsec is up need the owner's phone.
 
-**Not executed this session:** IPsec endpoint harness; matrix for users
-other than app1; physical phone (owner list in docs/v1.7.0-plan.md);
+**IPsec endpoints of app1** (`tests/real/client/ipsecmatrix.sh` →
+`tunipsec.sh`: kernel charon client in a namespace, NAT'ed, like the
+phone's native VPN; never over SSH): **11/11 PASS** — IKEv2 and XAuth on
+both main IPs, IKEv2 on ip1, both on ip3, ip4 (via the relay tunnels) and
+the Hetzner FIP2 — plus L2TP on the Hetzner node. Each: SA up, exit IP =
+the endpoint's IP, DNS, 8 MB upload and 20 MB download counted by the
+receiver, HTTPS POST 200. Together with the app harness: **64 of 66
+endpoints PASS from the datacentre, 2 UNSUPPORTED by design.**
+
+**Not executed this session:** matrix for users other than app1; physical phone (owner list in docs/v1.7.0-plan.md);
 three ENIs (needs AWS sign-in); long stability runs.
 
 ## Not executed (see known-gaps.md)

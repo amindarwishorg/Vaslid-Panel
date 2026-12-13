@@ -458,9 +458,10 @@ Supported: Ubuntu 24.04 (amd64/arm64) for panel and nodes; validated with up to
 
 ## v1.7.0
 
-75. **IPsec endpoints are not in the endpoint harness** (11 of 66 endpoints of
-    app1): it has no IKE client; their earlier real-server checks stand
-    (session 7, v1.4.0–v1.6.0). NOT TESTED this release by the harness.
+75. **IPsec endpoints are not in the app endpoint harness** (no IKE client
+    in the app engine): covered by `tests/real/client/ipsecmatrix.sh`
+    instead (11/11 PASS, session 20), which is a Linux kernel client, not
+    the app's strongSwan helper.
 76. **IPsec on the test emulator** fails the HTTPS check after the SA is up
     with 1.3.0 and 1.4.0 alike (the test machine's network today): IPsec in
     the 1.4.0 APK and the ping protection while IPsec is up need the
