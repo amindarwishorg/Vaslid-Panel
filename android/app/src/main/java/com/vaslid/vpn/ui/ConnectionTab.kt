@@ -120,8 +120,8 @@ fun ConnectionTab(vm: MainViewModel, onChoose: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 else {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Stat(stringResource(R.string.upload), Format.rate((rates?.optLong("up_rate") ?: 0) / 5, fa), Format.bytes(rates?.optLong("up") ?: 0, fa))
-                        Stat(stringResource(R.string.download), Format.rate((rates?.optLong("down_rate") ?: 0) / 5, fa), Format.bytes(rates?.optLong("down") ?: 0, fa))
+                        Stat(txt(R.string.upload, "upload"), Format.rate((rates?.optLong("up_rate") ?: 0) / 5, fa), Format.bytes(rates?.optLong("up") ?: 0, fa))
+                        Stat(txt(R.string.download, "download"), Format.rate((rates?.optLong("down_rate") ?: 0) / 5, fa), Format.bytes(rates?.optLong("down") ?: 0, fa))
                     }
                     Text(stringResource(R.string.stats_session_only), style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -143,16 +143,16 @@ fun ConnectionTab(vm: MainViewModel, onChoose: () -> Unit) {
             }
         }
         Section {
-            Toggle(stringResource(R.string.auto_reconnect), stringResource(R.string.auto_reconnect_desc), auto) { vm.setAutoReconnect(it) }
+            Toggle(txt(R.string.auto_reconnect, "auto_reconnect"), txt(R.string.auto_reconnect_desc, "auto_reconnect_desc"), auto) { vm.setAutoReconnect(it) }
         }
-        Section(stringResource(R.string.kill_switch)) {
+        Section(txt(R.string.kill_switch, "kill_switch")) {
             val svc = VaslidVpnService.instance
             Text(if (svc?.lockdown == true) stringResource(R.string.kill_switch_on) else stringResource(R.string.kill_switch_desc),
                 style = MaterialTheme.typography.bodySmall)
             TextButton(onClick = { ctx.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }) { Text(stringResource(R.string.open_vpn_settings)) }
         }
         if (acc?.mockLocationAllowed != false) Section {
-            Toggle(stringResource(R.string.mock_location), stringResource(R.string.mock_location_desc), mock) { vm.setMockLocation(it) }
+            Toggle(txt(R.string.mock_location, "mock_location"), stringResource(R.string.mock_location_desc), mock) { vm.setMockLocation(it) }
             val ms by vm.connection.mockStatus.collectAsStateWithLifecycle()
             if (mock) when (ms) {
                 MockLocation.Status.ACTIVE -> Text(stringResource(R.string.mock_location_active), color = Brand.Green, modifier = Modifier.testTag("mock_status"))

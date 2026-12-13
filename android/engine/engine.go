@@ -137,6 +137,17 @@ func Stop() error {
 	return err
 }
 
+// Attach sets the platform without starting an engine (v1.4.0): the
+// VpnService calls it when it is created, so the sockets of probes are
+// protected also while the tunnel is not Xray's (strongSwan helper). Before,
+// only Start set it: after a switch to IPsec (service recreated, Detach)
+// probes went through the IPsec tunnel and showed its delay.
+func Attach(p Platform) {
+	if p != nil {
+		plat.Store(&platformBox{p})
+	}
+}
+
 // Detach forgets the platform (the VpnService is being destroyed): later
 // sockets (probes without VPN) are not protected, which they do not need.
 func Detach() {

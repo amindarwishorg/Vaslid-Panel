@@ -151,6 +151,8 @@
     <string name="retry">Retry</string>
     <string name="refreshed_ago">Last refresh: %1$s</string>
     <string name="tested_ago">Last test: %1$s</string>
+    <string name="ping_inside_vpn">Measured while Android\'s built-in IKEv2 VPN was on: the delay includes that tunnel.</string>
+    <string name="sort_by_ping">Sort by delay</string>
     <string name="ping_hint">Delay is measured from this phone, outside the VPN.</string>
     <string name="test_group">Test this group</string>
     <string name="test_progress">%1$s of %2$s</string>
@@ -161,4 +163,12 @@
     <string name="ping_setup">first connection %1$s</string>
     <string name="ping_ike">IKE</string>
     <string name="other_protocols">Other</string>
+    <string name="popup_update_title">New version</string>
+    <string name="popup_maintenance_title">Notice</string>
+    <string name="popup_welcome_title">Welcome</string>
+    <string name="update_open_store">Open Google Play</string>
+    <string name="later">Later</string>
+    <string name="legal_more">Legal and licences</string>
+    <string name="login_panel_ready">Service ready</string>
+    <string name="notif_totals">This session: ↑ %1$s  ↓ %2$s</string>
 </resources>

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/xml"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -46,7 +47,7 @@ func TestAppTextsLegalExitIP(t *testing.T) {
 	s := newStore(t)
 	ctx := context.Background()
 	a := s.AppSettings(ctx)
-	if a.HideExitIP || len(a.Texts) != 0 || a.Legal != (AppLegal{}) {
+	if a.HideExitIP || len(a.Texts) != 0 || !reflect.DeepEqual(a.Legal, AppLegal{}) {
 		t.Fatal("defaults: exit IP shown, no overrides, no legal text")
 	}
 	a.HideExitIP = true

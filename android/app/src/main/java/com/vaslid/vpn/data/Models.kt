@@ -108,13 +108,37 @@ data class Account(
     val legal: LegalInfo = LegalInfo(),
     /** v1.6.0: the panel's overrides of [AppTexts.KEYS] (fa, en; "" = the app's text). */
     val texts: Map<String, Pair<String, String>> = emptyMap(),
+    // v1.7.0
+    val refresh: RefreshPolicy = RefreshPolicy(),
+    val popups: Map<String, Popup> = emptyMap(),
+    val hideUnsupported: Boolean = false,
+    /** the panel's current "refresh every app" revision (0 = none) */
+    val refreshRev: Long = 0,
 )
+
+/** When the app fetches again (X-10); zero values = v1.6 behaviour (on open and sign-in). */
+data class RefreshPolicy(val manualOnly: Boolean = false, val skipOnOpen: Boolean = false, val onConnect: Boolean = false, val intervalMinutes: Int = 0) {
+    val onOpen get() = !manualOnly && !skipOnOpen
+    val periodicMinutes get() = if (manualOnly || intervalMinutes < 15) 0 else intervalMinutes.coerceAtMost(30 * 24 * 60)
+}
+
+/** A panel popup (X-12): shown at most [maxShows] times per revision on this device (0 = whenever it applies). */
+data class Popup(val enabled: Boolean, val titleFa: String, val titleEn: String, val textFa: String, val textEn: String,
+                 val maxShows: Int, val rev: Int, val from: Long, val until: Long, val required: Boolean) {
+    fun activeAt(nowSec: Long) = enabled && (from == 0L || nowSec >= from) && (until == 0L || nowSec < until)
+}
 
 /** The operator's part of the Legal section (the licenses always stay). */
 data class LegalInfo(
     val operatorFa: String = "", val operatorEn: String = "", val privacyUrl: String = "", val termsUrl: String = "",
     val noticeFa: String = "", val noticeEn: String = "",
+    // v1.7.0 (X-19): hidden from the Account tab (still reachable: Settings → Legal), title, link labels, order
+    val hidden: Boolean = false, val titleFa: String = "", val titleEn: String = "",
+    val privacyFa: String = "", val privacyEn: String = "", val termsFa: String = "", val termsEn: String = "",
+    val order: List<String> = LEGAL_ITEMS,
 )
+
+val LEGAL_ITEMS = listOf("operator", "privacy", "terms", "notice", "licenses")
 
 /** The texts the panel may replace (internal/store/apptexts.go) and their limits. */
 object AppTexts {
@@ -123,6 +147,8 @@ object AppTexts {
         "state_connected" to 32, "state_connecting" to 32, "state_reconnecting" to 32, "state_disconnected" to 32,
         "selected_endpoint" to 40, "choose_endpoint" to 80, "exit_ip" to 40, "endpoints_title" to 40,
         "no_endpoints" to 160, "refresh" to 24, "account_title" to 40,
+        // v1.7.0
+        "auto_reconnect" to 32, "auto_reconnect_desc" to 160, "kill_switch" to 48, "mock_location" to 40, "upload" to 16, "download" to 16, "test_group" to 32, "ping_hint" to 120, "sort_by_ping" to 32, "data_usage" to 32, "devices" to 32, "support" to 32, "logout" to 24, "subscription_link" to 40, "legal_title" to 40,
     )
 
     /** One line, no markup or format characters, within the key's limit; otherwise "" (the app's text). */
@@ -200,14 +226,46 @@ object Parse {
             hideExitIp = s.optBoolean("hide_exit_ip"),
             legal = legal(s.optJSONObject("legal")),
             texts = texts(s.optJSONObject("texts")),
+            refresh = s.optJSONObject("refresh")?.let { r ->
+                RefreshPolicy(r.optBoolean("manual_only"), r.optBoolean("skip_on_open"), r.optBoolean("on_connect"), r.optInt("interval_minutes"))
+            } ?: RefreshPolicy(),
+            popups = popups(s.optJSONObject("popups")),
+            hideUnsupported = s.optBoolean("hide_unsupported"),
+            refreshRev = o.optLong("refresh_rev"),
         )
+    }
+
+    /** One line, no markup or bidi/format characters; otherwise "" (the app's text). */
+    private fun plain(v: String, max: Int, multiline: Boolean): String {
+        val t = v.trim()
+        val bad = t.length > max || t.any { (it.isISOControl() && !(multiline && (it == '\n' || it == '\t'))) || it in "<>" ||
+            it in '\u202A'..'\u202E' || it in '\u2066'..'\u2069' || it == '\u200E' || it == '\u200F' || it == '\u061C' }
+        return if (bad) "" else t
+    }
+
+    fun popups(o: JSONObject?): Map<String, Popup> {
+        if (o == null) return emptyMap()
+        val m = mutableMapOf<String, Popup>()
+        for (k in listOf("welcome", "maintenance", "update")) {
+            val p = o.optJSONObject(k) ?: continue
+            m[k] = Popup(p.optBoolean("enabled"), plain(p.optString("title_fa"), 60, false), plain(p.optString("title_en"), 60, false),
+                plain(p.optString("text_fa"), 1000, true), plain(p.optString("text_en"), 1000, true),
+                p.optInt("max_shows"), p.optInt("rev"), p.optLong("from"), p.optLong("until"), p.optBoolean("required"))
+        }
+        return m
     }
 
     fun legal(o: JSONObject?): LegalInfo {
         if (o == null) return LegalInfo()
         fun t(k: String, max: Int) = o.optString(k).trim().take(max)
+        val order = o.optJSONArray("order")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it in LEGAL_ITEMS }.distinct() } ?: emptyList()
         return LegalInfo(t("operator_fa", 80), t("operator_en", 80), link(o, "privacy_url", "https://"), link(o, "terms_url", "https://"),
-            t("notice_fa", 2000), t("notice_en", 2000))
+            t("notice_fa", 2000), t("notice_en", 2000),
+            hidden = o.optBoolean("hidden"), titleFa = plain(o.optString("title_fa"), 60, false), titleEn = plain(o.optString("title_en"), 60, false),
+            privacyFa = plain(o.optString("privacy_label_fa"), 60, false), privacyEn = plain(o.optString("privacy_label_en"), 60, false),
+            termsFa = plain(o.optString("terms_label_fa"), 60, false), termsEn = plain(o.optString("terms_label_en"), 60, false),
+            // the licences are always in the list (an order that leaves them out keeps them last)
+            order = (order + LEGAL_ITEMS.filter { it !in order }))
     }
 
     fun texts(o: JSONObject?): Map<String, Pair<String, String>> {

@@ -48,7 +48,7 @@ class MainActivity : AppCompatActivity() {
                 // test tags visible to UI Automator (emulator tests drive the app by them)
                 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
                 androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.semantics { testTagsAsResourceId = true }) {
-                    if (signedIn) HomeScreen(vm) else LoginScreen(vm)
+                    if (signedIn) { HomeScreen(vm); PopupHost(vm) } else LoginScreen(vm)
                 }
             }
         }
@@ -61,7 +61,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (vm.session.signedIn.value) vm.refresh()
+        // v1.7.0: the panel's refresh policy (manual only / not on open)
+        if (vm.session.signedIn.value && vm.session.accountFlow.value?.refresh?.onOpen != false) vm.refresh()
     }
 
     private fun handleLink(i: Intent?) {

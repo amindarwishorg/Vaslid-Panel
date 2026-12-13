@@ -17,6 +17,9 @@ func (s *Server) appAdminRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/app/settings", need(auth.PermSettings, s.apiAppSettings))
 	m.HandleFunc("PUT /api/app/settings", need(auth.PermSettings, s.apiSaveAppSettings))
 	m.HandleFunc("GET /api/app/text-keys", need(auth.PermSettings, func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, store.AppTextKeys) }))
+	m.HandleFunc("POST /api/app/popups/{name}/reset", need(auth.PermSettings, s.apiAppPopupReset))
+	m.HandleFunc("POST /api/app/refresh-all", need(auth.PermUsers, s.apiAppRefreshAll))
+	m.HandleFunc("GET /api/app/refresh-status", need(auth.PermUsers, s.apiAppRefreshStatus))
 	m.HandleFunc("GET /api/app/stats", need(auth.PermUsers, s.apiAppStats))
 	m.HandleFunc("GET /api/app/events", need(auth.PermUsers, s.apiAppEvents))
 	m.HandleFunc("GET /api/app/devices", need(auth.PermUsers, s.apiAppDevices))
@@ -63,6 +66,16 @@ func (s *Server) apiSaveAppSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.Texts == nil {
 		in.Texts = prev
+	}
+	// a required update needs an APK to update to: the published direct
+	// release (checksum and signer checked at upload), newer than the
+	// minimum version the panel asks for
+	if in.Popups.Update.Enabled && in.Popups.Update.Required {
+		rel, err := s.S.ActiveAppRelease(r.Context(), "direct")
+		if err != nil || rel.SHA256 == "" || (in.MinVersion > 0 && rel.VersionCode < int64(in.MinVersion)) {
+			writeErr(w, &store.ValidationError{Msg: "به‌روزرسانی اجباری فقط با یک نسخهٔ منتشرشدهٔ APK (با چک‌سام) که از حداقل نسخه جدیدتر باشد ممکن است"})
+			return
+		}
 	}
 	out, err := s.S.SaveAppSettings(r.Context(), in)
 	if err != nil {
@@ -335,4 +348,56 @@ func (s *Server) apiExternalDeviceLink(w http.ResponseWriter, r *http.Request) {
 	cp.SubToken = tok
 	s.audit(r, "app_device_external_link", strconv.FormatInt(d.UserID, 10), "device "+strconv.FormatInt(id, 10))
 	writeJSON(w, 200, map[string]any{"url": s.subURL(r, &cp)})
+}
+
+// apiAppPopupReset shows a popup again on every device (new revision).
+func (s *Server) apiAppPopupReset(w http.ResponseWriter, r *http.Request) {
+	out, err := s.S.ResetAppPopup(r.Context(), r.PathValue("name"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.audit(r, "app_popup_reset", r.PathValue("name"), "version "+strconv.Itoa(out.Version))
+	writeJSON(w, 200, out)
+}
+
+// apiAppRefreshAll asks every app to fetch its endpoints again (X-11). At
+// most once a minute; nothing is rotated, nobody is signed out.
+func (s *Server) apiAppRefreshAll(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		SpreadSeconds *int `json:"spread_seconds"`
+	}
+	if r.ContentLength != 0 {
+		if err := decode(r, &in); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
+	spread := 120
+	if in.SpreadSeconds != nil {
+		spread = *in.SpreadSeconds
+	}
+	if cur := s.S.AppRefreshRevision(r.Context()); cur.At > 0 && s.S.Now().Unix()-cur.At < 60 {
+		writeJSON(w, 429, map[string]any{"error": "یک دقیقه پس از درخواست قبلی دوباره تلاش کنید", "retry_after": 60 - (s.S.Now().Unix() - cur.At)})
+		return
+	}
+	rev, err := s.S.RequestAppRefresh(r.Context(), spread)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.audit(r, "app_refresh_all", "", "rev "+strconv.FormatInt(rev.Rev, 10))
+	writeJSON(w, 200, rev)
+}
+
+func (s *Server) apiAppRefreshStatus(w http.ResponseWriter, r *http.Request) {
+	rev, counts, devs, err := s.S.AppRefreshStatus(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if devs == nil {
+		devs = []store.AppRefreshDevice{}
+	}
+	writeJSON(w, 200, map[string]any{"revision": rev, "counts": counts, "devices": devs})
 }

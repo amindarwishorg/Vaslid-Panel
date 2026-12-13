@@ -65,6 +65,7 @@ fun AccountTab(vm: MainViewModel) {
     val scope = rememberCoroutineScope()
     var confirm by remember { mutableStateOf(false) }
     var notices by remember { mutableStateOf<List<String>?>(null) }
+    var legalOpen by remember { mutableStateOf(false) }
     val a = acc ?: return Text(stringResource(R.string.refresh), Modifier.padding(24.dp))
 
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -109,7 +110,7 @@ fun AccountTab(vm: MainViewModel) {
             })
         }
 
-        Section(stringResource(R.string.data_usage)) {
+        Section(txt(R.string.data_usage, "data_usage")) {
             val limit = a.dataLimit
             Text(if (limit > 0) stringResource(R.string.data_of, Format.bytes(a.usedBytes, fa), Format.bytes(limit, fa))
                  else Format.bytes(a.usedBytes, fa) + " · " + stringResource(R.string.unlimited))
@@ -117,7 +118,7 @@ fun AccountTab(vm: MainViewModel) {
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
         }
 
-        Section(stringResource(R.string.devices)) {
+        Section(txt(R.string.devices, "devices")) {
             Text(if (a.maxDevices > 0) stringResource(R.string.devices_of, Format.digits(a.devices.toString(), fa), Format.digits(a.maxDevices.toString(), fa))
                  else Format.digits(a.devices.toString(), fa))
             Line(stringResource(R.string.this_device), a.deviceName)
@@ -128,7 +129,7 @@ fun AccountTab(vm: MainViewModel) {
             }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
-        if (a.subscriptionUrl.isNotEmpty()) Section(stringResource(R.string.subscription_link)) {
+        if (a.subscriptionUrl.isNotEmpty()) Section(txt(R.string.subscription_link, "subscription_link")) {
             Text(a.subscriptionUrl, style = MaterialTheme.typography.bodySmall)
             val copied = stringResource(R.string.copied)
             TextButton(onClick = {
@@ -150,7 +151,7 @@ fun AccountTab(vm: MainViewModel) {
             }
         }
 
-        if (a.support.isNotBlank() || a.helpUrl.isNotBlank()) Section(stringResource(R.string.support)) {
+        if (a.support.isNotBlank() || a.helpUrl.isNotBlank()) Section(txt(R.string.support, "support")) {
             if (a.support.isNotBlank()) Text(a.support)
             if (a.helpUrl.startsWith("https://")) TextButton(onClick = { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(a.helpUrl))) }) {
                 Text(stringResource(R.string.help))
@@ -180,25 +181,16 @@ fun AccountTab(vm: MainViewModel) {
             if (!ab.hideLicenses) TextButton(onClick = { scope.launch { notices = withContext(Dispatchers.IO) { loadNotices(ctx) } } },
                 modifier = Modifier.testTag("licenses")) { Text(stringResource(R.string.licenses)) }
         }
-        Section(stringResource(R.string.legal_title), Modifier.testTag("legal")) {
-            if (ab.hidden || ab.hideVersion) Line(stringResource(R.string.version), BuildConfig.VERSION_NAME)
-            TextButton(onClick = { scope.launch { notices = withContext(Dispatchers.IO) { loadNotices(ctx) } } },
-                modifier = Modifier.testTag("legal_licenses")) { Text(stringResource(R.string.licenses)) }
-            TextButton(onClick = { open(SOURCE_URL) }, modifier = Modifier.testTag("legal_source")) { Text(stringResource(R.string.source_code_official)) }
-            Text(stringResource(R.string.about_legal_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            // v1.6.0: the operator's legal information (panel); added to, never replacing, the above
-            val lg = a.legal
-            (if (fa) lg.operatorFa else lg.operatorEn).ifEmpty { if (fa) lg.operatorEn else lg.operatorFa }.takeIf { it.isNotEmpty() }?.let {
-                Line(stringResource(R.string.legal_operator), it)
-            }
-            if (lg.privacyUrl.isNotEmpty()) TextButton(onClick = { open(lg.privacyUrl) }, modifier = Modifier.testTag("legal_privacy")) { Text(stringResource(R.string.legal_privacy)) }
-            if (lg.termsUrl.isNotEmpty()) TextButton(onClick = { open(lg.termsUrl) }, modifier = Modifier.testTag("legal_terms")) { Text(stringResource(R.string.legal_terms)) }
-            (if (fa) lg.noticeFa else lg.noticeEn).ifEmpty { if (fa) lg.noticeEn else lg.noticeFa }.takeIf { it.isNotEmpty() }?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("legal_notice"))
-            }
-        }
+        // v1.7.0 (X-19): the operator orders and names the Legal items and
+        // may move the section out of the Account tab; the licences and the
+        // source offer then stay one tap away ("Legal and licences" below)
+        val lg = a.legal
+        val showLicences = { scope.launch { notices = withContext(Dispatchers.IO) { loadNotices(ctx) } }; Unit }
+        if (!lg.hidden) Section((if (fa) lg.titleFa else lg.titleEn).ifEmpty { txt(R.string.legal_title, "legal_title") }, Modifier.testTag("legal")) {
+            LegalItems(a, fa, ab.hidden || ab.hideVersion, open, showLicences)
+        } else TextButton(onClick = { legalOpen = true }, modifier = Modifier.testTag("legal_more")) { Text(stringResource(R.string.legal_more)) }
 
-        OutlinedButton(onClick = { confirm = true }, modifier = Modifier.fillMaxWidth().testTag("logout")) { Text(stringResource(R.string.logout)) }
+        OutlinedButton(onClick = { confirm = true }, modifier = Modifier.fillMaxWidth().testTag("logout")) { Text(txt(R.string.logout, "logout")) }
     }
     notices?.let { paras ->
         Dialog(onDismissRequest = { notices = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -222,6 +214,15 @@ fun AccountTab(vm: MainViewModel) {
             }
         }
     }
+    if (legalOpen) acc?.let { a2 ->
+        AlertDialog(onDismissRequest = { legalOpen = false }, modifier = Modifier.testTag("legal_dialog"),
+            title = { Text((if (fa) a2.legal.titleFa else a2.legal.titleEn).ifEmpty { stringResource(R.string.legal_title) }) },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                LegalItems(a2, fa, true, { u -> runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u))) }; Unit },
+                    { legalOpen = false; scope.launch { notices = withContext(Dispatchers.IO) { loadNotices(ctx) } } })
+            } },
+            confirmButton = { TextButton(onClick = { legalOpen = false }) { Text(stringResource(R.string.close)) } })
+    }
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false },
         title = { Text(stringResource(R.string.logout)) },
@@ -239,6 +240,36 @@ private fun loadNotices(ctx: android.content.Context): List<String> = try {
         .split(Regex("\n\\s*\n")).map { it.trimEnd() }.filter { it.isNotBlank() }
 } catch (_: Exception) {
     listOf("Notices not available in this build. Source and licences: https://github.com/amindarwishorg/Vaslid-Panel")
+}
+
+/**
+ * The Legal items in the panel's order. The licences, the official source
+ * code and the licence note are the app's and always present (GPLv2
+ * strongSwan, MPL 2.0 Xray-core); the operator's items are added.
+ */
+@Composable
+private fun LegalItems(a: com.vaslid.vpn.data.Account, fa: Boolean, showVersion: Boolean, open: (String) -> Unit, showLicences: () -> Unit) {
+    val lg = a.legal
+    if (showVersion) Line(stringResource(R.string.version), BuildConfig.VERSION_NAME)
+    for (item in lg.order) when (item) {
+        "operator" -> (if (fa) lg.operatorFa else lg.operatorEn).ifEmpty { if (fa) lg.operatorEn else lg.operatorFa }.takeIf { it.isNotEmpty() }?.let {
+            Line(stringResource(R.string.legal_operator), it)
+        }
+        "privacy" -> if (lg.privacyUrl.isNotEmpty()) TextButton(onClick = { open(lg.privacyUrl) }, modifier = Modifier.testTag("legal_privacy")) {
+            Text((if (fa) lg.privacyFa else lg.privacyEn).ifEmpty { stringResource(R.string.legal_privacy) })
+        }
+        "terms" -> if (lg.termsUrl.isNotEmpty()) TextButton(onClick = { open(lg.termsUrl) }, modifier = Modifier.testTag("legal_terms")) {
+            Text((if (fa) lg.termsFa else lg.termsEn).ifEmpty { stringResource(R.string.legal_terms) })
+        }
+        "notice" -> (if (fa) lg.noticeFa else lg.noticeEn).ifEmpty { if (fa) lg.noticeEn else lg.noticeFa }.takeIf { it.isNotEmpty() }?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("legal_notice"))
+        }
+        "licenses" -> {
+            TextButton(onClick = showLicences, modifier = Modifier.testTag("legal_licenses")) { Text(stringResource(R.string.licenses)) }
+            TextButton(onClick = { open(SOURCE_URL) }, modifier = Modifier.testTag("legal_source")) { Text(stringResource(R.string.source_code_official)) }
+            Text(stringResource(R.string.about_legal_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
 }
 
 @Composable

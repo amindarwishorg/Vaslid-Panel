@@ -60,6 +60,9 @@ fun LoginScreen(vm: MainViewModel) {
     var panelText by rememberSaveable { mutableStateOf("") }
     var panelBad by remember { mutableStateOf(false) }
     LaunchedEffect(paired) { if (paired.isNotEmpty()) code = paired }
+    // v1.7.0 (X-21): the panel may hide the address the app already has
+    val hideAddr by vm.hideServerAddress.collectAsStateWithLifecycle()
+    LaunchedEffect(panel?.base) { vm.loadPanelInfo() }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(
@@ -79,7 +82,8 @@ fun LoginScreen(vm: MainViewModel) {
             // which panel this app talks to
             if (panel != null && !editPanel) {
                 Section(stringResource(R.string.login_panel)) {
-                    Text(panel!!.name.ifEmpty { panel!!.base.removePrefix("https://") }, style = MaterialTheme.typography.bodyLarge)
+                    Text(panel!!.name.ifEmpty { if (hideAddr) stringResource(R.string.login_panel_ready) else panel!!.base.removePrefix("https://") },
+                        style = MaterialTheme.typography.bodyLarge, modifier = Modifier.testTag("panel_shown"))
                     if (panel!!.source != "apk") TextButton(onClick = { editPanel = true; panelText = panel!!.base }) {
                         Text(stringResource(R.string.login_change_panel))
                     }

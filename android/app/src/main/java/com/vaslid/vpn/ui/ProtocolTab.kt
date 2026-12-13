@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -57,7 +58,8 @@ fun ProtocolTab(vm: MainViewModel, onChosen: () -> Unit) {
     val sel by vm.selected.collectAsStateWithLifecycle()
     val pings by vm.pings.collectAsStateWithLifecycle()
     val testing by vm.testing.collectAsStateWithLifecycle()
-    val run by vm.testRun.collectAsStateWithLifecycle()
+    val runs by vm.testRuns.collectAsStateWithLifecycle()
+    val sortByPing by vm.sortByPing.collectAsStateWithLifecycle()
     val offline by vm.offline.collectAsStateWithLifecycle()
     val refreshing by vm.refreshing.collectAsStateWithLifecycle()
     val lastRefresh by vm.lastRefresh.collectAsStateWithLifecycle()
@@ -76,8 +78,18 @@ fun ProtocolTab(vm: MainViewModel, onChosen: () -> Unit) {
     val group = groups.firstOrNull { it == groupKey }
         ?: selEp?.takeIf { it.server() == server && it.usable }?.group()?.takeIf { it in groups }
         ?: groups.firstOrNull()
-    val list = mine.filter { it.usable && it.group() == group }
-    val other = mine.filterNot { it.usable }
+    val unsorted = mine.filter { it.usable && it.group() == group }
+    // sorted by the measured delay on request: measured first (fastest
+    // first), then failed, then not measured; the panel's order otherwise
+    val list = if (!sortByPing) unsorted else unsorted.sortedWith(compareBy<Endpoint>(
+        { pings[it.id].let { p -> if (p == null) 2 else if (p.ok) 0 else 1 } },
+        { pings[it.id]?.takeIf { p -> p.ok }?.shownMs ?: Long.MAX_VALUE }))
+    val tabKey = (server?.key ?: "") + "|" + (group ?: "")
+    val run = runs[tabKey]
+    // v1.7.0 (X-13): the panel may hide the endpoints this app cannot run
+    // (only those: a usable endpoint is never hidden here, even when it fails)
+    val hideUnsupported = vm.account.collectAsStateWithLifecycle().value?.hideUnsupported == true
+    val other = if (hideUnsupported) emptyList() else mine.filterNot { it.usable }
     var showOther by rememberSaveable { mutableStateOf(false) }
 
     // relative times stay current while the tab is open
@@ -137,7 +149,8 @@ fun ProtocolTab(vm: MainViewModel, onChosen: () -> Unit) {
         LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
             if (eps.isEmpty()) item { Text(txt(R.string.no_endpoints, "no_endpoints")) }
             if (list.isNotEmpty()) item(key = "group_test") {
-                GroupTest(list, pings, run, fa, now, onTest = { vm.testGroup(list.map { it.id }) }, onCancel = { vm.cancelTest() })
+                GroupTest(list, pings, run, fa, now, sortByPing, onSort = { vm.setSortByPing(it) },
+                    onTest = { vm.testGroup(tabKey, list.map { it.id }) }, onCancel = { vm.cancelTest(tabKey) })
             }
             items(list, key = { it.id }) { ep ->
                 EndpointRow(ep, ep.id == sel, pings[ep.id], ep.id in testing, fa,
@@ -194,15 +207,16 @@ private fun ServerHeader(s: Server, modifier: Modifier) {
 }
 
 @Composable
-private fun GroupTest(list: List<Endpoint>, pings: Map<Long, Ping>, run: Pair<Int, Int>?, fa: Boolean, now: Long, onTest: () -> Unit, onCancel: () -> Unit) {
+private fun GroupTest(list: List<Endpoint>, pings: Map<Long, Ping>, run: Pair<Int, Int>?, fa: Boolean, now: Long,
+                      sortByPing: Boolean, onSort: (Boolean) -> Unit, onTest: () -> Unit, onCancel: () -> Unit) {
     val testable = list.any { it.engine in PINGABLE }
     if (!testable) return
     Column(Modifier.fillMaxWidth().testTag("group_test")) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             val last = list.mapNotNull { pings[it.id]?.at }.maxOrNull()
-            Text(if (last != null) stringResource(R.string.tested_ago, ago(now - last, fa)) else stringResource(R.string.ping_hint),
+            Text(if (last != null) stringResource(R.string.tested_ago, ago(now - last, fa)) else txt(R.string.ping_hint, "ping_hint"),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-            if (run == null) OutlinedButton(onClick = onTest, modifier = Modifier.testTag("test_group")) { Text(stringResource(R.string.test_group)) }
+            if (run == null) OutlinedButton(onClick = onTest, modifier = Modifier.testTag("test_group")) { Text(txt(R.string.test_group, "test_group")) }
             else TextButton(onClick = onCancel, modifier = Modifier.testTag("test_cancel")) { Text(stringResource(R.string.cancel)) }
         }
         if (run != null) {
@@ -210,6 +224,12 @@ private fun GroupTest(list: List<Endpoint>, pings: Map<Long, Ping>, run: Pair<In
                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
             Text(stringResource(R.string.test_progress, Format.digits(run.first.toString(), fa), Format.digits(run.second.toString(), fa)),
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (list.any { pings[it.id]?.insideVpn == true }) Text(stringResource(R.string.ping_inside_vpn),
+            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary, modifier = Modifier.testTag("ping_inside_vpn"))
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { onSort(!sortByPing) }.testTag("sort_by_ping")) {
+            Checkbox(checked = sortByPing, onCheckedChange = onSort)
+            Text(txt(R.string.sort_by_ping, "sort_by_ping"), style = MaterialTheme.typography.bodySmall)
         }
     }
 }

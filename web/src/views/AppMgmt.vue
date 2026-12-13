@@ -28,6 +28,32 @@ const changedTexts = computed(() => textKeys.value.filter((k) => settings.value.
 function resetText(k) { settings.value.texts[k] = { fa: '', en: '' } }
 function resetAllTexts() { for (const k of textKeys.value) resetText(k.key) }
 const upload = ref({ file: null, flavor: 'direct', notes_fa: '', notes_en: '', mandatory: false, busy: false, progress: 0 })
+// v1.7.0: refresh every app (X-11), popups (X-12), legal order (X-19)
+const refreshStatus = ref(null)
+const refreshSpread = ref(120)
+const statusLabels = { applied: 'اعمال شد', received: 'دریافت شد', failed: 'ناموفق', prepared: 'آماده (در انتظار اپ)', offline: 'آفلاین', unsupported: 'پشتیبانی نمی‌شود (اپ قدیمی)' }
+async function loadRefreshStatus() { refreshStatus.value = await get('/app/refresh-status') }
+async function refreshAll() {
+  if (!(await confirmBox(t('همه اپ‌ها سرورها و پروتکل‌های خود را دوباره دریافت کنند؟ اعتبارنامه‌ای عوض نمی‌شود و کسی از حساب خارج نمی‌شود.')))) return
+  const r = await act(() => post('/app/refresh-all', { spread_seconds: Number(refreshSpread.value) || 0 }), t('درخواست ثبت شد'))
+  if (r) loadRefreshStatus()
+}
+const popupNames = [{ k: 'welcome', l: 'پنجره خوش‌آمد' }, { k: 'maintenance', l: 'پنجره اطلاع‌رسانی تعمیرات' }, { k: 'update', l: 'پنجره به‌روزرسانی' }]
+const popupHints = {
+  welcome: 'فقط پس از نخستین ورودهای موفق کاربر (شمارنده ورود پنل) و حداکثر به تعداد «دفعات نمایش» روی هر دستگاه.',
+  maintenance: 'فقط پیام است و حالت تعمیرات واقعی را روشن نمی‌کند. ۰ = در هر بار باز شدن اپ در بازه زمانی.',
+  update: 'وقتی نسخه جدیدتری منتشر شده باشد. «اجباری» فقط با یک APK منتشرشده (چک‌سام بررسی‌شده) پذیرفته می‌شود و پنجره بسته نمی‌شود؛ نسخه Google Play به فروشگاه هدایت می‌شود.',
+}
+// the popup preview's buttons in the preview language (the app's own texts)
+const pvBtn = { fa: { update: 'به‌روزرسانی', ok: 'باشه', later: 'بعداً' }, en: { update: 'Update', ok: 'OK', later: 'Later' } }
+const legalItems = [{ k: 'operator', l: 'ارائه‌دهنده' }, { k: 'privacy', l: 'حریم خصوصی' }, { k: 'terms', l: 'شرایط استفاده' }, { k: 'notice', l: 'متن حقوقی' }, { k: 'licenses', l: 'مجوزها' }]
+function moveLegal(i, d) { const o = settings.value.legal.order; const j = i + d; if (j < 0 || j >= o.length) return; [o[i], o[j]] = [o[j], o[i]] }
+async function resetPopup(k) {
+  const out = await act(() => post(`/app/popups/${k}/reset`), t('دوباره به همه نمایش داده می‌شود'))
+  if (out) { settings.value = out; normalize() }
+}
+const toLocalInput = (sec) => { if (!sec) return ''; const d = new Date(sec * 1000); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16) }
+const fromLocalInput = (v) => (v ? Math.floor(new Date(v).getTime() / 1000) : 0)
 
 const tabs = computed(() => [
   { k: 'overview', l: 'نمای کلی', show: can('users') },
@@ -41,6 +67,7 @@ async function load() {
   if (can('users')) {
     stats.value = await get('/app/stats')
     devices.value = await get('/app/devices')
+    loadRefreshStatus()
   }
   if (can('settings')) {
     settings.value = await get('/app/settings')
@@ -65,12 +92,18 @@ function normalize() {
   const v = settings.value
   v.about = Object.assign({}, v.about || {})
   v.legal = Object.assign({}, v.legal || {})
+  if (!v.legal.order || !v.legal.order.length) v.legal.order = legalItems.map((x) => x.k)
+  v.refresh = Object.assign({ manual_only: false, skip_on_open: false, on_connect: false, interval_minutes: 0 }, v.refresh || {})
+  v.popups = Object.assign({}, v.popups || {})
+  for (const p of popupNames) v.popups[p.k] = Object.assign({ enabled: false, title_fa: '', title_en: '', text_fa: '', text_en: '', max_shows: p.k === 'welcome' ? 1 : 0, rev: 0, from: 0, until: 0, required: false }, v.popups[p.k] || {})
   const tx = v.texts || {}
   v.texts = Object.fromEntries(textKeys.value.map((k) => [k.key, { fa: tx[k.key]?.fa || '', en: tx[k.key]?.en || '' }]))
 }
 async function saveSettings() {
   const s = { ...settings.value }
   s.texts = Object.fromEntries(Object.entries(s.texts || {}).filter(([, v]) => v.fa.trim() || v.en.trim()))
+  s.refresh = { ...s.refresh, interval_minutes: Number(s.refresh.interval_minutes) || 0 }
+  for (const p of popupNames) s.popups[p.k] = { ...s.popups[p.k], max_shows: Number(s.popups[p.k].max_shows) || 0 }
   for (const k of ['download_per_day', 'download_per_ip_day', 'download_per_browser_day', 'download_concurrent', 'download_rate_kbps', 'login_limit', 'max_devices', 'max_sessions', 'code_ttl_days', 'min_version_code']) s[k] = Number(s[k]) || 0
   const out = await act(() => put('/app/settings', s), t('ذخیره شد'))
   if (out) { settings.value = out; normalize() }
@@ -131,6 +164,25 @@ const evLabel = (k) => ({
         <div class="card stat"><div class="label">{{ t('دانلود امروز') }}</div><div class="value">{{ toFa(stats.downloads_today) }}</div><div class="sub">{{ t('کدهای صادرشده') }}: {{ toFa(stats.codes_issued) }}</div></div>
       </div>
       <div class="alert info">{{ t('کد ورود هر کاربر و محدودیت‌های او از پنجره کاربر ← «اپلیکیشن» مدیریت می‌شود. اپ فقط با همین پنل کار می‌کند و سرور جداگانه‌ای ندارد.') }}</div>
+      <div class="card" data-testid="refresh-all" v-if="refreshStatus">
+        <div class="card-h"><h3>{{ t('به‌روزرسانی پروتکل‌های همه کاربران') }}</h3>
+          <span class="row" style="gap:6px">
+            <label class="small">{{ t('پخش در (ثانیه)') }} <input type="number" min="0" max="3600" v-model.number="refreshSpread" style="width:90px"></label>
+            <button class="primary" @click="refreshAll" data-testid="refresh-all-btn">{{ t('به‌روزرسانی همه') }}</button>
+            <button class="sm" @click="loadRefreshStatus">{{ t('تازه‌سازی وضعیت') }}</button>
+          </span>
+        </div>
+        <div class="muted small">{{ t('هر اپ (نسخه ۱.۴.۰ به بعد) در اتصال یا گزارش بعدی خود، با تأخیر تصادفی در بازه پخش، سرورها را دوباره دریافت می‌کند. اعتبارنامه‌ها عوض نمی‌شوند و کسی خارج نمی‌شود؛ اتصال فقط اگر سرور خودش تغییر کرده باشد جابه‌جا می‌شود.') }}</div>
+        <div class="small" v-if="refreshStatus.revision.rev">{{ t('درخواست') }} #{{ toFa(refreshStatus.revision.rev) }} · {{ ago(refreshStatus.revision.at) }}</div>
+        <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px">
+          <span v-for="(n, k) in refreshStatus.counts" :key="k" class="chip" :data-testid="'refresh-count-' + k">{{ t(statusLabels[k]) }}: {{ toFa(n) }}</span>
+        </div>
+        <div class="table-wrap" v-if="refreshStatus.revision.rev && refreshStatus.devices.length">
+          <table class="t small resp"><thead><tr><th>{{ t('کاربر') }}</th><th>{{ t('دستگاه') }}</th><th>{{ t('نسخه') }}</th><th>{{ t('وضعیت') }}</th></tr></thead>
+            <tbody><tr v-for="d in refreshStatus.devices" :key="d.device_id"><td>{{ d.username }}</td><td>{{ d.name }}</td><td class="ltr">{{ d.app_version }}</td>
+              <td>{{ t(statusLabels[d.status]) }}<span v-if="d.error" class="muted"> · {{ d.error }}</span></td></tr></tbody></table>
+        </div>
+      </div>
       <div v-if="settings && !releases.some((r) => r.active && r.flavor === 'direct')" class="alert">{{ t('هنوز نسخه فعالی بارگذاری نشده است؛ دکمه دانلود در صفحه اشتراک نمایش داده نمی‌شود.') }}</div>
     </template>
 
@@ -256,6 +308,52 @@ const evLabel = (k) => ({
           <label class="f">{{ t('لینک کد منبع') }}<input v-model="settings.about.source_url" class="ltr" placeholder="https://github.com/…"><span class="hint">{{ t('خالی = مخزن رسمی Vaslid VPN') }}</span></label>
         </template>
         <div class="full sep"></div>
+        <div class="full" data-testid="app-refresh"><b>{{ t('زمان به‌روزرسانی سرورها در اپ') }}</b>
+          <div class="muted small">{{ t('بررسی‌های امنیتی (انقضا، لغو دستگاه، حجم، سقف دستگاه، حداقل نسخه) به این تنظیم وابسته نیستند و در پنل و سرورها همیشه اعمال می‌شوند.') }}</div></div>
+        <Switch v-model="settings.refresh.manual_only" :label="t('فقط دستی (دکمه به‌روزرسانی و ورود)')" data-testid="refresh-manual" />
+        <template v-if="!settings.refresh.manual_only">
+          <Switch :model-value="!settings.refresh.skip_on_open" @update:model-value="v => settings.refresh.skip_on_open = !v" :label="t('هنگام باز شدن اپ')" />
+          <Switch v-model="settings.refresh.on_connect" :label="t('پیش از هر اتصال')" />
+          <label class="f">{{ t('دوره‌ای در پس‌زمینه (دقیقه)') }}<input type="number" min="0" v-model.number="settings.refresh.interval_minutes" data-testid="refresh-interval"><span class="hint">{{ t('۰ = خاموش؛ ۱۵ دقیقه تا ۳۰ روز (۴۳۲۰۰). اندروید آن را در حالت Doze به تعویق می‌اندازد.') }}</span></label>
+        </template>
+        <div class="full sep"></div>
+        <div class="full" data-testid="app-popups"><b>{{ t('پنجره‌های اپ') }}</b></div>
+        <template v-for="p in popupNames" :key="p.k">
+          <div class="full" :data-testid="'popup-' + p.k">
+            <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:6px">
+              <Switch v-model="settings.popups[p.k].enabled" :label="t(p.l)" :data-testid="'popup-on-' + p.k" />
+              <span class="row" style="gap:6px"><span class="muted small">{{ t('نسخه') }} {{ toFa(settings.popups[p.k].rev) }}</span>
+                <button class="sm" type="button" @click="resetPopup(p.k)" :data-testid="'popup-reset-' + p.k">{{ t('نمایش دوباره به همه') }}</button></span>
+            </div>
+            <div class="muted small">{{ t(popupHints[p.k]) }}</div>
+          </div>
+          <template v-if="settings.popups[p.k].enabled">
+            <label class="f">{{ t('عنوان (فارسی)') }}<input v-model="settings.popups[p.k].title_fa" maxlength="60"></label>
+            <label class="f">{{ t('عنوان (انگلیسی)') }}<input v-model="settings.popups[p.k].title_en" maxlength="60" dir="ltr"></label>
+            <label class="f">{{ t('متن (فارسی)') }}<textarea v-model="settings.popups[p.k].text_fa" maxlength="1000"></textarea></label>
+            <label class="f">{{ t('متن (انگلیسی)') }}<textarea v-model="settings.popups[p.k].text_en" maxlength="1000" dir="ltr"></textarea></label>
+            <label class="f">{{ t('دفعات نمایش در هر دستگاه') }}<input type="number" min="0" max="1000" v-model.number="settings.popups[p.k].max_shows"><span class="hint">{{ t('۰ = هر بار') }}</span></label>
+            <label class="f" v-if="p.k !== 'update'">{{ t('از') }}<input type="datetime-local" :value="toLocalInput(settings.popups[p.k].from)" @change="e => settings.popups[p.k].from = fromLocalInput(e.target.value)"></label>
+            <label class="f" v-if="p.k !== 'update'">{{ t('تا') }}<input type="datetime-local" :value="toLocalInput(settings.popups[p.k].until)" @change="e => settings.popups[p.k].until = fromLocalInput(e.target.value)"></label>
+            <Switch v-if="p.k === 'update'" v-model="settings.popups.update.required" :label="t('اجباری (پنجره بسته نمی‌شود)')" data-testid="popup-update-required" />
+            <div class="full app-preview" :dir="previewLang === 'fa' ? 'rtl' : 'ltr'" :data-testid="'popup-preview-' + p.k">
+              <b>{{ (previewLang === 'fa' ? settings.popups[p.k].title_fa : settings.popups[p.k].title_en) || t(p.l) }}</b>
+              <div class="small" style="white-space:pre-wrap">{{ previewLang === 'fa' ? settings.popups[p.k].text_fa : settings.popups[p.k].text_en }}</div>
+              <div class="row" style="gap:6px"><button class="primary sm" type="button">{{ pvBtn[previewLang][p.k === 'update' ? 'update' : 'ok'] }}</button>
+                <button class="sm" type="button" v-if="!(p.k === 'update' && settings.popups.update.required)">{{ pvBtn[previewLang].later }}</button></div>
+            </div>
+          </template>
+        </template>
+        <div class="full sep"></div>
+        <div class="full" data-testid="app-unsupported">
+          <Switch :model-value="!settings.hide_unsupported" @update:model-value="v => settings.hide_unsupported = !v" :label="t('نمایش سرورهایی که اپ پشتیبانی نمی‌کند (با دلیل)')" data-testid="unsupported-show" />
+          <div class="muted small">{{ t('فقط سرورهایی که اپ واقعاً نمی‌تواند اجرا کند پنهان می‌شوند؛ پروتکلی که پشتیبانی می‌شود ولی خطا دارد هرگز با این گزینه پنهان نمی‌شود.') }}</div>
+        </div>
+        <div class="full" data-testid="app-server-address">
+          <Switch :model-value="!settings.hide_server_address" @update:model-value="v => settings.hide_server_address = !v" :label="t('نمایش آدرس سرویس در صفحه ورود')" data-testid="server-address-show" />
+          <div class="muted small">{{ t('وقتی اپ آدرس را از قبل دارد (نسخه برندشده، لینک جفت‌سازی یا ورود قبلی) فیلد آدرس پنهان می‌شود؛ «تغییر آدرس» همیشه در دسترس است.') }}</div>
+        </div>
+        <div class="full sep"></div>
         <div class="full" data-testid="app-exitip">
           <Switch :model-value="!settings.hide_exit_ip" @update:model-value="v => settings.hide_exit_ip = !v" :label="t('نمایش IP خروجی تأییدشده در اپ')" data-testid="exitip-show" />
           <div class="muted small">{{ t('فقط نمایش: اپ همچنان IP خروجی را برای سلامت اتصال بررسی می‌کند؛ با خاموش کردن، IP و شهر خروجی در صفحه اتصال نمایش داده نمی‌شود.') }}</div>
@@ -265,6 +363,16 @@ const evLabel = (k) => ({
           <b>{{ t('بخش «حقوقی» اپ') }}</b>
           <div class="muted small">{{ t('اطلاعات ارائه‌دهنده سرویس در کنار مجوزها نمایش داده می‌شود. مجوزهای متن‌باز، پیشنهاد کد منبع (GPLv2 برای strongSwan، MPL 2.0 برای Xray-core) و توضیح مجوزها جزو اپ هستند و قابل حذف یا تغییر نیستند.') }}</div>
         </div>
+        <Switch :model-value="!settings.legal.hidden" @update:model-value="v => settings.legal.hidden = !v" :label="t('نمایش بخش «حقوقی» در صفحه حساب')" data-testid="legal-show" />
+        <div class="muted small full" v-if="settings.legal.hidden">{{ t('مجوزها و پیشنهاد کد منبع همچنان از «تنظیمات ← حقوقی» در اپ در دسترس می‌مانند.') }}</div>
+        <label class="f">{{ t('عنوان بخش (فارسی)') }}<input v-model="settings.legal.title_fa" maxlength="60" :placeholder="t('پیش‌فرض اپ')"></label>
+        <label class="f">{{ t('عنوان بخش (انگلیسی)') }}<input v-model="settings.legal.title_en" maxlength="60" dir="ltr" placeholder="Legal"></label>
+        <label class="f">{{ t('نام پیوند حریم خصوصی (فارسی / انگلیسی)') }}<span class="row"><input v-model="settings.legal.privacy_label_fa" maxlength="60"><input v-model="settings.legal.privacy_label_en" maxlength="60" dir="ltr"></span></label>
+        <label class="f">{{ t('نام پیوند شرایط استفاده (فارسی / انگلیسی)') }}<span class="row"><input v-model="settings.legal.terms_label_fa" maxlength="60"><input v-model="settings.legal.terms_label_en" maxlength="60" dir="ltr"></span></label>
+        <div class="full" data-testid="legal-order"><span class="small">{{ t('ترتیب موارد') }}:</span>
+          <span v-for="(k, i) in settings.legal.order" :key="k" class="chip">{{ t((legalItems.find((x) => x.k === k) || {}).l || k) }}
+            <button class="sm" type="button" @click="moveLegal(i, -1)" :disabled="i === 0" :aria-label="t('بالا')">↑</button><button class="sm" type="button" @click="moveLegal(i, 1)" :disabled="i === settings.legal.order.length - 1" :aria-label="t('پایین')">↓</button></span>
+          <button class="sm" type="button" @click="settings.legal.order = legalItems.map((x) => x.k)">{{ t('پیش‌فرض') }}</button></div>
         <label class="f">{{ t('نام ارائه‌دهنده (فارسی)') }}<input v-model="settings.legal.operator_fa" maxlength="80" data-testid="legal-operator-fa"></label>
         <label class="f">{{ t('نام ارائه‌دهنده (انگلیسی)') }}<input v-model="settings.legal.operator_en" maxlength="80" dir="ltr"></label>
         <label class="f">{{ t('لینک حریم خصوصی') }}<input v-model="settings.legal.privacy_url" class="ltr" placeholder="https://" data-testid="legal-privacy"></label>

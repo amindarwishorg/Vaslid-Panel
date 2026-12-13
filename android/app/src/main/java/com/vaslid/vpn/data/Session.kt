@@ -112,10 +112,14 @@ class Session(private val ctx: Context) {
         }
     }
 
+    /** The cached account and endpoints, updated by every fetch (UI, background refresh, connect). */
+    val accountFlow = MutableStateFlow(cachedAccount())
+    val configFlow = MutableStateFlow(cachedConfig())
+
     suspend fun account(): Account {
         val o = authed { a, t -> a.get("/account", t) }
         store.put("account", o.toString())
-        return Parse.account(o)
+        return Parse.account(o).also { accountFlow.value = it }
     }
 
     fun cachedAccount(): Account? = store.get("account")?.let { runCatching { Parse.account(JSONObject(it)) }.getOrNull() }
@@ -123,14 +127,27 @@ class Session(private val ctx: Context) {
     suspend fun config(): AppConfigData {
         val o = authed { a, t -> a.get("/config", t) }
         store.put("config", o.toString())
-        return Parse.config(o)
+        return Parse.config(o).also { configFlow.value = it }
     }
 
     fun cachedConfig(): AppConfigData? = store.get("config")?.let { runCatching { Parse.config(JSONObject(it)) }.getOrNull() }
 
-    /** Reports the VPN state; the answer says whether connecting is allowed. */
-    suspend fun reportState(state: String, protocol: String = "", hostId: Long = 0): JSONObject =
-        authed { a, t -> a.post("/state", JSONObject().put("state", state).put("protocol", protocol).put("host_id", hostId), t) }
+    /**
+     * Reports the VPN state; the answer says whether connecting is allowed.
+     * v1.7.0: also the "refresh every app" revision this app applied, and
+     * the panel's current one (a newer one is handed to [onRefreshRequested]).
+     */
+    suspend fun reportState(state: String, protocol: String = "", hostId: Long = 0): JSONObject {
+        val body = JSONObject().put("state", state).put("protocol", protocol).put("host_id", hostId)
+        if (refreshRevApplied > 0) body.put("applied_rev", refreshRevApplied)
+        return authed { a, t -> a.post("/state", body, t) }.also { r ->
+            val rev = r.optLong("refresh_rev", 0)
+            if (rev > refreshRevApplied) onRefreshRequested?.invoke(rev, r.optInt("refresh_spread_s", 0))
+        }
+    }
+
+    /** Set by the app: the panel asked every app to fetch again (revision, spread in seconds). */
+    @Volatile var onRefreshRequested: ((Long, Int) -> Unit)? = null
 
     suspend fun whoami(): JSONObject = authed { a, t -> a.get("/whoami", t) }
 
@@ -167,6 +184,16 @@ class Session(private val ctx: Context) {
     var mockLocation: Boolean
         get() = prefs.getBoolean("mock_location", false)
         set(v) = prefs.edit().putBoolean("mock_location", v).apply()
+    /** The panel's "refresh every app" revision this app fetched and applied (X-11). */
+    var refreshRevApplied: Long
+        get() = prefs.getLong("refresh_rev_applied", 0)
+        set(v) = prefs.edit().putLong("refresh_rev_applied", v).apply()
+    /** How often this device showed each popup revision ("welcome:3" -> count). */
+    fun popupShown(key: String): Int = prefs.getInt("popup_$key", 0)
+    fun markPopupShown(key: String) = prefs.edit().putInt("popup_$key", popupShown(key) + 1).apply()
+    var sortByPing: Boolean
+        get() = prefs.getBoolean("sort_by_ping", false)
+        set(v) = prefs.edit().putBoolean("sort_by_ping", v).apply()
     var gregorian: Boolean
         get() = prefs.getBoolean("gregorian", false)
         set(v) = prefs.edit().putBoolean("gregorian", v).apply()

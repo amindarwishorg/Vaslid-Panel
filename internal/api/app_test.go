@@ -665,3 +665,98 @@ func TestAppTextsLegalExitIPAPI(t *testing.T) {
 		t.Fatalf("app settings: %v", s)
 	}
 }
+
+// v1.7.0 (X-11, X-12): "refresh every app": the revision reaches the apps
+// with /state, /config records "received", /state with applied_rev records
+// "applied"; an app before v1.4.0 is "unsupported"; at most once a minute;
+// a required update needs a published APK; a popup reset bumps its revision
+// and a normal save keeps it.
+func TestAppRefreshAllAndPopups(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	h.login("owner", "owner-password-1", "")
+	u, _ := h.s.CreateUser(ctx, store.UserInput{Username: "refr"}, 0)
+	code, _ := h.s.SetLoginCode(ctx, u.ID, "")
+	h.s.PatchAppAccess(ctx, u.ID, store.AppAccessPatch{MaxDevices: ptr(5)})
+	newer, old := newAppDev(h), newAppDev(h)
+	newer.enroll(code)
+	old.enroll(code)
+	h.s.TouchAppDevice(ctx, newer.id, "198.51.100.7", "1.4.0", 1_004_000, "", "", 0)
+	if st, m := h.do("POST", "/api/app/refresh-all", map[string]any{"spread_seconds": 30}, true); st != 200 || m["rev"].(float64) != 1 {
+		t.Fatalf("refresh-all: %d %v", st, m)
+	}
+	if st, _ := h.do("POST", "/api/app/refresh-all", nil, true); st != 429 {
+		t.Fatalf("second request within a minute: %d", st)
+	}
+	_, m := newer.call("POST", "/api/app/v1/state", map[string]any{"state": "connected"}, newer.access)
+	if m["refresh_rev"].(float64) != 1 || m["refresh_spread_s"].(float64) != 30 {
+		t.Fatalf("state answer: %v", m)
+	}
+	status := func() map[string]string {
+		_, m := h.do("GET", "/api/app/refresh-status", nil, false)
+		out := map[string]string{}
+		for _, d := range m["devices"].([]any) {
+			d := d.(map[string]any)
+			out[fmt.Sprint(int64(d["device_id"].(float64)))] = d["status"].(string)
+		}
+		return out
+	}
+	id := func(d *appDev) string { return fmt.Sprint(d.id) }
+	if s := status(); s[id(newer)] != "prepared" || s[id(old)] != "unsupported" {
+		t.Fatalf("before fetch: %v", s)
+	}
+	if st, _ := newer.call("GET", "/api/app/v1/config", nil, newer.access); st != 200 {
+		t.Fatal(st)
+	}
+	if s := status(); s[id(newer)] != "received" {
+		t.Fatalf("after /config: %v", s)
+	}
+	newer.call("POST", "/api/app/v1/state", map[string]any{"state": "connected", "applied_rev": 1, "apply_error": "engine"}, newer.access)
+	if s := status(); s[id(newer)] != "failed" {
+		t.Fatalf("after a failed apply: %v", s)
+	}
+	newer.call("POST", "/api/app/v1/state", map[string]any{"state": "connected", "applied_rev": 1}, newer.access)
+	// a revision the panel never issued is ignored
+	newer.call("POST", "/api/app/v1/state", map[string]any{"state": "connected", "applied_rev": 99}, newer.access)
+	if s := status(); s[id(newer)] != "applied" {
+		t.Fatalf("after apply: %v", s)
+	}
+
+	// popups
+	_, set := h.do("GET", "/api/app/settings", nil, false)
+	set["popups"] = map[string]any{"update": map[string]any{"enabled": true, "required": true}}
+	if st, _ := h.do("PUT", "/api/app/settings", set, true); st != 400 {
+		t.Fatalf("required update without an APK accepted: %d", st)
+	}
+	set["popups"] = map[string]any{"welcome": map[string]any{"enabled": true, "text_fa": "خوش آمدید", "max_shows": 1},
+		"maintenance": map[string]any{"enabled": true, "text_en": "maintenance ‮reversed"}}
+	if st, _ := h.do("PUT", "/api/app/settings", set, true); st != 400 {
+		t.Fatalf("bidi override accepted: %d", st)
+	}
+	set["popups"] = map[string]any{"welcome": map[string]any{"enabled": true, "text_fa": "خوش آمدید", "max_shows": 1}}
+	set["refresh"] = map[string]any{"interval_minutes": 5}
+	if st, _ := h.do("PUT", "/api/app/settings", set, true); st != 400 {
+		t.Fatalf("5 min interval accepted: %d", st)
+	}
+	set["refresh"] = map[string]any{"interval_minutes": 360, "on_connect": true}
+	set["hide_unsupported"] = true
+	set["legal"] = map[string]any{"hidden": true, "title_fa": "قوانین", "order": []string{"terms", "privacy"}}
+	if st, m := h.do("PUT", "/api/app/settings", set, true); st != 200 {
+		t.Fatalf("save: %d %v", st, m)
+	}
+	if st, m := h.do("POST", "/api/app/popups/welcome/reset", nil, true); st != 200 || m["popups"].(map[string]any)["welcome"].(map[string]any)["rev"].(float64) != 1 {
+		t.Fatalf("reset: %d %v", st, m)
+	}
+	_, set = h.do("GET", "/api/app/settings", nil, false)
+	set["popups"].(map[string]any)["welcome"].(map[string]any)["rev"] = 0 // the form cannot lower it
+	h.do("PUT", "/api/app/settings", set, true)
+	_, m = newer.call("GET", "/api/app/v1/account", nil, newer.access)
+	s := m["settings"].(map[string]any)
+	w := s["popups"].(map[string]any)["welcome"].(map[string]any)
+	legal := s["legal"].(map[string]any)
+	if w["rev"].(float64) != 1 || w["text_fa"] != "خوش آمدید" || s["hide_unsupported"] != true ||
+		s["refresh"].(map[string]any)["interval_minutes"].(float64) != 360 || legal["hidden"] != true ||
+		fmt.Sprint(legal["order"]) != "[terms privacy operator notice licenses]" {
+		t.Fatalf("account settings: %v", s)
+	}
+}

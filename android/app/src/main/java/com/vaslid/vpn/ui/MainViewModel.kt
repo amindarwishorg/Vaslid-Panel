@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
 import org.json.JSONObject
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,33 +37,59 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val loginError = MutableStateFlow<String?>(null)
     val loginErrorNetwork = MutableStateFlow(false)
 
-    val account = MutableStateFlow(session.cachedAccount())
-    val config = MutableStateFlow(session.cachedConfig())
+    // shared with the background refresh and the connection (v1.7.0)
+    val account = session.accountFlow
+    val config = session.configFlow
     val offline = MutableStateFlow(false)
-    val refreshing = MutableStateFlow(false)
+    val refreshing = va.refreshing
     val selected = MutableStateFlow(session.selectedEndpoint)
     /** Last measurement per endpoint (v1.2.0): this app run only, never invented. */
     val pings = MutableStateFlow<Map<Long, Ping>>(emptyMap())
     /** Endpoints being measured now. */
     val testing = MutableStateFlow<Set<Long>>(emptySet())
-    /** A group test in progress: measured / total (null = none). */
-    val testRun = MutableStateFlow<Pair<Int, Int>?>(null)
-    private var testJob: Job? = null
+    /**
+     * Group tests in progress (v1.4.0), per tab key (server|group): measured
+     * / total. Each tab's test is its own job: starting or cancelling one
+     * never touches another tab's, and the progress shown is the tab's own.
+     */
+    val testRuns = MutableStateFlow<Map<String, Pair<Int, Int>>>(emptyMap())
+    private val testJobs = mutableMapOf<String, Job>()
+    /** All measurements together (every tab, single tests): at most [PROBE_PARALLEL] engine instances at once. */
+    private val probeSem = Semaphore(PROBE_PARALLEL)
+    /** Sort the list by the measured delay (display only: never switches the connection). */
+    val sortByPing = MutableStateFlow(session.sortByPing)
     /** Last successful refresh (ms) and the last refresh error ("" = none). */
     val lastRefresh = MutableStateFlow(session.lastRefresh)
-    val refreshError = MutableStateFlow("")
+    val refreshError = va.refreshError
     val gregorian = MutableStateFlow(session.gregorian)
     val autoReconnect = MutableStateFlow(session.autoReconnect)
     val mockLocation = MutableStateFlow(session.mockLocation)
 
+    /** Set by a successful sign-in until the welcome popup was considered (X-12). */
+    val justSignedIn = MutableStateFlow(false)
+    /** Popups shown in this app run (a "show every time" popup appears once per run). */
+    val popupsThisRun = mutableSetOf<String>()
+
     init {
-        if (session.signedIn.value) refresh()
+        // v1.7.0: the panel may turn off the fetch on app start (manual only / not on open)
+        if (session.signedIn.value && (session.accountFlow.value?.refresh?.onOpen != false)) refresh()
     }
 
     /** vaslid://pair link (from the subscription page QR). */
     fun pair(p: PanelInfo?, code: String?) {
         if (p != null && !session.signedIn.value) { panel.value = p; session.panel = p }
         if (code != null) pairCode.value = Format.normalizeCode(code)
+    }
+
+    /** The panel's /info says to hide its address on the sign-in screen (v1.7.0). */
+    val hideServerAddress = MutableStateFlow(false)
+
+    /** Reads the panel's public /info (no account data, https only; the address is the stamped/paired/typed one). */
+    fun loadPanelInfo() {
+        val p = panel.value ?: run { hideServerAddress.value = false; return }
+        viewModelScope.launch {
+            hideServerAddress.value = runCatching { session.info(p.base).optBoolean("hide_server_address") }.getOrDefault(false) && p.source != "manual"
+        }
     }
 
     fun setPanelAddress(s: String): Boolean {
@@ -83,8 +110,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 session.login(p, c)
+                justSignedIn.value = true
                 connection.clearError()
-                refresh()
+                refresh() // sign-in always fetches, whatever the refresh policy
             } catch (e: ApiException) {
                 loginError.value = e.message(fa)
             } catch (_: Exception) {
@@ -103,32 +131,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun refresh() {
         if (refreshing.value) return
-        refreshing.value = true
         viewModelScope.launch {
-            try {
-                account.value = session.account()
-                val cfg = session.config()
-                config.value = cfg
-                offline.value = false
-                refreshError.value = ""
-                lastRefresh.value = System.currentTimeMillis().also { session.lastRefresh = it }
-                // a stored selection that disappeared falls back to the first usable endpoint
-                if (cfg.endpoints.none { it.id == selected.value && it.usable }) {
-                    cfg.endpoints.firstOrNull { it.usable }?.let { selected.value = it.id; session.selectedEndpoint = it.id }
-                }
-                // measurements of endpoints that are gone are dropped
-                val ids = cfg.endpoints.map { it.id }.toSet()
-                pings.value = pings.value.filterKeys { it in ids }
-                connection.reconcile(cfg)
-            } catch (e: ApiException) {
-                offline.value = e.status >= 500
-                refreshError.value = if (e.status >= 500) "server" else e.code.ifEmpty { "server" }
-            } catch (_: Exception) {
-                offline.value = true
-                refreshError.value = "network"
-            } finally {
-                refreshing.value = false
+            val ok = va.refreshNow("ui")
+            offline.value = !ok && refreshError.value in setOf("network", "server")
+            if (!ok) return@launch
+            lastRefresh.value = session.lastRefresh
+            val cfg = config.value ?: return@launch
+            // a stored selection that disappeared falls back to the first usable endpoint
+            if (cfg.endpoints.none { it.id == selected.value && it.usable }) {
+                cfg.endpoints.firstOrNull { it.usable }?.let { selected.value = it.id; session.selectedEndpoint = it.id }
             }
+            // measurements of endpoints that are gone are dropped
+            val ids = cfg.endpoints.map { it.id }.toSet()
+            pings.value = pings.value.filterKeys { it in ids }
         }
     }
 
@@ -169,59 +184,80 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         JSONObject(ep.raw).optJSONObject("charon")?.optString("server")?.takeIf { it.isNotEmpty() }
     }.getOrNull() ?: ep.ikev2?.server?.takeIf { it.isNotEmpty() } ?: ep.address
 
-    private suspend fun measure(ep: Endpoint): Ping {
+    /**
+     * The built-in IKEv2 client is Android's own VPN: this app cannot send
+     * a probe past it, so a measurement taken while it runs is marked (the
+     * delay includes the tunnel). With Xray and the strongSwan helper the
+     * probes use protected sockets (outside the tunnel, kill switch intact).
+     */
+    private fun measuredInsideVpn(): Boolean = when (val st = connection.state.value) {
+        is com.vaslid.vpn.vpn.VpnState.Connected -> st.endpoint.engine == "ikev2"
+        is com.vaslid.vpn.vpn.VpnState.Reconnecting -> st.endpoint.engine == "ikev2"
+        else -> false
+    }
+
+    /** Measures one endpoint under the shared limit; the result is stored unless the job was cancelled. */
+    private suspend fun measure(ep: Endpoint): Ping = probeSem.withPermit {
         testing.value = testing.value + ep.id
         try {
-            val p = withContext(Dispatchers.IO) { probe(ep) }
+            val inside = measuredInsideVpn()
+            val p = withContext(Dispatchers.IO) { probe(ep) }.copy(insideVpn = inside)
+            currentCoroutineContext().ensureActive() // a cancelled test leaves the earlier values
             pings.value = pings.value + (ep.id to p)
-            return p
+            p
         } finally {
             testing.value = testing.value - ep.id
         }
     }
 
+    private fun setRun(key: String, v: Pair<Int, Int>?) {
+        testRuns.value = if (v == null) testRuns.value - key else testRuns.value + (key to v)
+    }
+
     /**
-     * Measures the given endpoints (a protocol group), at most 3 at a time;
-     * one that fails in the parallel pass is measured once more on its own
-     * before it is shown as failed (parallel engine instances on a slow
-     * phone can miss the timeout). Cancellable; one run at a time.
+     * Measures the endpoints of one tab ([key]: server|group). Runs beside
+     * the tests of other tabs; the whole app measures at most
+     * [PROBE_PARALLEL] endpoints at once. One that fails in the parallel
+     * pass is measured once more before it is shown as failed (parallel
+     * engine instances on a slow phone can miss the timeout). Pressing the
+     * tab's button while its test runs does nothing (Cancel stops it).
      */
-    fun testGroup(ids: List<Long>) {
+    fun testGroup(key: String, ids: List<Long>) {
         val eps = config.value?.endpoints?.filter { it.id in ids && it.usable && it.engine in PINGABLE } ?: return
-        if (eps.isEmpty()) return
-        testJob?.cancel()
-        testJob = viewModelScope.launch {
+        if (eps.isEmpty() || testJobs[key]?.isActive == true) return
+        val job = viewModelScope.launch {
             var done = 0
-            testRun.value = 0 to eps.size
+            setRun(key, 0 to eps.size)
             try {
-                val sem = Semaphore(3)
                 val failed = eps.map { ep ->
                     async {
-                        sem.withPermit {
-                            val p = measure(ep)
-                            if (p.ok) { done++; testRun.value = done to eps.size; null } else ep
-                        }
+                        val p = measure(ep)
+                        if (p.ok) { done++; setRun(key, done to eps.size); null } else ep
                     }
                 }.awaitAll().filterNotNull()
                 for (ep in failed) {
                     ensureActive()
                     measure(ep)
                     done++
-                    testRun.value = done to eps.size
+                    setRun(key, done to eps.size)
                 }
             } finally {
-                testRun.value = null
+                setRun(key, null)
             }
         }
+        testJobs[key] = job
+        job.invokeOnCompletion { if (testJobs[key] === job) testJobs.remove(key) }
     }
 
-    fun cancelTest() { testJob?.cancel(); testJob = null }
+    fun cancelTest(key: String) { testJobs.remove(key)?.cancel(); setRun(key, null) }
 
     fun testOne(id: Long) {
         val ep = config.value?.endpoints?.firstOrNull { it.id == id && it.usable && it.engine in PINGABLE } ?: return
         if (id in testing.value) return
         viewModelScope.launch { measure(ep) }
     }
+
+    fun setSortByPing(v: Boolean) { sortByPing.value = v; session.sortByPing = v }
 
     fun setGregorian(v: Boolean) { gregorian.value = v; session.gregorian = v }
     fun setAutoReconnect(v: Boolean) { autoReconnect.value = v; session.autoReconnect = v }
@@ -243,6 +279,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             session.logout()
             account.value = null
             config.value = null
+            com.vaslid.vpn.data.RefreshWorker.schedule(getApplication(), 0)
             panel.value = session.resolvePanel()
         }
     }
@@ -251,11 +288,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 /** Engines whose endpoints can be measured. */
 val PINGABLE = setOf("xray", "ikev2", "charon")
 
+/** Engine instances measuring at once, all tabs together (each holds a few MB and a CPU share). */
+const val PROBE_PARALLEL = 3
+
 /**
  * One measurement: [rttMs] the steady round trip, [setupMs] the connection
  * setup (Xray: first request; IKE: name lookup), -1 = not measured.
  */
-data class Ping(val rttMs: Long, val setupMs: Long, val metric: String, val at: Long, val error: String = "") {
+data class Ping(val rttMs: Long, val setupMs: Long, val metric: String, val at: Long, val error: String = "",
+                /** measured while Android's own IKEv2 VPN ran: the delay includes that tunnel */
+                val insideVpn: Boolean = false) {
     val ok get() = error.isEmpty() && (rttMs >= 0 || setupMs >= 0)
     /** What the list shows: the steady round trip, else the setup. */
     val shownMs get() = if (rttMs >= 0) rttMs else setupMs
