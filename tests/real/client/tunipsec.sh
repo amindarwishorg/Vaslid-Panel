@@ -113,5 +113,6 @@ if [ -n "${REKEY:-}" ]; then  # a long, paced transfer spanning several rekeys
   echo "paced download ${SLOWMB:-60} MB at 1 MB/s: $($X curl -4 -s --max-time 200 --limit-rate 1M -o /dev/null -w '%{size_download} %{time_total}' "http://$OBS:18080/bytes?n=$(( ${SLOWMB:-60} * 1000000 ))")"
   echo "child SA now: $($X swanctl --list-sas 2>/dev/null | grep -o -E ' t: #[0-9]+' | tail -1) ike: $($X swanctl --list-sas 2>/dev/null | grep -o -E '^t: #[0-9]+' | tail -1)"
 fi
+if [ -n "${FLOWS:-}" ]; then . $T/flows.sh; for n in $FLOWS; do run_flows "$X" $n $OBS; done; fi  # V-31
 echo "https post 64 kB: $($X curl -4 -s --max-time 15 -o /dev/null -w '%{http_code}' --data-binary @<(head -c 65536 /dev/urandom) https://httpbin.org/post || echo FAIL)"
 rm -f /dev/shm/vtc-up.bin

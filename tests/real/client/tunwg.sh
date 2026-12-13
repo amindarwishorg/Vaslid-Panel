@@ -51,5 +51,6 @@ up=$($X curl -4 -s --max-time 30 -o - -w ' %{time_total}' --data-binary @/dev/sh
 echo "upload 8 MB: receiver got ${up:-FAIL} (bytes seconds)"
 dn=$($X curl -4 -s --max-time 30 -o /dev/null -w '%{size_download} %{time_total}' "http://$OBS:18080/bytes?n=20000000")
 echo "download 20 MB: ${dn:-FAIL} (bytes seconds)"
+if [ -n "${FLOWS:-}" ]; then . $T/flows.sh; for n in $FLOWS; do run_flows "$X" $n $OBS; done; fi  # V-31
 echo "https post 64 kB: $($X curl -4 -s --max-time 15 -o /dev/null -w '%{http_code}' --data-binary @<(head -c 65536 /dev/urandom) https://httpbin.org/post || echo FAIL)"
 rm -f /dev/shm/vtc-up.bin
