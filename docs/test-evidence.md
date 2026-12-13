@@ -244,6 +244,25 @@ The UI explains this per engine.
   - no key is in the archive in plain text;
   - the archive was deleted afterwards.
 
+### V-22 device admission window (real, user dev2 with limit 1)
+
+`tests/real/client/devrace.sh`: device A (panel host → Hetzner, REALITY)
+and device B (relay host → AWS, REALITY) started xray within the same
+50 ms and probed every 100 ms for 15 s. One device must stay and the other
+must be refused.
+
+| Build | Run | A (Hetzner) | B (AWS) |
+|---|---|---|---|
+| dev.374 (before) | 1 | kept | admitted, cut after **9.5 s** |
+| dev.374 | 2 | kept | refused from the start |
+| agents dev.384 | 1 | kept | cut after 3.0 s |
+| agents dev.384 | 2, 3 | kept | refused from the start |
+| + panel dev.386 | 2, 4 | kept | refused from the start |
+| + panel dev.386 | 3 | kept | cut after 4.9 s |
+
+(dev.386 run 1 overlapped a V-29 disable/enable that restarted the
+Hetzner xray: not counted.)
+
 ### V-29 first connection after an IP is re-enabled (real, Hetzner node, fip1, user own1)
 
 `tests/real/client/firstconn.sh` (panel host) used the config saved

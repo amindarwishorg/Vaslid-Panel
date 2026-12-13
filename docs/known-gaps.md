@@ -310,7 +310,13 @@ Supported: Ubuntu 24.04 (amd64/arm64) for panel and nodes; validated with up to
    L2TP, on the up event for IKEv2/XAuth (ms after the handshake),
    within ~0.2–0.7 s for Xray (no login hook in xray; measured: 0.51 s,
    131 KB through before the cut). Two new devices on two nodes within one
-   poll cycle can both get in; the panel then rejects the newer one (~4 s).
+   poll cycle can both get in; the panel then rejects the newer one. v1.6.0
+   (V-22): a node that admits a new device wakes the panel at once, which
+   collects it, pushes the leases and rejects the newer device right away.
+   Measured with two devices starting within the same 50 ms on Hetzner and
+   AWS: the newer one was refused from the start in 4 of 6 runs, and was cut
+   after 3.0 s and 4.9 s in the other two (before: 9.5 s). It cannot reach
+   0: neither node can know of the other's device before it has admitted it.
    One device = one source IP (several phones behind one NAT address count
    as one device); a device that changes its address while its old session
    is still open is refused until the old one ends.
