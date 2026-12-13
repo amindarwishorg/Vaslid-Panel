@@ -97,6 +97,7 @@ func (a *Agent) sharedSpeedCheck(ctx context.Context) {
 				}
 				a.mu.Unlock()
 				a.want.wake()
+				a.Log.Info("shared speed: share in use, panel woken", "rates_bps", woke, "shares_mbps", alloc)
 				gen = a.collectGen.Load()
 				cur = nil // counters were reset by the collection
 			}

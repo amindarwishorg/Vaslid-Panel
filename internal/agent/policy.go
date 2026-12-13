@@ -44,6 +44,9 @@ func (a *Agent) SetPolicy(ctx context.Context, p contract.Policy) error {
 		a.evalHolds(ctx)
 	}
 	if speedChanged {
+		if len(p.SpeedMbps) > 0 || len(p.SpeedRemove) > 0 {
+			a.Log.Info("shared speed shares", "mbps", p.SpeedMbps, "removed", p.SpeedRemove)
+		}
 		a.reshape(ctx)
 	}
 	return nil
