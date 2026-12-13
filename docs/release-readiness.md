@@ -1,6 +1,6 @@
 # Release readiness
 
-**Status: v1.4.0 + Vaslid VPN for Android 1.1.0** (gates below; evidence in
+**Status: v1.6.0 + Vaslid VPN for Android 1.3.0** (v1.6.0 evidence: docs/test-evidence.md, v1.6.0 sections; plan: docs/v1.6.0-plan.md). Earlier: v1.4.0 + Vaslid VPN for Android 1.1.0 (gates below; evidence in
 docs/test-evidence.md sessions 13–17, traceability in docs/v1.4.0-plan.md,
 limits in docs/known-gaps.md). Upgrade/rollback: [upgrade-1.4.0.md](upgrade-1.4.0.md).
 PREVIOUS: v1.3.0 / v1.2.0 (sections below).

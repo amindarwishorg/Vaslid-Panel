@@ -285,6 +285,47 @@ All five tunnels were `active` after the updates. Vaslid VPN 1.3.0-rc.1 was
 built from the same tree (`scripts/android/build.sh`, signer `f9d8b662…`)
 and attached to the release.
 
+### V-38 v1.6.0-rc.2 and v1.6.0 (stable) from the official releases (tag 97430ce, PR #18)
+
+- **rc.2** (fix from the rc.1 matrix: Hysteria2 cores follow their IP's domain):
+  - `update-panel.sh` and `update-node.sh` (pins from the release notes) on
+    the panel and all three nodes, all at `v1.6.0-rc.2 (97430ce)`.
+  - At start the panel switched ip3's Hysteria2 core (audit `hysteria2_acme`).
+    The client now verifies `sni=ip3.californiatest.vaslid.com` through
+    tunnel 5: PASS.
+  - Smoke: Xray + Hysteria2 11/12 on each main IP (the missing one is the
+    known `vless-ws-none`, gap 61). 32 flows through WireGuard and IKEv2 via
+    the relay. L2TP on AWS: upload and HTTPS pass.
+- **App in-app update, official asset:**
+  1. The test panel downloaded `Vaslid-VPN-1.3.0-rc.1.apk` from the rc.1
+     release and checked it against the release's `Vaslid-VPN-SHA256SUMS`.
+  2. It was uploaded and activated (release 3).
+  3. The emulator ran the official 1.2.0, signed in as ded1. Account tab:
+     «نسخه جدید 1.3.0-rc.1 در دسترس است» → update.
+  4. The app downloaded the file and checked its signature.
+  5. Android asked for "Install unknown apps" and I allowed it. The first
+     attempt ended in `install_failed` while the setting was open (as
+     documented in session 15).
+  6. Android "Update" → Play Protect "App scan recommended" → Scan app →
+     "This app looks safe" (~25 s) → Install.
+  7. 1.3.0-rc.1, login kept, connected (exit 91.107.255.138). Play Protect
+     stayed on.
+- **v1.6.0 stable**, tagged on the rc.2 commit:
+  - The workflow published it as the latest release, with 9 panel/node
+    assets.
+  - `gh attestation verify`: OK (SLSA v1, signer
+    `release.yml@refs/tags/v1.6.0`). The downloaded bundles match
+    `SHA256SUMS`.
+  - Panel `v1.6.0 (97430ce) schema v18` healthy. hetzner-node,
+    aws-california and relay-tun run `vaslid-agent v1.6.0`, online.
+  - All five tunnels are active. The AWS node's Xray manager choice was kept
+    (`xray-versions/v26.11.9`).
+  - Smoke: 32 flows through the IPsec tunnel (exit 54.193.133.191,
+    247 Mbit/s); WireGuard via the relay (exit 50.18.100.223, upload
+    receiver-counted, HTTPS 200).
+  - Vaslid VPN 1.3.0 was built from the same tree (signer `f9d8b662…`) and
+    attached to the release.
+
 ### V-37 protocol matrix on v1.6.0-rc.1 (official assets; client = test panel host)
 
 Each check covered: verified exit IP, 8 MB upload counted by the receiver,
