@@ -6,6 +6,7 @@
 # Credentials come from the user's subscription page (the entry whose server is SERVER), never printed.
 # Prints exit IP, DNS, receiver-counted upload and download (observer = vt-echo on this host).
 set -u
+# VIA=address: connect there with SRV's profile (through a relay tunnel)
 U=$1 SRV=$2 MODE=$3 IC=${4:-icmp} IMTU=${5:-}; T=/root/vt; NS=vtc
 OBS=${OBS:-$(curl -4 -s --max-time 5 https://icanhazip.com)}; D=$(ip route show default | awk '{print $5; exit}')
 E=/etc/netns/$NS; rm -rf $E; mkdir -p $E/swanctl/x509ca $E/swanctl/conf.d; chmod 700 $E
@@ -18,7 +19,7 @@ for m in re.finditer(r"<pre[^>]*>(.*?)</pre>", s, re.S):
   if not ls or want not in ls[0]: continue
   f={l.split(":",1)[0].strip(): l.split(":",1)[1].strip() for l in ls if ":" in l}
   if f.get("سرور")!=srv: continue
-  ip=socket.gethostbyname(srv); user=f["نام کاربری"]; pw=f["رمز عبور"]
+  import os; ip=os.environ.get("VIA") or socket.gethostbyname(srv); user=f["نام کاربری"]; pw=f["رمز عبور"]
   def conf(d, ind=""):
     o=""
     for k,v in d.items():
@@ -85,7 +86,7 @@ X="ip netns exec $NS"
 $X /usr/sbin/charon-systemd >/dev/null 2>&1 &
 for i in $(seq 20); do [ -S /run/charon.vici ] && break; sleep 0.5; done
 $X swanctl --load-all 2>&1 | grep -v -E -i "secret|plugin" | tail -6
-up=$($X timeout 25 swanctl --initiate --child t 2>&1 | grep -E 'completed successfully|established successfully|initiate failed|AUTH_FAILED|NO_PROPOSAL' | tail -2 | tr '\n' ' ')
+up=$($X timeout 25 swanctl --initiate --child t 2>&1 | tee /dev/shm/vtc-initiate.log | grep -E 'completed successfully|established successfully|initiate failed|AUTH_FAILED|NO_PROPOSAL' | tail -2 | tr '\n' ' ')
 echo "== $U $MODE via $SRV icmp=$IC inner_mtu=${IMTU:-auto}: ${up:-no answer}"
 case "$up" in *successfully*) ;; *) echo "SA not up: abort"; exit 1;; esac
 if [ "$MODE" = l2tp ]; then  # PPP over L2TP over the transport-mode SA, all inside the netns

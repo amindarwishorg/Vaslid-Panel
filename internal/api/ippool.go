@@ -202,6 +202,13 @@ func (s *Server) updateNodeIP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "ip_updated", n.Name, out.PublicIP)
+	// a domain for an IP whose automatic IKEv2 core is self-signed: Let's
+	// Encrypt for the domain from now on
+	if up, err := s.upgradeIKEv2ToDomain(r.Context(), out, out.Domain); err != nil {
+		s.Log.Warn("IKEv2 core of the IP not switched to Let's Encrypt", "ip", out.PublicIP, "err", err)
+	} else if up {
+		s.audit(r, "ikev2_acme", n.Name, out.Domain)
+	}
 	s.autoHosts(r.Context(), s.coresOnNode(r.Context(), n.ID), false)
 	s.changed(r)
 	writeJSON(w, 200, out)

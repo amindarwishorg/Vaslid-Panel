@@ -621,6 +621,45 @@ func coreName(label, variant string) string {
 }
 
 // saveNamedCore saves a new core, adding a suffix when the name is taken.
+// upgradeIKEv2ToDomain: an IKEv2 core the wizard created for an IP without
+// a domain is self-signed for the bare address, and phones refuse it (their
+// built-in client trusts public CAs only). Real test node: such a core on a
+// tunnel exit made IKEv2 through the tunnel fail with AUTH_FAILED (the
+// owner's "IKEv2 Tunnel fails"); adding a domain to the IP later and
+// provisioning again kept it, because the wizard reuses its cores. Once the
+// IP has a domain the core switches to Let's Encrypt for that domain (the
+// profiles' server identity becomes the domain). Cores an admin changed
+// (another source or server address) are left alone.
+func (s *Server) upgradeIKEv2ToDomain(ctx context.Context, ip *store.NodeIP, domain string) (bool, error) {
+	if domain == "" {
+		return false, nil
+	}
+	id := s.S.CoreIDByAutoKey(ctx, fmt.Sprintf("ip%d:%s", ip.ID, contract.ProtoIKEv2))
+	if id == 0 {
+		return false, nil
+	}
+	c, err := s.S.GetCore(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	var cfg protocols.IKEv2Config
+	if json.Unmarshal(c.Config, &cfg) != nil || cfg.AuthMode != "cert" || cfg.CertSource != "self" || cfg.ServerAddress != ip.PublicIP {
+		return false, nil
+	}
+	cfg.CertSource, cfg.ServerAddress = "acme", domain
+	raw, _ := json.Marshal(cfg)
+	a, _ := protocols.Adapter(contract.ProtoIKEv2)
+	conf, sec, err := a.Normalize(protocols.CoreInput{Protocol: c.Protocol, Config: raw, Secrets: map[string]string{}}, c, s.Env())
+	if err != nil {
+		return false, err
+	}
+	c.Config, c.Secrets = conf, sec
+	if _, err := s.S.SaveCore(ctx, c); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func (s *Server) saveNamedCore(ctx context.Context, c *store.Core, suffix string) (*store.Core, error) {
 	out, err := s.S.SaveCore(ctx, c)
 	if err != nil && strings.Contains(errText(err), "نام") && suffix != "" {
@@ -822,6 +861,13 @@ func (s *Server) provisionIPsec(ctx context.Context, n *store.Node, ip *store.No
 		it.Status, it.Error = "error", errText(err)
 		say("✗ %s: %s", proto, it.Error)
 		return it
+	}
+	if !created && proto == contract.ProtoIKEv2 {
+		if up, err := s.upgradeIKEv2ToDomain(ctx, ip, domain); err != nil {
+			say("✗ %s: گواهی Let's Encrypt برای %s: %s", proto, domain, errText(err))
+		} else if up {
+			say("✓ %s: هسته از گواهی خودامضا به Let's Encrypt برای %s تغییر کرد", proto, domain)
+		}
 	}
 	it.Core, it.CoreID, it.Created, it.Status = c.Name, c.ID, created, "pending"
 	extra := ""
