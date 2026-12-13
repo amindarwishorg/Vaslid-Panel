@@ -301,3 +301,36 @@ func TestCarrierHealAndHandshake(t *testing.T) {
 		t.Fatalf("handshake age %d", age)
 	}
 }
+
+// TestTunFlushDNAT: a relay drops the conntrack entries of ports that leave
+// or join a tunnel, and of every port of a removed tunnel (found on the real
+// relay: a stale UDP 500 entry kept IKE going to a disabled tunnel's exit).
+func TestTunFlushDNAT(t *testing.T) {
+	r, _ := tunPair()
+	n := r
+	n.Ports = []contract.TunnelPort{{Proto: "tcp", Ingress: 443, Exit: 443}, {Proto: "udp", Ingress: 4500, Exit: 4500}}
+	if got := tunPortsChanged(r, n); len(got) != 2 || got[0].Ingress != 500 || got[1].Ingress != 20000 {
+		t.Fatalf("gone = %v", got)
+	}
+	if got := tunPortsChanged(n, r); len(got) != 1 || got[0].Ingress != 4500 {
+		t.Fatalf("added = %v", got)
+	}
+	m := r
+	m.ExitLocal = "172.31.26.73"
+	if len(tunPortsChanged(r, m)) != len(r.Ports) {
+		t.Fatal("new exit address: every port changes")
+	}
+	_, e := tunPair()
+	if tunPortsChanged(e, e) != nil {
+		t.Fatal("exit side has no DNAT")
+	}
+	fr := &FakeRunner{}
+	a := &Agent{Runner: fr, Cfg: Config{SysRoot: t.TempDir(), DataDir: t.TempDir()}, tun: newTunnelMgr()}
+	a.tunTeardown(context.Background(), r)
+	got := strings.Join(fr.Calls, "\n")
+	for _, want := range []string{"conntrack -D -p udp --orig-dst 91.107.246.197 --orig-port-dst 500", "conntrack -D -p tcp --orig-dst 91.107.246.197 --orig-port-dst 443"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("teardown misses %q:\n%s", want, got)
+		}
+	}
+}

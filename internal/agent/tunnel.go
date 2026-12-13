@@ -283,6 +283,8 @@ func (a *Agent) applyTunnels(ctx context.Context, st *contract.NodeState, plan *
 		if n, ok := want[slot]; !ok || n.Engine != old.Engine || n.Role != old.Role || n.ID != old.ID {
 			a.tunTeardown(ctx, old)
 			delete(tm.applied, slot)
+		} else if gone := tunPortsChanged(old, n); len(gone) > 0 {
+			a.tunFlushDNAT(ctx, old.IngressIP, gone)
 		}
 	}
 	a.tunSweep(ctx, want) // leftovers of an earlier agent run (crash, restore)
@@ -314,6 +316,16 @@ func (a *Agent) applyTunnels(ctx context.Context, st *contract.NodeState, plan *
 			continue
 		}
 		s.Version, s.Up = t.Version, true
+		if old, had := tm.applied[slot]; t.Role == "relay" {
+			// ports this tunnel forwards from now on: a client's retries may
+			// hold an entry made before (delivered locally, or to another
+			// tunnel's exit)
+			if !had {
+				a.tunFlushDNAT(ctx, t.IngressIP, t.Ports)
+			} else if added := tunPortsChanged(t, old); len(added) > 0 {
+				a.tunFlushDNAT(ctx, t.IngressIP, added)
+			}
+		}
 		tm.applied[slot] = t
 		if t.Role == "exit" {
 			plan.TunIfaces = append(plan.TunIfaces, tunIface(t.Slot))
@@ -698,11 +710,51 @@ func (a *Agent) tunTeardown(ctx context.Context, t contract.TunnelSpec) {
 	// flows forwarded through it end now (a client reconnects to whatever
 	// its configuration says, never through a stale DNAT)
 	a.Runner.Run(ctx, "conntrack", "-D", "--mark", mark)
+	if t.Role == "relay" {
+		a.tunFlushDNAT(ctx, t.IngressIP, t.Ports)
+	}
 	if c := a.tun.probes[t.Slot]; c != nil {
 		c.Close()
 		delete(a.tun.probes, t.Slot)
 	}
 	delete(a.tun.ctr, t.Slot)
+}
+
+// tunPortsChanged: the relay ports of old that n does not forward the same
+// way (removed, or now to another exit address/port).
+func tunPortsChanged(old, n contract.TunnelSpec) []contract.TunnelPort {
+	if old.Role != "relay" {
+		return nil
+	}
+	if old.IngressIP != n.IngressIP || old.ExitLocal != n.ExitLocal {
+		return old.Ports
+	}
+	keep := map[contract.TunnelPort]bool{}
+	for _, p := range n.Ports {
+		keep[contract.TunnelPort{Proto: p.Proto, Ingress: p.Ingress, Exit: p.Exit}] = true
+	}
+	var out []contract.TunnelPort
+	for _, p := range old.Ports {
+		if !keep[contract.TunnelPort{Proto: p.Proto, Ingress: p.Ingress, Exit: p.Exit}] {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// tunFlushDNAT deletes the relay's conntrack entries of ingress ports. The
+// relay marks packets (not connections), so "conntrack -D --mark" misses
+// its DNAT entries: found on the real relay, a phone's IKE retries kept a
+// UDP 500 entry alive that still pointed at the exit of a tunnel that had
+// been disabled, while the port's packets now went into another tunnel
+// (dropped there: "no answer" until the client gave up).
+func (a *Agent) tunFlushDNAT(ctx context.Context, ingress string, ports []contract.TunnelPort) {
+	if net.ParseIP(ingress) == nil {
+		return
+	}
+	for _, p := range ports {
+		a.Runner.Run(ctx, "conntrack", "-D", "-p", p.Proto, "--orig-dst", ingress, "--orig-port-dst", strconv.Itoa(p.Ingress))
+	}
 }
 
 // tunSweep removes vt* interfaces and tunnel rules that are not wanted
