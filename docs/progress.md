@@ -1,5 +1,21 @@
 # Progress log
 
+## Session 19 (2026-12-13): v1.6.0 + Vaslid VPN 1.3.0 (dev/v1.6.0 → main, PR #17/#18/#19)
+
+Plan V-01…V-39 (docs/v1.6.0-plan.md), evidence in docs/test-evidence.md.
+- Tunnels: relay clears DF and gives fragments a fresh IP ID (kernel IPsec / unconnected
+  UDP send ID 0: ESP integrity errors on the exit); client CHILD_SA replay window 1024;
+  conntrack flush when a port changes tunnel; disabled tunnels release 500/4500.
+- New engines wg-reality and wg-hysteria2 (WireGuard over REALITY/TCP or Hysteria2/QUIC),
+  Iran-like conditions simulated with netem; five tunnels on one relay.
+- Hot-add: AWS EIP on an existing and a new ENI, Hetzner FIP; OS configuration from the panel,
+  ACME with port 80 taken, per-inbound certificate state, readiness per IP; IKEv2 and Hysteria2
+  cores follow the IP's domain (Let's Encrypt).
+- Xray version manager (schema 18), app legal/texts/exit-IP toggle, device window, restore
+  keeps revocations, live enable/disable of pool IPs.
+- Releases: v1.6.0-rc.1, rc.2 (matrix finding), v1.6.0; provenance verified; in-app update
+  from the official APK on the emulator.
+
 ## Session 18 (2026-12-12): v1.5.0 + Vaslid VPN 1.2.0 (branch dev/v1.5.0)
 
 Owner's phone results recorded (OWNER REPORTED: IKEv2 failed, everything else worked). Plan and

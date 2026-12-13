@@ -323,8 +323,15 @@ and attached to the release.
   - Smoke: 32 flows through the IPsec tunnel (exit 54.193.133.191,
     247 Mbit/s); WireGuard via the relay (exit 50.18.100.223, upload
     receiver-counted, HTTPS 200).
-  - Vaslid VPN 1.3.0 was built from the same tree (signer `f9d8b662…`) and
-    attached to the release.
+  - Vaslid VPN 1.3.0 was built from the same tree (signer `f9d8b662…`, the
+    same as 1.0.0–1.2.0) and attached to the release: APK, Play AAB, SBOM,
+    third-party notices, IPsec helper source, `Vaslid-VPN-SHA256SUMS` and
+    `Vaslid-VPN-SIGNER.txt`. Large files needed retries over this uplink
+    (GitHub HTTP 408).
+- **Kept for the owner:** the panel, the three nodes, FIP1/FIP2, the AWS
+  instance with 4 EIPs, the five tunnels (private handover). Removed: relay
+  test units, the emulator and its app devices. The protected DNS records
+  are unchanged (15 records, same hash as before the session).
 
 ### V-37 protocol matrix on v1.6.0-rc.1 (official assets; client = test panel host)
 
