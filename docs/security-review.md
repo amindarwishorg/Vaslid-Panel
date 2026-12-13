@@ -1,5 +1,28 @@
 # Security review
 
+## v1.7.0 round (2026-12-13)
+
+Review of the v1.7.0 changes by the agent that implemented them (the
+project's own review, **not independent, not an external penetration
+test**): the framed tunnel carrier, UDP buffer tuning, the subscription
+domain, the app's address handling, popups, refresh-all, protected probes,
+the notification. CI runs govulncheck on the panel and the app engine.
+
+| # | Severity | Finding | Fix | Test |
+|---|---|---|---|---|
+| 170 | Medium | (real finding, test panel) **On a separate subscription domain the admin API answered**: the admin UI was 404 there, but `/api/auth/login`, every admin route, agent enrolment and the echo check worked, so the address handed to every user was a second admin address | the subscription domain (current or replaced) serves only subscription pages, the App API and `/api/health` | `TestSubDomainServesUsersOnly`, `TestSubDomainChangeGrace`; real: sub.hztest/sub2 → 404, paneltest unchanged |
+| 171 | Medium | (real finding) A changed subscription domain stranded signed-in apps on the old name (no certificate any more) — an availability problem that pushes operators to keep old names forever | old name served 30 days for users only; the app moves to an official address after verifying it with its own token (whoami device id or signed refresh); a listed address is never replaced; no redirect is followed | `TestAppAccountBases`, `TestSubDomainChangeGrace`; emulator (session 20) |
+| 172 | Low | A stamped APK showed only the service name at sign-in: the user could not see where the login code goes | address shown unless the operator hides it; the address can be changed (recovery) | emulator |
+| 173 | Low | Framer sockets: the exit side accepts the newest TCP stream on its port | both ends listen on 127.0.0.1 only; the stream carries WireGuard packets (authenticated end to end by WireGuard), so a local process can disturb but not read or inject usable traffic. Accepted | `TestFrameRelayExit` |
+| 174 | Info | UDP buffer tuning changes kernel settings on nodes | raise only, never lower; fixed bounded values; through the agent's sysctl path (no shell) | `TestEnsureUDPBuffers` |
+| 175 | Info | Pings from the app go outside the VPN (protected sockets) | by design: the probed addresses are the VPN servers themselves; the app states it in the protocol tab | emulator: probes from the device's own address |
+| 176 | Info | Popups and texts are operator content shown in the app | plain text only (markup and bidi controls refused at save and at parse), length limits; a required update only with a published APK with SHA-256 and a high enough version code | `TestAppRefreshAllAndPopups`, `V170SettingsTest` |
+| 177 | Info | Refresh-all could make every app fetch at once | 60 s minimum between requests per panel, random spread (default 120 s) in the app | `TestAppRefreshAllAndPopups` |
+| 178 | Process | During the session a pairing link (with a login code) and a subscription token were printed in the local terminal by a test script (percent-encoded copies escaped the masking) | the login code was replaced and the user's links were reset at once; test output goes through the private masking filter, which now also masks app links (vaslid://, v2rayng://, hiddify://) and percent-encoded URLs | — |
+
+Lock-screen notification: `VISIBILITY_PRIVATE` with a public version that
+shows only "connected" (emulator, session 20).
+
 ## v1.3.0 round (2026-12-04/05)
 
 Review of the v1.3.0 changes (byte lease v2, App API and Android app,

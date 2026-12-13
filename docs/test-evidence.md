@@ -3365,6 +3365,39 @@ with app1's), ded1 28/28 + IKEv2/XAuth through the relay's IPsec tunnel
 2/2, pub1 24/24, shared1 53/53; every user 2 UNSUPPORTED (plain VLESS/WS);
 the remaining IPsec endpoints are the same hosts as app1's (PASS above).
 
+**Separate subscription domain (§19)** — test record `sub.hztest.vaslid.com`
+(and `sub2.hztest.vaslid.com` for the change) → test panel; the 15 other
+records of the zone unchanged (hash before/after). `sub.vaslid.com` was not
+touched or contacted.
+- Same domain (panel = subscription, the state of every earlier session): PASS.
+- Separate domain: Let's Encrypt certificate issued by the panel; user page
+  200 on both names; **the admin API answered on the subscription domain**
+  (`/api/auth/login` 401, i.e. checked) — fixed (finding 170): now 404 for
+  the admin UI, admin API, agent enrolment and echo there; App API and
+  health 200; `paneltest` unchanged.
+- APK from the subscription page on that domain (ticket flow, as a browser):
+  signer `f9d8b662…` (v2+v3), stamped `https://sub.hztest.vaslid.com`; the
+  daily download limit page appeared correctly for app1 (2 of 2 used).
+- Fresh install of that APK on the emulator: sign-in preset from the stamp,
+  login code (own1), config, **connected**; the app's TLS connections from
+  the device went only to `sub.hztest` (SNI count on the panel).
+- Change of the subscription domain: the panel stopped serving the old
+  name and the signed-in app was stranded ("cached data, server not
+  reachable") — fixed (finding 171): 30-day grace for the old name, and the
+  app follows (see below).
+- Upgrade rc.2 → rc.3 → rc.4 over a signed-in app: sign-in kept.
+
+**Panel upgrade v1.6.0 → v1.7.0 on a copy of the real test database**
+(`/root/vt/upgcheck.sh`: official v1.6.0 bundle, sha256 checked, then the
+new binary, both in a network namespace with loopback only, so no node,
+DNS or ACME traffic): schema 18 → 19; users 10, cores 86, core nodes 86,
+IP pool 8, app access 5, app devices 22, groups and memberships identical;
+**every subscription identical** (10 users × v2rayNG/Hiddify/sing-box);
+differences only in runtime fields (`hosts.ping_at`, `nodes.last_sync_at`,
+`tunnels.checked_at`, `nodes.desired_revision` and the `state_renderer`
+setting: the new renderer). Backup/restore on schema 19: integration tests
+(`internal/backup`, CI); not repeated on the real server this session.
+
 **Not executed this session:** physical phone (owner list in docs/v1.7.0-plan.md);
 three ENIs (needs AWS sign-in); long stability runs.
 
