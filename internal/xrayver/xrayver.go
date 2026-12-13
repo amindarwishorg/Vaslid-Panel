@@ -247,7 +247,9 @@ func (f *Fetcher) fetch(ctx context.Context) ([]Release, error) {
 		if advErr == nil {
 			for _, a := range adv {
 				for _, v := range a.Vulns {
-					if inRange(r.Tag, v.Range) {
+					// GitHub may give only a lower bound (">= v26.1.13") with
+					// the fix in patched_versions (real: GHSA-5wf9-h793-w73c)
+					if inRange(r.Tag, v.Range) && !inRange(r.Tag, v.Patched) {
 						rel.Advisories = append(rel.Advisories, Advisory{ID: a.ID, Severity: a.Severity, Summary: a.Summary, Range: v.Range, Patched: v.Patched, URL: githubURL(a.URL)})
 						break
 					}

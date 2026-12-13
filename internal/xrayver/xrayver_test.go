@@ -44,7 +44,7 @@ func TestFetchClassify(t *testing.T) {
  {"tag_name":"v25.8.3","prerelease":false,"assets":[{"name":"Xray-linux-64.zip"}]}
 ]`))
 		case strings.HasSuffix(r.URL.Path, "/security-advisories"):
-			w.Write([]byte(`[{"ghsa_id":"GHSA-5wf9-h793-w73c","severity":"low","summary":"pinnedPeerCertSha256","html_url":"https://github.com/XTLS/Xray-core/security/advisories/GHSA-5wf9-h793-w73c","vulnerabilities":[{"vulnerable_version_range":">= v26.1.13, < v26.7.11","patched_versions":">= v26.7.11"}]}]`))
+			w.Write([]byte(`[{"ghsa_id":"GHSA-5wf9-h793-w73c","severity":"low","summary":"pinnedPeerCertSha256","html_url":"https://github.com/XTLS/Xray-core/security/advisories/GHSA-5wf9-h793-w73c","vulnerabilities":[{"vulnerable_version_range":">= v26.1.13","patched_versions":">= v26.7.11"}]}]`))
 		default:
 			w.WriteHeader(404)
 		}
