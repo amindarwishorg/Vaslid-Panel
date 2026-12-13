@@ -163,11 +163,16 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "مسیر پنل و مسیر اشتراک نباید یکسان باشند")
 		return
 	}
+	oldSub := s.S.Setting(ctx, store.SetSubDomain)
 	for k, v := range in {
 		if err := s.S.SetSetting(ctx, k, v); err != nil {
 			writeErr(w, err)
 			return
 		}
+	}
+	if _, ok := in[store.SetSubDomain]; ok {
+		// v1.7.0: the old name stays served for a while (apps move over)
+		s.S.NoteSubDomainChange(ctx, oldSub, s.S.Setting(ctx, store.SetSubDomain), s.S.Setting(ctx, store.SetPanelDomain))
 	}
 	if d := in[store.SetPanelDomain]; d != "" && s.TLS != nil {
 		go s.TLS.Obtain(context.Background(), d)

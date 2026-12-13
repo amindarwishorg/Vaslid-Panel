@@ -183,25 +183,75 @@ func TunnelNotCarried(t *store.Tunnel, cores []*store.Core, ipv *IPView, hosts [
 // there was one, else (not for IPsec, whose clients cannot change ports)
 // the next free port from 20000. Returns the ports and the exit ports that
 // could not be placed.
+//
+// An Xray exit port carried over both TCP and UDP (Shadowsocks: one port
+// for both) gets one ingress number for both protocols: a client sends its
+// UDP to the port of the link (v1.7.0: found by the endpoint matrix; with
+// the TCP port taken on the relay the two were placed apart and
+// Shadowsocks UDP and DNS were lost). An earlier split assignment is
+// replaced by a common one.
 func AssignTunnelPorts(want []store.TunnelPort, prev []store.TunnelPort, used map[string]bool) ([]store.TunnelPort, []string) {
 	before := map[string]int{}
 	for _, p := range prev {
 		before[fmt.Sprintf("%s/%d", p.Proto, p.ExitPort)] = p.IngressPort
 	}
 	taken := func(proto string, port int) bool { return used[fmt.Sprintf("%d/%s", port, proto)] }
+	mark := func(proto string, port int) { used[fmt.Sprintf("%d/%s", port, proto)] = true }
+	// exit ports wanted over both protocols by the same Xray service
+	both := map[int]bool{}
+	{
+		have := map[string]bool{}
+		for _, p := range want {
+			if p.Kind == "xray" {
+				have[fmt.Sprintf("%s/%d", p.Proto, p.ExitPort)] = true
+			}
+		}
+		for _, p := range want {
+			if p.Kind == "xray" && have[fmt.Sprintf("tcp/%d", p.ExitPort)] && have[fmt.Sprintf("udp/%d", p.ExitPort)] {
+				both[p.ExitPort] = true
+			}
+		}
+	}
+	free := func(protos []string, port int) bool {
+		for _, pr := range protos {
+			if taken(pr, port) {
+				return false
+			}
+		}
+		return true
+	}
+	placed := map[int]int{} // paired exit port -> common ingress port
 	var out []store.TunnelPort
 	var skipped []string
-	mark := func(proto string, port int) { used[fmt.Sprintf("%d/%s", port, proto)] = true }
 	for _, p := range want {
 		k := fmt.Sprintf("%s/%d", p.Proto, p.ExitPort)
+		protos := []string{p.Proto}
+		pair := p.Kind == "xray" && both[p.ExitPort]
 		port := 0
-		if b, ok := before[k]; ok && !taken(p.Proto, b) {
+		if pair {
+			if c, ok := placed[p.ExitPort]; ok {
+				p.IngressPort = c
+				out = append(out, p)
+				continue
+			}
+			protos = []string{"tcp", "udp"}
+			bt, okT := before[fmt.Sprintf("tcp/%d", p.ExitPort)]
+			bu, okU := before[fmt.Sprintf("udp/%d", p.ExitPort)]
+			switch {
+			case okT && okU && bt == bu && free(protos, bt):
+				port = bt
+			case okT && free(protos, bt):
+				port = bt // keep the TCP port: the links' port stays
+			}
+		} else if b, ok := before[k]; ok && !taken(p.Proto, b) {
 			port = b
-		} else if !taken(p.Proto, p.ExitPort) {
+		}
+		if port == 0 && free(protos, p.ExitPort) {
 			port = p.ExitPort
-		} else if p.Kind != "ipsec" {
+		}
+		if port == 0 && p.Kind != "ipsec" {
 			for c := 20000; c < 40000; c++ {
-				if !taken(p.Proto, c) {
+				if free(protos, c) {
 					port = c
 					break
 				}
@@ -211,7 +261,12 @@ func AssignTunnelPorts(want []store.TunnelPort, prev []store.TunnelPort, used ma
 			skipped = append(skipped, k)
 			continue
 		}
-		mark(p.Proto, port)
+		for _, pr := range protos {
+			mark(pr, port)
+		}
+		if pair {
+			placed[p.ExitPort] = port
+		}
 		p.IngressPort = port
 		out = append(out, p)
 	}
@@ -319,6 +374,9 @@ func (sn *Snapshot) tunnelSpecs(nodeID int64) []contract.TunnelSpec {
 		}
 		if contract.IsCarrierEngine(t.Engine) {
 			spec.Carrier = carrierSpec(t, spec.Role)
+			// v1.7.0: framed wg-reality when both agents run the framer
+			spec.Carrier.Framed = t.Engine == contract.TunnelWGReality &&
+				NodeHasFeature(relay, contract.FeatureTunnelFramed) && NodeHasFeature(exit, contract.FeatureTunnelFramed)
 		}
 		out = append(out, spec)
 	}

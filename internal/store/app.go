@@ -77,22 +77,76 @@ type AppSettings struct {
 	Legal AppLegal `json:"legal"`
 	// Texts: overrides of the app texts in AppTextKeys.
 	Texts map[string]AppText `json:"texts"`
+	// v1.7.0 (docs/v1.7.0-plan.md): when the app fetches again, its
+	// popups, and whether it lists the endpoints it cannot use.
+	Refresh AppRefresh `json:"refresh"`
+	Popups  AppPopups  `json:"popups"`
+	// HideUnsupported: the app does not list endpoints it cannot use
+	// (default: listed, collapsed, each with its reason). Only endpoints
+	// the app really cannot run: a supported one that fails is never
+	// hidden this way.
+	HideUnsupported bool `json:"hide_unsupported"`
+	// HideServerAddress: the sign-in screen does not show the service
+	// address when the app already has one (APK stamp, pairing link, last
+	// sign-in); "change address" stays available.
+	HideServerAddress bool `json:"hide_server_address"`
 }
 
 // AppLegal is the operator's part of the app's Legal section. The open
 // source licenses, the source code offer and the license note are the
 // app's and cannot be changed or hidden (GPLv2 strongSwan, MPL Xray-core).
 type AppLegal struct {
-	OperatorFa string `json:"operator_fa"` // who runs the service
-	OperatorEn string `json:"operator_en"`
-	PrivacyURL string `json:"privacy_url"` // https://
-	TermsURL   string `json:"terms_url"`   // https://
-	NoticeFa   string `json:"notice_fa"`   // operator notice, plain text
-	NoticeEn   string `json:"notice_en"`
+	// v1.7.0 (X-19): Hidden removes the Legal section from the Account tab;
+	// the licenses and the source offer stay in Settings → Legal (always
+	// reachable: GPLv2 strongSwan, MPL Xray-core). Title*: the section's
+	// heading ("" = the app's own); Privacy/Terms labels; Order: the order
+	// of the items (operator, privacy, terms, notice, licenses).
+	Hidden     bool     `json:"hidden"`
+	TitleFa    string   `json:"title_fa"`
+	TitleEn    string   `json:"title_en"`
+	PrivacyFa  string   `json:"privacy_label_fa"`
+	PrivacyEn  string   `json:"privacy_label_en"`
+	TermsFa    string   `json:"terms_label_fa"`
+	TermsEn    string   `json:"terms_label_en"`
+	Order      []string `json:"order,omitempty"`
+	OperatorFa string   `json:"operator_fa"` // who runs the service
+	OperatorEn string   `json:"operator_en"`
+	PrivacyURL string   `json:"privacy_url"` // https://
+	TermsURL   string   `json:"terms_url"`   // https://
+	NoticeFa   string   `json:"notice_fa"`   // operator notice, plain text
+	NoticeEn   string   `json:"notice_en"`
 }
+
+// LegalItems are the items of the Legal section, in the default order.
+var LegalItems = []string{"operator", "privacy", "terms", "notice", "licenses"}
 
 func (l *AppLegal) validate() error {
 	bad := func(m string) error { return &ValidationError{Msg: m} }
+	for _, p := range []*string{&l.TitleFa, &l.TitleEn, &l.PrivacyFa, &l.PrivacyEn, &l.TermsFa, &l.TermsEn} {
+		*p = strings.TrimSpace(*p)
+		if len([]rune(*p)) > 60 || strings.ContainsAny(*p, "<>\r\n") || hasFormatChars(*p) {
+			return bad("عنوان‌های بخش حقوقی حداکثر ۶۰ نویسه، یک خط و بدون < > باشند")
+		}
+	}
+	if len(l.Order) > 0 {
+		seen := map[string]bool{}
+		for _, it := range l.Order {
+			ok := false
+			for _, k := range LegalItems {
+				ok = ok || k == it
+			}
+			if !ok || seen[it] {
+				return bad("ترتیب بخش حقوقی نامعتبر است")
+			}
+			seen[it] = true
+		}
+		// items left out keep their default place at the end
+		for _, k := range LegalItems {
+			if !seen[k] {
+				l.Order = append(l.Order, k)
+			}
+		}
+	}
 	for _, p := range []*string{&l.OperatorFa, &l.OperatorEn} {
 		*p = strings.TrimSpace(*p)
 		if len([]rune(*p)) > 80 || strings.ContainsAny(*p, "<>\r\n") {
@@ -247,7 +301,10 @@ func (a *AppSettings) Validate() error {
 		return err
 	}
 	a.Texts = t
-	return nil
+	if err := a.Refresh.validate(); err != nil {
+		return err
+	}
+	return a.Popups.validate()
 }
 
 // AppSettings returns the saved settings or the defaults.
@@ -267,6 +324,12 @@ func (s *Store) SaveAppSettings(ctx context.Context, a AppSettings) (AppSettings
 	if err := a.Validate(); err != nil {
 		return a, err
 	}
+	old := s.AppSettings(ctx)
+	keepPopupRevs(&old.Popups, &a.Popups)
+	return s.saveAppSettingsRaw(ctx, a)
+}
+
+func (s *Store) saveAppSettingsRaw(ctx context.Context, a AppSettings) (AppSettings, error) {
 	a.Version = s.AppSettings(ctx).Version + 1
 	b, _ := json.Marshal(a)
 	return a, s.SetSetting(ctx, SetAppSettings, string(b))

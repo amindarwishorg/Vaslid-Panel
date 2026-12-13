@@ -37,6 +37,24 @@ var AppTextKeys = []AppTextKey{
 	{"no_endpoints", 160, "هیچ سروری برای این حساب تعریف نشده است.", "No server is configured for this account.", "protocol"},
 	{"refresh", 24, "به‌روزرسانی", "Refresh", "protocol"},
 	{"account_title", 40, "حساب کاربری", "Account", "account"},
+	// v1.7.0 (X-18). Not offered: the descriptions of the kill switch and
+	// of mock location (what a permission or the system setting does must
+	// not be reworded into something misleading) and every error text.
+	{"auto_reconnect", 32, "اتصال مجدد خودکار", "Auto reconnect", "connection"},
+	{"auto_reconnect_desc", 160, "اگر اتصال قطع شود (تغییر شبکه، خطا) دوباره وصل می‌شود؛ قطع اتصال توسط شما همیشه نهایی است.", "Reconnects after a drop (network change, error). Disconnecting yourself is always final.", "connection"},
+	{"kill_switch", 48, "قطع اینترنت بدون VPN (Kill Switch)", "Block internet without VPN (kill switch)", "connection"},
+	{"mock_location", 40, "هماهنگ کردن موقعیت با VPN", "Sync location with VPN", "connection"},
+	{"upload", 16, "ارسال", "Upload", "connection"},
+	{"download", 16, "دریافت", "Download", "connection"},
+	{"test_group", 32, "آزمون این گروه", "Test this group", "protocol"},
+	{"ping_hint", 120, "تأخیر از همین گوشی و بیرون از VPN اندازه‌گیری می‌شود.", "Delay is measured from this phone, outside the VPN.", "protocol"},
+	{"sort_by_ping", 32, "مرتب‌سازی بر اساس تأخیر", "Sort by delay", "protocol"},
+	{"data_usage", 32, "مصرف حجم", "Data usage", "account"},
+	{"devices", 32, "دستگاه‌های برنامه", "App devices", "account"},
+	{"support", 32, "پشتیبانی", "Support", "account"},
+	{"logout", 24, "خروج از حساب", "Sign out", "account"},
+	{"subscription_link", 40, "لینک اشتراک", "Subscription link", "account"},
+	{"legal_title", 40, "حقوقی و مجوزها", "Legal and licences", "account"},
 }
 
 // AppText is one override (both languages optional).

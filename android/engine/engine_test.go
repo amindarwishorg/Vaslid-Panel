@@ -314,3 +314,30 @@ func trustTestServer(t *testing.T, srv *httptest.Server) {
 	directRoots.AddCert(srv.Certificate())
 	t.Cleanup(func() { directRoots = nil })
 }
+
+// TestAttachProtects: a platform attached without Start (the VpnService
+// runs the strongSwan helper) protects the sockets Xray and the IKE probe
+// open; Detach stops it.
+func TestAttachProtects(t *testing.T) {
+	cp := &countPlatform{}
+	Attach(cp)
+	defer Detach()
+	d := net.Dialer{Control: protectedControl}
+	c, err := d.Dial("udp", "127.0.0.1:9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	ProbeIKE("127.0.0.1", 9, 200, 1)
+	if cp.n.Load() < 2 {
+		t.Fatalf("protect calls after Attach: %d (want the dial and the IKE probe)", cp.n.Load())
+	}
+	Detach()
+	n := cp.n.Load()
+	if c, err = d.Dial("udp", "127.0.0.1:9"); err == nil {
+		c.Close()
+	}
+	if cp.n.Load() != n {
+		t.Fatal("protect called after Detach")
+	}
+}

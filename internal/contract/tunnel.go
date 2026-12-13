@@ -62,7 +62,17 @@ type TunnelCarrier struct {
 	CertPEM    string `json:"cert_pem,omitempty"`
 	KeyPEM     string `json:"key_pem,omitempty"`
 	CertSHA256 string `json:"cert_sha256,omitempty"`
+	// Framed (v1.7.0, wg-reality): WireGuard datagrams cross Xray as a
+	// framed TCP stream (agent tunframe), not through Xray's UDP inbound
+	// (16 KiB discard-on-overflow pipe: packet loss on the upload).
+	// Relay: tunframe udp+tcp 127.0.0.1:LocalPort; exit: tunframe tcp
+	// 127.0.0.1:LocalPort → udp 127.0.0.1:WGPort. Set only when both agents
+	// have FeatureTunnelFramed.
+	Framed bool `json:"framed,omitempty"`
 }
+
+// FeatureTunnelFramed: the agent runs framed wg-reality carriers (v1.7.0).
+const FeatureTunnelFramed = "tunnel_framed"
 
 // FeatureTunnel: the agent runs TunnelSpecs (both sides).
 const FeatureTunnel = "tunnel"

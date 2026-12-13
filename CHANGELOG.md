@@ -5,6 +5,38 @@ All notable changes of Vaslid Panel. Versions follow [semver](https://semver.org
 [docs/release-readiness.md](docs/release-readiness.md)). Every release on GitHub
 carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
 
+## [1.7.0] — 2026-12-13
+
+Minor release; schema 18 → 19 (additive). Update the panel, then every node (exit
+nodes first, then the relay). Vaslid VPN Android 1.4.0 ships with this release.
+Upgrade notes: [docs/upgrade-1.7.0.md](docs/upgrade-1.7.0.md).
+
+- **Every app endpoint tested one by one** with a new harness
+  (`android/engine/cmd/epmatrix`) that signs in like the app and runs each endpoint
+  with the app's engine: 53 of 53 runnable endpoints pass on the test servers
+  (before: 45), from a datacentre — the owner's phone results stay separate.
+- **Relay tunnel fixes** (owner report: `ip-13-56-219-193-wireguard` fails):
+  - carrier sockets dropped kernel WireGuard bursts: the agent raises the UDP
+    buffer defaults; WireGuard through wg-hysteria2 uploads again;
+  - wg-reality carries WireGuard as a framed TCP stream (agent `tunframe`) instead
+    of Xray's lossy UDP pipe: uploads 10–15 Mbit/s instead of stalling;
+  - Shadowsocks TCP and UDP of one port share one relay port: UDP and DNS work
+    through tunnels again.
+- **Hysteria2 obfuscation** (Salamander) verified end to end in the app engine and
+  through the relay; recommended where QUIC is filtered.
+- **App management:** refresh policy (manual / on open / before connect / periodic),
+  "refresh every user's protocols" with per-device status, Welcome / Maintenance /
+  Update popups (texts, dates, counts, reset, required update only with a published
+  APK), hide unsupported endpoints, hide the service address at sign-in, Legal
+  section options (hide from Account, title, labels, order; licences always
+  reachable), 15 more customisable app texts.
+- **Names follow a changed main address** (after an AWS stop/start the cores kept
+  the old IP in their names).
+- **Vaslid VPN 1.4.0:** pings per tab (independent jobs, shared limit, no bleed
+  between tabs), always outside the VPN (also while IPsec is connected), optional
+  sort by delay; notification with live speed, session totals and elapsed time,
+  private on the lock screen; panel popups; periodic refresh with JobScheduler.
+
 ## [1.6.0] — 2026-12-13
 
 Minor release; schema 17 → 18 (additive). Update the panel, then every node (exit

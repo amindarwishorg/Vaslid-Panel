@@ -166,6 +166,8 @@
     <string name="retry">تلاش دوباره</string>
     <string name="refreshed_ago">آخرین به‌روزرسانی: %1$s</string>
     <string name="tested_ago">آخرین آزمون: %1$s</string>
+    <string name="ping_inside_vpn">این اندازه‌گیری‌ها هنگام اتصال IKEv2 داخلی اندروید انجام شده و تأخیر همان تونل را هم دارد.</string>
+    <string name="sort_by_ping">مرتب‌سازی بر اساس تأخیر</string>
     <string name="ping_hint">تأخیر از همین گوشی و بیرون از VPN اندازه‌گیری می‌شود.</string>
     <string name="test_group">آزمون این گروه</string>
     <string name="test_progress">%1$s از %2$s</string>
@@ -176,4 +178,12 @@
     <string name="ping_setup">اتصال اول %1$s</string>
     <string name="ping_ike">IKE</string>
     <string name="other_protocols">سایر</string>
+    <string name="popup_update_title">نسخه جدید</string>
+    <string name="popup_maintenance_title">اطلاع‌رسانی</string>
+    <string name="popup_welcome_title">خوش آمدید</string>
+    <string name="update_open_store">باز کردن Google Play</string>
+    <string name="later">بعداً</string>
+    <string name="legal_more">حقوقی و مجوزها</string>
+    <string name="login_panel_ready">سرویس آماده است</string>
+    <string name="notif_totals">این نشست: ↑ %1$s  ↓ %2$s</string>
 </resources>

@@ -325,7 +325,46 @@ func (s *Server) Handler() http.Handler {
 	root.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
 	root.Handle("/api/", authed)
 	root.HandleFunc("/", s.front)
-	return securityHeaders(root)
+	return securityHeaders(s.subDomainGuard(root))
+}
+
+// onSubDomain: the request came in on a subscription domain (current, or
+// replaced and still in its grace period) that is not the panel's own domain.
+func (s *Server) onSubDomain(r *http.Request) bool {
+	ctx := r.Context()
+	panel := strings.ToLower(s.S.Setting(ctx, store.SetPanelDomain))
+	host := strings.ToLower(r.Host)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	if host == "" || host == panel {
+		return false
+	}
+	if host == strings.ToLower(s.S.Setting(ctx, store.SetSubDomain)) {
+		return true
+	}
+	for _, d := range s.S.PrevSubDomains(ctx) {
+		if host == d {
+			return true
+		}
+	}
+	return false
+}
+
+// subDomainGuard (v1.7.0, §19): a separate subscription domain serves users
+// only — subscription pages, the App API and the health check. The admin
+// API (login included), agent enrolment and the echo check answer 404 there,
+// as the admin UI already did, so the subscription address never works as
+// an admin address.
+func (s *Server) subDomainGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		if strings.HasPrefix(p, "/api/") && !strings.HasPrefix(p, "/api/app/v1/") && p != "/api/health" && s.onSubDomain(r) {
+			http.NotFound(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // front dispatches subscription and UI requests by host and path.
@@ -335,18 +374,12 @@ func (s *Server) front(w http.ResponseWriter, r *http.Request) {
 	if subPath == "" {
 		subPath = "/sub"
 	}
-	host := strings.ToLower(r.Host)
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	}
-	subDomain := strings.ToLower(s.S.Setting(ctx, store.SetSubDomain))
-	panelDomain := strings.ToLower(s.S.Setting(ctx, store.SetPanelDomain))
 	if strings.HasPrefix(r.URL.Path, subPath+"/") {
 		s.subscription(w, r, subPath)
 		return
 	}
-	if subDomain != "" && subDomain != panelDomain && host == subDomain {
-		// The subscription domain never exposes the admin UI.
+	if s.onSubDomain(r) {
+		// A subscription domain (current or replaced) never exposes the admin UI.
 		http.NotFound(w, r)
 		return
 	}

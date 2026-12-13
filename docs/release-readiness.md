@@ -1,9 +1,23 @@
 # Release readiness
 
-**Status: v1.6.0 + Vaslid VPN for Android 1.3.0** (v1.6.0 evidence: docs/test-evidence.md, v1.6.0 sections; plan: docs/v1.6.0-plan.md). Earlier: v1.4.0 + Vaslid VPN for Android 1.1.0 (gates below; evidence in
-docs/test-evidence.md sessions 13–17, traceability in docs/v1.4.0-plan.md,
-limits in docs/known-gaps.md). Upgrade/rollback: [upgrade-1.4.0.md](upgrade-1.4.0.md).
-PREVIOUS: v1.3.0 / v1.2.0 (sections below).
+**Status: v1.7.0 + Vaslid VPN for Android 1.4.0** (evidence: docs/test-evidence.md
+session 20; plan, statuses and the owner's phone list: docs/v1.7.0-plan.md; upgrade:
+[upgrade-1.7.0.md](upgrade-1.7.0.md); limits: docs/known-gaps.md 75–79).
+PREVIOUS: v1.6.0 + 1.3.0, v1.4.0 + 1.1.0, v1.3.0 / v1.2.0 (sections below).
+
+## v1.7.0 gates (brief §38)
+
+| Gate | Result |
+|---|---|
+| Every test endpoint identified | ✅ 66 for app1 (+ own1, ded1, pub1, shared1), listed by the harness |
+| Reported failures reproduced or explained with evidence | ✅ F-170-01…06; owner's network (SNI/QUIC filtering) remains OWNER REPORTED (known gap 78) |
+| Fixable bugs fixed | ✅ tunnel UDP drops, wg-reality upload, SS port pairs, stale names, subscription-domain findings 170–172 |
+| Every usable endpoint moved real data | ✅ from a datacentre: app engine 53/53 + IPsec 11/11 (+L2TP) for app1, every runnable endpoint of 4 more users; the phone list is the owner's |
+| New UI features implemented | ✅ refresh policy, refresh-all, popups, unsupported toggle, Legal options, texts, address on sign-in, per-tab pings, notification; speed test NOT APPLICABLE (X-31) |
+| CI | ✅ on the release commit (Android job: one transient plugin-repository outage, re-run) |
+| Security review | ✅ own review, findings 170–178 (not an external test) |
+| Upgrade and backup/restore | ✅ 1.6.0 → 1.7.0 on a copy of the real DB (data and every subscription identical); 1.3.0–1.5.0 via the v1.6.0 chain + migration tests (PARTIAL); backup/restore: integration tests |
+| Release-signed APK tested | ✅ emulator: rc.2–rc.4 (rc.1 crash found and fixed this way); official asset: see session 20 release section |
 
 ## v1.4.0 gates
 

@@ -174,7 +174,11 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
         job = scope.launch {
             // fresh config when the panel is reachable (the endpoint may have
             // changed or been removed); the cached one otherwise
-            val fresh = withTimeoutOrNull(8_000) { runCatching { session.config() }.getOrNull() }
+            val fresh = withTimeoutOrNull(8_000) {
+                // v1.7.0: the panel may ask for a full refresh (account too) before connecting
+                if (session.accountFlow.value?.refresh?.onConnect == true) runCatching { session.account() }
+                runCatching { session.config() }.getOrNull()
+            }
             val cfg = fresh ?: session.cachedConfig()
             if (cfg != null && cfg.blocked.isNotEmpty()) return@launch fail("account_${cfg.blocked}")
             val cur = cfg?.endpoints?.firstOrNull { it.id == ep.id && it.usable } ?: return@launch fail("endpoint_removed")
@@ -293,6 +297,8 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
                 while (currentCoroutineContext().isActive && session.wantConnected && mine() && _state.value is VpnState.Connected) {
                     delay(5_000)
                     rates.value = readRates(ep)
+                    // live speed and totals in the notification (X-16)
+                    VaslidVpnService.instance?.let { svc -> (_state.value as? VpnState.Connected)?.let { svc.foreground(it, rates.value) } }
                     if (++beat % 4 == 0) {
                         misses = if (verify()) { lastVerified.value = System.currentTimeMillis(); 0 } else misses + 1
                         if (misses >= 2) break

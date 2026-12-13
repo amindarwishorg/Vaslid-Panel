@@ -1,5 +1,19 @@
 # Progress log
 
+## Session 20 (2026-12-13): v1.7.0 + Vaslid VPN 1.4.0 (dev/v1.7.0)
+
+Plan X-01…X-27 and the owner phone list in docs/v1.7.0-plan.md; evidence in
+docs/test-evidence.md (session 20).
+- Endpoint harness `android/engine/cmd/epmatrix` (app engine, App API sign-in).
+- Tunnels: UDP buffer defaults (agent), framed wg-reality carrier (`tunframe`),
+  TCP+UDP port pairs on the relay; 53/53 runnable endpoints PASS.
+- Hysteria2 Salamander verified; names follow a changed main address.
+- Panel/app: refresh policy, refresh every app with per-device status (schema 19),
+  popups, hide unsupported, Legal options, 15 more text keys, hide address at sign-in.
+- App 1.4.0: per-tab pings with a shared cap, protected also during IPsec,
+  notification with speed/totals; JobScheduler (rc.1 WorkManager crash found on the
+  emulator with the release APK).
+
 ## Session 19 (2026-12-13): v1.6.0 + Vaslid VPN 1.3.0 (dev/v1.6.0 → main, PR #17/#18/#19)
 
 Plan V-01…V-39 (docs/v1.6.0-plan.md), evidence in docs/test-evidence.md.

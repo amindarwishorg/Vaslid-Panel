@@ -40,6 +40,10 @@ class VaslidVpnService : VpnService(), Platform {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        // protected sockets for probes whatever the tunnel (Xray or the
+        // strongSwan helper): before v1.4.0 only Engine.start attached the
+        // platform, so pings after a switch to IPsec went through the tunnel
+        runCatching { Engine.attach(this) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -62,13 +66,15 @@ class VaslidVpnService : VpnService(), Platform {
 
     override fun onDestroy() {
         teardown()
-        runCatching { Engine.detach() }
-        instance = null
+        if (instance === this) {
+            runCatching { Engine.detach() }
+            instance = null
+        }
         super.onDestroy()
     }
 
-    fun foreground(state: VpnState) {
-        val n = Notifications.build(this, state)
+    fun foreground(state: VpnState, rates: org.json.JSONObject? = null) {
+        val n = Notifications.build(this, state, rates)
         ServiceCompat.startForeground(this, Notifications.ID, n,
             if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
     }

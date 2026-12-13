@@ -76,6 +76,22 @@ func (s *Server) appBase(ctx context.Context, r *http.Request) string {
 	return base
 }
 
+// appBases lists the official app addresses: the subscription domain and
+// the panel domain (as https base URLs, same port rules as appBase).
+func (s *Server) appBases(ctx context.Context, r *http.Request) []string {
+	out := []string{s.appBase(ctx, r)}
+	if d := s.S.Setting(ctx, store.SetPanelDomain); d != "" {
+		base := "https://" + d
+		if port := s.S.Setting(ctx, store.SetPanelPort); port != "" && port != "443" && !strings.Contains(d, ":") {
+			base += ":" + port
+		}
+		if base != out[0] {
+			out = append(out, base)
+		}
+	}
+	return out
+}
+
 // stampMu serializes building stamped files.
 var stampMu sync.Mutex
 

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 	"testing"
 )
 
@@ -246,5 +247,50 @@ func TestSyncFollowsChangedMainAddress(t *testing.T) {
 	s.SyncNodeIPs(ctx, n.ID, rep, "admin")
 	if m, _ = s.GetNodeIP(ctx, main.ID); m.Geo == nil || !m.Geo.Manual || m.PublicIP != "198.51.100.78" {
 		t.Fatalf("manual location: %+v %s", m.Geo, m.PublicIP)
+	}
+}
+
+// F-170-06 (v1.7.0, AWS us-west-1): after the main address changed, the
+// cores and hosts the IP wizard named after it kept the old address
+// ("ip-54-67-159-216-wireguard"). Auto names follow; the admin's names stay.
+func TestSyncRenamesAutoNames(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	n, _ := s.CreateNode(ctx, NodeInput{Name: "ec2b", Address: "node.example.com"})
+	rep := []SyncAddr{{LocalIP: "172.31.0.6", PublicIP: "198.51.100.1", Primary: true, Provider: "aws"}}
+	s.SyncNodeIPs(ctx, n.ID, rep, "admin")
+	for _, name := range []string{"ip-198-51-100-1-wireguard", "ip-198-51-100-12-wireguard", "my-wireguard"} {
+		if _, err := s.DB.ExecContext(ctx, `INSERT INTO cores(name,protocol,note,config,secrets,created_at,updated_at) VALUES(?,'wireguard','','{}','',0,0)`, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var cid int64
+	s.DB.QueryRowContext(ctx, `SELECT id FROM cores WHERE name='my-wireguard'`).Scan(&cid)
+	if _, err := s.DB.ExecContext(ctx, `INSERT INTO hosts(remark,address,protocol,core_id,port,created_at) VALUES('ec2b · ip-198-51-100-1-wireguard','node.example.com','wireguard',?,51820,0),('ec2b · a5-vless · 198.51.100.1','node.example.com','wireguard',?,51821,0),('mine · 198.51.100.10','node.example.com','wireguard',?,51822,0)`, cid, cid, cid); err != nil {
+		t.Fatal(err)
+	}
+	rep[0].PublicIP = "198.51.100.77"
+	if r, _ := s.SyncNodeIPs(ctx, n.ID, rep, "admin"); len(r.Errors) != 0 {
+		t.Fatal(r.Errors)
+	}
+	var names []string
+	rows, _ := s.DB.QueryContext(ctx, `SELECT name FROM cores ORDER BY name`)
+	for rows.Next() {
+		var v string
+		rows.Scan(&v)
+		names = append(names, v)
+	}
+	rows.Close()
+	var remarks []string
+	rows, _ = s.DB.QueryContext(ctx, `SELECT remark FROM hosts ORDER BY port`)
+	for rows.Next() {
+		var v string
+		rows.Scan(&v)
+		remarks = append(remarks, v)
+	}
+	rows.Close()
+	if strings.Join(names, ",") != "ip-198-51-100-12-wireguard,ip-198-51-100-77-wireguard,my-wireguard" ||
+		strings.Join(remarks, "|") != "ec2b · ip-198-51-100-77-wireguard|ec2b · a5-vless · 198.51.100.77|mine · 198.51.100.10" {
+		t.Fatalf("cores %v hosts %q", names, remarks)
 	}
 }

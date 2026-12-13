@@ -159,6 +159,8 @@ func (s *Server) appInfo(w http.ResponseWriter, r *http.Request) {
 		"primary_color":    set.PrimaryColor,
 		"accent_color":     set.AccentColor,
 		"server_time":      time.Now().Unix(),
+		// v1.7.0: the sign-in screen hides the address it already has
+		"hide_server_address": set.HideServerAddress,
 	})
 }
 
@@ -415,8 +417,17 @@ func (s *Server) appAccount(w http.ResponseWriter, r *http.Request) {
 			"auto_reconnect_default": set.AutoReconnect, "welcome_fa": set.WelcomeFa, "welcome_en": set.WelcomeEn,
 			"min_version_code": set.MinVersion, "about": set.About,
 			"hide_exit_ip": set.HideExitIP, "legal": set.Legal, "texts": set.Texts,
+			// v1.7.0
+			"refresh": set.Refresh, "popups": set.Popups, "hide_unsupported": set.HideUnsupported,
+			"hide_server_address": set.HideServerAddress,
 		},
 		"update": s.appUpdateInfo(ctx, d.Flavor),
+		// v1.7.0 (X-11): the current "refresh every app" revision
+		"refresh_rev": s.S.AppRefreshRevision(ctx).Rev,
+		// v1.7.0 (§19): the panel's official app addresses; an app whose
+		// address is no longer one of them (the subscription domain was
+		// changed) moves to the first that accepts its token
+		"bases": s.appBases(ctx, r),
 	}
 	writeJSON(w, 200, resp)
 }
@@ -458,7 +469,12 @@ func (s *Server) appConfig(w http.ResponseWriter, r *http.Request) {
 	sc.AllowInsecureApp = s.S.Setting(ctx, store.SetAppAllowInsecure) == "1"
 	// W-16: this device's own VPN credentials (nil: none yet / revoked)
 	dev, _ := s.S.DeviceCredOf(ctx, d.ID)
-	writeJSON(w, 200, sc.AppConfigFor(s.hostMeta(ctx, sc), dev))
+	cfg := sc.AppConfigFor(s.hostMeta(ctx, sc), dev)
+	// X-11: the "refresh every app" revision this answer satisfies
+	rev := s.S.AppRefreshRevision(ctx).Rev
+	s.S.MarkAppConfigReceived(ctx, d.ID, rev)
+	w.Header().Set("X-Vaslid-Refresh-Rev", strconv.FormatInt(rev, 10))
+	writeJSON(w, 200, cfg)
 }
 
 // hostMeta adds node name, country and IP access mode to endpoints.
@@ -512,6 +528,10 @@ type appStateReq struct {
 	State    string `json:"state"` // connecting|connected|disconnected|error
 	Protocol string `json:"protocol"`
 	HostID   int64  `json:"host_id"`
+	// v1.7.0 (X-11): the refresh revision the app applied, or the reason
+	// it could not ("" = applied)
+	AppliedRev int64  `json:"applied_rev,omitempty"`
+	ApplyError string `json:"apply_error,omitempty"`
 }
 
 // appState: the app reports its VPN state (on change and every few minutes
@@ -537,7 +557,13 @@ func (s *Server) appState(w http.ResponseWriter, r *http.Request) {
 		appErr(w, 401, "account_deleted", "این حساب حذف شده است", "this account was deleted")
 		return
 	}
+	// X-11: the revision the app applied (or why not), and the current one
+	rr := s.S.AppRefreshRevision(ctx)
+	if req.AppliedRev > 0 && req.AppliedRev <= rr.Rev {
+		s.S.MarkAppConfigApplied(ctx, d.ID, req.AppliedRev, clipStr(req.ApplyError, 60))
+	}
 	resp := map[string]any{"allowed": store.Allowed(u.Status), "status": u.Status, "settings_version": s.S.AppSettings(ctx).Version,
+		"refresh_rev": rr.Rev, "refresh_spread_s": rr.SpreadSeconds,
 		// v1.4.0: the app checks the phone's clock against it (Shadowsocks
 		// 2022 refuses more than 30 s difference, VMess more than 120 s)
 		"server_time_ms": time.Now().UnixMilli()}
@@ -602,7 +628,7 @@ func clipStr(s string, n int) string {
 // location the panel has for that IP, used by "Sync Location").
 func (s *Server) appWhoami(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
-	resp := map[string]any{"ip": ip}
+	resp := map[string]any{"ip": ip, "device_id": appDevice(r).ID}
 	if g := s.S.IPGeo(r.Context(), ip); g != nil {
 		resp["geo"] = g
 	}

@@ -455,3 +455,24 @@ Supported: Ubuntu 24.04 (amd64/arm64) for panel and nodes; validated with up to
    once): node applies take 7–16 s (strongSwan loads/unloads ~10,000
    secrets, xray adds/removes thousands of users); collection and leases keep
    running meanwhile (rc.11 fix), nodes in sync within ~30 s.
+
+## v1.7.0
+
+75. **IPsec endpoints are not in the app endpoint harness** (no IKE client
+    in the app engine): covered by `tests/real/client/ipsecmatrix.sh`
+    instead (11/11 PASS, session 20), which is a Linux kernel client, not
+    the app's strongSwan helper.
+76. **IPsec on the test emulator** fails the HTTPS check after the SA is up
+    with 1.3.0 and 1.4.0 alike (the test machine's network today): IPsec in
+    the 1.4.0 APK and the ping protection while IPsec is up need the
+    owner's phone. EXTERNAL LIMITATION (environment).
+77. **Built-in IKEv2 client** (Android's own VPN, used when the helper is not
+    available): the app cannot send pings past it (marked "measured inside
+    the VPN") and gets no traffic counters. EXTERNAL LIMITATION.
+78. **SNI filtering on the owner's network** (F-170-05): TLS endpoints with
+    `*.vaslid.com` names timed out at the ClientHello during the owner's
+    test, QUIC did not arrive. Fragmentation, REALITY and Salamander are the
+    answers; which one works there needs the phone. OWNER REPORTED.
+79. **Three ENIs on one EC2** (§21) and a separate test subscription domain
+    (§19): not done in this session. NOT TESTED.
+

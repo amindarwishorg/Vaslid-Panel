@@ -3290,6 +3290,130 @@ runs; the documented maxima include them); revocation: Xray 0.38–0.46 s, IKEv2
 SA 4.8 s, re-login refused; shared IP (n4) PASS; loopback (n2) PASS; panel
 health ok; all services active on both nodes, 0 panics, 0 errors.
 
+## Session 20 (2026-12-13): v1.7.0 / Vaslid VPN 1.4.0 — endpoint matrix, tunnel fixes, app
+
+Test environment only (paneltest, Hetzner node test, relay, AWS us-west-1
+test EC2). No production host, region or DNS was touched. Builds:
+`v1.7.0-dev.418`–`.419` (branch `dev/v1.7.0`), app `1.4.0-rc.2` (release
+signed, signer `f9d8b662…`, same key as 1.0–1.3).
+
+**Endpoint matrix** (`android/engine/cmd/epmatrix`: signs in through the App
+API as an app device of user app1 and runs every `/config` endpoint with the
+app's own engine code; HTTPS exit IP, DNS through the proxy, UDP echo,
+receiver-counted download/upload; run from the test panel host, a
+datacentre, not a phone network):
+
+| Run | Result |
+|---|---|
+| v1.6.0 agents | 66 endpoints: 45 PASS, 2 UNSUPPORTED (plain VLESS/WS, by design), 11 IPsec (harness has no IPsec client), 2 DNS_ERROR (Shadowsocks via tunnels 4, 5), 5 NO_DOWNLOAD (tunnel 5, wg-reality), 1 NO_UPLOAD (WireGuard via tunnel 4, wg-hysteria2 = `ip-13-56-219-193-wireguard`) |
+| dev.418 (F-170-01…03 fixed) | **53 PASS**, 2 UNSUPPORTED, 11 IPsec not run; repeats of the formerly failing 56, 58, 69, 71: PASS ×7 (58 once NO_UPLOAD at 16 MB with a 25 s limit, PASS ×3 with 60 s: 10.6–15.5 Mbit/s up) |
+| Hysteria2 with Salamander obfuscation (cores 12, 57) | 12 PASS (562/340 Mbit/s), 57 PASS through the relay (28/30 Mbit/s); 28, 44 unobfuscated PASS |
+
+Root causes (measured): carrier loopback sockets dropped kernel WireGuard
+bursts (`ss -uamp` drops 2165–13341 per socket, UdpRcvbufErrors 18637 on
+the exit); Xray's UDP inbound pipe (16 KiB, discard on overflow) lost ~6 %
+of full-size packets on the wg-reality upload (679 in / 636 out on
+loopback, independent of MTU 1100–1360); the port allocator split the TCP
+and UDP of one Shadowsocks port.
+
+**Tunnel delete on the real relay (§24):** temporary wireguard tunnel 6
+(relay → Hetzner FIP1, fallback mode, one core) created, active, then
+disabled and deleted while 45 (tunnel 1), 58 (tunnel 5) and 83 (tunnel 3)
+carried traffic: **12/12 PASS**; on the relay exactly tunnel 6's ip rules
+(1300/1301 mark 0x40000006), DNAT, MSS, FWD and IN rules and `vt6` were
+removed, nothing else changed; the exit node has no `vt6` and no rule.
+
+**Hetzner Floating IP discovery (§22):** `GET /api/nodes/1/ips/discover`
+with the read-only token: server 180212581, both test Floating IPs
+reported assigned, both configured on eth0.
+
+**App 1.4.0-rc.2 on the emulator (AVD vaslid-test, release-signed APK):**
+- rc.1 crashed at start (R8 vs WorkManager's Room database): found only by
+  launching the release APK; replaced by JobScheduler (rc.2) — starts.
+- Connected through Xray (AWS, exit 18.145.66.11), a Hysteria2 group ping
+  on the Hetzner node: the node saw all 4 probe sessions from the test
+  machine's own address, **not** from the VPN exit (protected sockets,
+  outside the tunnel); 165 ms, first connection 1607 ms.
+- Ping tabs: a test running in the Xray tab does not show in the
+  WireGuard tab; a WireGuard test started meanwhile runs beside it.
+- Panel settings end to end: "refresh every app" revision 1 — the
+  connected app went `prepared` → `applied` at its next heartbeat by
+  itself; maintenance popup shown once (max 1), not again after a restart;
+  Legal hidden from Account → "Legal and licences" opens it with the
+  operator's title, the licences and the official source; unsupported
+  endpoints hidden.
+- Notification while downloading: `↑ 517 B/s ↓ 780 KB/s`, session totals
+  `↑ 63.5 KB ↓ 61.3 MB`, chronometer, private on the lock screen.
+- IPsec (strongSwan helper) on this emulator: the SAs come up and carry a
+  few KB, the app's HTTPS check through them fails and it reconnects;
+  **app 1.3.0 behaves the same** on this emulator today: an environment
+  limitation of the test machine's network, not a 1.4.0 change. IPsec in
+  1.4.0 and the ping protection while IPsec is up need the owner's phone.
+
+**IPsec endpoints of app1** (`tests/real/client/ipsecmatrix.sh` →
+`tunipsec.sh`: kernel charon client in a namespace, NAT'ed, like the
+phone's native VPN; never over SSH): **11/11 PASS** — IKEv2 and XAuth on
+both main IPs, IKEv2 on ip1, both on ip3, ip4 (via the relay tunnels) and
+the Hetzner FIP2 — plus L2TP on the Hetzner node. Each: SA up, exit IP =
+the endpoint's IP, DNS, 8 MB upload and 20 MB download counted by the
+receiver, HTTPS POST 200. Together with the app harness: **64 of 66
+endpoints PASS from the datacentre, 2 UNSUPPORTED by design.**
+
+**Other test users** (one harness device each, app engine; IPsec with
+`tunipsec.sh`): own1 29/29 + IPsec on its dedicated FIP1 2/2 (+4 shared
+with app1's), ded1 28/28 + IKEv2/XAuth through the relay's IPsec tunnel
+2/2, pub1 24/24, shared1 53/53; every user 2 UNSUPPORTED (plain VLESS/WS);
+the remaining IPsec endpoints are the same hosts as app1's (PASS above).
+
+**Separate subscription domain (§19)** — test record `sub.hztest.vaslid.com`
+(and `sub2.hztest.vaslid.com` for the change) → test panel; the 15 other
+records of the zone unchanged (hash before/after). `sub.vaslid.com` was not
+touched or contacted.
+- Same domain (panel = subscription, the state of every earlier session): PASS.
+- Separate domain: Let's Encrypt certificate issued by the panel; user page
+  200 on both names; **the admin API answered on the subscription domain**
+  (`/api/auth/login` 401, i.e. checked) — fixed (finding 170): now 404 for
+  the admin UI, admin API, agent enrolment and echo there; App API and
+  health 200; `paneltest` unchanged.
+- APK from the subscription page on that domain (ticket flow, as a browser):
+  signer `f9d8b662…` (v2+v3), stamped `https://sub.hztest.vaslid.com`; the
+  daily download limit page appeared correctly for app1 (2 of 2 used).
+- Fresh install of that APK on the emulator: sign-in preset from the stamp,
+  login code (own1), config, **connected**; the app's TLS connections from
+  the device went only to `sub.hztest` (SNI count on the panel).
+- Change of the subscription domain: the panel stopped serving the old
+  name and the signed-in app was stranded ("cached data, server not
+  reachable") — fixed (finding 171): 30-day grace for the old name, and the
+  app follows (see below).
+- Upgrade rc.2 → rc.3 → rc.4 over a signed-in app: sign-in kept.
+- **rc.4, address follows the panel** (TLS ClientHellos counted by name on
+  the panel; only the device's own connections counted):
+  - old name dead (`sub.hztest` DNS record deleted while the app used it):
+    the app moved to `paneltest`, an official address it had stored and
+    that accepted its token; no "cached data" banner — PASS;
+  - old name still served (signed in through `sub2` after the switch,
+    `sub2` in its grace period): the app moved to an official address
+    (`paneltest`) right after sign-in — PASS.
+- Sign-in screen (rc.4): name plus address and "change server" (no
+  longer only the name in a stamped APK); with "hide server address" on
+  and a pairing link: "سرویس آماده است", the change field starts empty;
+  an address the user typed stays visible (by design) — PASS. Sign-out and
+  sign-in again (own1, new code) — PASS.
+
+**Panel upgrade v1.6.0 → v1.7.0 on a copy of the real test database**
+(`/root/vt/upgcheck.sh`: official v1.6.0 bundle, sha256 checked, then the
+new binary, both in a network namespace with loopback only, so no node,
+DNS or ACME traffic): schema 18 → 19; users 10, cores 86, core nodes 86,
+IP pool 8, app access 5, app devices 22, groups and memberships identical;
+**every subscription identical** (10 users × v2rayNG/Hiddify/sing-box);
+differences only in runtime fields (`hosts.ping_at`, `nodes.last_sync_at`,
+`tunnels.checked_at`, `nodes.desired_revision` and the `state_renderer`
+setting: the new renderer). Backup/restore on schema 19: integration tests
+(`internal/backup`, CI); not repeated on the real server this session.
+
+**Not executed this session:** physical phone (owner list in docs/v1.7.0-plan.md);
+three ENIs (needs AWS sign-in); long stability runs.
+
 ## Not executed (see known-gaps.md)
 Physical client devices other than the owner's iPhone (Android, Windows,
 macOS, IKEv2 PSK mode); Ubuntu 26.04; more than 5000 users or 2 nodes; an

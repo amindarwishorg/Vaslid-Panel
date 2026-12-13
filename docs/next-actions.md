@@ -1,18 +1,13 @@
-# Next actions (resume point, session 19 — v1.6.0 released)
+# Next actions (resume point, session 20 — v1.7.0 in progress)
 
-Released: Panel/Agent/Relay **v1.6.0** (tag on 97430ce, rc.1 → rc.2 → stable) and
-Vaslid VPN **1.3.0** (same tree, signer f9d8b662…). State: docs/v1.6.0-plan.md (V-01…V-39),
-docs/test-evidence.md (v1.6.0 sections), CHANGELOG [1.6.0], docs/upgrade-1.6.0.md,
-known gaps 67–75. Test panel and all three nodes run the official v1.6.0.
+Branch `dev/v1.7.0`; plan docs/v1.7.0-plan.md (X-01…X-27, owner phone list);
+evidence docs/test-evidence.md session 20; CHANGELOG [1.7.0]; docs/upgrade-1.7.0.md;
+known gaps 75–79. Test panel and the three nodes run dev builds of this branch.
 
-Open, for the owner:
-1. Re-check on the phone (known gap 74): app 1.3.0, WireGuard through tunnel 1 and IKEv2
-   through tunnel 2 (private handover, "Re-check of the reported failures").
-   Then OWNER VERIFIED or OWNER REPORTED for V-01/V-02.
-2. Real battery drain on a phone (V-30, NOT TESTED).
-3. Play publication (known gap 58): the AAB is on the release; the store listing and
-   the VPN declaration are the owner's.
-4. Test panel: activate app release 1.3.0 (now 1.3.0-rc.1 is the active in-app update).
-5. Decide when to delete the test resources (cost in the private handover).
+Open:
+1. Owner phone list (docs/v1.7.0-plan.md) with app 1.4.0 — OWNER VERIFIED / REPORTED.
+2. IPsec endpoint harness (known gap 75); matrix for the other test users.
+3. Three ENIs (needs `aws login --profile ebrahim-test`), test subscription domain.
+4. Restore test user app1: max_devices -1 and login_limit -1; revoke harness device 22.
 
 Previous resume points: git history of this file.
