@@ -1608,6 +1608,9 @@ func (a *Agent) Status() *contract.Status {
 	if a.tun != nil {
 		st.Tunnels = a.tunStatus() // own lock (a.mu is never taken under it)
 	}
+	if a.certs != nil {
+		st.Certs = a.certs.Status() // c.mu is taken under a.mu only here
+	}
 	names := make([]string, 0, len(a.services))
 	for n := range a.services {
 		names = append(names, n)
@@ -1742,6 +1745,8 @@ func (a *Agent) Loop(ctx context.Context) {
 	}()
 	// a certificate obtained in the background: re-apply so the services
 	// switch from the temporary self-signed certificate to it
+	a.certs.Runner, a.certs.LocalFor = a.Runner, a.acmeLocalFor
+	SweepACMERedirect(ctx, a.Runner)
 	a.certs.OnObtained = func() {
 		if err := a.reapply(ctx); err != nil {
 			a.Log.Warn("re-apply after certificate", "err", err)
@@ -2039,6 +2044,49 @@ func (a *Agent) kickedDeviceIDs() map[int64]bool {
 				out[did] = true
 			}
 		}
+	}
+	return out
+}
+
+// acmeLocalFor maps the addresses domain resolves to onto this node's local
+// addresses: a pool address by its public IP (AWS EIP -> private IP), or an
+// address configured on an interface (Hetzner Floating IP, main IP).
+func (a *Agent) acmeLocalFor(domain string) []string {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	res, err := a.Resolve(ctx, domain)
+	if err != nil {
+		return nil
+	}
+	pub := map[string]string{}
+	a.mu.Lock()
+	if a.state != nil && a.state.IPPool != nil {
+		for _, p := range a.state.IPPool.IPs {
+			if p.PublicIP != "" && p.LocalIP != "" {
+				pub[p.PublicIP] = p.LocalIP
+			}
+		}
+	}
+	if a.publicIP != "" && pub[a.publicIP] == "" {
+		pub[a.publicIP] = "" // main address: found on an interface below
+	}
+	a.mu.Unlock()
+	onHost := map[string]bool{}
+	for _, l := range a.localAddrs(ctx) {
+		onHost[l.ip] = true
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, r := range res {
+		l := pub[r]
+		if l == "" && onHost[r] {
+			l = r
+		}
+		if l == "" || !onHost[l] || seen[l] {
+			continue
+		}
+		seen[l] = true
+		out = append(out, l)
 	}
 	return out
 }

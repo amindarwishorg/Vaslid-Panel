@@ -478,7 +478,22 @@ type Status struct {
 	IPs []IPObservation `json:"ips,omitempty"`
 	// Tunnels: one entry per TunnelSpec of the applied state (v1.4.0).
 	Tunnels []TunnelStatus `json:"tunnels,omitempty"`
+	// Certs: Let's Encrypt certificates the state asks for (v1.6.0,
+	// feature "cert_status"): hosts wait for "ok".
+	Certs []CertStatus `json:"certs,omitempty"`
 }
+
+// CertStatus is one ACME certificate of the node.
+type CertStatus struct {
+	Domain   string `json:"domain"`
+	RSA      bool   `json:"rsa,omitempty"` // IKEv2 certificate
+	State    string `json:"state"`         // ok | pending | failed
+	Error    string `json:"error,omitempty"`
+	NotAfter int64  `json:"not_after,omitempty"`
+}
+
+// FeatureCertStatus: the agent reports Status.Certs (v1.6.0).
+const FeatureCertStatus = "cert_status"
 
 // ServiceStatus describes a data-plane daemon.
 type ServiceStatus struct {
