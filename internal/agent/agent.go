@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -548,7 +549,7 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 	var certErr []string
 	certFor := func(ib contract.XrayInbound) (string, string) {
 		c, k, err := a.certs.Ensure(ctx, ib.TLS)
-		if err != nil {
+		if err != nil && !slices.Contains(certErr, ib.Tag+": "+err.Error()) { // called for the config and the skeleton
 			certErr = append(certErr, ib.Tag+": "+err.Error())
 		}
 		return c, k

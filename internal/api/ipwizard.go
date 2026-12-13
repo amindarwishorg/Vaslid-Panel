@@ -345,6 +345,12 @@ func (s *Server) runProvision(ctx context.Context, j *jobs.Job, nodeID, ipID int
 		time.Sleep(3 * time.Second)
 		s.Nodes.SyncNow(ctx, n.ID)
 	}
+	// v1.6.0 (V-12): wait for the Let's Encrypt certificate of the IP's
+	// domain (the agent reports its orders) instead of reporting the TLS
+	// cores as failing while it is being issued
+	if ip.Domain != "" {
+		s.waitCert(ctx, n.ID, ip.Domain, say)
+	}
 	for _, it := range items {
 		if it.CoreID == 0 || it.Status == "error" || it.Status == "skipped" {
 			continue
@@ -965,4 +971,51 @@ func firstNonEmptyStr(v ...string) string {
 		}
 	}
 	return ""
+}
+
+// waitCert waits (at most 3 minutes) while the node reports the Let's
+// Encrypt certificate of domain as pending, then refreshes core statuses.
+func (s *Server) waitCert(ctx context.Context, nodeID int64, domain string, say func(string, ...any)) {
+	state := func() (string, string) {
+		n, err := s.S.GetNode(ctx, nodeID)
+		if err != nil || len(n.Health) == 0 {
+			return "", ""
+		}
+		var h struct {
+			Certs []contract.CertStatus `json:"certs"`
+		}
+		json.Unmarshal(n.Health, &h)
+		st, msg := "", ""
+		for _, c := range h.Certs {
+			if !strings.EqualFold(c.Domain, domain) {
+				continue
+			}
+			if c.State == "pending" || st == "" || st == "ok" && c.State == "failed" {
+				st, msg = c.State, c.Error
+			}
+		}
+		return st, msg
+	}
+	st, _ := state()
+	if st != "pending" {
+		return
+	}
+	say("… صدور گواهی Let's Encrypt برای %s (حداکثر ۳ دقیقه)", domain)
+	deadline := time.Now().Add(3 * time.Minute)
+	for st == "pending" && time.Now().Before(deadline) && ctx.Err() == nil {
+		time.Sleep(4 * time.Second)
+		s.Nodes.SyncNow(ctx, nodeID)
+		st, _ = state()
+	}
+	switch st, msg := state(); st {
+	case "ok":
+		say("✓ گواهی معتبر Let's Encrypt برای %s صادر شد", domain)
+	case "failed":
+		say("✗ صدور گواهی برای %s ناموفق بود: %s", domain, msg)
+	default:
+		say("⚠ گواهی %s هنوز صادر نشده؛ تا آن زمان گواهی موقت (خودامضا) استفاده می‌شود", domain)
+	}
+	// the re-apply after the certificate updates the service status
+	time.Sleep(3 * time.Second)
+	s.Nodes.SyncNow(ctx, nodeID)
 }
