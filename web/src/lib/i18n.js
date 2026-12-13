@@ -12,6 +12,11 @@ if (typeof document !== 'undefined') watchEffect(() => {
 })
 
 export const en = {
+  // v1.6.0: IP readiness
+  'آدرس روی سیستم‌عامل نود تنظیم نشده (netplan / ip addr)': 'The address is not configured on the node OS (netplan / ip addr)',
+  'نود آفلاین است': 'The node is offline',
+  'در حال پیکربندی': 'Configuring',
+  'در انتظار گواهی': 'Certificate pending',
   // v1.4.0: relay tunnels
   'فقط از تانل': 'tunnel only',
   'از تانل': 'via tunnel',

@@ -103,6 +103,7 @@ func (s *Server) listNodeIPs(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"ips": ips, "counts": counts, "total": len(ips), "events": events,
+		"readiness": protocols.IPReadinessOf(n, ips),
 		"supported": protocols.NodeHasFeature(n, protocols.FeatureIPPool),
 		"access":    protocols.NodeHasFeature(n, protocols.FeatureIPAccess),
 		"l2tp":      protocols.NodeHasFeature(n, protocols.FeatureL2TPPool),

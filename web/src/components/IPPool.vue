@@ -102,6 +102,10 @@ async function load() {
 }
 const tunnelsByIP = ref({})
 const tunState = (x) => (!x.enabled ? t('غیرفعال') : x.routes ? (x.mode === 'strict' ? t('فقط از تانل') : t('از تانل')) : t('در حال راه‌اندازی'))
+// v1.6.0 (V-13): readiness of an address added to an online node
+const readyLabel = (s) => t({ configuring: 'در حال پیکربندی', certificate_pending: 'در انتظار گواهی', ready: 'آماده', online: 'آنلاین', error: 'خطا', disabled: 'غیرفعال' }[s] || s)
+const readyClass = (s) => ({ online: 'b-active', ready: 'b-active', error: 'b-limited', disabled: '' }[s] ?? 'b-on_hold')
+const readyDetail = (d) => ({ 'local address not configured on the node': t('آدرس روی سیستم‌عامل نود تنظیم نشده (netplan / ip addr)'), 'node offline': t('نود آفلاین است') }[d] || d)
 const pending = computed(() => data.value.ips.some((ip) => ip.status === 'releasing' || ip.status === 'provisioning'))
 function schedule() {
   clearTimeout(timer)
@@ -265,7 +269,9 @@ async function doAssign(u) {
               <div v-if="accessOf(ip) === 'dedicated'">{{ ip.owner_name || '—' }}</div>
               <div v-else-if="accessOf(ip) === 'selected'" class="small ltr" style="max-width:220px">{{ memberNames(ip).join('، ') }}</div>
               <div class="small muted" v-if="ip.core_ids.length || ip.host_ids.length">{{ toFa(ip.core_ids.length) }} {{ t('هسته') }} · {{ toFa(ip.host_ids.length) }} {{ t('هاست') }}</div></td>
-            <td class="small"><span :class="ip.os_state === 'ok' ? 'good-text' : ip.os_state === 'missing' ? 'bad-text' : 'muted'">{{ t({ ok: 'تنظیم‌شده', missing: 'تنظیم نشده', unknown: 'نامشخص' }[ip.os_state] || ip.os_state) }}</span>
+            <td class="small"><div v-if="data.readiness && data.readiness[ip.id]" data-testid="ippool-ready"><span class="badge" :class="readyClass(data.readiness[ip.id].state)" :data-state="data.readiness[ip.id].state">{{ readyLabel(data.readiness[ip.id].state) }}</span>
+                <div class="small bad-text ltr" v-if="data.readiness[ip.id].detail && data.readiness[ip.id].detail !== ip.last_error" data-testid="ippool-ready-detail">{{ readyDetail(data.readiness[ip.id].detail) }}</div></div>
+              <span :class="ip.os_state === 'ok' ? 'good-text' : ip.os_state === 'missing' ? 'bad-text' : 'muted'">{{ t({ ok: 'تنظیم‌شده', missing: 'تنظیم نشده', unknown: 'نامشخص' }[ip.os_state] || ip.os_state) }}</span>
               <div v-if="ip.missing_since" class="bad-text">{{ t('در همگام‌سازی پیدا نشد') }}</div>
               <div v-if="ip.checked_at" class="muted ltr">{{ toFa(dt(ip.checked_at)) }}</div></td>
  <td class="row" style="gap:4px;flex-wrap:wrap">
