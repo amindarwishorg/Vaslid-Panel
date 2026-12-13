@@ -78,6 +78,68 @@ enabled tunnels hold ports, an enabled tunnel takes a port kept by a disabled on
 
 Then restored: tunnel 1 selected cores 41–45, tunnel 2 enabled again (took 500/4500 back).
 
+### V-10…V-13 AWS hot-add (us-west-1, c7i-flex.large, node aws-california)
+
+Baseline: one ENI (eni-0829…, enp39s0), main 172.31.27.86 → 18.145.66.11, EIP1
+172.31.22.180 → 50.18.100.223, EIP2 172.31.27.161 → 54.193.133.191 (both tunnelled
+through the relay), instance limits 3 ENIs × 10 IPv4.
+
+**Reproduction of the owner's report (agent v1.5.0, then dev builds).**
+1. Secondary private IP 172.31.19.95 + EIP3 13.56.44.151 on the existing ENI, DNS
+   ip3.californiatest.vaslid.com. Discovery listed it as `(not configured)` and **sync
+   skipped it silently** (owner: "partial IP detection"). Configured by hand like the
+   owner (`ip addr add`), sync added it (IP 6).
+2. The wizard without a domain: non-TLS variants ok. With the domain and TLS variants:
+   **every xray core of the IP (REALITY, VMess-WS, SS included) and hysteria2 were
+   reported ✗ error** "obtaining a Let's Encrypt certificate (in progress)" although the
+   certificate came ~10 s later (owner: "TLS error").
+3. A node-wide core on port 80 (VLESS-WS moved to 80, as an admin may do): every order
+   failed, `acme ... err="port 80 unavailable: listen tcp :80: bind: address already in
+   use"`, TLS cores served the self-signed certificate (owner: "port busy" + TLS errors).
+   With a core bound to the new IP's port 80 only, the order still succeeded.
+
+**Fixes (dev.358–364) and real results.**
+| Check | Result |
+|---|---|
+| Port 80 held node-wide by xray, new ACME order for ip3 (agent dev.358) | `acme: port 80 busy, challenge redirected addresses=172.31.19.95`, certificate obtained in 3.7 s, no `vaslid-acme-80` rule left; `openssl s_client` on 13.56.44.151:443: issuer Let's Encrypt YE1 |
+| `TestRealACMERedirect80` (root, netns, relay host) | PASS (challenge via redirect, pass-through to the real listener, no rule after undo) |
+| *Configure on the node OS* for 172.31.19.95 after removing it (owner's case, agent dev.360) | `{"iface":"enp39s0","prefix":20}` (prefix from the subnet in IMDS); `os-addrs.json` written |
+| Address removed, agent restarted (reboot persistence) | re-added after 2 s |
+| New ENI eni-0af5… (vaslid-ca-eni2, device 1) + EIP4 13.56.219.193 on 172.31.26.73 | Ubuntu brought enp40s0 up by DHCP (metric 200); sync added IP 7 (`ready`) |
+| Wizard on IP 7 with domain ip4.californiatest.vaslid.com (panel dev.361), certificate removed first | "… issuing Let's Encrypt certificate", "✓ valid certificate issued", vless-ws-tls `cert_verified=true` |
+| Readiness (`GET /nodes/2/ips`) | main/IP2/IP3/IP6 `online`, IP 7 `ready` before cores |
+
+Real traffic from the panel host (`tests/real/client/ipcheck.sh`, xray/hysteria clients with
+certificate verification, upload counted by the receiver vt-echo), user shared1:
+
+| IP | Configs | Exit IP | Upload 8 MiB | Download 20 MiB | HTTPS POST |
+|---|---|---|---|---|---|
+| EIP4 13.56.219.193 (new ENI) | 6 xray (trojan-tcp-tls, vless-tcp-reality, vless-tcp-tls, vless-ws-tls, vmess-ws, ss-2022) + hysteria2 (LE cert) | 13.56.219.193 ×7 | 8 388 608 B ×7 | 20 971 520 B ×7 | 200 ×7 |
+| EIP3 13.56.44.151 (existing ENI) | same 6 xray + hysteria2 | 13.56.44.151 ×7 | 8 388 608 B ×7 | 20 971 520 B ×7 | 200 ×7 |
+| EIP4 | WireGuard (wireguard-go, MTU 1420, ICMP filtered) | 13.56.219.193 | 8 000 000 B, 4.4 s | 20 MB, 5.3 s | 200 |
+| EIP4 | IKEv2 EAP (kernel) | 13.56.219.193 | 8 000 000 B | 20 MB, 5.5 s | 200 |
+| EIP4 | XAuth PSK (kernel) | 13.56.219.193 | 8 000 000 B, 4.9 s | 20 MB | 200 |
+| EIP4 | L2TP/IPsec (PPP MTU 1400) | 13.56.219.193 | 8 000 000 B | 20 MB, 7.x s | 200 |
+
+Hysteria2 on EIP3 was created before the IP had a domain and kept its self-signed
+certificate (`insecure` link): documented in `docs/add-ip-guide.md` (domain first).
+No stop/start of the instance.
+
+### V-14 Hetzner: new Floating IP on an online node (nbg1, Vaslid-Node-Test)
+
+New FIP vaslid-test-fip2 167.233.177.86 assigned with `hcloud floating-ip assign` (the
+existing fip1 167.233.191.168 kept). Without a Hetzner token in the test panel, the IP was
+added by hand (public = local, kind floating, domain fip2.hztest.vaslid.com): the agent
+(dev.363) put 167.233.177.86/32 on eth0 within seconds (pool logic since v1.0.1), readiness
+`ready`. Wizard (all variants): 12 cores ✓, Let's Encrypt waited for and issued,
+`cert_verified=true` on 10443/12443/20000. Real traffic (panel host → Nuremberg):
+
+| Configs | Exit IP | Upload 8 MiB | Download 20 MiB | HTTPS POST |
+|---|---|---|---|---|
+| 6 xray + hysteria2 (LE cert) | 167.233.177.86 ×7 | 8 388 608 B ×7 | 20 971 520 B ×7 | 200 ×7 |
+| WireGuard (MTU 1420, no ICMP) | 167.233.177.86 | 8 000 000 B, 0.09 s | 20 MB, 0.22 s | 200 |
+| IKEv2 EAP / XAuth / L2TP (kernel clients) | 167.233.177.86 ×3 | 8 000 000 B ×3 | 20 MB ×3 | 200 ×3 |
+
 ## Session 18 — v1.5.0 / Vaslid VPN 1.2.0 development (2026-12-12)
 
 Test environment only (California `us-west-1` node, Hetzner test panel,
