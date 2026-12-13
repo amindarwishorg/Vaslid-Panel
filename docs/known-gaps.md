@@ -43,9 +43,18 @@
     unsupported with the reason (v1.4.0: unless the admin enables "Allow
     insecure Xray configurations", default off); subscription links are
     unchanged. Use REALITY or TLS inbounds for VLESS/Trojan.
-62. A first connection right after an IP is re-enabled can fail while the
-    node applies the change (seen once: 1 of 12 probes on AWS ip3, then
-    3/3 OK).
+62. **First connection after an IP is re-enabled** — Fixed and Verified in
+    v1.6.0 (V-29). The cause: enabling or disabling an IP restarted xray,
+    and a restarted xray holds every authenticated REALITY client until its
+    REALITY listener has probed the target (Xray-core/REALITY: 5 s read
+    deadline, then 5 s sleeps): 5–10 s for every REALITY user of the node,
+    not only the re-enabled IP (measured: first OK 6.5/10.5/10.4 s after the
+    enable). The address outbound and the routing rules are now applied
+    live (no restart): first OK 0.61–0.77 s after the enable (the next
+    probe), 0 failures after it, 0 xray restarts. Still true for any change
+    that does restart xray (new core, port or transport, Xray version
+    switch): REALITY clients can wait up to ~10 s right after it
+    (upstream behaviour).
 63. **Kernel quota backstop (plan D3)** — implemented in v1.4.0: a per-user
     kernel byte bound backs the byte lease on every plane (Xray, Hysteria2,
     WireGuard, IKEv2, XAuth, L2TP). Real overshoot within 2 % + 256 KiB of

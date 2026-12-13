@@ -244,6 +244,32 @@ The UI explains this per engine.
   - no key is in the archive in plain text;
   - the archive was deleted afterwards.
 
+### V-29 first connection after an IP is re-enabled (real, Hetzner node, fip1, user own1)
+
+`tests/real/client/firstconn.sh` (panel host) used the config saved
+before the disable, as a phone would. It started a fresh xray client every
+second, then made one HTTPS request through it. Between runs fip1 was
+disabled for 30 s, then enabled.
+
+| Build | Inbound | Before the enable | First OK after the enable | Fails after the first OK |
+|---|---|---|---|---|
+| dev.384 | REALITY 11443 | 0/6 | 6.5 s | 0 |
+| dev.384 | REALITY 11443 | 0/6 | 10.5 s | 0 |
+| dev.384 | Trojan-TLS 10443 | 0/3 | 2.7 s | 0 |
+| dev.384 | REALITY 11443 | 0/6 | 10.4 s | 0 |
+| dev.388 | REALITY 11443 | 0/6 | **0.61 s** | 0 |
+| dev.388 | Trojan-TLS 10443 | 0/3 | **0.77 s** | 0 |
+| dev.388 | REALITY 11443 | 0/6 | **0.63 s** | 0 |
+
+Diagnosis on dev.384 (tcpdump on the node plus the xray access log): the TCP
+and REALITY handshake were done at once, but xray logged the request
+"accepted" exactly 5.0 s later. The enable had restarted xray. A new REALITY
+listener probes its target (`DetectPostHandshakeRecordsLens`, 5 s read
+deadline), and `Server()` holds authenticated connections in 5 s sleeps
+until the probe ends (xtls/reality `tls.go`, `record_detect.go`). On dev.388
+there were 0 xray restarts and 0 failed live updates in 4 minutes of
+disable/enable.
+
 ### V-28 IPsec accounting across rekeys (real, Hetzner node, user app1)
 
 The test client (charon in a netns on the panel host) rekeyed every 15 s.
