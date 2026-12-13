@@ -3386,6 +3386,19 @@ touched or contacted.
   reachable") — fixed (finding 171): 30-day grace for the old name, and the
   app follows (see below).
 - Upgrade rc.2 → rc.3 → rc.4 over a signed-in app: sign-in kept.
+- **rc.4, address follows the panel** (TLS ClientHellos counted by name on
+  the panel; only the device's own connections counted):
+  - old name dead (`sub.hztest` DNS record deleted while the app used it):
+    the app moved to `paneltest`, an official address it had stored and
+    that accepted its token; no "cached data" banner — PASS;
+  - old name still served (signed in through `sub2` after the switch,
+    `sub2` in its grace period): the app moved to an official address
+    (`paneltest`) right after sign-in — PASS.
+- Sign-in screen (rc.4): name plus address and "change server" (no
+  longer only the name in a stamped APK); with "hide server address" on
+  and a pairing link: "سرویس آماده است", the change field starts empty;
+  an address the user typed stays visible (by design) — PASS. Sign-out and
+  sign-in again (own1, new code) — PASS.
 
 **Panel upgrade v1.6.0 → v1.7.0 on a copy of the real test database**
 (`/root/vt/upgcheck.sh`: official v1.6.0 bundle, sha256 checked, then the
