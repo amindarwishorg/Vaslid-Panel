@@ -67,4 +67,20 @@ func TestIKEv2CoreFollowsIPDomain(t *testing.T) {
 	if c := cfgOf(core2); c.CertSource != "self" || c.ServerAddress != "vpn.admin.example" {
 		t.Fatalf("a core the admin changed must stay: %+v", c)
 	}
+	// panel start: an IP that already has a domain (installations from
+	// before v1.6.0) is upgraded without the admin saving it
+	ip3, core3 := mk("203.0.113.13")
+	if _, err := h.s.UpdateNodeIP(ctx, ip3.ID, store.NodeIPInput{PublicIP: ip3.PublicIP, LocalIP: ip3.LocalIP, Domain: "ip5.example.com"}, "t"); err != nil {
+		t.Fatal(err)
+	}
+	if c := cfgOf(core3); c.CertSource != "self" {
+		t.Fatal("store update alone must not change the core")
+	}
+	h.srv.UpgradeIKEv2Domains(ctx)
+	if c := cfgOf(core3); c.CertSource != "acme" || c.ServerAddress != "ip5.example.com" {
+		t.Fatalf("start pass did not upgrade: %+v", c)
+	}
+	if c := cfgOf(core2); c.CertSource != "self" {
+		t.Fatal("start pass changed an admin's core")
+	}
 }

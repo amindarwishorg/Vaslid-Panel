@@ -660,6 +660,40 @@ func (s *Server) upgradeIKEv2ToDomain(ctx context.Context, ip *store.NodeIP, dom
 	return true, nil
 }
 
+// UpgradeIKEv2Domains runs upgradeIKEv2ToDomain for every pool IP with a
+// domain at panel start: installations updated to v1.6.0 get Let's Encrypt
+// for the self-signed IKEv2 cores the wizard made before the IP had a
+// domain, without the admin saving each IP. Audited; nodes get the change
+// at their next sync.
+func (s *Server) UpgradeIKEv2Domains(ctx context.Context) {
+	ns, err := s.S.ListNodes(ctx)
+	if err != nil {
+		return
+	}
+	changed := false
+	for _, n := range ns {
+		ips, err := s.S.ListNodeIPs(ctx, n.ID)
+		if err != nil {
+			continue
+		}
+		for _, ip := range ips {
+			up, err := s.upgradeIKEv2ToDomain(ctx, ip, ip.Domain)
+			if err != nil {
+				s.Log.Warn("IKEv2 core of the IP not switched to Let's Encrypt", "ip", ip.PublicIP, "err", err)
+				continue
+			}
+			if up {
+				changed = true
+				s.Log.Info("IKEv2 core switched from self-signed to Let's Encrypt", "ip", ip.PublicIP, "domain", ip.Domain)
+				s.S.Audit(ctx, "system", "ikev2_acme", n.Name, ip.Domain, "")
+			}
+		}
+	}
+	if changed {
+		s.S.BumpRevisions(ctx, nil)
+	}
+}
+
 func (s *Server) saveNamedCore(ctx context.Context, c *store.Core, suffix string) (*store.Core, error) {
 	out, err := s.S.SaveCore(ctx, c)
 	if err != nil && strings.Contains(errText(err), "نام") && suffix != "" {
