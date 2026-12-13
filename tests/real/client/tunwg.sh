@@ -33,6 +33,10 @@ ip netns add $NS; ip link add vtc0 type veth peer name vtc1; ip link set vtc1 ne
 ip addr add 10.250.0.1/30 dev vtc0; ip link set vtc0 up
 ip -n $NS addr add 10.250.0.2/30 dev vtc1; ip -n $NS link set vtc1 up; ip -n $NS link set lo up
 ip -n $NS route add default via 10.250.0.1
+# NETEM="delay 80ms 20ms loss 1%": impair the client's access link only (vtc1 egress = upload,
+# vtc0 egress = download; a simulation, never the management path). CC=bbr|cubic: client TCP.
+if [ -n "${NETEM:-}" ]; then ip netns exec $NS tc qdisc add dev vtc1 root netem $NETEM; tc qdisc add dev vtc0 root netem $NETEM; fi
+[ -n "${CC:-}" ] && ip netns exec $NS sysctl -q -w net.ipv4.tcp_congestion_control=$CC
 sysctl -q -w net.ipv4.ip_forward=1
 iptables -t nat -A POSTROUTING -s 10.250.0.2/32 -o $D -j MASQUERADE
 iptables -I FORWARD -i vtc0 -j ACCEPT; iptables -I FORWARD -o vtc0 -j ACCEPT

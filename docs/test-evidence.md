@@ -357,6 +357,26 @@ Battery for the 185 s unplugged with the screen off:
 The emulator cannot measure real battery drain or radio power. That part
 is for a physical phone.
 
+### V-33 black-box checks from outside (test hosts only)
+
+| Check | Result |
+|---|---|
+| API without a session (`/api/users`, `/nodes`, `/settings`, `/backup`, `/auth/me`, `/app/devices`) | 401 everywhere; POST without a session or CSRF token: 401 |
+| Panel root `/` | 404 (the SPA is under its secret path); the SPA sends a strict CSP (`default-src 'self'`, `frame-ancestors 'none'`) |
+| Headers | HSTS 1 year, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy: no-referrer`, `Permissions-Policy` |
+| Wrong logins (bogus username, 12 tries) | 401 ×10, then 429 |
+| Path traversal (`..`, `%2e%2e`, `..%2f` on /, /sub, /static, /api) | 404, or a redirect to the cleaned path; no file content |
+| Random subscription tokens | 404 (no oracle) |
+| TLS on the panel | TLS 1.0 and 1.1 refused (protocol-version alert); 1.2 and 1.3 accepted |
+| Agent API 62050 from the internet | filtered (timeout) on all three nodes |
+| Agent API 62050 from the panel host without a client certificate | the TLS 1.3 handshake requests a client certificate, then the connection is dropped (curl 56) |
+| UDP 1701 (L2TP) without IPsec | dropped (`--pol none -j DROP`) |
+| Listening sockets (all hosts, `ss`) | only the panel, the cores (xray, hysteria, charon, xl2tpd, kernel WireGuard), the carrier engines, sshd, and the agent on 62050. The tunnel probe 51899 is bound to the tunnels' inner addresses. The bench port 51897 opens only during an admin-started benchmark (same-size echo, no amplification). The test tooling (`vt-echo` on the panel host and relay, `vt-sink2` on the relay) is noted for cleanup. |
+
+The code review (subagent, read-only, every change of this release)
+reported no finding at or above 80 % confidence. Neither part found a
+Critical or High issue.
+
 ### V-36 app upgrade paths to 1.3.0-rc.1 (emulator `vaslid-test`)
 
 The official APKs 1.0.0 (v1.3.0 release), 1.1.0 (v1.4.0) and 1.2.0 (v1.5.0)
