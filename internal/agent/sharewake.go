@@ -64,7 +64,7 @@ func (a *Agent) sharedSpeedCheck(ctx context.Context) {
 	if cur != nil && w.gen == gen && !w.at.IsZero() {
 		// the same collection generation: the counters only grew
 		if el := now.Sub(w.at).Seconds(); el > 0.2 {
-			wake := false
+			woke := map[int64]int64{} // uid -> rate (bytes/s) of the last second
 			for uid := range users {
 				d := cur[uid] - w.prev[uid]
 				if d <= 0 {
@@ -74,12 +74,31 @@ func (a *Agent) sharedSpeedCheck(ctx context.Context) {
 					sat[uid] = true
 					if !w.sat[uid] && now.Sub(w.woke[uid]) >= shareWakeEvery {
 						w.woke[uid] = now
-						wake = true
+						woke[uid] = int64(float64(d) / el)
 					}
 				}
 			}
-			if wake {
+			if len(woke) > 0 {
+				// The panel splits by the rates in this node's counters,
+				// which /v1/usage returns as of the last collection: collect
+				// now and report the rate of the last second (the average
+				// since the last collection includes the idle time before
+				// the start). Woken with stale rates the panel saw no
+				// traffic here and even lowered the share (real test).
+				if err := a.CollectOnce(ctx); err != nil {
+					a.Log.Warn("collect for a shared speed wake", "err", err)
+				}
+				a.mu.Lock()
+				if a.rates == nil {
+					a.rates = map[int64]int64{}
+				}
+				for uid, r := range woke {
+					a.rates[uid] = max(a.rates[uid], r)
+				}
+				a.mu.Unlock()
 				a.want.wake()
+				gen = a.collectGen.Load()
+				cur = nil // counters were reset by the collection
 			}
 		}
 	} else {

@@ -9,8 +9,9 @@ while [ "$(date +%s)" -lt "$T0" ]; do sleep 0.05; done
 curl -s --max-time "$N" -x socks5h://127.0.0.1:15900 -o /dev/null -w '%{size_download} %{time_total}\n' \
   "http://$OBS:18080/bytes?n=4000000000" > /dev/shm/speedlong.out &
 c=$!; last=0
-for i in $(seq 10 10 "$N"); do
-  sleep 10
+ST=${STEP:-2}
+for i in $(seq $ST $ST "$N"); do
+  sleep $ST
   b=$(ss -tni state established "( dport = :15900 or sport = :15900 )" 2>/dev/null | grep -o 'bytes_received:[0-9]*' | cut -d: -f2 | sort -n | tail -1)
   echo "t=$i rx=${b:-0}"
 done

@@ -52,6 +52,12 @@ func TestSharedSpeedWake(t *testing.T) {
 	if gen() != g0+1 {
 		t.Fatalf("no wake when the share is used (gen %d)", gen()-g0)
 	}
+	a.mu.Lock()
+	r7 := a.rates[7]
+	a.mu.Unlock()
+	if r7 < 200_000 {
+		t.Fatalf("the panel must read the rate of the last second: %d B/s", r7)
+	}
 	step(250_000) // still saturated: no new wake
 	step(250_000)
 	if gen() != g0+1 {
