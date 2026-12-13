@@ -33,6 +33,37 @@ func main() {
 		for _, f := range agent.Features() {
 			fmt.Println(f)
 		}
+	case "tunframe":
+		// framer of a framed wg-reality carrier (v1.7.0), run by its unit:
+		//   vaslid-agent tunframe relay PORT | exit LISTEN WGPORT
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		var err error
+		args := os.Args[2:]
+		num := func(i int) int {
+			n := 0
+			if i < len(args) {
+				fmt.Sscanf(args[i], "%d", &n)
+			}
+			if n < 1024 || n > 65535 {
+				fmt.Fprintln(os.Stderr, "tunframe: bad port")
+				os.Exit(2)
+			}
+			return n
+		}
+		switch {
+		case len(args) == 2 && args[0] == "relay":
+			err = agent.FrameRelay(ctx, num(1), log)
+		case len(args) == 3 && args[0] == "exit":
+			err = agent.FrameExit(ctx, num(1), num(2), log)
+		default:
+			fmt.Fprintln(os.Stderr, "usage: vaslid-agent tunframe relay PORT | exit LISTEN WGPORT")
+			os.Exit(2)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "tunframe:", err)
+			os.Exit(1)
+		}
 	case "enroll":
 		fs := flag.NewFlagSet("enroll", flag.ExitOnError)
 		panel := fs.String("panel", "", "panel URL (https://...)")

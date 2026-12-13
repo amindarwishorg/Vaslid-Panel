@@ -79,6 +79,53 @@ func validCarrier(t contract.TunnelSpec) error {
 
 func carrierUnit(slot int) string { return "vaslid-tuncar-" + strconv.Itoa(slot) }
 
+// frameUnit is the unit of a framed carrier's framer (v1.7.0).
+func frameUnit(slot int) string { return "vaslid-tunframe-" + strconv.Itoa(slot) }
+
+// frameService runs the agent binary as the framer of t (no capability,
+// loopback ports above 1024 only).
+func frameService(t contract.TunnelSpec, agentBin string) string {
+	args := fmt.Sprintf("relay %d", t.Carrier.LocalPort)
+	if t.Role == "exit" {
+		args = fmt.Sprintf("exit %d %d", t.Carrier.LocalPort, t.Carrier.WGPort)
+	}
+	return fmt.Sprintf(`# Managed by vaslid-agent. Do not edit.
+[Unit]
+Description=Vaslid tunnel %d framer (%s, %s)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%s tunframe %s
+Restart=always
+RestartSec=1
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_UNIX
+LimitNOFILE=1024
+
+[Install]
+WantedBy=multi-user.target
+`, t.Slot, t.Engine, t.Role, agentBin, args)
+}
+
+// agentBinary is the path of the running agent (the framer runs it).
+var agentBinary = func() string {
+	if p, err := os.Executable(); err == nil {
+		return p
+	}
+	return "/usr/local/bin/vaslid-agent"
+}
+
 // RenderCarrier renders the carrier config (xray JSON or hysteria YAML) of
 // one side and the files it needs (Hysteria2 certificate and key).
 func RenderCarrier(t contract.TunnelSpec, dir string) (string, map[string]string, error) {
@@ -88,6 +135,12 @@ func RenderCarrier(t contract.TunnelSpec, dir string) (string, map[string]string
 	switch t.Engine {
 	case contract.TunnelWGReality:
 		var cfg map[string]any
+		// framed (v1.7.0): the datagrams arrive as a TCP stream from the
+		// framer (relay) and go to the framer's TCP port (exit)
+		netw, target := "udp", c.WGPort
+		if c.Framed {
+			netw, target = "tcp", c.LocalPort
+		}
 		if t.Role == "exit" {
 			cfg = map[string]any{
 				"log": map[string]any{"loglevel": "warning"},
@@ -97,21 +150,22 @@ func RenderCarrier(t contract.TunnelSpec, dir string) (string, map[string]string
 						"dest": c.ServerName + ":443", "serverNames": []string{c.ServerName}, "privateKey": c.RealityPriv, "shortIds": []string{c.ShortID}}}}},
 				"outbounds": []any{map[string]any{"tag": "wg", "protocol": "freedom", "settings": map[string]any{
 					// Xray 26.x blocks loopback targets of a freedom outbound
-					// by default: allow exactly the WireGuard port, block the rest
+					// by default: allow exactly the WireGuard port (framed: the
+					// framer's TCP port), block the rest
 					"finalRules": []any{
-						map[string]any{"action": "allow", "network": "udp", "ip": []string{"127.0.0.1"}, "port": strconv.Itoa(c.WGPort)},
+						map[string]any{"action": "allow", "network": netw, "ip": []string{"127.0.0.1"}, "port": strconv.Itoa(target)},
 						map[string]any{"action": "block"}}}},
 					map[string]any{"tag": "deny", "protocol": "blackhole"}},
 				// only the local WireGuard port: never an open proxy
 				"routing": map[string]any{"rules": []any{
-					map[string]any{"type": "field", "ip": []string{"127.0.0.1"}, "port": strconv.Itoa(c.WGPort), "network": "udp", "outboundTag": "wg"},
+					map[string]any{"type": "field", "ip": []string{"127.0.0.1"}, "port": strconv.Itoa(target), "network": netw, "outboundTag": "wg"},
 					map[string]any{"type": "field", "network": "tcp,udp", "outboundTag": "deny"}}},
 			}
 		} else {
 			cfg = map[string]any{
 				"log": map[string]any{"loglevel": "warning"},
 				"inbounds": []any{map[string]any{"tag": "wg", "listen": "127.0.0.1", "port": c.LocalPort, "protocol": "dokodemo-door",
-					"settings": map[string]any{"address": "127.0.0.1", "port": c.WGPort, "network": "udp"}}},
+					"settings": map[string]any{"address": "127.0.0.1", "port": target, "network": netw}}},
 				"outbounds": []any{map[string]any{"protocol": "vless", "settings": map[string]any{"vnext": []any{map[string]any{
 					"address": t.PeerAddr, "port": c.Port, "users": []any{map[string]any{"id": c.UUID, "encryption": "none"}}}}},
 					"streamSettings": map[string]any{"network": "tcp", "security": "reality", "realitySettings": map[string]any{
@@ -225,7 +279,39 @@ func (a *Agent) tunCarrier(ctx context.Context, t contract.TunnelSpec) error {
 			return fmt.Errorf("daemon-reload: %v %s", err, out)
 		}
 	}
-	if changed || uc || !a.active(ctx, name) {
+	if changed || uc || !a.active(ctx, name) || a.udpBuffersRaised {
+		if out, err := a.Runner.Run(ctx, "systemctl", "enable", "--now", name); err != nil {
+			return fmt.Errorf("start %s: %v %s", name, err, out)
+		}
+		if out, err := a.Runner.Run(ctx, "systemctl", "restart", name); err != nil {
+			return fmt.Errorf("restart %s: %v %s", name, err, out)
+		}
+	}
+	return a.tunFramer(ctx, t)
+}
+
+// tunFramer runs (framed carrier) or removes the framer of t.
+func (a *Agent) tunFramer(ctx context.Context, t contract.TunnelSpec) error {
+	name := frameUnit(t.Slot)
+	unit := a.Cfg.sys("/etc/systemd/system/" + name + ".service")
+	if t.Carrier == nil || !t.Carrier.Framed {
+		if _, err := os.Stat(unit); err == nil {
+			a.Runner.Run(ctx, "systemctl", "disable", "--now", name)
+			os.Remove(unit)
+			a.Runner.Run(ctx, "systemctl", "daemon-reload")
+		}
+		return nil
+	}
+	uc, err := writeFileAtomic(unit, []byte(frameService(t, agentBinary())), 0o644)
+	if err != nil {
+		return err
+	}
+	if uc {
+		if out, err := a.Runner.Run(ctx, "systemctl", "daemon-reload"); err != nil {
+			return fmt.Errorf("daemon-reload: %v %s", err, out)
+		}
+	}
+	if uc || !a.active(ctx, name) || a.udpBuffersRaised {
 		if out, err := a.Runner.Run(ctx, "systemctl", "enable", "--now", name); err != nil {
 			return fmt.Errorf("start %s: %v %s", name, err, out)
 		}
@@ -238,6 +324,11 @@ func (a *Agent) tunCarrier(ctx context.Context, t contract.TunnelSpec) error {
 
 // tunCarrierStop removes the carrier of slot (no-op when there is none).
 func (a *Agent) tunCarrierStop(ctx context.Context, slot int) {
+	if fu := a.Cfg.sys("/etc/systemd/system/" + frameUnit(slot) + ".service"); fileExists(fu) {
+		a.Runner.Run(ctx, "systemctl", "disable", "--now", frameUnit(slot))
+		os.Remove(fu)
+		a.Runner.Run(ctx, "systemctl", "daemon-reload")
+	}
 	name := carrierUnit(slot)
 	unit := a.Cfg.sys("/etc/systemd/system/" + name + ".service")
 	if _, err := os.Stat(unit); err != nil {

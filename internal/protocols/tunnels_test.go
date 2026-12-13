@@ -96,6 +96,43 @@ func TestAssignTunnelPorts(t *testing.T) {
 	}
 }
 
+// TestAssignTunnelPortsPair: Shadowsocks (TCP+UDP on one exit port) keeps
+// one ingress number for both protocols, also when its own number is taken
+// on the relay for one protocol only, and an earlier split assignment
+// (v1.6.0: tcp 20007 / udp 20003) is joined again on the TCP port.
+func TestAssignTunnelPortsPair(t *testing.T) {
+	want := []store.TunnelPort{{Proto: "tcp", ExitPort: 2086, Kind: "xray"}, {Proto: "tcp", ExitPort: 2095, Kind: "xray"},
+		{Proto: "udp", ExitPort: 2095, Kind: "xray"}, {Proto: "udp", ExitPort: 8443, Kind: "hysteria2"}, {Proto: "tcp", ExitPort: 8443, Kind: "xray"}}
+	ports := func(got []store.TunnelPort, _ []string) map[string]int {
+		m := map[string]int{}
+		for _, p := range got {
+			m[p.Proto+"/"+strconv.Itoa(p.ExitPort)] = p.IngressPort
+		}
+		return m
+	}
+	// 2095/tcp is taken by another tunnel, 2095/udp is free: both move together
+	m := ports(AssignTunnelPorts(want, nil, map[string]bool{"2095/tcp": true, "20000/udp": true}))
+	if m["tcp/2095"] != m["udp/2095"] || m["tcp/2095"] == 2095 || m["tcp/2095"] == 20000 {
+		t.Fatalf("pair split or on a taken port: %v", m)
+	}
+	// different services on one exit port (Trojan TCP, Hysteria2 UDP) are independent
+	if m["udp/8443"] != 8443 || m["tcp/8443"] != 8443 {
+		t.Fatalf("8443: %v", m)
+	}
+	// the v1.6.0 split assignment is joined on the TCP port (links keep their port)
+	prev := []store.TunnelPort{{Proto: "tcp", IngressPort: 20007, ExitPort: 2095, Kind: "xray"}, {Proto: "udp", IngressPort: 20003, ExitPort: 2095, Kind: "xray"}}
+	m = ports(AssignTunnelPorts(want, prev, map[string]bool{"2095/tcp": true, "20003/udp": false}))
+	if m["tcp/2095"] != 20007 || m["udp/2095"] != 20007 {
+		t.Fatalf("split not joined: %v", m)
+	}
+	// unchanged on the next round
+	m2 := ports(AssignTunnelPorts(want, []store.TunnelPort{{Proto: "tcp", IngressPort: 20007, ExitPort: 2095, Kind: "xray"},
+		{Proto: "udp", IngressPort: 20007, ExitPort: 2095, Kind: "xray"}}, map[string]bool{"2095/tcp": true}))
+	if m2["tcp/2095"] != 20007 || m2["udp/2095"] != 20007 {
+		t.Fatalf("moved: %v", m2)
+	}
+}
+
 // After activation the subscription sends IP4's clients to the relay: the
 // address and port change; the REALITY name, inbound and credentials stay.
 func TestTunnelApplyToHostsAndState(t *testing.T) {

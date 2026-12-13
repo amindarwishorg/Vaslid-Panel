@@ -288,6 +288,8 @@ func (a *Agent) applyTunnels(ctx context.Context, st *contract.NodeState, plan *
 		}
 	}
 	a.tunSweep(ctx, want) // leftovers of an earlier agent run (crash, restore)
+	a.udpBuffersRaised = len(want) > 0 && a.ensureUDPBuffers(ctx)
+	defer func() { a.udpBuffersRaised = false }()
 	if err := a.tunSrcRules(ctx, want); err != nil {
 		errs = append(errs, "tunnel source rules: "+err.Error())
 	}

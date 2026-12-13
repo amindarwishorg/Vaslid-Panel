@@ -69,17 +69,20 @@ type kick struct {
 
 // Agent is the node runtime.
 type Agent struct {
-	Cfg     Config
-	Runner  Runner
-	Log     *slog.Logger
-	journal *Journal
-	sampler *telemetry.Sampler
-	net     *Netfilter
-	tun     *tunnelMgr
-	bench   *benchState
-	xm      *xrayMgr // v1.6.0 Xray version manager
-	certs   *CertManager
-	hy      *HysteriaClient
+	// udpBuffersRaised: this apply raised the UDP socket buffer defaults
+	// (ensureUDPBuffers): the carriers restart once to get them.
+	udpBuffersRaised bool
+	Cfg              Config
+	Runner           Runner
+	Log              *slog.Logger
+	journal          *Journal
+	sampler          *telemetry.Sampler
+	net              *Netfilter
+	tun              *tunnelMgr
+	bench            *benchState
+	xm               *xrayMgr // v1.6.0 Xray version manager
+	certs            *CertManager
+	hy               *HysteriaClient
 
 	mu         sync.Mutex
 	state      *contract.NodeState

@@ -121,6 +121,36 @@ func TestRenderCarrier(t *testing.T) {
 	}
 }
 
+// TestRenderCarrierFramed (v1.7.0): framed wg-reality moves the datagrams
+// over Xray's TCP path: the relay's inbound is TCP on 127.0.0.1:LocalPort,
+// the exit forwards only to the framer's TCP port; the framer units run
+// the agent binary without capabilities.
+func TestRenderCarrierFramed(t *testing.T) {
+	dir := t.TempDir()
+	r, x := carrierPair(t, contract.TunnelWGReality)
+	r.Carrier.Framed, x.Carrier.Framed = true, true
+	ex, _, _ := RenderCarrier(x, dir)
+	lp := strconv.Itoa(x.Carrier.LocalPort)
+	for _, want := range []string{`"port": "` + lp + `"`, `"network": "tcp"`, `"outboundTag": "deny"`} {
+		if !strings.Contains(ex, want) {
+			t.Fatalf("framed exit lacks %s:\n%s", want, ex)
+		}
+	}
+	if strings.Contains(ex, `"port": "40007"`) {
+		t.Fatalf("framed exit still forwards to the WireGuard UDP port:\n%s", ex)
+	}
+	rel, _, _ := RenderCarrier(r, dir)
+	if !strings.Contains(rel, `"network": "tcp"`) || !strings.Contains(rel, `"port": `+lp) {
+		t.Fatalf("framed relay:\n%s", rel)
+	}
+	if u := frameService(r, "/usr/local/bin/vaslid-agent"); !strings.Contains(u, "ExecStart=/usr/local/bin/vaslid-agent tunframe relay "+lp+"\n") || !strings.Contains(u, "CapabilityBoundingSet=\n") {
+		t.Fatalf("relay framer unit:\n%s", u)
+	}
+	if u := frameService(x, "/usr/local/bin/vaslid-agent"); !strings.Contains(u, "tunframe exit "+lp+" 40007\n") {
+		t.Fatalf("exit framer unit:\n%s", u)
+	}
+}
+
 func TestCarrierIPTables(t *testing.T) {
 	r, x := carrierPair(t, contract.TunnelWGReality)
 	if doc := RenderTunnelIPTables([]contract.TunnelSpec{x}); !strings.Contains(doc, "-A VASLID-TUN-IN -s 91.107.246.197/32 -p tcp --dport 40007 -j ACCEPT") || strings.Contains(doc, "-p udp --dport 40007") {
