@@ -93,6 +93,8 @@ if [ "$MODE" = l2tp ]; then  # PPP over L2TP over the transport-mode SA, all ins
   SIP=$(getent ahostsv4 "$SRV" | awk '{print $1; exit}'); mkdir -p /run/xl2tpd; PD=$(mktemp -d)
   printf "[lac vt]\nlns = %s\npppoptfile = $PD/ppp.opts\nautodial = no\n" $SIP > $PD/xl2tpd.conf
   { cat $E/swanctl/swanctl.conf.ppp; printf "noauth\nrefuse-eap\nrefuse-pap\nrefuse-chap\nrefuse-mschap\nnodefaultroute\nnoipdefault\nmtu ${IMTU:-1400}\nmru ${IMTU:-1400}\nusepeerdns\n"; } > $PD/ppp.opts; chmod 600 $PD/ppp.opts
+  # a client of an interrupted run would keep the control file (ppp0 never comes up)
+  [ -f /run/xl2tpd-vtc.pid ] && kill "$(cat /run/xl2tpd-vtc.pid)" 2>/dev/null; rm -f /run/xl2tpd/vtc-control; sleep 0.5
   $X xl2tpd -c $PD/xl2tpd.conf -p /run/xl2tpd-vtc.pid -C /run/xl2tpd/vtc-control -D >/dev/null 2>&1 &
   sleep 2; echo "c vt" > /run/xl2tpd/vtc-control
   for i in $(seq 1 25); do $X ip -4 addr show ppp0 2>/dev/null | grep -q inet && break; sleep 1; done

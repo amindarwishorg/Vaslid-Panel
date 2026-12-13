@@ -244,6 +244,43 @@ The UI explains this per engine.
   - no key is in the archive in plain text;
   - the archive was deleted afterwards.
 
+### V-21 accounting across nodes, protocols and relay tunnels (real)
+
+`tests/real/client/acct.sh` and `tunipsec.sh` moved a known payload per path
+(upload counted by the receiver, vt-echo on the panel host). The charge was
+read from the panel database (`usage_daily` per node/protocol and
+`used_bytes`) 12 s after each step.
+
+| Path | User | Payload up/down | Charged (node/protocol) up/down |
+|---|---|---|---|
+| Xray REALITY → Hetzner | shared1 | 8 MiB / 20 MiB | 1/vless 8.39 / 20.98 MB (= payload) |
+| Xray REALITY → AWS | shared1 | 8 MiB / 20 MiB | 2/vless 8.39 / 20.98 MB (= payload) |
+| WireGuard via relay (tunnel 1 → AWS ip1) | shared1 | 8 / 20 MB | 2/wireguard 9.11 / 21.65 MB |
+| IKEv2 → Hetzner direct | shared1 | 8 / 20 MB | 1/ikev2 8.46 / 21.03 MB |
+| IKEv2 via relay (tunnel 2 → AWS ip2) | ded1 | 8 / 20 MB | 2/ikev2 8.67 / 21.17 MB |
+| XAuth via relay (tunnel 2) | ded1 | 8 / 20 MB | 2/ipsec 8.66 / 21.16 MB |
+| L2TP via relay (tunnel 2) | ded1 | 8 / 20 MB | 2/l2tp 8.66 / 21.55 MB |
+
+Tunnel traffic is charged once, on the exit node; the relay charges
+nothing. The VPN protocols count inner IP packets, 3–8 % above the TCP
+payload.
+
+**Quota across two nodes** (quota1, 1 GiB, REALITY downloads from both
+client hosts at once, `quota-run.sh`): Hetzner received 1068.01 MB and AWS
+6.15 MB, total 1074.16 MB. The panel counted 1074.16 MB, the same as the
+clients. Overshoot was **+0.40 MiB** over 1024 MiB, both downloads were cut
+after 8 s, and new connections were refused on both nodes. The usage was
+then reset.
+
+**Found on the way: self-signed IKEv2 on a hot-added IP.** IKEv2 to ip3
+(13.56.44.151) failed with AUTH_FAILED: the server sent
+`O=Vaslid, CN=13.56.44.151` (self-signed), and the RSA Let's Encrypt
+certificate was missing from the node's report. The wizard had provisioned
+the IP before it had a domain, and later runs reused the core. Since
+dev.396, saving the IP (it has a domain) switched core 59 to Let's Encrypt.
+The node reported the RSA certificate 5 s later, and IKEv2 to ip3 passed
+(exit 13.56.44.151, 8 MB upload, 20 MB download, HTTPS POST 200).
+
 ### V-20 shared (total) speed limit, Hetzner + AWS (real, user speed40, 40 Mbit/s)
 
 `tests/real/client/speedlong.sh` ran a REALITY download from the panel host
