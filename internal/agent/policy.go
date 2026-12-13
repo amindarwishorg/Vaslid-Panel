@@ -281,9 +281,25 @@ func (a *Agent) counters() map[int64]contract.UserCounter {
 	// a soft-held user (stalled by the kernel quota) is held for the panel:
 	// it boosts the node's share and raises at once
 	held := func(uid int64) bool { _, soft := a.softHeld[uid]; return a.held[uid] || soft }
+	now := time.Now()
+	rate := func(uid int64) int64 {
+		if r, ok := a.sharedRateLocked(uid, now); ok {
+			return r // shared speed cap: the rate of the last second
+		}
+		return a.rates[uid]
+	}
 	for uid, c := range cum {
-		if held(uid) || a.rates[uid] > 0 || recent[uid] {
-			out[uid] = contract.UserCounter{Cum: c, Rate: a.rates[uid], Held: held(uid)}
+		if held(uid) || rate(uid) > 0 || recent[uid] {
+			out[uid] = contract.UserCounter{Cum: c, Rate: rate(uid), Held: held(uid)}
+		}
+	}
+	// a user with a shared speed cap whose traffic just started here has no
+	// counter yet; the panel needs the rate now to split the cap
+	if now.Sub(a.shareRateAt) <= shareRateFresh {
+		for uid, r := range a.shareRate {
+			if _, ok := out[uid]; !ok && r > 0 {
+				out[uid] = contract.UserCounter{Cum: cum[uid], Rate: r, Held: held(uid)}
+			}
 		}
 	}
 	for uid := range a.held {

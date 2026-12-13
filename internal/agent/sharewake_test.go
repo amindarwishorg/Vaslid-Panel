@@ -11,7 +11,8 @@ import (
 
 // V-20: a user with a shared cap who starts using the node's share wakes the
 // panel once (transition), not on every sample; a user at their full cap
-// on this node, or below the share, does not wake it.
+// on this node, or below the share, does not wake it. The counters carry
+// the rate of the last second for users with a share.
 func TestSharedSpeedWake(t *testing.T) {
 	a, _ := testAgent(t)
 	ctx := context.Background()
@@ -29,17 +30,13 @@ func TestSharedSpeedWake(t *testing.T) {
 	old := xrayQueryPatterns
 	t.Cleanup(func() { xrayQueryPatterns = old })
 	xrayQueryPatterns = func(_ context.Context, _ int, pats []string) (map[string]int64, error) {
-		for _, p := range pats {
-			if strings.Contains(p, "u8.") {
-				t.Fatal("a user at the full cap is not read")
-			}
-		}
 		return map[string]int64{"user>>>u7.vless>>>traffic>>>downlink": b7, "user>>>u8.vless>>>traffic>>>downlink": b8}, nil
 	}
 	gen := func() int64 { g, _, _ := a.want.snapshot(); return g }
 	step := func(add int64) {
 		a.share.at = a.share.at.Add(-time.Second) // one second between samples
 		b7 += add
+		b8 += 5_000_000 // 40 Mbit/s: at the full cap, never wakes
 		a.sharedSpeedCheck(ctx)
 	}
 	g0 := gen()
@@ -57,6 +54,11 @@ func TestSharedSpeedWake(t *testing.T) {
 	a.mu.Unlock()
 	if r7 < 200_000 {
 		t.Fatalf("the panel must read the rate of the last second: %d B/s", r7)
+	}
+	// the panel reads the last second's rate for both users (not the
+	// collection's average)
+	if c := a.counters(); c[7].Rate < 200_000 || c[8].Rate < 4_000_000 {
+		t.Fatalf("counters must carry the fresh rates: %+v %+v", c[7], c[8])
 	}
 	step(250_000) // still saturated: no new wake
 	step(250_000)

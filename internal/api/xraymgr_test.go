@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -76,7 +77,15 @@ func enrollAgent(t *testing.T, h *harness, name string, gh string, runner *agent
 	actx, cancel := context.WithCancel(ctx)
 	t.Cleanup(cancel)
 	go ag.Serve(actx)
-	time.Sleep(300 * time.Millisecond)
+	// wait until the agent listens (a fixed 300 ms sleep lost under load in
+	// the full test run: "connection refused")
+	for i := 0; i < 200; i++ {
+		if c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 100*time.Millisecond); err == nil {
+			c.Close()
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	if code, m := h.do("POST", fmt.Sprintf("/api/nodes/%d/sync", id), nil, true); code != 200 || m["online"] != true {
 		t.Fatalf("sync: %v", m)
 	}

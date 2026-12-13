@@ -114,14 +114,17 @@ type Agent struct {
 	// share: the shared speed cap check (sharewake.go), agent loop only
 	share        shareWatch
 	shareCheckAt time.Time
-	watch        leaseWatcher
-	want         leaseWant // lease top-up requests (leasewant.go)
-	services     map[string]*contract.ServiceStatus
-	kickedUsers  map[int64]kick  // device-limit kicks: user blocked on protocols that cannot drop one device
-	kickedXray   map[string]kick // "uid|ip" blocked in xray routing
-	kickedHy     map[string]kick // "uid|ip" refused by the hysteria auth hook
-	hyClients    map[int64]map[string]hyClient
-	lastSess     []contract.Session
+	// shareRate: per-user rates (bytes/s) of the last share check, under mu
+	shareRate   map[int64]int64
+	shareRateAt time.Time
+	watch       leaseWatcher
+	want        leaseWant // lease top-up requests (leasewant.go)
+	services    map[string]*contract.ServiceStatus
+	kickedUsers map[int64]kick  // device-limit kicks: user blocked on protocols that cannot drop one device
+	kickedXray  map[string]kick // "uid|ip" blocked in xray routing
+	kickedHy    map[string]kick // "uid|ip" refused by the hysteria auth hook
+	hyClients   map[int64]map[string]hyClient
+	lastSess    []contract.Session
 	// xray live updates (API) vs full restarts, exposed for tests/diagnostics
 	xrayLiveUpdates int
 	xrayRestarts    int

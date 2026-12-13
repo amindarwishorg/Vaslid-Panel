@@ -45,9 +45,11 @@ func (a *Agent) sharedSpeedCheck(ctx context.Context) {
 	if st == nil {
 		return
 	}
+	// every user with a share is measured (their rate is reported to the
+	// panel, see shareRateFresh); only those below their cap can wake it
 	users := map[int64]bool{}
 	for uid, mb := range alloc {
-		if mb > 0 && mb < st.SpeedLimits[uid] {
+		if mb > 0 {
 			users[uid] = true
 		}
 	}
@@ -65,19 +67,24 @@ func (a *Agent) sharedSpeedCheck(ctx context.Context) {
 		// the same collection generation: the counters only grew
 		if el := now.Sub(w.at).Seconds(); el > 0.2 {
 			woke := map[int64]int64{} // uid -> rate (bytes/s) of the last second
+			fresh := map[int64]int64{}
 			for uid := range users {
-				d := cur[uid] - w.prev[uid]
-				if d <= 0 {
+				d := max(cur[uid]-w.prev[uid], 0)
+				fresh[uid] = int64(float64(d) / el)
+				if d == 0 {
 					continue
 				}
 				if float64(d)*8/el/1e6 >= shareSaturated*float64(alloc[uid]) {
 					sat[uid] = true
-					if !w.sat[uid] && now.Sub(w.woke[uid]) >= shareWakeEvery {
+					if alloc[uid] < st.SpeedLimits[uid] && !w.sat[uid] && now.Sub(w.woke[uid]) >= shareWakeEvery {
 						w.woke[uid] = now
 						woke[uid] = int64(float64(d) / el)
 					}
 				}
 			}
+			a.mu.Lock()
+			a.shareRate, a.shareRateAt = fresh, now
+			a.mu.Unlock()
 			if len(woke) > 0 {
 				// The panel splits by the rates in this node's counters,
 				// which /v1/usage returns as of the last collection: collect
@@ -106,4 +113,22 @@ func (a *Agent) sharedSpeedCheck(ctx context.Context) {
 		sat = w.sat // a collection between the samples: no rate this time
 	}
 	w.at, w.gen, w.prev, w.sat = now, gen, cur, sat
+}
+
+// shareRateFresh: how long the rate of the last share check is reported to
+// the panel in place of the collection's average. The panel splits a shared
+// cap by these rates; the average over the last collection interval (5 s),
+// read at the panel's next poll, was up to ~10 s old. Real nodes: after a
+// raise to 36 Mbit/s the panel still saw 1.9 Mbit/s and cut the share back
+// to 3 at its next poll (the share flapped 19 → 3 → 19 every 5 s).
+const shareRateFresh = 2500 * time.Millisecond
+
+// sharedRate returns the measured rate of a user with a shared cap when it
+// is fresh. Called with a.mu held.
+func (a *Agent) sharedRateLocked(uid int64, now time.Time) (int64, bool) {
+	if a.shareRate == nil || now.Sub(a.shareRateAt) > shareRateFresh {
+		return 0, false
+	}
+	r, ok := a.shareRate[uid]
+	return r, ok
 }
