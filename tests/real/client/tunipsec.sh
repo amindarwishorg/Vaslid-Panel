@@ -44,6 +44,9 @@ for m in re.finditer(r"<pre[^>]*>(.*?)</pre>", s, re.S):
       "local-1":{"auth":"psk"},"local-2":{"auth":"xauth","xauth_id":user},"remote":{"auth":"psk"},
       "children":{"t":{"remote_ts":"0.0.0.0/0","esp_proposals":"aes256-sha256,aes128-sha1,default"}}}
     sec={"ike-1":{"secret":'"%s"' % psk},"xauth-1":{"id":user,"secret":'"%s"' % pw}}
+  import os
+  if os.environ.get("REKEY"):  # V-28: the client rekeys IKE and child SAs this often
+    conn["rekey_time"]=os.environ["REKEY"]; conn["children"]["t"]["rekey_time"]=os.environ["REKEY"]
   c=conf({"connections":{"t":conn},"secrets":sec})
   open(out,"w").write(c); sys.exit(0)
 print("no %s entry for %s" % (mode, srv)); sys.exit(1)
@@ -103,5 +106,9 @@ echo "dns:  $($X timeout 5 python3 -I -c 'import socket;print(socket.gethostbyna
 head -c 8000000 /dev/urandom > /dev/shm/vtc-up.bin
 echo "upload 8 MB: receiver got $($X curl -4 -s --max-time 30 -o - -w ' %{time_total}' --data-binary @/dev/shm/vtc-up.bin http://$OBS:18080/sink 2>/dev/null | tr '\n' ' ' || echo FAIL)"
 echo "download 20 MB: $($X curl -4 -s --max-time 30 -o /dev/null -w '%{size_download} %{time_total}' "http://$OBS:18080/bytes?n=20000000")"
+if [ -n "${REKEY:-}" ]; then  # a long, paced transfer spanning several rekeys
+  echo "paced download ${SLOWMB:-60} MB at 1 MB/s: $($X curl -4 -s --max-time 200 --limit-rate 1M -o /dev/null -w '%{size_download} %{time_total}' "http://$OBS:18080/bytes?n=$(( ${SLOWMB:-60} * 1000000 ))")"
+  echo "child SA now: $($X swanctl --list-sas 2>/dev/null | grep -o -E ' t: #[0-9]+' | tail -1) ike: $($X swanctl --list-sas 2>/dev/null | grep -o -E '^t: #[0-9]+' | tail -1)"
+fi
 echo "https post 64 kB: $($X curl -4 -s --max-time 15 -o /dev/null -w '%{http_code}' --data-binary @<(head -c 65536 /dev/urandom) https://httpbin.org/post || echo FAIL)"
 rm -f /dev/shm/vtc-up.bin
