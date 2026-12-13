@@ -87,10 +87,10 @@ fun ProtocolTab(vm: MainViewModel, onChosen: () -> Unit) {
     Column(Modifier.testTag("endpoints")) {
         Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.endpoints_title), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                Text(txt(R.string.endpoints_title, "endpoints_title"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                 if (refreshing) CircularProgressIndicator(Modifier.size(18.dp).padding(end = 4.dp), strokeWidth = 2.dp)
                 TextButton(onClick = { vm.refresh() }, enabled = !refreshing, modifier = Modifier.testTag("refresh")) {
-                    Text(stringResource(if (refreshing) R.string.refreshing else R.string.refresh))
+                    Text(if (refreshing) stringResource(R.string.refreshing) else txt(R.string.refresh, "refresh"))
                 }
             }
             when {
@@ -135,7 +135,7 @@ fun ProtocolTab(vm: MainViewModel, onChosen: () -> Unit) {
         }
 
         LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
-            if (eps.isEmpty()) item { Text(stringResource(R.string.no_endpoints)) }
+            if (eps.isEmpty()) item { Text(txt(R.string.no_endpoints, "no_endpoints")) }
             if (list.isNotEmpty()) item(key = "group_test") {
                 GroupTest(list, pings, run, fa, now, onTest = { vm.testGroup(list.map { it.id }) }, onCancel = { vm.cancelTest() })
             }

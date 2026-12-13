@@ -18,6 +18,15 @@ const events = ref([])
 const evKind = ref('')
 const devSearch = ref('')
 const userApp = ref(null)
+const textKeys = ref([])
+const textArea = ref('connection')
+const previewLang = ref('fa')
+const areas = [{ k: 'connection', l: 'اتصال' }, { k: 'protocol', l: 'پروتکل' }, { k: 'account', l: 'حساب' }, { k: 'tabs', l: 'زبانه‌ها' }]
+// the text the app shows: the override, else the app's own
+const appText = (k, lang) => (settings.value?.texts?.[k]?.[lang] || '').trim() || (textKeys.value.find((x) => x.key === k) || {})[lang] || ''
+const changedTexts = computed(() => textKeys.value.filter((k) => settings.value.texts[k.key].fa || settings.value.texts[k.key].en).length)
+function resetText(k) { settings.value.texts[k] = { fa: '', en: '' } }
+function resetAllTexts() { for (const k of textKeys.value) resetText(k.key) }
 const upload = ref({ file: null, flavor: 'direct', notes_fa: '', notes_en: '', mandatory: false, busy: false, progress: 0 })
 
 const tabs = computed(() => [
@@ -37,6 +46,11 @@ async function load() {
     settings.value = await get('/app/settings')
     // v1.5.0: settings saved by older panels have no "about" (all shown)
     settings.value.about = Object.assign({}, settings.value.about || {})
+    // v1.6.0: legal information and app texts (older settings have none)
+    settings.value.legal = Object.assign({}, settings.value.legal || {})
+    textKeys.value = await get('/app/text-keys')
+    const tx = settings.value.texts || {}
+    settings.value.texts = Object.fromEntries(textKeys.value.map((k) => [k.key, { fa: tx[k.key]?.fa || '', en: tx[k.key]?.en || '' }]))
     releases.value = await get('/app/releases')
   }
 }
@@ -51,6 +65,7 @@ const confLabel = (c) => ({ strongbox: 'StrongBox', tee: 'TEE', software: t('ن�
 
 async function saveSettings() {
   const s = { ...settings.value }
+  s.texts = Object.fromEntries(Object.entries(s.texts || {}).filter(([, v]) => v.fa.trim() || v.en.trim()))
   for (const k of ['download_per_day', 'download_per_ip_day', 'download_per_browser_day', 'download_concurrent', 'download_rate_kbps', 'login_limit', 'max_devices', 'max_sessions', 'code_ttl_days', 'min_version_code']) s[k] = Number(s[k]) || 0
   settings.value = await act(() => put('/app/settings', s), t('ذخیره شد'))
 }
@@ -234,6 +249,53 @@ const evLabel = (k) => ({
           <label class="f">{{ t('نام پشتیبانی (فارسی / انگلیسی)') }}<span class="row"><input v-model="settings.about.support_label_fa" maxlength="60"><input v-model="settings.about.support_label_en" maxlength="60" dir="ltr"></span></label>
           <label class="f">{{ t('لینک کد منبع') }}<input v-model="settings.about.source_url" class="ltr" placeholder="https://github.com/…"><span class="hint">{{ t('خالی = مخزن رسمی Vaslid VPN') }}</span></label>
         </template>
+        <div class="full sep"></div>
+        <div class="full" data-testid="app-exitip">
+          <Switch :model-value="!settings.hide_exit_ip" @update:model-value="v => settings.hide_exit_ip = !v" :label="t('نمایش IP خروجی تأییدشده در اپ')" data-testid="exitip-show" />
+          <div class="muted small">{{ t('فقط نمایش: اپ همچنان IP خروجی را برای سلامت اتصال بررسی می‌کند؛ با خاموش کردن، IP و شهر خروجی در صفحه اتصال نمایش داده نمی‌شود.') }}</div>
+        </div>
+        <div class="full sep"></div>
+        <div class="full" data-testid="app-legal">
+          <b>{{ t('بخش «حقوقی» اپ') }}</b>
+          <div class="muted small">{{ t('اطلاعات ارائه‌دهنده سرویس در کنار مجوزها نمایش داده می‌شود. مجوزهای متن‌باز، پیشنهاد کد منبع (GPLv2 برای strongSwan، MPL 2.0 برای Xray-core) و توضیح مجوزها جزو اپ هستند و قابل حذف یا تغییر نیستند.') }}</div>
+        </div>
+        <label class="f">{{ t('نام ارائه‌دهنده (فارسی)') }}<input v-model="settings.legal.operator_fa" maxlength="80" data-testid="legal-operator-fa"></label>
+        <label class="f">{{ t('نام ارائه‌دهنده (انگلیسی)') }}<input v-model="settings.legal.operator_en" maxlength="80" dir="ltr"></label>
+        <label class="f">{{ t('لینک حریم خصوصی') }}<input v-model="settings.legal.privacy_url" class="ltr" placeholder="https://" data-testid="legal-privacy"></label>
+        <label class="f">{{ t('لینک شرایط استفاده') }}<input v-model="settings.legal.terms_url" class="ltr" placeholder="https://"></label>
+        <label class="f">{{ t('متن حقوقی ارائه‌دهنده (فارسی)') }}<textarea v-model="settings.legal.notice_fa" maxlength="2000"></textarea><span class="hint">{{ toFa((settings.legal.notice_fa || '').length) }} / {{ toFa(2000) }}</span></label>
+        <label class="f">{{ t('متن حقوقی ارائه‌دهنده (انگلیسی)') }}<textarea v-model="settings.legal.notice_en" maxlength="2000" dir="ltr"></textarea></label>
+        <div class="full sep"></div>
+        <div class="full" data-testid="app-texts">
+          <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+            <b>{{ t('متن‌های اپ') }} <span class="muted small" v-if="changedTexts">· {{ toFa(changedTexts) }} {{ t('تغییر') }}</span></b>
+            <span class="row" style="gap:6px">
+              <button v-for="a in areas" :key="a.k" class="sm" :class="{ primary: textArea === a.k }" @click="textArea = a.k">{{ t(a.l) }}</button>
+              <button class="sm" @click="resetAllTexts" data-testid="texts-reset-all">{{ t('بازگشت همه به پیش‌فرض') }}</button>
+            </span>
+          </div>
+          <div class="muted small">{{ t('خالی = متن خود اپ. صفحه ورود همیشه متن‌های خود اپ را دارد (پیش از ورود تنظیمی نرسیده است). یک خط، بدون < > %.') }}</div>
+          <div class="table-wrap">
+            <table class="t small resp">
+              <thead><tr><th>{{ t('پیش‌فرض اپ') }}</th><th>{{ t('فارسی') }}</th><th>{{ t('انگلیسی') }}</th><th></th></tr></thead>
+              <tbody><tr v-for="k in textKeys.filter((x) => x.area === textArea)" :key="k.key" :data-testid="'text-' + k.key">
+                <td><div>{{ k.fa }}</div><div class="muted ltr">{{ k.en }}</div></td>
+                <td><input v-model="settings.texts[k.key].fa" :maxlength="k.max" :placeholder="k.fa" :data-testid="'text-fa-' + k.key"><span class="hint">{{ toFa(settings.texts[k.key].fa.length) }}/{{ toFa(k.max) }}</span></td>
+                <td><input v-model="settings.texts[k.key].en" :maxlength="k.max" :placeholder="k.en" dir="ltr" :data-testid="'text-en-' + k.key"></td>
+                <td><button class="sm" v-if="settings.texts[k.key].fa || settings.texts[k.key].en" @click="resetText(k.key)" :data-testid="'text-reset-' + k.key">{{ t('پیش‌فرض') }}</button></td>
+              </tr></tbody>
+            </table>
+          </div>
+          <div class="app-preview" :dir="previewLang === 'fa' ? 'rtl' : 'ltr'" data-testid="texts-preview">
+            <div class="row" style="justify-content:space-between"><b>{{ t('پیش‌نمایش') }}</b>
+              <span class="row" style="gap:4px"><button class="sm" :class="{ primary: previewLang === 'fa' }" @click="previewLang = 'fa'">فا</button><button class="sm" :class="{ primary: previewLang === 'en' }" @click="previewLang = 'en'">EN</button></span></div>
+            <div class="pv-state">{{ appText('state_connected', previewLang) }}</div>
+            <div class="muted small">{{ appText('selected_endpoint', previewLang) }}: REALITY · 🇩🇪</div>
+            <div class="small" v-if="!settings.hide_exit_ip">{{ appText('exit_ip', previewLang) }}: 203.0.113.7</div>
+            <button class="primary" type="button" data-testid="preview-button">{{ appText('disconnect', previewLang) }}</button>
+            <div class="pv-tabs"><span>{{ appText('tab_connection', previewLang) }}</span><span>{{ appText('tab_protocol', previewLang) }}</span><span>{{ appText('tab_account', previewLang) }}</span></div>
+          </div>
+        </div>
       </div>
       <div class="row" style="margin-top:12px"><button class="primary" data-testid="app-settings-save" @click="saveSettings">{{ t('ذخیره') }}</button><span class="muted small">{{ t('نسخه تنظیمات') }}: {{ toFa(settings.version) }}</span></div>
     </div>
@@ -257,3 +319,9 @@ const evLabel = (k) => ({
     <UserApp v-if="userApp" :id="userApp.id" :username="userApp.username" @close="userApp = null; load()" />
   </div>
 </template>
+
+<style scoped>
+.app-preview { margin-top: 10px; max-width: 320px; border: 1px solid var(--border, #ddd); border-radius: 14px; padding: 12px; display: flex; flex-direction: column; gap: 6px; }
+.pv-state { font-size: 1.2em; font-weight: 600; color: var(--ok, #0E9F6E); }
+.pv-tabs { display: flex; justify-content: space-around; border-top: 1px solid var(--border, #ddd); padding-top: 6px; font-size: .85em; }
+</style>

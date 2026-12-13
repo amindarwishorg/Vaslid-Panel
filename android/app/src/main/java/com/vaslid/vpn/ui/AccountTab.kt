@@ -89,7 +89,7 @@ fun AccountTab(vm: MainViewModel) {
             }
         }
 
-        Section(stringResource(R.string.account_title)) {
+        Section(txt(R.string.account_title, "account_title")) {
             Line(stringResource(R.string.username), a.username, Modifier.testTag("username"))
             Line(stringResource(R.string.status), when {
                 a.onHold -> stringResource(R.string.status_on_hold)
@@ -186,6 +186,16 @@ fun AccountTab(vm: MainViewModel) {
                 modifier = Modifier.testTag("legal_licenses")) { Text(stringResource(R.string.licenses)) }
             TextButton(onClick = { open(SOURCE_URL) }, modifier = Modifier.testTag("legal_source")) { Text(stringResource(R.string.source_code_official)) }
             Text(stringResource(R.string.about_legal_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            // v1.6.0: the operator's legal information (panel); added to, never replacing, the above
+            val lg = a.legal
+            (if (fa) lg.operatorFa else lg.operatorEn).ifEmpty { if (fa) lg.operatorEn else lg.operatorFa }.takeIf { it.isNotEmpty() }?.let {
+                Line(stringResource(R.string.legal_operator), it)
+            }
+            if (lg.privacyUrl.isNotEmpty()) TextButton(onClick = { open(lg.privacyUrl) }, modifier = Modifier.testTag("legal_privacy")) { Text(stringResource(R.string.legal_privacy)) }
+            if (lg.termsUrl.isNotEmpty()) TextButton(onClick = { open(lg.termsUrl) }, modifier = Modifier.testTag("legal_terms")) { Text(stringResource(R.string.legal_terms)) }
+            (if (fa) lg.noticeFa else lg.noticeEn).ifEmpty { if (fa) lg.noticeEn else lg.noticeFa }.takeIf { it.isNotEmpty() }?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("legal_notice"))
+            }
         }
 
         OutlinedButton(onClick = { confirm = true }, modifier = Modifier.fillMaxWidth().testTag("logout")) { Text(stringResource(R.string.logout)) }

@@ -72,11 +72,11 @@ fun ConnectionTab(vm: MainViewModel, onChoose: () -> Unit) {
     }, label = "state")
     val busy = state is VpnState.Connecting || state is VpnState.Reconnecting
     val label = when (state) {
-        is VpnState.Connected -> stringResource(R.string.state_connected)
-        is VpnState.Connecting -> stringResource(R.string.state_connecting)
-        is VpnState.Reconnecting -> stringResource(R.string.state_reconnecting)
+        is VpnState.Connected -> txt(R.string.state_connected, "state_connected")
+        is VpnState.Connecting -> txt(R.string.state_connecting, "state_connecting")
+        is VpnState.Reconnecting -> txt(R.string.state_reconnecting, "state_reconnecting")
         is VpnState.Disconnecting -> stringResource(R.string.state_disconnecting)
-        else -> stringResource(R.string.state_disconnected)
+        else -> txt(R.string.state_disconnected, "state_disconnected")
     }
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
@@ -91,7 +91,7 @@ fun ConnectionTab(vm: MainViewModel, onChoose: () -> Unit) {
             contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(Icons.Power, null, Modifier.size(64.dp), tint = color)
-                Text(if (state.active) stringResource(R.string.disconnect) else stringResource(R.string.connect), color = color,
+                Text(if (state.active) txt(R.string.disconnect, "disconnect") else txt(R.string.connect, "connect"), color = color,
                     fontWeight = FontWeight.SemiBold)
             }
         }
@@ -104,8 +104,8 @@ fun ConnectionTab(vm: MainViewModel, onChoose: () -> Unit) {
         if (s is VpnState.Disconnected && s.error != null) Text(errorText(s.error.code, s.error.detail), color = MaterialTheme.colorScheme.error,
             textAlign = TextAlign.Center, modifier = Modifier.testTag("error"))
 
-        Section(stringResource(R.string.selected_endpoint), Modifier.clickable { onChoose() }) {
-            if (ep == null) Text(stringResource(R.string.choose_endpoint), color = MaterialTheme.colorScheme.primary)
+        Section(txt(R.string.selected_endpoint, "selected_endpoint"), Modifier.clickable { onChoose() }) {
+            if (ep == null) Text(txt(R.string.choose_endpoint, "choose_endpoint"), color = MaterialTheme.colorScheme.primary)
             else {
                 Text(ep.remark, style = MaterialTheme.typography.titleMedium)
                 Text(listOf(ep.variant, ep.nodeName, ep.country).filter { it.isNotEmpty() }.joinToString(" · "),
@@ -126,10 +126,12 @@ fun ConnectionTab(vm: MainViewModel, onChoose: () -> Unit) {
                     Text(stringResource(R.string.stats_session_only), style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                exit?.optString("ip")?.takeIf { it.isNotEmpty() }?.let {
-                    Text(stringResource(R.string.exit_ip) + ": " + it, modifier = Modifier.padding(top = 8.dp).testTag("exit_ip"))
+                // v1.6.0: the panel may hide the exit IP and its place (display only)
+                val showExit = acc?.hideExitIp != true
+                if (showExit) exit?.optString("ip")?.takeIf { it.isNotEmpty() }?.let {
+                    Text(txt(R.string.exit_ip, "exit_ip") + ": " + it, modifier = Modifier.padding(top = 8.dp).testTag("exit_ip"))
                 }
-                exit?.optJSONObject("geo")?.let { g ->
+                if (showExit) exit?.optJSONObject("geo")?.let { g ->
                     val place = listOf(g.optString("city"), g.optString("country")).filter { it.isNotEmpty() }.joinToString(" · ")
                     if (place.isNotEmpty()) Text(flag(g.optString("country_code")) + " " + place, style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.testTag("exit_place"))

@@ -16,6 +16,7 @@ import (
 func (s *Server) appAdminRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/app/settings", need(auth.PermSettings, s.apiAppSettings))
 	m.HandleFunc("PUT /api/app/settings", need(auth.PermSettings, s.apiSaveAppSettings))
+	m.HandleFunc("GET /api/app/text-keys", need(auth.PermSettings, func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, store.AppTextKeys) }))
 	m.HandleFunc("GET /api/app/stats", need(auth.PermUsers, s.apiAppStats))
 	m.HandleFunc("GET /api/app/events", need(auth.PermUsers, s.apiAppEvents))
 	m.HandleFunc("GET /api/app/devices", need(auth.PermUsers, s.apiAppDevices))
@@ -52,9 +53,16 @@ func (s *Server) apiAppSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) apiSaveAppSettings(w http.ResponseWriter, r *http.Request) {
 	in := s.S.AppSettings(r.Context())
+	// texts: the body's map replaces the saved one (decoding into the saved
+	// map would keep overrides the admin removed); no "texts" keeps them
+	prev := in.Texts
+	in.Texts = nil
 	if err := decode(r, &in); err != nil {
 		writeErr(w, err)
 		return
+	}
+	if in.Texts == nil {
+		in.Texts = prev
 	}
 	out, err := s.S.SaveAppSettings(r.Context(), in)
 	if err != nil {

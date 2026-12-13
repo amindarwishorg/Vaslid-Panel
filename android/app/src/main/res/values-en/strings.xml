@@ -141,6 +141,9 @@
     <string name="about_brand_default">Vaslid VPN, the official app for your panel\'s servers.</string>
     <string name="website">Website</string>
     <string name="legal_title">Legal and licences</string>
+    <string name="legal_operator">Service operator</string>
+    <string name="legal_privacy">Privacy policy</string>
+    <string name="legal_terms">Terms of use</string>
     <string name="source_code_official">Official source code (including the GPLv2 strongSwan part)</string>
     <string name="refreshing">Refreshing…</string>
     <string name="refresh_failed_network">Refresh failed: the panel could not be reached.</string>

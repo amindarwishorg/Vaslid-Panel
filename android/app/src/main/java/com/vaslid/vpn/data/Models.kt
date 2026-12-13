@@ -103,7 +103,35 @@ data class Account(
     /** phone clock minus server clock at fetch time (seconds) */
     val clockSkew: Long,
     val about: AboutInfo = AboutInfo(),
+    /** v1.6.0: the panel hides the verified exit IP (display only). */
+    val hideExitIp: Boolean = false,
+    val legal: LegalInfo = LegalInfo(),
+    /** v1.6.0: the panel's overrides of [AppTexts.KEYS] (fa, en; "" = the app's text). */
+    val texts: Map<String, Pair<String, String>> = emptyMap(),
 )
+
+/** The operator's part of the Legal section (the licenses always stay). */
+data class LegalInfo(
+    val operatorFa: String = "", val operatorEn: String = "", val privacyUrl: String = "", val termsUrl: String = "",
+    val noticeFa: String = "", val noticeEn: String = "",
+)
+
+/** The texts the panel may replace (internal/store/apptexts.go) and their limits. */
+object AppTexts {
+    val KEYS = mapOf(
+        "tab_connection" to 16, "tab_protocol" to 16, "tab_account" to 16, "connect" to 24, "disconnect" to 24,
+        "state_connected" to 32, "state_connecting" to 32, "state_reconnecting" to 32, "state_disconnected" to 32,
+        "selected_endpoint" to 40, "choose_endpoint" to 80, "exit_ip" to 40, "endpoints_title" to 40,
+        "no_endpoints" to 160, "refresh" to 24, "account_title" to 40,
+    )
+
+    /** One line, no markup or format characters, within the key's limit; otherwise "" (the app's text). */
+    fun clean(key: String, v: String): String {
+        val max = KEYS[key] ?: return ""
+        val t = v.trim()
+        return if (t.length > max || t.any { it.isISOControl() || it in "<>%" }) "" else t
+    }
+}
 
 /**
  * The About section as the panel configures it (v1.5.0 panels; older ones
@@ -169,7 +197,28 @@ object Parse {
             minVersionCode = s.optLong("min_version_code"), settingsVersion = s.optInt("version"), update = up,
             clockSkew = if (st > 0) System.currentTimeMillis() / 1000 - st else 0,
             about = about(s.optJSONObject("about")),
+            hideExitIp = s.optBoolean("hide_exit_ip"),
+            legal = legal(s.optJSONObject("legal")),
+            texts = texts(s.optJSONObject("texts")),
         )
+    }
+
+    fun legal(o: JSONObject?): LegalInfo {
+        if (o == null) return LegalInfo()
+        fun t(k: String, max: Int) = o.optString(k).trim().take(max)
+        return LegalInfo(t("operator_fa", 80), t("operator_en", 80), link(o, "privacy_url", "https://"), link(o, "terms_url", "https://"),
+            t("notice_fa", 2000), t("notice_en", 2000))
+    }
+
+    fun texts(o: JSONObject?): Map<String, Pair<String, String>> {
+        if (o == null) return emptyMap()
+        val m = mutableMapOf<String, Pair<String, String>>()
+        for (k in o.keys()) {
+            val v = o.optJSONObject(k) ?: continue
+            val p = AppTexts.clean(k, v.optString("fa")) to AppTexts.clean(k, v.optString("en"))
+            if (p.first.isNotEmpty() || p.second.isNotEmpty()) m[k] = p
+        }
+        return m
     }
 
     /** Links are shown only with the schemes the panel accepts. */

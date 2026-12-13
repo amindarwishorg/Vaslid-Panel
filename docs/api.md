@@ -197,6 +197,7 @@ A relay is a node with role `relay` (`POST /api/nodes` with `"role": "relay"`, i
 |---|---|---|---|
 | GET | /api/app/settings | settings | app settings (`store.AppSettings`: enabled, download limits and reset time zone, default login/device/session limits, code visibility, messages, colors, minimum version, ...) |
 | PUT | /api/app/settings | settings | same object; validated; `version` increments (the app refetches) |
+| GET | /api/app/text-keys | settings | v1.6.0: the app texts the panel may override (`key`, `max` runes, the app's own `fa`/`en`, `area`); overrides go in the settings' `texts` (`{key: {fa, en}}`, empty = the app's text); `legal` (operator name, privacy/terms links, notice; the licenses always stay) and `hide_exit_ip` (display only) |
 | GET | /api/app/stats | users | devices, active devices, logins, failures, downloads today |
 | GET | /api/app/events | users | `?kind=prefix&user_id=&limit=` login, security, download and admin events (no codes or tokens) |
 | GET | /api/app/devices | users | every app device (or `?user_id=`) with confidence, version, last IP and VPN state |

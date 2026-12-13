@@ -69,6 +69,49 @@ type AppSettings struct {
 	// value is the v1.4 section (every item shown, the app's own texts), so
 	// settings saved by older panels need no migration.
 	About AppAbout `json:"about"`
+	// v1.6.0. HideExitIP: the app does not show the verified exit IP and
+	// its place (display only: the app still checks the exit IP).
+	HideExitIP bool `json:"hide_exit_ip"`
+	// Legal: the operator's legal information, shown in the app's Legal
+	// section next to the licenses (which always stay).
+	Legal AppLegal `json:"legal"`
+	// Texts: overrides of the app texts in AppTextKeys.
+	Texts map[string]AppText `json:"texts"`
+}
+
+// AppLegal is the operator's part of the app's Legal section. The open
+// source licenses, the source code offer and the license note are the
+// app's and cannot be changed or hidden (GPLv2 strongSwan, MPL Xray-core).
+type AppLegal struct {
+	OperatorFa string `json:"operator_fa"` // who runs the service
+	OperatorEn string `json:"operator_en"`
+	PrivacyURL string `json:"privacy_url"` // https://
+	TermsURL   string `json:"terms_url"`   // https://
+	NoticeFa   string `json:"notice_fa"`   // operator notice, plain text
+	NoticeEn   string `json:"notice_en"`
+}
+
+func (l *AppLegal) validate() error {
+	bad := func(m string) error { return &ValidationError{Msg: m} }
+	for _, p := range []*string{&l.OperatorFa, &l.OperatorEn} {
+		*p = strings.TrimSpace(*p)
+		if len([]rune(*p)) > 80 || strings.ContainsAny(*p, "<>\r\n") {
+			return bad("نام ارائه‌دهنده حداکثر ۸۰ نویسه، یک خط و بدون < > باشد")
+		}
+	}
+	for _, p := range []*string{&l.NoticeFa, &l.NoticeEn} {
+		*p = strings.TrimSpace(*p)
+		if len([]rune(*p)) > 2000 || strings.ContainsAny(*p, "<>") {
+			return bad("متن حقوقی حداکثر ۲۰۰۰ نویسه و بدون < > باشد")
+		}
+	}
+	for _, p := range []*string{&l.PrivacyURL, &l.TermsURL} {
+		*p = strings.TrimSpace(*p)
+		if *p != "" && (!strings.HasPrefix(strings.ToLower(*p), "https://") || len(*p) <= 8 || len(*p) > 300 || strings.ContainsAny(*p, " <>\"'\\")) {
+			return bad("لینک حریم خصوصی و شرایط استفاده باید با https:// شروع شود")
+		}
+	}
+	return nil
 }
 
 // AppAbout customizes the app's About section. The licenses and the
@@ -193,7 +236,18 @@ func (a *AppSettings) Validate() error {
 	if !colorOK(a.PrimaryColor) || !colorOK(a.AccentColor) {
 		return bad("رنگ باید به شکل #RRGGBB باشد")
 	}
-	return a.About.validate()
+	if err := a.About.validate(); err != nil {
+		return err
+	}
+	if err := a.Legal.validate(); err != nil {
+		return err
+	}
+	t, err := validateTexts(a.Texts)
+	if err != nil {
+		return err
+	}
+	a.Texts = t
+	return nil
 }
 
 // AppSettings returns the saved settings or the defaults.
