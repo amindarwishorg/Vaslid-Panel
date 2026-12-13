@@ -74,6 +74,15 @@ WireGuard engine; only the relay→exit transport changes:
 - Both agents need the feature `tunnel_carriers` (v1.6.0). Otherwise the
   tunnel shows "agent v1.6.0 required" and is not applied.
 
+Which engine (from the relay↔exit simulation, docs/test-evidence.md, Session 19):
+- **WireGuard**: default; best on a clean or moderately lossy path.
+- **WG + REALITY**: when UDP between the relay and the exit is blocked or
+  throttled. Never on a lossy path: TCP-over-TCP collapses there (0.5 Mbit/s
+  at 3 % loss).
+- **WG + Hysteria2**: when plain WireGuard is fingerprinted or the path is
+  lossy; keeps the best upload under heavy loss.
+- **IPsec**: carries Xray, Hysteria2 and WireGuard, not the exit's own IPsec clients.
+
 **IPsec engine limitation (measured on the real exit):** Linux checks the
 inner packets of the node's own IPsec clients that arrive through an XFRM
 interface against that interface's policies only. They are dropped
