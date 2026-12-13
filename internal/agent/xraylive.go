@@ -51,6 +51,48 @@ func isUserOutbound(tag string) bool {
 		strings.HasPrefix(tag, "ipout-") && strings.Contains(tag, "-u")
 }
 
+// isLiveOutbound: outbounds applied through the API instead of a restart:
+// the per-user ones and (v1.6.0, V-29) the outbound of a pool address
+// ("ipout-<address>"), which comes and goes when an IP is disabled and
+// enabled again. Restarting xray for that made REALITY clients of the whole
+// node wait 5-10 s: a new REALITY listener probes its target (5 s read
+// deadline) and holds authenticated connections until the probe is done.
+func isLiveOutbound(tag string) bool {
+	return isUserOutbound(tag) || strings.HasPrefix(tag, "ipout-")
+}
+
+// XrayLiveOutbounds lists the outbound tags of a rendered config that are
+// added and removed live (isLiveOutbound), sorted.
+func XrayLiveOutbounds(rendered []byte) []string {
+	var cfg struct {
+		Outbounds []struct {
+			Tag string `json:"tag"`
+		} `json:"outbounds"`
+	}
+	json.Unmarshal(rendered, &cfg)
+	out := []string{}
+	for _, o := range cfg.Outbounds {
+		if isLiveOutbound(o.Tag) {
+			out = append(out, o.Tag)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// xrayRules is the routing rule list of a rendered config ("" when absent).
+func xrayRules(rendered []byte) string {
+	var cfg struct {
+		Routing struct {
+			Rules json.RawMessage `json:"rules"`
+		} `json:"routing"`
+	}
+	if json.Unmarshal(rendered, &cfg) != nil {
+		return ""
+	}
+	return string(cfg.Routing.Rules)
+}
+
 // XrayUserOutbounds lists the per-user outbound tags of a rendered config.
 func XrayUserOutbounds(rendered []byte) []string {
 	var cfg struct {
@@ -134,6 +176,30 @@ func XraySkeleton(spec *contract.XraySpec, limits map[int64]int, certFor func(co
 	}
 	b, err := RenderXray(&sk, limits, certFor)
 	if err != nil {
+		return "", err
+	}
+	// v1.6.0 (V-29): routing rules (swapped live with adrules) and the live
+	// outbounds (ado/rmo) are not part of the skeleton either
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		return "", err
+	}
+	if r, ok := m["routing"].(map[string]any); ok {
+		delete(r, "rules")
+	}
+	if obs, ok := m["outbounds"].([]any); ok {
+		kept := obs[:0]
+		for _, o := range obs {
+			if om, ok := o.(map[string]any); ok {
+				if t, _ := om["tag"].(string); isLiveOutbound(t) {
+					continue
+				}
+			}
+			kept = append(kept, o)
+		}
+		m["outbounds"] = kept
+	}
+	if b, err = json.Marshal(m); err != nil {
 		return "", err
 	}
 	sum := sha256.Sum256(b)
@@ -264,7 +330,7 @@ func (a *Agent) xrayRemoveLive(ctx context.Context, rt *XrayRuntime, prev *xrayA
 }
 
 // xrayLive moves the running xray from prev to next without a restart.
-func (a *Agent) xrayLive(ctx context.Context, rt *XrayRuntime, prev *xrayApplied, next *contract.XraySpec, kicks map[string]json.RawMessage, userOut []string, rendered []byte, certFor func(contract.XrayInbound) (string, string)) error {
+func (a *Agent) xrayLive(ctx context.Context, rt *XrayRuntime, prev *xrayApplied, next *contract.XraySpec, kicks map[string]json.RawMessage, userOut []string, rulesChanged bool, rendered []byte, certFor func(contract.XrayInbound) (string, string)) error {
 	if a.Cfg.DryRun {
 		return nil
 	}
@@ -388,7 +454,7 @@ func (a *Agent) xrayLive(ctx context.Context, rt *XrayRuntime, prev *xrayApplied
 	// kick set (or of the per-user outbounds) replaces the whole routing rule
 	// list (in rendered order) instead of appending: `adrules` without
 	// -append swaps the router's rules.
-	if !sameKeys(prev.Kicks, kicks) || outChanged {
+	if !sameKeys(prev.Kicks, kicks) || outChanged || rulesChanged {
 		doc, _ := json.Marshal(map[string]json.RawMessage{"routing": cfg.Routing})
 		f := filepath.Join(a.Cfg.DataDir, "xray-rules.json")
 		if _, err := writeFileAtomic(f, doc, 0o600); err != nil {

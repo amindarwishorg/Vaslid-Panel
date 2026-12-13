@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -791,5 +792,45 @@ func TestXrayKickBeforePoolEgress(t *testing.T) {
 	// an admin rule keeps its place after the pool routes (unchanged)
 	if a := at["admin-ads"]; a < e {
 		t.Fatalf("admin rule moved before the pool egress: %d < %d", a, e)
+	}
+}
+
+// V-29: disabling and enabling a pool IP changes only users, the address
+// outbound and routing rules: all applied live, so the skeleton is equal and
+// xray is not restarted (a restart held REALITY clients of the whole node
+// for 5-10 s while xray probed the REALITY target again).
+func TestXraySkeletonIPDisableEnable(t *testing.T) {
+	on := &contract.XraySpec{
+		Inbounds: []contract.XrayInbound{
+			{Tag: "ded", Protocol: "vless", Port: 443, Transport: "tcp", Security: "none", Listen: "172.31.0.11", Users: []contract.XrayUser{{UserID: 20, UUID: "u20"}}},
+			{Tag: "main", Protocol: "vless", Port: 445, Transport: "tcp", Security: "none", Users: []contract.XrayUser{{UserID: 20, UUID: "u20"}}},
+		},
+		InboundEgress: map[string]string{"ded": "172.31.0.11"},
+	}
+	off := *on
+	off.Inbounds = []contract.XrayInbound{on.Inbounds[0], on.Inbounds[1]}
+	off.Inbounds[0].Users = []contract.XrayUser{}
+	off.InboundEgress = map[string]string{"ded": EgressDrop}
+	cert := func(contract.XrayInbound) (string, string) { return "", "" }
+	s1, err1 := XraySkeleton(on, nil, cert)
+	s2, err2 := XraySkeleton(&off, nil, cert)
+	if err1 != nil || err2 != nil || s1 != s2 {
+		t.Fatalf("disable/enable of a pool IP changes the skeleton (restart): %v %v", err1, err2)
+	}
+	b1, _ := RenderXray(on, map[int64]int{20: 5}, cert)
+	b2, _ := RenderXray(&off, nil, cert)
+	l1, l2 := XrayLiveOutbounds(b1), XrayLiveOutbounds(b2)
+	if !slices.Contains(l1, "ipout-172_31_0_11") || slices.Contains(l2, "ipout-172_31_0_11") {
+		t.Fatalf("live outbounds: on %v off %v", l1, l2)
+	}
+	if xrayRules(b1) == xrayRules(b2) || xrayRules(b1) == "" {
+		t.Fatal("the routing rules must differ (swapped live)")
+	}
+	// a real skeleton change still restarts: another port
+	p := *on
+	p.Inbounds = []contract.XrayInbound{on.Inbounds[0], on.Inbounds[1]}
+	p.Inbounds[1].Port = 446
+	if s3, _ := XraySkeleton(&p, nil, cert); s3 == s1 {
+		t.Fatal("a port change must change the skeleton")
 	}
 }

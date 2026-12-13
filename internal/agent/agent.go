@@ -569,7 +569,7 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 	// of restarting xray and dropping every user's sessions.
 	skeleton, err := XraySkeleton(&spec, nil, certFor)
 	shaped := shapedIDs(marks)
-	userOut := XrayUserOutbounds(cfg)
+	userOut := XrayLiveOutbounds(cfg)
 	if err != nil {
 		return err
 	}
@@ -631,7 +631,8 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 		a.xconn.read() // connections accepted since the last read
 		live := a.xrayLiveIPs(ctx, &contract.NodeState{Xray: &prev.Spec}, gone)
 		devLive := a.xrayEmailsLiveIPs(ctx, devEmails)
-		if err := a.xrayLive(ctx, rt, prev, &spec, kicks, userOut, cfg, certFor); err != nil {
+		rulesChanged := xrayRules(old) != xrayRules(cfg)
+		if err := a.xrayLive(ctx, rt, prev, &spec, kicks, userOut, rulesChanged, cfg, certFor); err != nil {
 			a.Log.Warn("xray live update failed, restarting", "err", err)
 			runErr = a.systemctl(ctx, "restart", "vaslid-xray")
 		} else {
