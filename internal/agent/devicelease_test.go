@@ -131,3 +131,35 @@ func TestDeviceKicksLiftedWhenLimitLoosened(t *testing.T) {
 		t.Fatal("limit removed: xray block kept")
 	}
 }
+
+// TestDeviceAdmitWakesPanel (V-22): a new device of a limited user wakes the
+// panel's long-poll (it collects this node and pushes the leases to the
+// others at once); the same device again, a refused device or a user
+// without a limit does not.
+func TestDeviceAdmitWakesPanel(t *testing.T) {
+	a, _ := testAgent(t)
+	ctx := context.Background()
+	a.Apply(ctx, sampleState())
+	a.SetPolicy(ctx, contract.Policy{DevicesSet: true, Devices: map[int64]contract.DeviceLease{7: {Limit: 1}}})
+	gen := func() int64 { g, _, _ := a.want.snapshot(); return g }
+	g0 := gen()
+	done := make(chan WaitResponse, 1)
+	go func() { done <- a.WaitLease(ctx, g0, 5*time.Second) }()
+	time.Sleep(50 * time.Millisecond)
+	t0 := time.Now()
+	a.deviceAdmit(7, "ip:1.1.1.1")
+	select {
+	case r := <-done:
+		if r.Gen != g0+1 || time.Since(t0) > time.Second {
+			t.Fatalf("wait returned gen %d after %v", r.Gen, time.Since(t0))
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the panel's long-poll was not woken by a new device")
+	}
+	a.deviceAdmit(7, "ip:1.1.1.1") // same device
+	a.deviceAdmit(7, "ip:2.2.2.2") // refused
+	a.deviceAdmit(8, "ip:3.3.3.3") // no limit
+	if gen() != g0+1 {
+		t.Fatalf("generation %d, want %d", gen(), g0+1)
+	}
+}

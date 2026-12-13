@@ -115,6 +115,19 @@ func (w *leaseWant) check(lim, cum, pending map[int64]int64, held, soon map[int6
 	return grew
 }
 
+// wake raises the generation without a new request: the panel's
+// long-poll returns, collects this node and pushes the policies (v1.6.0:
+// a device admitted here reaches the other nodes' device leases at once
+// instead of after the next 5 s poll).
+func (w *leaseWant) wake() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.init()
+	w.gen++
+	close(w.ch)
+	w.ch = make(chan struct{})
+}
+
 // snapshot returns the generation, the wake-up channel and the sorted list.
 func (w *leaseWant) snapshot() (int64, <-chan struct{}, []int64) {
 	w.mu.Lock()
