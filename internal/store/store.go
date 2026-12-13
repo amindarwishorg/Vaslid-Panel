@@ -81,15 +81,15 @@ func (s *Store) Tx(ctx context.Context, fn func(*sql.Tx) error) error {
 
 // Setting keys.
 const (
-	SetPanelDomain   = "panel_domain"
-	SetPanelPort     = "panel_port"
-	SetPanelPath     = "panel_path" // secret admin path prefix
-	SetSubDomain     = "sub_domain" // subscription host (may differ from panel)
+	SetPanelDomain = "panel_domain"
+	SetPanelPort   = "panel_port"
+	SetPanelPath   = "panel_path" // secret admin path prefix
+	SetSubDomain   = "sub_domain" // subscription host (may differ from panel)
 	// SetSubDomainPrev (v1.7.0): previous subscription domains still served
 	// (certificate, App API, subscriptions) until their time, JSON
 	// {"domain": unix_until}, so apps on the old name learn the new one
 	SetSubDomainPrev = "sub_domain_prev"
-	SetSubPath       = "sub_path"   // e.g. /sub
+	SetSubPath       = "sub_path" // e.g. /sub
 	SetACMEEmail     = "acme_email"
 	SetTLSMode       = "tls_mode" // acme|custom|none
 	SetGeoIP         = "geoip_enabled"
