@@ -244,6 +244,27 @@ The UI explains this per engine.
   - no key is in the archive in plain text;
   - the archive was deleted afterwards.
 
+### V-23 / V-25 live backup and restore on the test panel (dev.398)
+
+1. An external device (id 13) was created for pub1; its link answered 200.
+2. A backup was downloaded through the API (62 MB, owner only).
+3. Device 13 was revoked; its link answered 404.
+4. The backup was restored through the API, and the panel was back within
+   about 3 s.
+
+| Check after the restore | Result |
+|---|---|
+| Device 13 (revoked after the backup) | still revoked, link **404** (V-23) |
+| Tunnels 1–5 (WG, IPsec, wg-reality ×2, wg-hysteria2) | all `active` |
+| WireGuard via relay (tunnel 1), shared1 | exit 50.18.100.223, 8 MB up / 20 MB down, HTTPS 200 |
+| IKEv2 via relay (tunnel 2), ded1 | exit 54.193.133.191, 8 MB up / 20 MB down, HTTPS 200 |
+| Restore review | "3 nodes compared, 0 users held for review" |
+
+Side effect, as designed: every app session ended (W-55), so app users of
+the test panel (the emulator, and the owner's phone for user app1) sign in
+again with their login code. The devices stay registered and none was
+revoked. The backup file was deleted after the test.
+
 ### V-21 accounting across nodes, protocols and relay tunnels (real)
 
 `tests/real/client/acct.sh` and `tunipsec.sh` moved a known payload per path
