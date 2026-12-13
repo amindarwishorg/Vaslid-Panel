@@ -13,6 +13,8 @@ if (typeof document !== 'undefined') watchEffect(() => {
 
 export const en = {
   // v1.6.0: IP readiness
+  'این آدرس‌ها در ارائه‌دهنده به سرور وصل شده‌اند اما روی سیستم‌عامل نود تنظیم نشده‌اند و به Pool اضافه نشدند:': 'These addresses are attached to the server at the provider but not configured on the node OS, so they were not added to the pool:',
+  'ایجنت این نود قدیمی است: آدرس را دستی (netplan) تنظیم کنید یا نود را آپدیت کنید.': 'This node\'s agent is too old: configure the address by hand (netplan) or update the node.',
   'تنظیم روی سیستم‌عامل نود': 'Configure on the node OS',
   'ابتدا آدرس را روی سیستم‌عامل نود تنظیم کنید': 'Configure the address on the node OS first',
   'آدرس روی نود تنظیم شد؛ همگام‌سازی…': 'Address configured on the node; syncing…',

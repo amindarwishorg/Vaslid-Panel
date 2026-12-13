@@ -187,6 +187,7 @@ async function configureOS(a) {
   try {
     await act(() => post(`/nodes/${props.nodeId}/ips/configure`, { local_ip: a.local_ip }), t('آدرس روی نود تنظیم شد؛ همگام‌سازی…'))
     disc.value = null
+    syncRes.value = null
     await sync()
   } catch { /* shown by act */ } finally { confBusy.value = { ...confBusy.value, [a.local_ip]: false } }
 }
@@ -386,6 +387,14 @@ async function doAssign(u) {
         <div>{{ t('بدون تغییر') }}: {{ toFa(syncRes.result.unchanged) }}</div>
         <div v-for="x in syncRes.result.skipped" :key="x" class="muted ltr">{{ x }}</div>
         <div v-for="x in syncRes.result.errors" :key="x" class="bad-text ltr">{{ x }}</div>
+        <div v-if="(syncRes.not_configured || []).length" class="alert warn" data-testid="ippool-sync-notconf">
+          <div>{{ t('این آدرس‌ها در ارائه‌دهنده به سرور وصل شده‌اند اما روی سیستم‌عامل نود تنظیم نشده‌اند و به Pool اضافه نشدند:') }}</div>
+          <div v-for="a in syncRes.not_configured" :key="a.local_ip" class="row" style="gap:8px;align-items:center">
+            <span class="ltr">{{ a.local_ip }}{{ a.public_ip ? ' → ' + a.public_ip : '' }}{{ a.eni ? ' (' + a.eni + ')' : '' }}</span>
+            <button v-if="syncRes.configure" class="sm primary" data-testid="ippool-sync-configure" :disabled="!!confBusy[a.local_ip]" @click="configureOS(a)"><Icon name="bolt" />{{ t('تنظیم روی سیستم‌عامل نود') }}</button>
+          </div>
+          <div v-if="!syncRes.configure" class="small">{{ t('ایجنت این نود قدیمی است: آدرس را دستی (netplan) تنظیم کنید یا نود را آپدیت کنید.') }}</div>
+        </div>
         <div v-for="x in syncRes.cloud_notes || []" :key="x" class="bad-text ltr" data-testid="ippool-cloud-note">{{ x }}</div>
         <div class="hint">{{ t('IPهای جدید «آزاد» ثبت می‌شوند و تا تعیین دسترسی برای هیچ کاربری استفاده نمی‌شوند. IPهای دستی هرگز حذف یا بازنویسی نمی‌شوند.') }}</div>
       </div>

@@ -387,9 +387,14 @@ func (s *Server) syncNodeIPs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var found []store.SyncAddr
+	notConfigured := []contract.LocalAddr{}
 	for _, a := range res.Addrs {
 		if a.Iface == "(not configured)" {
-			continue // assigned at the provider but not on the OS yet
+			// assigned at the provider but not on the OS yet: reported
+			// (v1.6.0; it used to be skipped silently, so an admin saw only
+			// part of the node's addresses)
+			notConfigured = append(notConfigured, a)
+			continue
 		}
 		found = append(found, store.SyncAddr{LocalIP: a.LocalIP, PublicIP: a.PublicIP, Iface: a.Iface, Primary: a.Primary,
 			Provider: a.Provider, ENI: a.ENI, Instance: a.Instance, Region: a.Region})
@@ -412,7 +417,8 @@ func (s *Server) syncNodeIPs(w http.ResponseWriter, r *http.Request) {
 			cloudNotes = append(cloudNotes, e)
 		}
 	}
-	writeJSON(w, 200, map[string]any{"result": out, "note": res.Note, "instance_type": res.InstanceType, "cloud_notes": cloudNotes})
+	writeJSON(w, 200, map[string]any{"result": out, "note": res.Note, "instance_type": res.InstanceType, "cloud_notes": cloudNotes,
+		"not_configured": notConfigured, "configure": protocols.NodeHasFeature(n, contract.FeatureConfigureIP)})
 }
 
 // listAllIPs: GET /api/ips — every pool IP of every node (search/filter).
