@@ -224,6 +224,36 @@ func TestRealCarrier(t *testing.T) {
 			if got != "echo:"+payload {
 				t.Fatalf("no echo through the %s carrier (got %d bytes)", e, len(got))
 			}
+			// not an open proxy: a relay asking for another local port gets nothing
+			other, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Close()
+			hit := make(chan bool, 1)
+			go func() {
+				b := make([]byte, 2048)
+				if _, _, err := other.ReadFromUDP(b); err == nil {
+					hit <- true
+				}
+			}()
+			r2 := r
+			c2 := *r.Carrier
+			c2.WGPort, c2.LocalPort = other.LocalAddr().(*net.UDPAddr).Port, freeUDP(t)
+			r2.Carrier = &c2
+			start(r2, "relay2")
+			time.Sleep(1500 * time.Millisecond)
+			d, _ := net.DialUDP("udp", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: c2.LocalPort})
+			defer d.Close()
+			for i := 0; i < 5; i++ {
+				d.Write([]byte("probe"))
+				time.Sleep(300 * time.Millisecond)
+			}
+			select {
+			case <-hit:
+				t.Fatalf("the %s exit forwarded to a port other than WireGuard's", e)
+			case <-time.After(2 * time.Second):
+			}
 		})
 	}
 }
