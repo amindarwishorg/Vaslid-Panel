@@ -268,6 +268,55 @@ outlived the harness's stop, so the "after" snapshot came from the same old
 binary. The harness now refuses to start while the port is taken and
 records each snapshot's schema.
 
+### V-38 v1.6.0-rc.1 from the official release (tag on 7423aee, PR #17)
+
+The workflow built and published the release (pre-release, 9 assets, build
+provenance). The test servers were updated with the published scripts, each
+checked against the sha256 in the release notes (`rel_run.sh`):
+
+| Host | Before | After |
+|---|---|---|
+| test panel | v1.6.0-dev.398 | `update-panel.sh`: pre-update backup, schema v18, "panel v1.6.0-rc.1 is healthy", `vaslid-panel v1.6.0-rc.1 (7423aee)` |
+| hetzner-node | dev.404 | `update-node.sh`: `vaslid-agent v1.6.0-rc.1 (7423aee)`, online |
+| aws-california | dev.404 | same; the Xray manager's choice was **kept** (drop-in `50-vaslid-xray-version.conf`, xray from `xray-versions/v26.11.9`) |
+| relay-tun | dev.403 | same, online |
+
+All five tunnels were `active` after the updates. Vaslid VPN 1.3.0-rc.1 was
+built from the same tree (`scripts/android/build.sh`, signer `f9d8b662…`)
+and attached to the release.
+
+### V-37 protocol matrix on v1.6.0-rc.1 (official assets; client = test panel host)
+
+Each check covered: verified exit IP, 8 MB upload counted by the receiver,
+20 MB download, HTTPS POST, and TLS verified by the client. Through the
+relay, the exit is the tunnel's.
+
+| IP kind / path | Xray (VLESS REALITY tcp/grpc, VLESS TLS ws/tcp/grpc, VMess ws-TLS, Trojan tcp/grpc, SS-2022, SS) | Hysteria2 | WireGuard | IKEv2 | XAuth | L2TP |
+|---|---|---|---|---|---|---|
+| main, public, Hetzner (pub1) | 10/11 | PASS | PASS | PASS | PASS | PASS |
+| main, public, AWS (pub1) | 10/11 | PASS | PASS | PASS | PASS | PASS |
+| dedicated Hetzner Floating IP 167.233.191.168 (own1) | 3/3 | PASS | PASS | PASS | PASS | PASS |
+| tunnel 1 WireGuard → EIP1 50.18.100.223 (shared1) | 3/3 | PASS | PASS | — | — | — |
+| tunnel 2 IPsec → EIP2 54.193.133.191 (ded1, dedicated) | 2/2 | PASS | PASS | PASS | PASS | PASS |
+| tunnel 3 wg-reality → Hetzner FIP2 167.233.177.86 | 6/6 | PASS | — | — | — | — |
+| tunnel 4 wg-hysteria2 → EIP4 13.56.219.193 | 6/6 | PASS | — | — | — | — |
+| tunnel 5 wg-reality → EIP3 13.56.44.151 | 6/6 | **self-signed (insecure=1)** | — | — | — | — |
+
+- The missing config on each main IP is `vless-ws-none` (unencrypted).
+  Xray ≥ 26.11 clients refuse it towards a public address: known gap 61,
+  client behaviour.
+- The rows marked FAIL in the raw output of tunnels 3, 4 and 5 come from my
+  port lists. Ports 20003, 20004 and 20006 exist as TCP in one tunnel and as
+  UDP in another, so those configs were checked against the wrong tunnel's
+  exit. Each of them left through its own tunnel's correct exit with full
+  transfers.
+- IKEv2, XAuth and L2TP via the relay are carried by the tunnel that holds
+  UDP 500/4500 (tunnel 2).
+- **Found:** the Hysteria2 core of EIP3 was still self-signed for
+  `www.bing.com`. The wizard created it before the IP had a domain, which is
+  the same cause as the IKEv2 AUTH_FAILED fixed earlier. Fixed for rc.2
+  (`TestHysteria2CoreFollowsIPDomain`, fails without the fix).
+
 ### V-24 app behaviours on 1.3.0-rc.1 (emulator `vaslid-test`, ded1)
 
 | Behaviour | Result |
