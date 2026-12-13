@@ -59,7 +59,6 @@ func TestRedirect80RulesAndUndo(t *testing.T) {
 	}
 }
 
-
 func TestRedirect80NoAddress(t *testing.T) {
 	c := &CertManager{Runner: &recRunner{}, LocalFor: func(string) []string { return nil }}
 	if _, _, _, err := c.redirect80(context.Background(), "x.example.com", os.ErrExist); err == nil || !strings.Contains(err.Error(), "does not resolve to an address of this node") {

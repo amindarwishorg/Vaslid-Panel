@@ -1157,6 +1157,35 @@ func (m *Manager) DiscoverIPs(ctx context.Context, n *store.Node) (*contract.Dis
 	return &out, nil
 }
 
+// XrayInfo reads the node's Xray version state (feature xray_manager).
+func (m *Manager) XrayInfo(ctx context.Context, n *store.Node) (*contract.XrayManagerState, error) {
+	var out contract.XrayManagerState
+	if err := m.call(ctx, n, http.MethodGet, "/v1/xray", nil, &out, 30*time.Second); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// XrayInstall switches the node to an official Xray release ("bundled" =
+// the build of the node's release). The agent downloads, verifies, tests,
+// switches and smoke-tests, and switches back by itself on failure.
+func (m *Manager) XrayInstall(ctx context.Context, n *store.Node, version, by string) (*contract.XrayManagerState, error) {
+	var out contract.XrayManagerState
+	if err := m.call(ctx, n, http.MethodPost, "/v1/xray/install", map[string]string{"version": version, "by": by}, &out, 6*time.Minute); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// XrayRollback switches the node back to its previous Xray version.
+func (m *Manager) XrayRollback(ctx context.Context, n *store.Node, by string) (*contract.XrayManagerState, error) {
+	var out contract.XrayManagerState
+	if err := m.call(ctx, n, http.MethodPost, "/v1/xray/rollback", map[string]string{"by": by}, &out, 6*time.Minute); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // ConfigureIP asks the agent to add an address assigned at the provider
 // to the node's OS (v1.6.0, feature configure_ip).
 func (m *Manager) ConfigureIP(ctx context.Context, n *store.Node, local string) (map[string]any, error) {

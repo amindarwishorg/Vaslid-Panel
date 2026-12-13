@@ -102,6 +102,13 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/nodes/{id}/ips/discover", need(auth.PermNodes, s.discoverNodeIPs))
 	m.HandleFunc("POST /api/nodes/{id}/ips/sync", need(auth.PermNodes, s.syncNodeIPs))
 	m.HandleFunc("POST /api/nodes/{id}/ips/configure", need(auth.PermNodes, s.configureNodeIP))
+	// v1.6.0: Xray version manager
+	m.HandleFunc("GET /api/xray/releases", need(auth.PermNodes, s.listXrayReleases))
+	m.HandleFunc("POST /api/xray/auto/run", need(auth.PermNodes, s.runXrayAuto))
+	m.HandleFunc("GET /api/nodes/{id}/xray", need(auth.PermNodes, s.nodeXray))
+	m.HandleFunc("POST /api/nodes/{id}/xray/install", need(auth.PermNodes, s.installNodeXray))
+	m.HandleFunc("POST /api/nodes/{id}/xray/rollback", need(auth.PermNodes, s.rollbackNodeXray))
+	m.HandleFunc("PUT /api/nodes/{id}/xray/auto", need(auth.PermNodes, s.autoNodeXray))
 	m.HandleFunc("POST /api/nodes/{id}/ips/bulk", need(auth.PermNodes, s.bulkNodeIPs))
 	m.HandleFunc("GET /api/ips", need(auth.PermNodes, s.listAllIPs))
 	m.HandleFunc("POST /api/nodes/{id}/egress-mode", need(auth.PermNodes, s.setEgressMode))

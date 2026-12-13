@@ -173,6 +173,7 @@ func run() error {
 
 	go mgr.Run(ctx)
 	go srv.PingLoop(ctx)
+	go srv.XrayAutoLoop(ctx) // v1.6.0: automatic Xray updates (off unless enabled per node)
 	go func() {
 		t := time.NewTicker(5 * time.Second)
 		defer t.Stop()

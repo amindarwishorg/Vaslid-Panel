@@ -41,6 +41,8 @@ type Config struct {
 	DryRun bool `json:"dry_run,omitempty"`
 	// SysRoot prefixes system paths (/etc/swanctl, /etc/ppp...) in tests.
 	SysRoot string `json:"sys_root,omitempty"`
+	// XrayReleaseBase overrides the Xray release download URL (tests).
+	XrayReleaseBase string `json:"-"`
 	// IMDSBase overrides the EC2 metadata URL (tests).
 	IMDSBase string `json:"-"`
 }
@@ -75,6 +77,7 @@ type Agent struct {
 	net     *Netfilter
 	tun     *tunnelMgr
 	bench   *benchState
+	xm      *xrayMgr // v1.6.0 Xray version manager
 	certs   *CertManager
 	hy      *HysteriaClient
 
@@ -177,6 +180,7 @@ func New(cfg Config, r Runner, log *slog.Logger) (*Agent, error) {
 		net:      &Netfilter{Runner: r, TmpDir: cfg.DataDir},
 		tun:      newTunnelMgr(),
 		bench:    &benchState{},
+		xm:       &xrayMgr{},
 		certs:    &CertManager{Dir: filepath.Join(cfg.EtcDir, "certs"), CacheDir: filepath.Join(cfg.DataDir, "acme"), Log: log, Sync: cfg.DryRun},
 		hy:       &HysteriaClient{HTTP: &http.Client{Timeout: 5 * time.Second}, Secret: secret},
 		services: map[string]*contract.ServiceStatus{}, reshapeCh: make(chan struct{}, 1), kickedUsers: map[int64]kick{}, kickedXray: map[string]kick{}, kickedHy: map[string]kick{},
@@ -491,7 +495,7 @@ func (a *Agent) reshapeForce(ctx context.Context) {
 }
 
 func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []string, plan *NetPlan) error {
-	rt := &XrayRuntime{Bin: filepath.Join(a.Cfg.BinDir, "xray"), Dir: filepath.Join(a.Cfg.EtcDir, "xray"), Runner: a.Runner}
+	rt := &XrayRuntime{Bin: a.xrayBin(), Dir: filepath.Join(a.Cfg.EtcDir, "xray"), Runner: a.Runner}
 	if st.Xray == nil || len(st.Xray.Inbounds) == 0 {
 		os.Remove(rt.ConfigPath())
 		os.Remove(a.xrayAppliedPath())
@@ -1312,7 +1316,7 @@ func (a *Agent) CollectOnce(ctx context.Context) error {
 	}
 	var sessions []contract.Session
 	if st.Xray != nil && len(st.Xray.Inbounds) > 0 {
-		rt := &XrayRuntime{Bin: filepath.Join(a.Cfg.BinDir, "xray"), Runner: a.Runner}
+		rt := &XrayRuntime{Bin: a.xrayBin(), Runner: a.Runner}
 		if d, err := rt.Collect(ctx); err == nil {
 			// Emails carry the protocol (u7.vless). Counters of the pre-0.1
 			// form (u7) are attributed to the user's first xray protocol.

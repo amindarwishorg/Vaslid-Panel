@@ -478,7 +478,7 @@ func (a *Agent) XrayDrift(ctx context.Context, spec *contract.XraySpec) []string
 	if a.Cfg.DryRun || spec == nil {
 		return nil
 	}
-	rt := &XrayRuntime{Bin: filepath.Join(a.Cfg.BinDir, "xray"), Runner: a.Runner}
+	rt := &XrayRuntime{Bin: a.xrayBin(), Runner: a.Runner}
 	var drift []string
 	for _, ib := range spec.Inbounds {
 		out, err := a.xrayAPI(ctx, rt, "inboundusercount", "-tag="+ib.Tag)
@@ -523,7 +523,7 @@ func (a *Agent) healXray(ctx context.Context) {
 			// The config on disk could not be written: restarting would load
 			// users that must be gone (real node, disk full: a held user came
 			// back). Remove the extra users live and keep xray running.
-			rt := &XrayRuntime{Bin: filepath.Join(a.Cfg.BinDir, "xray"), Dir: filepath.Join(a.Cfg.EtcDir, "xray"), Runner: a.Runner}
+			rt := &XrayRuntime{Bin: a.xrayBin(), Dir: filepath.Join(a.Cfg.EtcDir, "xray"), Runner: a.Runner}
 			spec := a.withSSPlaceholder(st.Xray)
 			noCert := func(contract.XrayInbound) (string, string) { return "", "" }
 			err := a.xrayRemoveLive(ctx, rt, a.loadXrayApplied(), &spec, noCert)

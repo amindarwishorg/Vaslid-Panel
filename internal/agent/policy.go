@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -415,7 +414,7 @@ func (a *Agent) fastRemove(ctx context.Context, uids []int64) {
 	a.mu.Unlock()
 	var wg sync.WaitGroup
 	if prev := a.loadXrayApplied(); prev != nil {
-		rt := &XrayRuntime{Bin: filepath.Join(a.Cfg.BinDir, "xray"), Runner: a.Runner}
+		rt := &XrayRuntime{Bin: a.xrayBin(), Runner: a.Runner}
 		for _, ib := range prev.Spec.Inbounds {
 			var emails []string
 			for _, u := range ib.Users {
