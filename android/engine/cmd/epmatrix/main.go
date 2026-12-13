@@ -112,6 +112,7 @@ var (
 	dumpCfg  = flag.Int64("dump", 0, "write the engine config of this endpoint id to stderr with credentials masked")
 	timeout  = flag.Duration("timeout", 25*time.Second, "per-check timeout")
 	logout   = flag.Bool("logout", false, "sign the device out and exit")
+	bases    = flag.Bool("bases", false, "print the official app addresses from /account and whoami's device id, then exit")
 	child    = flag.String("child", "", "internal: test the endpoint in this file (JSON) and print the result")
 	wgMTU    = flag.Int("wgmtu", 0, "override the WireGuard MTU of endpoints (diagnostics)")
 	hardMax  = flag.Duration("hard", 150*time.Second, "kill an endpoint test after this long")
@@ -137,6 +138,22 @@ func main() {
 		return
 	}
 	ensureAccess(st)
+	if *bases {
+		var acc struct {
+			Bases []string `json:"bases"`
+		}
+		var who struct {
+			DeviceID int64 `json:"device_id"`
+		}
+		if err := appReq(st, "GET", "/account", nil, &acc); err != nil {
+			fatal("account: %v", err)
+		}
+		if err := appReq(st, "GET", "/whoami", nil, &who); err != nil {
+			fatal("whoami: %v", err)
+		}
+		fmt.Printf("bases %v; whoami device %d\n", acc.Bases, who.DeviceID)
+		return
+	}
 	var cfg struct {
 		Version   string            `json:"version"`
 		Blocked   string            `json:"blocked"`
