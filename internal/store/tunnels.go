@@ -488,6 +488,12 @@ func (s *Store) SetTunnelPorts(ctx context.Context, t *Tunnel, ingressIP string,
 			return err
 		}
 		for _, p := range ports {
+			// a port kept by a disabled tunnel goes to the enabled one
+			// (RelayPortsInUse no longer counts it)
+			if _, err := tx.ExecContext(ctx, `DELETE FROM tunnel_ports WHERE relay_node_id=? AND ingress_ip=? AND proto=? AND ingress_port=? AND tunnel_id<>?
+				AND tunnel_id IN (SELECT id FROM tunnels WHERE enabled=0)`, t.RelayNodeID, ingressIP, p.Proto, p.IngressPort, t.ID); err != nil {
+				return err
+			}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO tunnel_ports(tunnel_id,relay_node_id,ingress_ip,proto,ingress_port,exit_port,kind) VALUES(?,?,?,?,?,?,?)`,
 				t.ID, t.RelayNodeID, ingressIP, p.Proto, p.IngressPort, p.ExitPort, p.Kind); err != nil {
 				if strings.Contains(err.Error(), "UNIQUE") {
