@@ -285,6 +285,7 @@ async function doAssign(u) {
                 <div class="small bad-text ltr" v-if="data.readiness[ip.id].detail && data.readiness[ip.id].detail !== ip.last_error" data-testid="ippool-ready-detail">{{ readyDetail(data.readiness[ip.id].detail) }}</div></div>
               <span :class="ip.os_state === 'ok' ? 'good-text' : ip.os_state === 'missing' ? 'bad-text' : 'muted'">{{ t({ ok: 'تنظیم‌شده', missing: 'تنظیم نشده', unknown: 'نامشخص' }[ip.os_state] || ip.os_state) }}</span>
               <div v-if="ip.missing_since" class="bad-text">{{ t('در همگام‌سازی پیدا نشد') }}</div>
+              <button v-if="ip.os_state === 'missing' && (data.features || []).includes('configure_ip')" class="sm primary" data-testid="ippool-row-configure" :disabled="!!confBusy[ip.local_ip]" @click="configureOS(ip)"><Icon name="bolt" />{{ t('تنظیم روی سیستم‌عامل نود') }}</button>
               <div v-if="ip.checked_at" class="muted ltr">{{ toFa(dt(ip.checked_at)) }}</div></td>
  <td class="row" style="gap:4px;flex-wrap:wrap">
               <span v-if="busy[ip.id]" class="muted small" data-testid="ippool-busy">…</span>
