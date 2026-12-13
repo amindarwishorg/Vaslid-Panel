@@ -13,6 +13,9 @@ if (typeof document !== 'undefined') watchEffect(() => {
 
 export const en = {
   // v1.6.0: IP readiness
+  'تنظیم روی سیستم‌عامل نود': 'Configure on the node OS',
+  'ابتدا آدرس را روی سیستم‌عامل نود تنظیم کنید': 'Configure the address on the node OS first',
+  'آدرس روی نود تنظیم شد؛ همگام‌سازی…': 'Address configured on the node; syncing…',
   'آدرس روی سیستم‌عامل نود تنظیم نشده (netplan / ip addr)': 'The address is not configured on the node OS (netplan / ip addr)',
   'نود آفلاین است': 'The node is offline',
   'در حال پیکربندی': 'Configuring',

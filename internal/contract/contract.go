@@ -495,6 +495,10 @@ type CertStatus struct {
 // FeatureCertStatus: the agent reports Status.Certs (v1.6.0).
 const FeatureCertStatus = "cert_status"
 
+// FeatureConfigureIP: POST /v1/ips/configure adds an address assigned at
+// the provider (EC2 metadata, Hetzner Floating IP) to the OS (v1.6.0).
+const FeatureConfigureIP = "configure_ip"
+
 // ServiceStatus describes a data-plane daemon.
 type ServiceStatus struct {
 	Name    string   `json:"name"`

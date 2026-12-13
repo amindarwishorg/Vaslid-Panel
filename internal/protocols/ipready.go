@@ -32,7 +32,9 @@ type nodeHealth struct {
 }
 
 // IPReadinessOf computes the readiness of the addresses of node n.
-func IPReadinessOf(n *store.Node, ips []*store.NodeIP) map[int64]IPReadiness {
+// nodeWide: the node has cores on its shared addresses (they serve on the
+// main address too).
+func IPReadinessOf(n *store.Node, ips []*store.NodeIP, nodeWide bool) map[int64]IPReadiness {
 	var h nodeHealth
 	if len(n.Health) > 0 {
 		json.Unmarshal(n.Health, &h)
@@ -52,7 +54,11 @@ func IPReadinessOf(n *store.Node, ips []*store.NodeIP) map[int64]IPReadiness {
 	}
 	out := map[int64]IPReadiness{}
 	for _, ip := range ips {
-		out[ip.ID] = readiness(n, ip, obs, certs)
+		r := readiness(n, ip, obs, certs)
+		if r.State == ReadyReady && nodeWide && ip.Kind == "primary" {
+			r.State = ReadyOnline
+		}
+		out[ip.ID] = r
 	}
 	return out
 }

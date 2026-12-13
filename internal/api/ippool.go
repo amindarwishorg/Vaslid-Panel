@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"net"
 	"log"
 	"net/http"
 	"strconv"
@@ -37,6 +38,19 @@ func (s *Server) coresOnNode(ctx context.Context, nodeID int64) []int64 {
 		}
 	}
 	return ids
+}
+
+// nodeWideCores: the node has cores on its shared addresses (no pool IP).
+func (s *Server) nodeWideCores(ctx context.Context, nodeID int64) bool {
+	cs, _ := s.S.ListCores(ctx, "")
+	for _, c := range cs {
+		for _, cn := range c.Nodes {
+			if cn.NodeID == nodeID && cn.IPID == nil {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // bindable: protocols whose core can be bound to one IP (every protocol
@@ -103,7 +117,7 @@ func (s *Server) listNodeIPs(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"ips": ips, "counts": counts, "total": len(ips), "events": events,
-		"readiness": protocols.IPReadinessOf(n, ips),
+		"readiness": protocols.IPReadinessOf(n, ips, s.nodeWideCores(r.Context(), n.ID)),
 		"supported": protocols.NodeHasFeature(n, protocols.FeatureIPPool),
 		"access":    protocols.NodeHasFeature(n, protocols.FeatureIPAccess),
 		"l2tp":      protocols.NodeHasFeature(n, protocols.FeatureL2TPPool),
@@ -117,6 +131,38 @@ func (s *Server) listNodeIPs(w http.ResponseWriter, r *http.Request) {
 		"sync_error":   syncErr,
 		"user_names":   s.S.UsernamesByIDs(r.Context(), uids),
 	})
+}
+
+// configureNodeIP: POST /api/nodes/{id}/ips/configure {local_ip} — the
+// agent adds an address assigned at the provider (shown "(not configured)"
+// by discovery) to the OS, then the pool is synced (v1.6.0).
+func (s *Server) configureNodeIP(w http.ResponseWriter, r *http.Request) {
+	n, _, ok := s.nodeAndIP(w, r)
+	if !ok {
+		return
+	}
+	if !protocols.NodeHasFeature(n, contract.FeatureConfigureIP) {
+		badRequest(w, "ایجنت این نود تنظیم خودکار IP را پشتیبانی نمی‌کند؛ نود را آپدیت کنید یا آدرس را دستی روی سیستم‌عامل تنظیم کنید")
+		return
+	}
+	var in struct {
+		LocalIP string `json:"local_ip"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if ip := net.ParseIP(in.LocalIP); ip == nil || ip.To4() == nil {
+		badRequest(w, "آدرس محلی باید IPv4 معتبر باشد")
+		return
+	}
+	out, err := s.Nodes.ConfigureIP(r.Context(), n, in.LocalIP)
+	if err != nil {
+		writeJSON(w, 502, map[string]string{"error": "تنظیم آدرس روی نود انجام نشد: " + err.Error()})
+		return
+	}
+	s.audit(r, "ip_configured", n.Name, in.LocalIP)
+	writeJSON(w, 200, out)
 }
 
 func (s *Server) addNodeIP(w http.ResponseWriter, r *http.Request) {
@@ -312,7 +358,7 @@ func (s *Server) discoverNodeIPs(w http.ResponseWriter, r *http.Request) {
 // nodeFeatures: the capabilities the node's agent announced.
 func nodeFeatures(n *store.Node) []string {
 	out := []string{}
-	for _, f := range []string{protocols.FeatureIPPool, protocols.FeatureL2TPPool, protocols.FeatureSharedMainListen, protocols.FeatureIPAccess, "agent-guard-1"} {
+	for _, f := range []string{protocols.FeatureIPPool, protocols.FeatureL2TPPool, protocols.FeatureSharedMainListen, protocols.FeatureIPAccess, "agent-guard-1", contract.FeatureConfigureIP} {
 		if protocols.NodeHasFeature(n, f) {
 			out = append(out, f)
 		}

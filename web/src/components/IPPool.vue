@@ -179,6 +179,17 @@ async function discover() {
   disc.value = { busy: true }
   try { disc.value = await get(`/nodes/${props.nodeId}/ips/discover`) } catch (e) { disc.value = { error: e.message } }
 }
+// v1.6.0: the agent adds an address assigned at the provider to the OS
+// (no reinstall, no netplan edit), then the pool is synced
+const confBusy = ref({})
+async function configureOS(a) {
+  confBusy.value = { ...confBusy.value, [a.local_ip]: true }
+  try {
+    await act(() => post(`/nodes/${props.nodeId}/ips/configure`, { local_ip: a.local_ip }), t('آدرس روی نود تنظیم شد؛ همگام‌سازی…'))
+    disc.value = null
+    await sync()
+  } catch { /* shown by act */ } finally { confBusy.value = { ...confBusy.value, [a.local_ip]: false } }
+}
 function addDiscovered(a) {
   disc.value = null
   openForm(null, { public_ip: a.public_ip || '', local_ip: a.local_ip, provider: a.provider || 'manual', region: a.region || '',
@@ -344,7 +355,10 @@ async function doAssign(u) {
           <tbody><tr v-for="a in disc.addrs" :key="a.local_ip">
             <td class="ltr">{{ a.local_ip }}/{{ a.prefix }} <span class="badge" v-if="a.primary">{{ t('اصلی') }}</span></td>
             <td class="ltr">{{ a.public_ip || '—' }}</td><td class="ltr">{{ a.iface }}</td>
-            <td><span v-if="a.in_pool" class="muted small">{{ t('در Pool') }}</span><button v-else-if="!a.primary" class="sm" @click="addDiscovered(a)"><Icon name="plus" />{{ t('افزودن') }}</button></td>
+            <td><span v-if="a.in_pool" class="muted small">{{ t('در Pool') }}</span>
+              <button v-else-if="a.iface === '(not configured)' && (data.features || []).includes('configure_ip')" class="sm primary" data-testid="ippool-configure" :disabled="!!confBusy[a.local_ip]" @click="configureOS(a)"><Icon name="bolt" />{{ t('تنظیم روی سیستم‌عامل نود') }}</button>
+              <span v-else-if="a.iface === '(not configured)'" class="small muted">{{ t('ابتدا آدرس را روی سیستم‌عامل نود تنظیم کنید') }}</span>
+              <button v-else-if="!a.primary" class="sm" @click="addDiscovered(a)"><Icon name="plus" />{{ t('افزودن') }}</button></td>
           </tr></tbody>
         </table>
       </template>

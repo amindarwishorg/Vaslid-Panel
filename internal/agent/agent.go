@@ -1745,6 +1745,7 @@ func (a *Agent) Loop(ctx context.Context) {
 	}()
 	// a certificate obtained in the background: re-apply so the services
 	// switch from the temporary self-signed certificate to it
+	a.restoreOSAddrs(ctx)
 	a.certs.Runner, a.certs.LocalFor = a.Runner, a.acmeLocalFor
 	SweepACMERedirect(ctx, a.Runner)
 	a.certs.OnObtained = func() {

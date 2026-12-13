@@ -1101,6 +1101,16 @@ func (m *Manager) DiscoverIPs(ctx context.Context, n *store.Node) (*contract.Dis
 	return &out, nil
 }
 
+// ConfigureIP asks the agent to add an address assigned at the provider
+// to the node's OS (v1.6.0, feature configure_ip).
+func (m *Manager) ConfigureIP(ctx context.Context, n *store.Node, local string) (map[string]any, error) {
+	var out map[string]any
+	if err := m.call(ctx, n, http.MethodPost, "/v1/ips/configure", map[string]string{"local_ip": local}, &out, 30*time.Second); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // syncL2TPHosts creates the per-IP L2TP hosts of a node whose agent now
 // serves L2TP on dedicated addresses (upgrade from v1.0.1, where owners
 // dialed L2TP on the main address). Like every automatic host they are

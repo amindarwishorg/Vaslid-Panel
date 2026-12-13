@@ -24,9 +24,10 @@ func TestIPReadiness(t *testing.T) {
 		{ID: 7, Status: store.IPAvailable, Domain: "ok.example.com", CoreIDs: []int64{1}},
 		{ID: 8, Status: store.IPAvailable},
 		{ID: 9, Status: store.IPProvisioning},
+		{ID: 10, Status: store.IPAssigned, Kind: "primary"},
 	}
-	want := map[int64]string{1: ReadyDisabled, 2: ReadyError, 3: ReadyError, 4: ReadyError, 5: ReadyCertPending, 6: ReadyError, 7: ReadyOnline, 8: ReadyReady, 9: ReadyConfiguring}
-	got := IPReadinessOf(n, ips)
+	want := map[int64]string{1: ReadyDisabled, 2: ReadyError, 3: ReadyError, 4: ReadyError, 5: ReadyCertPending, 6: ReadyError, 7: ReadyOnline, 8: ReadyReady, 9: ReadyConfiguring, 10: ReadyOnline}
+	got := IPReadinessOf(n, ips, true)
 	for id, w := range want {
 		if got[id].State != w {
 			t.Errorf("ip %d: %+v, want %s", id, got[id], w)
@@ -36,7 +37,7 @@ func TestIPReadiness(t *testing.T) {
 		t.Errorf("detail %q", got[6].Detail)
 	}
 	n.AppliedRevision = 4
-	if s := IPReadinessOf(n, ips[7:8])[8].State; s != ReadyConfiguring {
+	if s := IPReadinessOf(n, ips[7:8], true)[8].State; s != ReadyConfiguring {
 		t.Errorf("pending apply: %s", s)
 	}
 }

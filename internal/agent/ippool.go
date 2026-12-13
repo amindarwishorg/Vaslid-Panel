@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -820,13 +821,16 @@ type errStatus int
 
 func (e errStatus) Error() string { return "HTTP " + strconv.Itoa(int(e)) }
 
+// tunIfaceRe: relay tunnel interfaces (vt<slot>, 100.100.0.x).
+var tunIfaceRe = regexp.MustCompile(`^vt[0-9]+$`)
+
 // DiscoverIPs lists the node's IPv4 addresses and, on EC2, the public IP
 // associated with each private address.
 func (a *Agent) DiscoverIPs(ctx context.Context) contract.DiscoverResponse {
 	res := contract.DiscoverResponse{Addrs: []contract.LocalAddr{}}
 	mainSrc := a.mainSource(ctx)
 	for _, x := range a.localAddrs(ctx) {
-		if strings.HasPrefix(x.iface, "wg") || strings.HasPrefix(x.iface, "vsl") || strings.HasPrefix(x.iface, "ppp") || strings.HasPrefix(x.iface, "docker") {
+		if strings.HasPrefix(x.iface, "wg") || strings.HasPrefix(x.iface, "vsl") || strings.HasPrefix(x.iface, "ppp") || strings.HasPrefix(x.iface, "docker") || tunIfaceRe.MatchString(x.iface) {
 			continue
 		}
 		res.Addrs = append(res.Addrs, contract.LocalAddr{Iface: x.iface, LocalIP: x.ip, Prefix: x.prefix, Primary: x.ip == mainSrc})

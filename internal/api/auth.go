@@ -101,6 +101,7 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/nodes/{id}/ips", need(auth.PermNodes, s.addNodeIP))
 	m.HandleFunc("GET /api/nodes/{id}/ips/discover", need(auth.PermNodes, s.discoverNodeIPs))
 	m.HandleFunc("POST /api/nodes/{id}/ips/sync", need(auth.PermNodes, s.syncNodeIPs))
+	m.HandleFunc("POST /api/nodes/{id}/ips/configure", need(auth.PermNodes, s.configureNodeIP))
 	m.HandleFunc("POST /api/nodes/{id}/ips/bulk", need(auth.PermNodes, s.bulkNodeIPs))
 	m.HandleFunc("GET /api/ips", need(auth.PermNodes, s.listAllIPs))
 	m.HandleFunc("POST /api/nodes/{id}/egress-mode", need(auth.PermNodes, s.setEgressMode))
