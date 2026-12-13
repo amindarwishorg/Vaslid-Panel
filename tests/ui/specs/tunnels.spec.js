@@ -66,7 +66,13 @@ test('TUN-UI-02 create a tunnel: validation, IPsec notice, path client → relay
   // the IPsec engine explains what it cannot carry
   await page.getByTestId('tf-engine').selectOption('ipsec')
   await expect(f).toContainText('IKEv2، XAuth و L2TP')
+  // v1.6.0 carrier engines are offered and explained
+  await page.getByTestId('tf-engine').selectOption('wg-reality')
+  await expect(page.getByTestId('tf-engine-hint')).toContainText('REALITY')
+  await page.getByTestId('tf-engine').selectOption('wg-hysteria2')
+  await expect(page.getByTestId('tf-engine-hint')).toContainText('Hysteria2')
   await page.getByTestId('tf-engine').selectOption('wireguard')
+  await expect(page.getByTestId('tf-engine-hint')).toHaveCount(0)
   await page.getByTestId('tf-domain').fill(`tun-${fx.id}.example.com`)
   await page.getByTestId('tf-save').click()
   await expect(f).toBeHidden()
