@@ -839,7 +839,7 @@ func (a *Agent) tunHeal(ctx context.Context) {
 		}
 		var herr error
 		switch t.Engine {
-		case contract.TunnelWireGuard:
+		case contract.TunnelWireGuard, contract.TunnelWGReality, contract.TunnelWGHysteria:
 			herr = a.tunWireGuard(ctx, t)
 		case contract.TunnelIPsec:
 			herr = a.tunXFRM(ctx, t, DetectMainIface(ctx, a.Runner))
@@ -891,7 +891,7 @@ func (a *Agent) tunCollect(ctx context.Context) {
 		rx := readUint(a.Cfg.sys("/sys/class/net/" + dev + "/statistics/rx_bytes"))
 		tx := readUint(a.Cfg.sys("/sys/class/net/" + dev + "/statistics/tx_bytes"))
 		upd.RxBytes, upd.TxBytes = rx, tx
-		if t.Engine == contract.TunnelWireGuard {
+		if contract.IsWGEngine(t.Engine) {
 			if out, err := a.Runner.Run(ctx, "wg", "show", dev, "latest-handshakes"); err == nil {
 				for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 					if f := strings.Fields(l); len(f) == 2 {

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -276,3 +278,26 @@ func freeTCP(t *testing.T) int {
 	return l.Addr().(*net.TCPAddr).Port
 }
 
+
+// TestCarrierHealAndHandshake: a carrier tunnel's interface is healed like
+// WireGuard's and its handshake age is collected (found on the real relay:
+// the panel showed "no handshake" for a working carrier tunnel).
+func TestCarrierHealAndHandshake(t *testing.T) {
+	r, _ := carrierPair(t, contract.TunnelWGReality)
+	sys := t.TempDir()
+	os.MkdirAll(filepath.Join(sys, "sys/class/net/vt7"), 0o755)
+	os.WriteFile(filepath.Join(sys, "sys/class/net/vt7/flags"), []byte("0x1090\n"), 0o644)
+	ts := strconv.FormatInt(time.Now().Unix()-30, 10)
+	fr := &FakeRunner{Outputs: map[string][]byte{"wg show vt7 latest-handshakes": []byte("peerkey=\t" + ts + "\n")}}
+	a := &Agent{Runner: fr, Cfg: Config{SysRoot: sys, DataDir: t.TempDir()}, tun: newTunnelMgr()}
+	a.tun.applied[7] = r
+	a.tun.status[r.ID] = &contract.TunnelStatus{ID: r.ID, Up: true}
+	a.tunHeal(context.Background())
+	if !strings.Contains(strings.Join(fr.Calls, "\n"), "wg syncconf vt7") {
+		t.Fatalf("carrier interface not healed: %v", fr.Calls)
+	}
+	a.tunCollect(context.Background())
+	if age := a.tun.status[r.ID].HandshakeAge; age < 29 || age > 40 {
+		t.Fatalf("handshake age %d", age)
+	}
+}
