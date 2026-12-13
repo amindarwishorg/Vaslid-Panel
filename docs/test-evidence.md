@@ -268,6 +268,95 @@ outlived the harness's stop, so the "after" snapshot came from the same old
 binary. The harness now refuses to start while the port is taken and
 records each snapshot's schema.
 
+### V-24 app behaviours on 1.3.0-rc.1 (emulator `vaslid-test`, ded1)
+
+| Behaviour | Result |
+|---|---|
+| Tabs (Account / Protocol / Connection) | all three, RTL order |
+| Protocol tab | servers hetzner-node and aws-california; groups Xray · 10, Hysteria2, WireGuard, IKEv2; 9 and 11 endpoint rows |
+| Refresh | "آخرین به‌روزرسانی: همین الان" |
+| Group test (Xray, hetzner-node) | 8 of 10 rows with a latency (165–171 ms), measured from the phone outside the VPN |
+| Connect | VLESS REALITY gRPC on hetzner-node: connected in 7 s, exit 91.107.255.138 |
+| Switch while connected | selecting trojan-gRPC on aws-california: the app reconnected by itself in 3 s, exit 18.145.66.11 (OWNER VERIFIED behaviour, kept) |
+| Disconnect | «قطع» |
+| Account tab | username, about, legal (licences, source), licences, source, logout |
+
+### V-31 concurrent flows (8 / 32 / 64), before the fix below
+
+Each flow is one 4 MB download plus one 1 MB upload, all at the same time.
+Uploads are counted by the receiver (`flows.sh`). The client is the test
+panel host.
+
+| Path | 8 | 32 | 64 |
+|---|---|---|---|
+| Xray direct, Hetzner node | all complete | all complete | all complete |
+| Xray direct, AWS node | all complete | all complete | all complete |
+| WireGuard via relay (tunnel 1), ICMP passed / filtered | all complete | all complete | all complete |
+| IKEv2 direct, AWS node / Hetzner node (32 flows) | — | all complete | — |
+| IKEv2 via relay (tunnel 2, IPsec engine), ICMP passed / filtered | all complete | **downloads complete, uploads 0/32** | **downloads complete, uploads 0–2/64** |
+
+16 flows through tunnel 2 passed; 32 stalled every upload at once (client
+`ss`: cwnd 1, RTO ~20 s, backoff 5). The tunnel itself stayed up: a 1300-byte
+ping went through during the stall. On the exit, `XfrmInStateProtoError`
+(ESP integrity failures on the client's SA) rose by about 7,100 in one run,
+while the relay's fragment counters and the exit's reassembly counters
+stayed clean (34,800 packets → 69,600 fragments, 1 reassembly failure).
+
+Cause: the client's ESP-in-UDP packets leave with DF and **IP ID 0**
+(tcpdump: `id 0, offset 0, flags [DF]`). The relay clears DF so it can
+fragment them inside the tunnel (V-01/V-02), so every fragment carries
+ID 0. With many packets in flight, the exit's reassembly combines
+fragments of different packets, and ESP rejects the result.
+
+Two fixes:
+
+- **Relay (dev.403):** the DF-clear rule also sets a fresh IP ID from a
+  counter (`ip id set numgen inc mod 65536 << 16`). Without the shift, nft
+  writes the first two bytes of the network-order 32-bit value, which are
+  always 0.
+- **Nodes (dev.404):** client CHILD_SAs get `replay_window = 1024`, against
+  strongSwan's default of 32.
+
+`TestRealTunnelDFClear` (real kernel, as root, on the test panel host) now
+checks that the datagrams arrive with distinct IDs. Without the fix it fails
+(`20 1`); with it, it passes.
+
+After the fixes, IKEv2 via relay (tunnel 2):
+
+| Flows | ICMP passed | ICMP filtered |
+|---|---|---|
+| 8 | all complete, 90 Mbit/s | all complete, 90 Mbit/s |
+| 32 | all complete, 221 Mbit/s | all complete, 178–247 Mbit/s |
+| 64 | all complete, 175 Mbit/s | all complete, 92–101 Mbit/s |
+
+On the exit, `XfrmInStateProtoError` stayed at 0 new and
+`XfrmInStateSeqError` at 0 new during the last 32+64 run; before the
+replay-window change that counter had risen by about 31,000 in one run.
+WireGuard via relay (tunnel 1) still completes 8 / 32 / 64.
+
+### V-30 Doze / battery (emulator `vaslid-test`, 1.3.0-rc.1, ded1)
+
+The run went:
+
+1. Connected to trojan-gRPC on aws-california (exit 18.145.66.11).
+2. Reset batterystats, simulated unplugging, turned the screen off, and ran
+   `dumpsys deviceidle force-idle` (deep state `IDLE`). The app is **not**
+   on the idle whitelist.
+3. Probed through the VPN from the device shell: exit 18.145.66.11 at
+   +5 s and at +180 s, still `IDLE`.
+4. Left Doze: the app was still connected (no reconnect) and the exit
+   answered.
+
+Battery for the 185 s unplugged with the screen off:
+
+- Foreground service: 3 m 4 s.
+- Wakelocks: only the system's own (ActivityManager-Sleep 77 ms,
+  WifiSuspend 26 ms).
+- Wakeup alarms: one (NETWORK_LINGER_COMPLETE).
+
+The emulator cannot measure real battery drain or radio power. That part
+is for a physical phone.
+
 ### V-36 app upgrade paths to 1.3.0-rc.1 (emulator `vaslid-test`)
 
 The official APKs 1.0.0 (v1.3.0 release), 1.1.0 (v1.4.0) and 1.2.0 (v1.5.0)
