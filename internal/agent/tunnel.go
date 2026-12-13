@@ -32,16 +32,17 @@ import (
 // unmarked traffic, the management plane is never in a tunnel.
 
 const (
-	tunMarkBase  = 0x40000000
-	tunMarkMask  = "0xf000ffff"
-	tunTableBase = 3000
-	tunSrcPref   = 1298 // exit: replies of kernel servers (WireGuard) by source port
-	tunSrcDrop   = 1299 // ... unreachable without the tunnel (strict)
-	tunRulePref  = 1300 // lookup the tunnel table
-	tunDropPref  = 1301 // unreachable when the table has no route (fail-closed)
-	tunProbePort = 51899
-	tunMaxSlot   = 16000 // 16001.. are benchmark slots
-	tunBenchMax  = 16100
+	tunMarkBase    = 0x40000000
+	tunMarkMask    = "0xf000ffff"
+	tunMarkMaskVal = 0xf000ffff
+	tunTableBase   = 3000
+	tunSrcPref     = 1298 // exit: replies of kernel servers (WireGuard) by source port
+	tunSrcDrop     = 1299 // ... unreachable without the tunnel (strict)
+	tunRulePref    = 1300 // lookup the tunnel table
+	tunDropPref    = 1301 // unreachable when the table has no route (fail-closed)
+	tunProbePort   = 51899
+	tunMaxSlot     = 16000 // 16001.. are benchmark slots
+	tunBenchMax    = 16100
 )
 
 // ipsecTunOverhead: IPv4 + UDP + the largest ESP overhead of a client's
@@ -214,6 +215,7 @@ type tunnelMgr struct {
 	applied  map[int]contract.TunnelSpec // slot -> spec
 	status   map[int64]*contract.TunnelStatus
 	lastIPT  string
+	lastDF   string               // last applied RenderTunnelDF
 	probes   map[int]*net.UDPConn // slot -> echo responder on the inner address
 	ctr      map[int][3]uint64    // slot -> rx, tx, unix time (rates)
 	egress   map[int]time.Time    // slot -> last egress check
@@ -578,6 +580,9 @@ func (a *Agent) tunFirewall(ctx context.Context, specs []contract.TunnelSpec) er
 		}
 		a.tun.lastIPT = ipt
 	}
+	if err := a.tunDF(ctx, specs); err != nil {
+		return fmt.Errorf("df: %v", err)
+	}
 	n := a.net
 	n.hook(ctx, "mangle", "PREROUTING", "VASLID-TUN-PRE", "I")
 	n.hook(ctx, "mangle", "OUTPUT", "VASLID-TUN-OUT", "A") // after the shaper's marks: the routing bits win
@@ -586,6 +591,65 @@ func (a *Agent) tunFirewall(ctx context.Context, specs []contract.TunnelSpec) er
 	n.hook(ctx, "nat", "PREROUTING", "VASLID-TUN-NAT", "I")
 	n.hook(ctx, "filter", "INPUT", "VASLID-TUN-IN", "I")
 	n.hook(ctx, "filter", "FORWARD", "VASLID-TUN-FWD", "I")
+	return nil
+}
+
+// TunDFTable is the nftables table that lets the relay fragment clients'
+// packets inside a tunnel (v1.6.0).
+const TunDFTable = "ip vaslid_tun"
+
+// RenderTunnelDF renders the relay's DF-clear table. A client's full-size
+// UDP packet (WireGuard, ESP-in-UDP of IKEv2/XAuth/L2TP, QUIC) is up to
+// 1500 bytes with DF set (userspace WireGuard, kernel IPsec, Go sockets);
+// the tunnel carries 1420 (WireGuard) or 1400 (IPsec). Without this the
+// relay drops the packet and answers "fragmentation needed", which many
+// access networks (mobile in particular) filter: connected, the exit IP
+// shows, but every upload and HTTPS POST stalls (real, session 19, with a
+// client MTU that ignores the lowered one of the subscription). Clearing
+// DF on the packets entering a tunnel lets the relay fragment them; the
+// fragments travel inside the encrypted tunnel (the underlay never carries
+// IP fragments) and the exit reassembles them. TCP keeps its MSS clamp, so
+// it is not fragmented. The table is empty-and-removed on a node with no
+// relay tunnel. Priority -140: after the iptables mangle marks (-150) and
+// before routing (the forward MTU check).
+func RenderTunnelDF(specs []contract.TunnelSpec) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "add table %s\ndelete table %s\n", TunDFTable, TunDFTable)
+	var relay []contract.TunnelSpec
+	for _, t := range specs {
+		if t.Role == "relay" {
+			relay = append(relay, t)
+		}
+	}
+	if len(relay) == 0 {
+		return b.String()
+	}
+	sort.Slice(relay, func(i, j int) bool { return relay[i].Slot < relay[j].Slot })
+	fmt.Fprintf(&b, "add table %s\nadd chain %s pre { type filter hook prerouting priority -140; policy accept; }\n", TunDFTable, TunDFTable)
+	for _, t := range relay {
+		fmt.Fprintf(&b, "add rule %s pre meta mark & 0x%08x == 0x%08x ip frag-off & 0x4000 != 0 ip frag-off set ip frag-off & 0xbfff\n",
+			TunDFTable, tunMarkMaskVal, tunMarkBase|t.Slot)
+	}
+	return b.String()
+}
+
+func (a *Agent) tunDF(ctx context.Context, specs []contract.TunnelSpec) error {
+	doc := RenderTunnelDF(specs)
+	if doc == a.tun.lastDF {
+		return nil
+	}
+	f, err := os.CreateTemp(a.net.TmpDir, "tundf-*.nft")
+	if err != nil {
+		return err
+	}
+	f.WriteString(doc)
+	f.Close()
+	defer os.Remove(f.Name())
+	if out, err := a.Runner.Run(ctx, "nft", "-f", f.Name()); err != nil {
+		a.tun.lastDF = ""
+		return fmt.Errorf("%v %s", err, lastLines(string(out), 3))
+	}
+	a.tun.lastDF = doc
 	return nil
 }
 
