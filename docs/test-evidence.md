@@ -244,6 +244,38 @@ The UI explains this per engine.
   - no key is in the archive in plain text;
   - the archive was deleted afterwards.
 
+### V-28 IPsec accounting across rekeys (real, Hetzner node, user app1)
+
+The test client (charon in a netns on the panel host) rekeyed every 15 s.
+The payload was 8 MB up + 20 MB down + 60 MB paced at 1 MB/s (57 s); the
+panel charge was read before and 25 s after.
+
+| Protocol | Rekeys during the transfer | Moved | Charged |
+|---|---|---|---|
+| IKEv2 | child SA #5, IKE SA #4 | 88 MB | 91 MB |
+| XAuth (IKEv1) | child SA #5, IKE SA #5 | 88 MB | 92 MB |
+
+Neither double counting (a child counted again after a rekey) nor lost
+finals (a child deleted between polls). The rest is inner IP/TCP headers.
+
+### V-26 XAuth/L2TP PSK on one IP
+
+A protocol limitation, not a panel choice. In IKEv1 Main Mode the PSK is
+selected from the addresses before the peer's ID is known (the ID payload is
+encrypted with keys derived from that PSK, RFC 2409 §5.4). XAuth and L2TP
+clients (Android, iOS, Windows) use Main Mode, so one address has one PSK.
+Aggressive Mode would allow per-identity keys but exposes a crackable PSK
+hash, so it is not offered. Separate PSKs: put XAuth and L2TP on different
+IPs (per-IP independence verified on charon, known gap 51).
+
+### V-23 revoked device and restore (test)
+
+TestRestoreKeepsLaterRevocations covers this. An external device revoked
+after the backup stays revoked after the restore on the same panel: no
+link, no VPN credentials. A device active at both times stays active, and a
+restore onto another panel matches nothing. Without the fix the test fails
+("active again").
+
 ### V-17/V-18/V-19 app texts, Legal, exit IP (tests)
 
 - Store, API, app parser and UI tests listed in the plan.
