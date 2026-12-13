@@ -45,12 +45,8 @@ async function load() {
   if (can('settings')) {
     settings.value = await get('/app/settings')
     // v1.5.0: settings saved by older panels have no "about" (all shown)
-    settings.value.about = Object.assign({}, settings.value.about || {})
-    // v1.6.0: legal information and app texts (older settings have none)
-    settings.value.legal = Object.assign({}, settings.value.legal || {})
     textKeys.value = await get('/app/text-keys')
-    const tx = settings.value.texts || {}
-    settings.value.texts = Object.fromEntries(textKeys.value.map((k) => [k.key, { fa: tx[k.key]?.fa || '', en: tx[k.key]?.en || '' }]))
+    normalize()
     releases.value = await get('/app/releases')
   }
 }
@@ -63,11 +59,21 @@ const filteredDevices = computed(() => {
 })
 const confLabel = (c) => ({ strongbox: 'StrongBox', tee: 'TEE', software: t('نرم‌افزاری') }[c] || c)
 
+// older settings have no about/legal; the server keeps only the texts that
+// were changed: the form needs every key
+function normalize() {
+  const v = settings.value
+  v.about = Object.assign({}, v.about || {})
+  v.legal = Object.assign({}, v.legal || {})
+  const tx = v.texts || {}
+  v.texts = Object.fromEntries(textKeys.value.map((k) => [k.key, { fa: tx[k.key]?.fa || '', en: tx[k.key]?.en || '' }]))
+}
 async function saveSettings() {
   const s = { ...settings.value }
   s.texts = Object.fromEntries(Object.entries(s.texts || {}).filter(([, v]) => v.fa.trim() || v.en.trim()))
   for (const k of ['download_per_day', 'download_per_ip_day', 'download_per_browser_day', 'download_concurrent', 'download_rate_kbps', 'login_limit', 'max_devices', 'max_sessions', 'code_ttl_days', 'min_version_code']) s[k] = Number(s[k]) || 0
-  settings.value = await act(() => put('/app/settings', s), t('ذخیره شد'))
+  const out = await act(() => put('/app/settings', s), t('ذخیره شد'))
+  if (out) { settings.value = out; normalize() }
 }
 
 function pick(e) { upload.value.file = e.target.files[0] || null }
@@ -288,7 +294,7 @@ const evLabel = (k) => ({
           </div>
           <div class="app-preview" :dir="previewLang === 'fa' ? 'rtl' : 'ltr'" data-testid="texts-preview">
             <div class="row" style="justify-content:space-between"><b>{{ t('پیش‌نمایش') }}</b>
-              <span class="row" style="gap:4px"><button class="sm" :class="{ primary: previewLang === 'fa' }" @click="previewLang = 'fa'">فا</button><button class="sm" :class="{ primary: previewLang === 'en' }" @click="previewLang = 'en'">EN</button></span></div>
+              <span class="row" style="gap:4px"><button class="sm" :class="{ primary: previewLang === 'fa' }" @click="previewLang = 'fa'">{{ 'فا' }}</button><button class="sm" :class="{ primary: previewLang === 'en' }" @click="previewLang = 'en'">EN</button></span></div>
             <div class="pv-state">{{ appText('state_connected', previewLang) }}</div>
             <div class="muted small">{{ appText('selected_endpoint', previewLang) }}: REALITY · 🇩🇪</div>
             <div class="small" v-if="!settings.hide_exit_ip">{{ appText('exit_ip', previewLang) }}: 203.0.113.7</div>
