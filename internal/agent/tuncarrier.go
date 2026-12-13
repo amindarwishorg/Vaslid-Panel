@@ -95,7 +95,13 @@ func RenderCarrier(t contract.TunnelSpec, dir string) (string, map[string]string
 					"settings": map[string]any{"clients": []any{map[string]any{"id": c.UUID}}, "decryption": "none"},
 					"streamSettings": map[string]any{"network": "tcp", "security": "reality", "realitySettings": map[string]any{
 						"dest": c.ServerName + ":443", "serverNames": []string{c.ServerName}, "privateKey": c.RealityPriv, "shortIds": []string{c.ShortID}}}}},
-				"outbounds": []any{map[string]any{"tag": "wg", "protocol": "freedom"}, map[string]any{"tag": "deny", "protocol": "blackhole"}},
+				"outbounds": []any{map[string]any{"tag": "wg", "protocol": "freedom", "settings": map[string]any{
+					// Xray 26.x blocks loopback targets of a freedom outbound
+					// by default: allow exactly the WireGuard port, block the rest
+					"finalRules": []any{
+						map[string]any{"action": "allow", "network": "udp", "ip": []string{"127.0.0.1"}, "port": strconv.Itoa(c.WGPort)},
+						map[string]any{"action": "block"}}}},
+					map[string]any{"tag": "deny", "protocol": "blackhole"}},
 				// only the local WireGuard port: never an open proxy
 				"routing": map[string]any{"rules": []any{
 					map[string]any{"type": "field", "ip": []string{"127.0.0.1"}, "port": strconv.Itoa(c.WGPort), "network": "udp", "outboundTag": "wg"},
