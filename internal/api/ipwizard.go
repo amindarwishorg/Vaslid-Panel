@@ -620,52 +620,68 @@ func coreName(label, variant string) string {
 	return n
 }
 
-// saveNamedCore saves a new core, adding a suffix when the name is taken.
-// upgradeIKEv2ToDomain: an IKEv2 core the wizard created for an IP without
-// a domain is self-signed for the bare address, and phones refuse it (their
-// built-in client trusts public CAs only). Real test node: such a core on a
-// tunnel exit made IKEv2 through the tunnel fail with AUTH_FAILED (the
-// owner's "IKEv2 Tunnel fails"); adding a domain to the IP later and
-// provisioning again kept it, because the wizard reuses its cores. Once the
-// IP has a domain the core switches to Let's Encrypt for that domain (the
-// profiles' server identity becomes the domain). Cores an admin changed
-// (another source or server address) are left alone.
-func (s *Server) upgradeIKEv2ToDomain(ctx context.Context, ip *store.NodeIP, domain string) (bool, error) {
+// upgradeToDomain: the IKEv2 and Hysteria2 cores the wizard created for an
+// IP without a domain are self-signed for the bare address (IKEv2) or for
+// www.bing.com (Hysteria2, links with insecure=1 and a pin). Phones refuse
+// the IKEv2 one (their built-in client trusts public CAs only; real test
+// node: IKEv2 through a tunnel exit failed with AUTH_FAILED, the owner's
+// "IKEv2 Tunnel fails") and clients without pin support refuse the
+// Hysteria2 one. Adding a domain to the IP later and provisioning again
+// kept them, because the wizard reuses its cores. Once the IP has a domain
+// both switch to Let's Encrypt for that domain. Cores an admin changed
+// (another source, server address or SNI) are left alone. It reports the
+// protocols switched.
+func (s *Server) upgradeToDomain(ctx context.Context, ip *store.NodeIP, domain string) ([]string, error) {
 	if domain == "" {
-		return false, nil
+		return nil, nil
 	}
-	id := s.S.CoreIDByAutoKey(ctx, fmt.Sprintf("ip%d:%s", ip.ID, contract.ProtoIKEv2))
-	if id == 0 {
-		return false, nil
+	var done []string
+	for _, proto := range []string{contract.ProtoIKEv2, contract.ProtoHysteria2} {
+		id := s.S.CoreIDByAutoKey(ctx, fmt.Sprintf("ip%d:%s", ip.ID, proto))
+		if id == 0 {
+			continue
+		}
+		c, err := s.S.GetCore(ctx, id)
+		if err != nil {
+			return done, err
+		}
+		var raw []byte
+		switch proto {
+		case contract.ProtoIKEv2:
+			var cfg protocols.IKEv2Config
+			if json.Unmarshal(c.Config, &cfg) != nil || cfg.AuthMode != "cert" || cfg.CertSource != "self" || cfg.ServerAddress != ip.PublicIP {
+				continue
+			}
+			cfg.CertSource, cfg.ServerAddress = "acme", domain
+			raw, _ = json.Marshal(cfg)
+		case contract.ProtoHysteria2:
+			var cfg protocols.HysteriaConfig
+			if json.Unmarshal(c.Config, &cfg) != nil || cfg.TLSMode != "self" || cfg.SNI != "www.bing.com" {
+				continue
+			}
+			cfg.TLSMode, cfg.SNI = "acme", domain
+			raw, _ = json.Marshal(cfg)
+		}
+		a, _ := protocols.Adapter(proto)
+		conf, sec, err := a.Normalize(protocols.CoreInput{Protocol: c.Protocol, Config: raw, Secrets: map[string]string{}}, c, s.Env())
+		if err != nil {
+			return done, err
+		}
+		c.Config, c.Secrets = conf, sec
+		if _, err := s.S.SaveCore(ctx, c); err != nil {
+			return done, err
+		}
+		done = append(done, proto)
 	}
-	c, err := s.S.GetCore(ctx, id)
-	if err != nil {
-		return false, err
-	}
-	var cfg protocols.IKEv2Config
-	if json.Unmarshal(c.Config, &cfg) != nil || cfg.AuthMode != "cert" || cfg.CertSource != "self" || cfg.ServerAddress != ip.PublicIP {
-		return false, nil
-	}
-	cfg.CertSource, cfg.ServerAddress = "acme", domain
-	raw, _ := json.Marshal(cfg)
-	a, _ := protocols.Adapter(contract.ProtoIKEv2)
-	conf, sec, err := a.Normalize(protocols.CoreInput{Protocol: c.Protocol, Config: raw, Secrets: map[string]string{}}, c, s.Env())
-	if err != nil {
-		return false, err
-	}
-	c.Config, c.Secrets = conf, sec
-	if _, err := s.S.SaveCore(ctx, c); err != nil {
-		return false, err
-	}
-	return true, nil
+	return done, nil
 }
 
-// UpgradeIKEv2Domains runs upgradeIKEv2ToDomain for every pool IP with a
-// domain at panel start: installations updated to v1.6.0 get Let's Encrypt
-// for the self-signed IKEv2 cores the wizard made before the IP had a
+// UpgradeDomainCerts runs upgradeToDomain for every pool IP with a domain
+// at panel start: installations updated to v1.6.0 get Let's Encrypt for the
+// self-signed IKEv2 and Hysteria2 cores the wizard made before the IP had a
 // domain, without the admin saving each IP. Audited; nodes get the change
 // at their next sync.
-func (s *Server) UpgradeIKEv2Domains(ctx context.Context) {
+func (s *Server) UpgradeDomainCerts(ctx context.Context) {
 	ns, err := s.S.ListNodes(ctx)
 	if err != nil {
 		return
@@ -677,15 +693,14 @@ func (s *Server) UpgradeIKEv2Domains(ctx context.Context) {
 			continue
 		}
 		for _, ip := range ips {
-			up, err := s.upgradeIKEv2ToDomain(ctx, ip, ip.Domain)
+			up, err := s.upgradeToDomain(ctx, ip, ip.Domain)
 			if err != nil {
-				s.Log.Warn("IKEv2 core of the IP not switched to Let's Encrypt", "ip", ip.PublicIP, "err", err)
-				continue
+				s.Log.Warn("core of the IP not switched to Let's Encrypt", "ip", ip.PublicIP, "err", err)
 			}
-			if up {
+			for _, proto := range up {
 				changed = true
-				s.Log.Info("IKEv2 core switched from self-signed to Let's Encrypt", "ip", ip.PublicIP, "domain", ip.Domain)
-				s.S.Audit(ctx, "system", "ikev2_acme", n.Name, ip.Domain, "")
+				s.Log.Info("core switched from self-signed to Let's Encrypt", "ip", ip.PublicIP, "domain", ip.Domain, "protocol", proto)
+				s.S.Audit(ctx, "system", proto+"_acme", n.Name, ip.Domain, "")
 			}
 		}
 	}
@@ -694,6 +709,7 @@ func (s *Server) UpgradeIKEv2Domains(ctx context.Context) {
 	}
 }
 
+// saveNamedCore saves a new core, adding a suffix when the name is taken.
 func (s *Server) saveNamedCore(ctx context.Context, c *store.Core, suffix string) (*store.Core, error) {
 	out, err := s.S.SaveCore(ctx, c)
 	if err != nil && strings.Contains(errText(err), "نام") && suffix != "" {
@@ -826,6 +842,9 @@ func (s *Server) provisionSimple(ctx context.Context, n *store.Node, ip *store.N
 		say("✗ %s: %s", proto, it.Error)
 		return it
 	}
+	if !created && proto == contract.ProtoHysteria2 {
+		s.sayUpgrade(ctx, ip, domain, say)
+	}
 	it.Core, it.CoreID, it.Created, it.Status = c.Name, c.ID, created, "pending"
 	say("✓ %s: هسته «%s» (%s)", proto, c.Name, map[bool]string{true: "جدید", false: "موجود"}[created])
 	return it
@@ -897,11 +916,7 @@ func (s *Server) provisionIPsec(ctx context.Context, n *store.Node, ip *store.No
 		return it
 	}
 	if !created && proto == contract.ProtoIKEv2 {
-		if up, err := s.upgradeIKEv2ToDomain(ctx, ip, domain); err != nil {
-			say("✗ %s: گواهی Let's Encrypt برای %s: %s", proto, domain, errText(err))
-		} else if up {
-			say("✓ %s: هسته از گواهی خودامضا به Let's Encrypt برای %s تغییر کرد", proto, domain)
-		}
+		s.sayUpgrade(ctx, ip, domain, say)
 	}
 	it.Core, it.CoreID, it.Created, it.Status = c.Name, c.ID, created, "pending"
 	extra := ""
@@ -1098,4 +1113,16 @@ func (s *Server) waitCert(ctx context.Context, nodeID int64, domain string, say 
 	// the re-apply after the certificate updates the service status
 	time.Sleep(3 * time.Second)
 	s.Nodes.SyncNow(ctx, nodeID)
+}
+
+// sayUpgrade: upgradeToDomain for a re-provisioned IP, reported in the
+// wizard's log.
+func (s *Server) sayUpgrade(ctx context.Context, ip *store.NodeIP, domain string, say func(string, ...any)) {
+	up, err := s.upgradeToDomain(ctx, ip, domain)
+	if err != nil {
+		say("✗ گواهی Let's Encrypt برای %s: %s", domain, errText(err))
+	}
+	for _, proto := range up {
+		say("✓ %s: هسته از گواهی خودامضا به Let's Encrypt برای %s تغییر کرد", proto, domain)
+	}
 }
