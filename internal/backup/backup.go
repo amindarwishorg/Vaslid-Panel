@@ -493,6 +493,10 @@ func (s *Staged) prepare(p Paths) error {
 		tx.Rollback()
 		return fmt.Errorf("app sessions: %w", err)
 	}
+	if err := keepRevocationsTx(ctx, tx, p.DBPath); err != nil {
+		tx.Rollback()
+		return fmt.Errorf("device revocations: %w", err)
+	}
 	// compare with the nodes' newer state before pushing anything
 	marker := fmt.Sprintf(`{"backup_at":%d}`, s.Manifest.CreatedAt)
 	if _, err := tx.ExecContext(ctx, `INSERT INTO settings(key,value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, store.SetRestoreReview, marker); err != nil {
@@ -553,6 +557,61 @@ func resetAfterRestoreTx(ctx context.Context, tx *sql.Tx) error {
 	}
 	_, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key=?`, store.SetAppAllowInsecure)
 	return err
+}
+
+// keepRevocationsTx (V-23): a device revoked on the live panel after the
+// backup was made stays revoked in the restored database. Before, an
+// external device (own subscription link) revoked after the backup was
+// active again after a restore: its link token was in the backup and the
+// panel issued it new VPN credentials at the next start. Only the same
+// device is matched (id, user, key and creation time), so restoring onto
+// another panel revokes nothing. Backups from before the app have no
+// app_devices table; a live database that cannot be read changes nothing.
+func keepRevocationsTx(ctx context.Context, tx *sql.Tx, liveDB string) error {
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='app_devices'`).Scan(&n); err != nil || n == 0 {
+		return err
+	}
+	if _, err := os.Stat(liveDB); err != nil {
+		return nil
+	}
+	live, err := sql.Open("sqlite", "file:"+liveDB+"?mode=ro")
+	if err != nil {
+		return nil
+	}
+	defer live.Close()
+	rows, err := live.QueryContext(ctx, `SELECT id, user_id, key_id, created_at, revoked_at, revoke_reason FROM app_devices WHERE revoked_at IS NOT NULL`)
+	if err != nil {
+		return nil // no app tables on the live panel
+	}
+	defer rows.Close()
+	type rev struct {
+		id, uid int64
+		key     string
+		created int64
+		at      int64
+		reason  string
+	}
+	var revs []rev
+	for rows.Next() {
+		var r rev
+		if rows.Scan(&r.id, &r.uid, &r.key, &r.created, &r.at, &r.reason) == nil {
+			revs = append(revs, r)
+		}
+	}
+	// external devices (schema 17+): their link token goes too
+	var ext int
+	tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('app_devices') WHERE name='sub_token'`).Scan(&ext)
+	q := `UPDATE app_devices SET revoked_at=?, revoke_reason=? WHERE id=? AND user_id=? AND key_id=? AND created_at=? AND revoked_at IS NULL`
+	if ext == 1 {
+		q = `UPDATE app_devices SET revoked_at=?, revoke_reason=?, sub_token='' WHERE id=? AND user_id=? AND key_id=? AND created_at=? AND revoked_at IS NULL`
+	}
+	for _, r := range revs {
+		if _, err := tx.ExecContext(ctx, q, r.at, r.reason, r.id, r.uid, r.key, r.created); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // rollbackFrom puts the files kept in preDir back.
