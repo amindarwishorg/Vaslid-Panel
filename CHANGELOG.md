@@ -34,8 +34,11 @@ Upgrade notes: [docs/upgrade-1.6.0.md](docs/upgrade-1.6.0.md).
   ones with "Configure on the node OS", the wizard waits for Let's Encrypt and shows
   per-inbound certificate state (no false "TLS error"), the ACME challenge works
   when port 80 is taken, readiness per IP. Guides: docs/add-ip-guide.md (fa/en).
-  Automatic IKEv2 cores of an IP with a domain use Let's Encrypt (Android refuses
-  self-signed certificates); existing ones are switched at panel start.
+  Automatic IKEv2 and Hysteria2 cores of an IP with a domain use Let's Encrypt
+  (Android refuses self-signed IKEv2 certificates; Hysteria2 links no longer need
+  `insecure=1`). Existing ones switch when the IP gets a domain, at
+  re-provisioning and at panel start. A core whose SNI or certificate the admin
+  set is left alone.
 - **Xray version manager** (per node): official releases with stable / pre-release /
   recommended / vulnerable / incompatible marks, install, downgrade, rollback, back to
   bundled; optional automatic updates (off by default, stable only, staged one node at

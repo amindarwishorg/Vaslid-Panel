@@ -20,9 +20,10 @@ wg-hysteria2)، افزودن IP بدون ری‌استارت و مدیریت ن�
    (ابتدا نودهای خروجی تانل‌ها، سپس Relay). نسخه Xray که از «مدیریت نسخه Xray»
    انتخاب کرده باشید با آپدیت نود عوض نمی‌شود.
 5. **بعد از آپدیت:**
-   - هسته‌های IKEv2 خودکار با گواهی Self-signed روی IPهایی که دامنه دارند، در
-     اولین اجرا به Let's Encrypt منتقل می‌شوند (اندروید گواهی Self-signed را رد
-     می‌کند). هسته‌ای که مدیر دستی تغییر داده دست نمی‌خورد.
+   - هسته‌های IKEv2 و Hysteria2 خودکار با گواهی Self-signed روی IPهایی که
+     دامنه دارند، در اولین اجرا به Let's Encrypt منتقل می‌شوند (اندروید گواهی
+     Self-signed را برای IKEv2 رد می‌کند؛ لینک‌های Hysteria2 دیگر `insecure=1`
+     ندارند و کاربران باید اشتراک را یک بار به‌روز کنند). هسته‌ای که مدیر دستی تغییر داده دست نمی‌خورد.
    - به‌روزرسانی خودکار Xray برای همه نودها خاموش است تا خودتان روشن کنید.
    - بعد از بازگرداندن بکاپ، دستگاهی که بعد از بکاپ لغو شده بود لغو می‌ماند؛ همه
      کاربران اپ دوباره با کد وارد می‌شوند (مثل قبل).
@@ -57,6 +58,10 @@ wg-hysteria2)، افزودن IP بدون ری‌استارت و مدیریت ن�
     wakes the panel).
   Older agents keep working with the new panel; the new features stay hidden or
   refused for them.
+- **After the panel update:** automatic self-signed IKEv2 and Hysteria2 cores of
+  an IP that has a domain switch to Let's Encrypt at the first start (audit
+  `ikev2_acme` / `hysteria2_acme`). Hysteria2 links lose `insecure=1`: clients
+  refresh their subscription once. Cores the admin changed are left alone.
 - **App 1.3.0**: Legal section with operator information, optional hiding of the
   verified exit IP (display only), texts customisable from the panel. Upgrades
   from 1.0.0, 1.1.0 and 1.2.0 keep the login (same signing key).

@@ -31,6 +31,10 @@
     causes reproduced with Linux clients are fixed (V-01/V-02 DF, V-31 IP
     ID and replay window). Confirmation on the owner's phone is pending
     (OWNER REPORTED → to be re-checked by the owner).
+75. **Hysteria2 self-signed on an IP that got its domain later** (found by the
+    V-37 matrix on rc.1): fixed in rc.2, the core follows the IP's domain
+    (Let's Encrypt). Verified on the real tunnel-5 exit: the client verifies
+    `sni=ip3.californiatest.vaslid.com`.
 
 ## v1.3.0 / Vaslid VPN 1.0.0
 
