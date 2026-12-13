@@ -134,11 +134,17 @@ func TestFrameRelayExit(t *testing.T) {
 		wgExit.WriteToUDP([]byte("answer"), from)
 		done <- nil
 	}()
+	// every datagram must arrive, in order: the sender is paced so the burst
+	// fits loopback UDP buffers capped by net.core.rmem_max (~208 KiB on CI
+	// runners; the agent raises it on nodes). A burst of 3000 lost one there.
 	p := make([]byte, 1420)
 	for i := 0; i < count; i++ {
 		p[0], p[1] = byte(i), byte(i>>8)
 		if _, err := wgRelay.Write(p); err != nil {
 			t.Fatal(err)
+		}
+		if i%32 == 31 {
+			time.Sleep(time.Millisecond)
 		}
 	}
 	if err := <-done; err != nil {
