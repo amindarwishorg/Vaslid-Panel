@@ -507,7 +507,12 @@ func (s *Store) SetTunnelPorts(ctx context.Context, t *Tunnel, ingressIP string,
 
 // RelayPortsInUse: ingress ports of the relay held by other tunnels.
 func (s *Store) RelayPortsInUse(ctx context.Context, relayID, exceptTunnel int64, ingressIP string) (map[string]bool, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT proto, ingress_port FROM tunnel_ports WHERE relay_node_id=? AND ingress_ip=? AND tunnel_id<>?`, relayID, ingressIP, exceptTunnel)
+	// only enabled tunnels hold their ports (v1.6.0): a disabled tunnel
+	// kept UDP 500/4500 of the relay address, so no other tunnel there could
+	// carry IPsec clients until it was deleted. A disabled tunnel keeps its
+	// previous assignment and gets it back on enable when still free.
+	rows, err := s.DB.QueryContext(ctx, `SELECT p.proto, p.ingress_port FROM tunnel_ports p JOIN tunnels t ON t.id=p.tunnel_id
+		WHERE p.relay_node_id=? AND p.ingress_ip=? AND p.tunnel_id<>? AND t.enabled=1`, relayID, ingressIP, exceptTunnel)
 	if err != nil {
 		return nil, err
 	}

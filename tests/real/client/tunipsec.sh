@@ -12,7 +12,7 @@ E=/etc/netns/$NS; rm -rf $E; mkdir -p $E/swanctl/x509ca $E/swanctl/conf.d; chmod
 PG=$(mktemp); chmod 600 $PG; curl -fsS -H 'Accept: text/html' -A 'Mozilla/5.0' "$(cat $T/.sub-$U)" > $PG
 python3 -I - "$SRV" "$MODE" "$E/swanctl/swanctl.conf" $PG <<'PY' || { rm -f $PG; exit 1; }
 import sys,re,html,socket
-srv,mode,out,pg=sys.argv[1:5]; s=open(pg).read(); want={"ikev2":"IKEv2","xauth":"Xauth"}[mode]
+srv,mode,out,pg=sys.argv[1:5]; s=open(pg).read(); want={"ikev2":"IKEv2","xauth":"Xauth","l2tp":"L2TP"}[mode]
 for m in re.finditer(r"<pre[^>]*>(.*?)</pre>", s, re.S):
   ls=[l for l in html.unescape(m.group(1)).splitlines() if l.strip()]
   if not ls or want not in ls[0]: continue
@@ -31,6 +31,13 @@ for m in re.finditer(r"<pre[^>]*>(.*?)</pre>", s, re.S):
       "children":{"t":{"remote_ts":"0.0.0.0/0","esp_proposals":"aes256gcm16,aes256-sha256,default"}}}
     sec={"eap-1":{"id":user,"secret":'"%s"' % pw}}
     if psk: sec["ike-1"]={"secret":'"%s"' % psk}
+  elif mode=="l2tp":
+    psk=f["کلید مشترک (IPsec PSK)"]
+    conn={"version":"1","remote_addrs":ip,"proposals":"aes256-sha256-modp2048,aes256-sha1-modp2048,aes128-sha1-modp2048,default",
+      "local":{"auth":"psk"},"remote":{"auth":"psk"},
+      "children":{"t":{"mode":"transport","local_ts":"dynamic[udp/1701]","remote_ts":"dynamic[udp/1701]","esp_proposals":"aes256-sha256,aes256-sha1,aes128-sha1,default"}}}
+    sec={"ike-1":{"secret":'"%s"' % psk}}
+    open(out+".ppp","w").write('name %s\npassword "%s"\n' % (user, pw))
   else:
     psk=f["کلید مشترک (IPsec PSK)"]
     conn={"version":"1","remote_addrs":ip,"vips":"0.0.0.0","proposals":"aes256-sha256-modp2048,aes128-sha1-modp2048,default",
@@ -57,7 +64,7 @@ fw0=$(sysctl -n net.ipv4.ip_forward); swan0=$(systemctl is-active strongswan)
 cleanup() { ip netns pids $NS 2>/dev/null | xargs -r kill; sleep 1; ip netns del $NS 2>/dev/null; ip link del vtc0 2>/dev/null
   iptables -t nat -D POSTROUTING -s 10.250.0.2/32 -o $D -j MASQUERADE 2>/dev/null
   iptables -D FORWARD -i vtc0 -j ACCEPT 2>/dev/null; iptables -D FORWARD -o vtc0 -j ACCEPT 2>/dev/null
-  sysctl -q -w net.ipv4.ip_forward=$fw0; rm -rf $E; [ "$swan0" = active ] && systemctl start strongswan; true; }
+  sysctl -q -w net.ipv4.ip_forward=$fw0; rm -rf $E ${PD:-}; [ "$swan0" = active ] && systemctl start strongswan; true; }
 trap cleanup EXIT
 ip netns del $NS 2>/dev/null; ip link del vtc0 2>/dev/null
 [ "$swan0" = active ] && systemctl stop strongswan   # one charon (pid file, vici socket) per host
@@ -78,6 +85,16 @@ $X swanctl --load-all 2>&1 | grep -v -E -i "secret|plugin" | tail -6
 up=$($X timeout 25 swanctl --initiate --child t 2>&1 | grep -E 'completed successfully|established successfully|initiate failed|AUTH_FAILED|NO_PROPOSAL' | tail -2 | tr '\n' ' ')
 echo "== $U $MODE via $SRV icmp=$IC inner_mtu=${IMTU:-auto}: ${up:-no answer}"
 case "$up" in *successfully*) ;; *) echo "SA not up: abort"; exit 1;; esac
+if [ "$MODE" = l2tp ]; then  # PPP over L2TP over the transport-mode SA, all inside the netns
+  SIP=$(getent ahostsv4 "$SRV" | awk '{print $1; exit}'); mkdir -p /run/xl2tpd; PD=$(mktemp -d)
+  printf "[lac vt]\nlns = %s\npppoptfile = $PD/ppp.opts\nautodial = no\n" $SIP > $PD/xl2tpd.conf
+  { cat $E/swanctl/swanctl.conf.ppp; printf "noauth\nrefuse-eap\nrefuse-pap\nrefuse-chap\nrefuse-mschap\nnodefaultroute\nnoipdefault\nmtu ${IMTU:-1400}\nmru ${IMTU:-1400}\nusepeerdns\n"; } > $PD/ppp.opts; chmod 600 $PD/ppp.opts
+  $X xl2tpd -c $PD/xl2tpd.conf -p /run/xl2tpd-vtc.pid -C /run/xl2tpd/vtc-control -D >/dev/null 2>&1 &
+  sleep 2; echo "c vt" > /run/xl2tpd/vtc-control
+  for i in $(seq 1 25); do $X ip -4 addr show ppp0 2>/dev/null | grep -q inet && break; sleep 1; done
+  $X ip route add $SIP/32 via 10.250.0.1 2>/dev/null; $X ip route replace default dev ppp0 && echo "ppp0 up (mtu ${IMTU:-1400})"
+  IMTU=""
+fi
 if [ -n "$IMTU" ]; then  # cap the inner path like a phone's TUN
   r=$($X ip route show table 220 | head -1); [ -n "$r" ] && $X ip route replace table 220 $r mtu lock $IMTU
 fi

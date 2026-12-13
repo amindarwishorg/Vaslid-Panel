@@ -1,5 +1,56 @@
 # Test evidence
 
+## Session 19 — v1.6.0 / Vaslid VPN 1.3.0 development (2026-12-13)
+
+Environment: test panel (Hetzner `paneltest`, v1.5.0), exit nodes `hetzner-node` and
+`aws-california` (us-west-1), relay `relay-tun` (`tun.vaslid.com`); tunnel 1 WireGuard
+engine → EIP1 50.18.100.223, tunnel 2 IPsec engine → EIP2 54.193.133.191, both strict.
+Client = the test panel host, in a network namespace NAT'ed like a mobile network
+(`tests/real/client/tunwg.sh`, `tunipsec.sh`); observer `vt-echo` on the panel host
+(receiver-counted upload). Kind of test: **real servers, real client software**
+(wireguard-go = the userspace WireGuard of Android clients; strongSwan 5.9.13 charon =
+a kernel-IPsec client like Android's built-in VPN), access network **simulated** only
+in one respect: ICMP "fragmentation needed" dropped on the client (`noicmp`).
+
+### V-01/V-02/V-03 Tunnel root cause: DF packets larger than the tunnel MTU
+
+Owner reported (Android 1.2.0, physical phone): IKEv2 and WireGuard through a tunnel do
+not work, direct IKEv2 does. Reproduced on the real relay path:
+
+| Client (through the relay) | Client MTU | ICMP | Exit IP | DNS | Upload 8 MB (receiver) | Download 20 MB | HTTPS POST 64 kB |
+|---|---|---|---|---|---|---|---|
+| WireGuard (wireguard-go), tunnel 1 | 1360 (panel's value) | yes | 50.18.100.223 | ok | 8 000 000 B, 4.3 s | 20 MB, 5.3 s | 200 |
+| same | 1360 | **no** | 50.18.100.223 | ok | 8 000 000 B, 4.3 s | 20 MB, 5.4 s | 200 |
+| same | **1420** (stale/manual config, clients ignoring the hint) | **no** | 50.18.100.223 | ok | **0 B (30 s timeout)** | 20 MB, 5.4 s | **FAIL** |
+| IKEv2 EAP (kernel IPsec), tunnel 2 | path default (1500) | yes | 54.193.133.191 | ok | 8 000 000 B, 6.5 s | 20 MB | 200 |
+| same | path default | **no** | 54.193.133.191 | ok | **0 B (30 s timeout)** | 20 MB | **FAIL** |
+| same | inner 1360 | no | 54.193.133.191 | ok | 8 000 000 B, 4.7 s | 20 MB, 5.3 s | 200 |
+| XAuth PSK (kernel IPsec, IKEv1), tunnel 2 | path default | **no** | 54.193.133.191 | ok | **0 B (30 s timeout)** | 20 MB, 5.2 s | **FAIL** |
+
+Symptom = owner's report: connected, the exit IP and DNS work, downloads work, every
+upload and HTTPS POST stalls. Cause: VPN clients send full-size UDP with DF set
+(userspace WireGuard; ESP-in-UDP copies DF from the inner TCP packet); the relay's
+tunnel carries 1420 (WireGuard) / 1400 (IPsec); the relay drops the packet and sends
+ICMP "fragmentation needed", which the client never receives on networks that filter
+ICMP (common on mobile networks). v1.5.0 lowered the MTU only in the configurations the
+panel generates, which native clients (Android's built-in IKEv2/IPsec), old downloaded
+configs and manual setups do not use.
+
+Fix (agent, `RenderTunnelDF`): an nftables table `ip vaslid_tun` on the relay clears DF
+on packets carrying a tunnel mark (prerouting, priority mangle+10, before the forward
+MTU check). The relay fragments them inside the encrypted tunnel; the underlay never
+carries IP fragments; the exit reassembles. Kernel lab first (`dflab.sh`, netns only,
+Ubuntu 24.04 kernel): 0/20 DF datagrams of 1472 B through a 1420 link without the rule,
+20/20 with it. Root CI test `TestRealTunnelDFClear` does the same with the rendered table.
+
+After deploying the dev agent (v1.6.0-dev.354, 27a8f84) on the relay only:
+
+| Client | MTU | ICMP | Exit IP | Upload 8 MB | Download 20 MB | HTTPS POST |
+|---|---|---|---|---|---|---|
+| WireGuard (wireguard-go), tunnel 1 | 1420 | no | 50.18.100.223 | 8 000 000 B, 4.x s | 20 MB, 5.2 s | 200 |
+| IKEv2 EAP kernel client, tunnel 2 | path default | no | 54.193.133.191 | 8 000 000 B, 4.x s | 20 MB, 5.4 s | 200 |
+| XAuth kernel client, tunnel 2 | path default | no | 54.193.133.191 | 8 000 000 B, 4.6 s | 20 MB | 200 |
+
 ## Session 18 — v1.5.0 / Vaslid VPN 1.2.0 development (2026-12-12)
 
 Test environment only (California `us-west-1` node, Hetzner test panel,

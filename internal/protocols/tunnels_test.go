@@ -275,3 +275,27 @@ func TestTunnelIPsecClientMTU(t *testing.T) {
 		t.Fatalf("ikev2 host through the relay: %+v (want MTU %d)", got, want)
 	}
 }
+
+// TestRelayPortsOfDisabledTunnelFree: a disabled tunnel no longer holds its
+// relay ports (v1.6.0, real: tunnel 2 disabled still kept UDP 500/4500, so
+// tunnel 1 on the same relay address could not carry IKEv2).
+func TestRelayPortsOfDisabledTunnelFree(t *testing.T) {
+	ctx := context.Background()
+	f, relay, tn := tunFixture(t, contract.TunnelWireGuard)
+	if _, err := f.s.SetTunnelPorts(ctx, tn, "203.0.113.9", []store.TunnelPort{{Proto: "udp", ExitPort: 500, IngressPort: 500, Kind: "ipsec"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.SetTunnelEnabled(ctx, tn.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	used, err := f.s.RelayPortsInUse(ctx, relay.ID, 0, "203.0.113.9")
+	if err != nil || !used["500/udp"] {
+		t.Fatalf("enabled tunnel must hold 500/udp: %v %v", used, err)
+	}
+	if _, err := f.s.SetTunnelEnabled(ctx, tn.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if used, _ := f.s.RelayPortsInUse(ctx, relay.ID, 0, "203.0.113.9"); used["500/udp"] {
+		t.Fatalf("a disabled tunnel still holds 500/udp: %v", used)
+	}
+}
