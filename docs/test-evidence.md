@@ -140,6 +140,39 @@ added by hand (public = local, kind floating, domain fip2.hztest.vaslid.com): th
 | WireGuard (MTU 1420, no ICMP) | 167.233.177.86 | 8 000 000 B, 0.09 s | 20 MB, 0.22 s | 200 |
 | IKEv2 EAP / XAuth / L2TP (kernel clients) | 167.233.177.86 ×3 | 8 000 000 B ×3 | 20 MB ×3 | 200 ×3 |
 
+### V-15/V-16 Xray version manager (real, AWS node, agent/panel dev.366–367)
+
+Release list from GitHub (20 newest, real): v26.11.9 … v26.2.4; GHSA-5wf9-h793-w73c
+(`>= v26.1.13`, patched `>= v26.7.11`) marks v26.1.13–v26.6.27 (first build showed every
+release from v26.1.13 as vulnerable: GitHub gives only the lower bound; fixed, dev.367).
+
+| Step | Result |
+|---|---|
+| Install v26.10.31 (downgrade from bundled v26.11.9) | 7 s: download, SHA2-256 from `.dgst` ok, `run -test` ok, drop-in `50-vaslid-xray-version.conf`, restart, smoke ok; `ps`: `/var/lib/vaslid-agent/xray-versions/v26.10.31/xray run …` |
+| Real traffic on v26.10.31 | EIP4: 7/7 PASS (6 xray + hysteria2), main IP: 11/11 PASS |
+| Install v26.2.6, then v26.2.4 (oldest listed, pre-release) | both switched, EIP4 7/7 PASS each → `MinCompatible = v26.2.4` (oldest verified) |
+| Rollback | v26.2.4 → v26.2.6 (previous) |
+| Auto on + round | `updated v26.2.6 -> v26.11.9`; second round `up to date (v26.11.9)` |
+| Auto off + round | no node touched |
+| Node status after each switch | online, `xray_version` follows, no apply error |
+
+Automatic rollback on a failing smoke test, checksum mismatch, config rejected, lock,
+staged stop at the first failed node: unit/integration tests (`TestXrayInstallFailures`,
+`TestXrayManagerAPI` with two real agents). Not reproduced on the real node: every listed
+official release passed the node's config test.
+
+### V-27 TCP half-close on current Xray (`TestXrayHalfClose`, panel host)
+
+| Xray (official binaries, checksum verified) | Control exchange | Answer after half-close |
+|---|---|---|
+| v26.11.9 | GOT 16 on VLESS-WS, VMess-WS, SS-2022, SS classic | lost on all four |
+| v26.10.31 | same | lost on all four |
+| v26.2.6 | same | lost on all four |
+
+Still Xray-core behaviour (known gap 59). On the relay host the control case failed too
+(harness only: no netfilter rule there touches local traffic, same test passes on the
+panel host), so that run is not counted.
+
 ## Session 18 — v1.5.0 / Vaslid VPN 1.2.0 development (2026-12-12)
 
 Test environment only (California `us-west-1` node, Hetzner test panel,

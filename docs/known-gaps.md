@@ -29,7 +29,8 @@
     not half-close and are not affected. Fixing it means patching
     Xray-core on nodes and in the app (not done: no divergence from
     upstream); the test logs the result, so an Xray update that keeps
-    half-close shows up at once.
+    half-close shows up at once. Re-measured v1.6.0 with the official
+    v26.11.9, v26.10.31 and v26.2.6 binaries: unchanged.
 
 60. **Node Xray stays on v26.3.27** — closed in v1.4.0: nodes install
     Xray v26.11.9 (GO-2026-6651 fixed). Its new default refuses private

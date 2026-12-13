@@ -27,7 +27,7 @@ const Recommended = "v26.11.9"
 // MinCompatible is the oldest release the rendered node config was tested
 // with on a real node (older ones may reject fields the panel renders;
 // the agent's `xray run -test` refuses them anyway).
-const MinCompatible = "v25.9.11"
+const MinCompatible = "v26.2.4"
 
 // Release is one official Xray-core release.
 type Release struct {
