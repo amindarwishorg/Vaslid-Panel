@@ -32,7 +32,7 @@ import (
 
 const (
 	deviceOthersTTL   = 2 * time.Minute
-	deviceAdmitMemory = 20 * time.Second // a just-admitted device counts before the next collection sees it
+	deviceAdmitMemory = 20 * time.Second       // a just-admitted device counts before the next collection sees it
 	deviceCheckEvery  = 250 * time.Millisecond // v1.6.0: was 500 ms
 )
 

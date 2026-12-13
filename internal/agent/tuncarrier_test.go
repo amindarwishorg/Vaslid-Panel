@@ -278,7 +278,6 @@ func freeTCP(t *testing.T) int {
 	return l.Addr().(*net.TCPAddr).Port
 }
 
-
 // TestCarrierHealAndHandshake: a carrier tunnel's interface is healed like
 // WireGuard's and its handshake age is collected (found on the real relay:
 // the panel showed "no handshake" for a working carrier tunnel).
