@@ -38,6 +38,57 @@ func (a *Agent) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) { write(w, 200, a.Status()) })
 	// IP pool discovery: local IPv4 addresses (+ EC2 associations)
 	mux.HandleFunc("GET /v1/ips", func(w http.ResponseWriter, r *http.Request) { write(w, 200, a.DiscoverIPs(r.Context())) })
+	// v1.6.0: Xray version manager
+	mux.HandleFunc("GET /v1/xray", func(w http.ResponseWriter, r *http.Request) { write(w, 200, a.XrayManagerInfo(r.Context())) })
+	mux.HandleFunc("POST /v1/xray/install", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Version string `json:"version"`
+			By      string `json:"by"`
+		}
+		if err := read(r, &in); err != nil {
+			write(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		st, err := a.InstallXray(r.Context(), in.Version, in.By)
+		if err != nil {
+			write(w, 422, map[string]any{"error": err.Error(), "state": st})
+			return
+		}
+		write(w, 200, st)
+	})
+	mux.HandleFunc("POST /v1/xray/rollback", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			By string `json:"by"`
+		}
+		read(r, &in)
+		st, err := a.RollbackXray(r.Context(), in.By)
+		if err != nil {
+			write(w, 422, map[string]any{"error": err.Error(), "state": st})
+			return
+		}
+		write(w, 200, st)
+	})
+	// v1.6.0: configure an address assigned at the provider on the OS
+	mux.HandleFunc("POST /v1/ips/configure", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			LocalIP string `json:"local_ip"`
+		}
+		if err := read(r, &in); err != nil {
+			write(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		oa, err := a.ConfigureIP(r.Context(), in.LocalIP)
+		if err != nil {
+			write(w, 422, map[string]string{"error": err.Error()})
+			return
+		}
+		go func() {
+			if err := a.reapply(context.Background()); err != nil {
+				a.Log.Warn("re-apply after configuring an address", "err", err)
+			}
+		}()
+		write(w, 200, oa)
+	})
 	// digest of the last applied state (post-restore review of the panel);
 	// no secret leaves the node: only sha256 digests per user
 	mux.HandleFunc("GET /v1/applied", func(w http.ResponseWriter, r *http.Request) {

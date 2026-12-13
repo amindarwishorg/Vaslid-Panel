@@ -345,6 +345,12 @@ func (s *Server) runProvision(ctx context.Context, j *jobs.Job, nodeID, ipID int
 		time.Sleep(3 * time.Second)
 		s.Nodes.SyncNow(ctx, n.ID)
 	}
+	// v1.6.0 (V-12): wait for the Let's Encrypt certificate of the IP's
+	// domain (the agent reports its orders) instead of reporting the TLS
+	// cores as failing while it is being issued
+	if ip.Domain != "" {
+		s.waitCert(ctx, n.ID, ip.Domain, say)
+	}
 	for _, it := range items {
 		if it.CoreID == 0 || it.Status == "error" || it.Status == "skipped" {
 			continue
@@ -615,6 +621,79 @@ func coreName(label, variant string) string {
 }
 
 // saveNamedCore saves a new core, adding a suffix when the name is taken.
+// upgradeIKEv2ToDomain: an IKEv2 core the wizard created for an IP without
+// a domain is self-signed for the bare address, and phones refuse it (their
+// built-in client trusts public CAs only). Real test node: such a core on a
+// tunnel exit made IKEv2 through the tunnel fail with AUTH_FAILED (the
+// owner's "IKEv2 Tunnel fails"); adding a domain to the IP later and
+// provisioning again kept it, because the wizard reuses its cores. Once the
+// IP has a domain the core switches to Let's Encrypt for that domain (the
+// profiles' server identity becomes the domain). Cores an admin changed
+// (another source or server address) are left alone.
+func (s *Server) upgradeIKEv2ToDomain(ctx context.Context, ip *store.NodeIP, domain string) (bool, error) {
+	if domain == "" {
+		return false, nil
+	}
+	id := s.S.CoreIDByAutoKey(ctx, fmt.Sprintf("ip%d:%s", ip.ID, contract.ProtoIKEv2))
+	if id == 0 {
+		return false, nil
+	}
+	c, err := s.S.GetCore(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	var cfg protocols.IKEv2Config
+	if json.Unmarshal(c.Config, &cfg) != nil || cfg.AuthMode != "cert" || cfg.CertSource != "self" || cfg.ServerAddress != ip.PublicIP {
+		return false, nil
+	}
+	cfg.CertSource, cfg.ServerAddress = "acme", domain
+	raw, _ := json.Marshal(cfg)
+	a, _ := protocols.Adapter(contract.ProtoIKEv2)
+	conf, sec, err := a.Normalize(protocols.CoreInput{Protocol: c.Protocol, Config: raw, Secrets: map[string]string{}}, c, s.Env())
+	if err != nil {
+		return false, err
+	}
+	c.Config, c.Secrets = conf, sec
+	if _, err := s.S.SaveCore(ctx, c); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// UpgradeIKEv2Domains runs upgradeIKEv2ToDomain for every pool IP with a
+// domain at panel start: installations updated to v1.6.0 get Let's Encrypt
+// for the self-signed IKEv2 cores the wizard made before the IP had a
+// domain, without the admin saving each IP. Audited; nodes get the change
+// at their next sync.
+func (s *Server) UpgradeIKEv2Domains(ctx context.Context) {
+	ns, err := s.S.ListNodes(ctx)
+	if err != nil {
+		return
+	}
+	changed := false
+	for _, n := range ns {
+		ips, err := s.S.ListNodeIPs(ctx, n.ID)
+		if err != nil {
+			continue
+		}
+		for _, ip := range ips {
+			up, err := s.upgradeIKEv2ToDomain(ctx, ip, ip.Domain)
+			if err != nil {
+				s.Log.Warn("IKEv2 core of the IP not switched to Let's Encrypt", "ip", ip.PublicIP, "err", err)
+				continue
+			}
+			if up {
+				changed = true
+				s.Log.Info("IKEv2 core switched from self-signed to Let's Encrypt", "ip", ip.PublicIP, "domain", ip.Domain)
+				s.S.Audit(ctx, "system", "ikev2_acme", n.Name, ip.Domain, "")
+			}
+		}
+	}
+	if changed {
+		s.S.BumpRevisions(ctx, nil)
+	}
+}
+
 func (s *Server) saveNamedCore(ctx context.Context, c *store.Core, suffix string) (*store.Core, error) {
 	out, err := s.S.SaveCore(ctx, c)
 	if err != nil && strings.Contains(errText(err), "نام") && suffix != "" {
@@ -817,6 +896,13 @@ func (s *Server) provisionIPsec(ctx context.Context, n *store.Node, ip *store.No
 		say("✗ %s: %s", proto, it.Error)
 		return it
 	}
+	if !created && proto == contract.ProtoIKEv2 {
+		if up, err := s.upgradeIKEv2ToDomain(ctx, ip, domain); err != nil {
+			say("✗ %s: گواهی Let's Encrypt برای %s: %s", proto, domain, errText(err))
+		} else if up {
+			say("✓ %s: هسته از گواهی خودامضا به Let's Encrypt برای %s تغییر کرد", proto, domain)
+		}
+	}
 	it.Core, it.CoreID, it.Created, it.Status = c.Name, c.ID, created, "pending"
 	extra := ""
 	if proto == contract.ProtoIKEv2 && domain == "" {
@@ -965,4 +1051,51 @@ func firstNonEmptyStr(v ...string) string {
 		}
 	}
 	return ""
+}
+
+// waitCert waits (at most 3 minutes) while the node reports the Let's
+// Encrypt certificate of domain as pending, then refreshes core statuses.
+func (s *Server) waitCert(ctx context.Context, nodeID int64, domain string, say func(string, ...any)) {
+	state := func() (string, string) {
+		n, err := s.S.GetNode(ctx, nodeID)
+		if err != nil || len(n.Health) == 0 {
+			return "", ""
+		}
+		var h struct {
+			Certs []contract.CertStatus `json:"certs"`
+		}
+		json.Unmarshal(n.Health, &h)
+		st, msg := "", ""
+		for _, c := range h.Certs {
+			if !strings.EqualFold(c.Domain, domain) {
+				continue
+			}
+			if c.State == "pending" || st == "" || st == "ok" && c.State == "failed" {
+				st, msg = c.State, c.Error
+			}
+		}
+		return st, msg
+	}
+	st, _ := state()
+	if st != "pending" {
+		return
+	}
+	say("… صدور گواهی Let's Encrypt برای %s (حداکثر ۳ دقیقه)", domain)
+	deadline := time.Now().Add(3 * time.Minute)
+	for st == "pending" && time.Now().Before(deadline) && ctx.Err() == nil {
+		time.Sleep(4 * time.Second)
+		s.Nodes.SyncNow(ctx, nodeID)
+		st, _ = state()
+	}
+	switch st, msg := state(); st {
+	case "ok":
+		say("✓ گواهی معتبر Let's Encrypt برای %s صادر شد", domain)
+	case "failed":
+		say("✗ صدور گواهی برای %s ناموفق بود: %s", domain, msg)
+	default:
+		say("⚠ گواهی %s هنوز صادر نشده؛ تا آن زمان گواهی موقت (خودامضا) استفاده می‌شود", domain)
+	}
+	// the re-apply after the certificate updates the service status
+	time.Sleep(3 * time.Second)
+	s.Nodes.SyncNow(ctx, nodeID)
 }

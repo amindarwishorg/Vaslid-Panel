@@ -504,3 +504,20 @@ func TestSwanctlTunnelIfID(t *testing.T) {
 		t.Fatal("Clone drops TunnelIfIDs")
 	}
 }
+
+// TestSwanctlReplayWindow: every client CHILD_SA gets a 1024-packet replay
+// window (strongSwan's default is 32). Real (V-31): 32-64 concurrent flows
+// through a relay tunnel reorder ESP packets beyond 32, and the exit dropped
+// them as replays (XfrmInStateSeqError).
+func TestSwanctlReplayWindow(t *testing.T) {
+	ss := &contract.StrongSwanSpec{
+		IKEv2Cores: []contract.IKEv2Spec{{CoreID: 1, Mode: "psk", ServerID: "a.example.com", PSK: "abcdefgh12", Pool: "10.73.0.0/16"},
+			{CoreID: 2, Mode: "cert", ServerID: "b.example.com", PSK: "abcdefgh12", Pool: "10.74.0.0/16"}},
+		XAuthCores: []contract.XAuthSpec{{CoreID: 3, PSK: "abcdefgh12", Pool: "10.75.0.0/16"}},
+		L2TPCores:  []contract.L2TPSpec{{CoreID: 4, PSK: "abcdefgh12"}},
+	}
+	conf := RenderSwanctl(ss, nil, "")
+	if c, r := strings.Count(conf, "esp_proposals"), strings.Count(conf, "replay_window = 1024\n"); c < 4 || r != c {
+		t.Fatalf("%d children, %d with replay_window = 1024:\n%s", c, r, conf)
+	}
+}

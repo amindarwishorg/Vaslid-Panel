@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"strconv"
 
@@ -37,6 +38,19 @@ func (s *Server) coresOnNode(ctx context.Context, nodeID int64) []int64 {
 		}
 	}
 	return ids
+}
+
+// nodeWideCores: the node has cores on its shared addresses (no pool IP).
+func (s *Server) nodeWideCores(ctx context.Context, nodeID int64) bool {
+	cs, _ := s.S.ListCores(ctx, "")
+	for _, c := range cs {
+		for _, cn := range c.Nodes {
+			if cn.NodeID == nodeID && cn.IPID == nil {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // bindable: protocols whose core can be bound to one IP (every protocol
@@ -103,6 +117,7 @@ func (s *Server) listNodeIPs(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"ips": ips, "counts": counts, "total": len(ips), "events": events,
+		"readiness": protocols.IPReadinessOf(n, ips, s.nodeWideCores(r.Context(), n.ID)),
 		"supported": protocols.NodeHasFeature(n, protocols.FeatureIPPool),
 		"access":    protocols.NodeHasFeature(n, protocols.FeatureIPAccess),
 		"l2tp":      protocols.NodeHasFeature(n, protocols.FeatureL2TPPool),
@@ -116,6 +131,38 @@ func (s *Server) listNodeIPs(w http.ResponseWriter, r *http.Request) {
 		"sync_error":   syncErr,
 		"user_names":   s.S.UsernamesByIDs(r.Context(), uids),
 	})
+}
+
+// configureNodeIP: POST /api/nodes/{id}/ips/configure {local_ip} — the
+// agent adds an address assigned at the provider (shown "(not configured)"
+// by discovery) to the OS, then the pool is synced (v1.6.0).
+func (s *Server) configureNodeIP(w http.ResponseWriter, r *http.Request) {
+	n, _, ok := s.nodeAndIP(w, r)
+	if !ok {
+		return
+	}
+	if !protocols.NodeHasFeature(n, contract.FeatureConfigureIP) {
+		badRequest(w, "ایجنت این نود تنظیم خودکار IP را پشتیبانی نمی‌کند؛ نود را آپدیت کنید یا آدرس را دستی روی سیستم‌عامل تنظیم کنید")
+		return
+	}
+	var in struct {
+		LocalIP string `json:"local_ip"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if ip := net.ParseIP(in.LocalIP); ip == nil || ip.To4() == nil {
+		badRequest(w, "آدرس محلی باید IPv4 معتبر باشد")
+		return
+	}
+	out, err := s.Nodes.ConfigureIP(r.Context(), n, in.LocalIP)
+	if err != nil {
+		writeJSON(w, 502, map[string]string{"error": "تنظیم آدرس روی نود انجام نشد: " + err.Error()})
+		return
+	}
+	s.audit(r, "ip_configured", n.Name, in.LocalIP)
+	writeJSON(w, 200, out)
 }
 
 func (s *Server) addNodeIP(w http.ResponseWriter, r *http.Request) {
@@ -155,6 +202,13 @@ func (s *Server) updateNodeIP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "ip_updated", n.Name, out.PublicIP)
+	// a domain for an IP whose automatic IKEv2 core is self-signed: Let's
+	// Encrypt for the domain from now on
+	if up, err := s.upgradeIKEv2ToDomain(r.Context(), out, out.Domain); err != nil {
+		s.Log.Warn("IKEv2 core of the IP not switched to Let's Encrypt", "ip", out.PublicIP, "err", err)
+	} else if up {
+		s.audit(r, "ikev2_acme", n.Name, out.Domain)
+	}
 	s.autoHosts(r.Context(), s.coresOnNode(r.Context(), n.ID), false)
 	s.changed(r)
 	writeJSON(w, 200, out)
@@ -311,7 +365,7 @@ func (s *Server) discoverNodeIPs(w http.ResponseWriter, r *http.Request) {
 // nodeFeatures: the capabilities the node's agent announced.
 func nodeFeatures(n *store.Node) []string {
 	out := []string{}
-	for _, f := range []string{protocols.FeatureIPPool, protocols.FeatureL2TPPool, protocols.FeatureSharedMainListen, protocols.FeatureIPAccess, "agent-guard-1"} {
+	for _, f := range []string{protocols.FeatureIPPool, protocols.FeatureL2TPPool, protocols.FeatureSharedMainListen, protocols.FeatureIPAccess, "agent-guard-1", contract.FeatureConfigureIP} {
 		if protocols.NodeHasFeature(n, f) {
 			out = append(out, f)
 		}
@@ -340,9 +394,14 @@ func (s *Server) syncNodeIPs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var found []store.SyncAddr
+	notConfigured := []contract.LocalAddr{}
 	for _, a := range res.Addrs {
 		if a.Iface == "(not configured)" {
-			continue // assigned at the provider but not on the OS yet
+			// assigned at the provider but not on the OS yet: reported
+			// (v1.6.0; it used to be skipped silently, so an admin saw only
+			// part of the node's addresses)
+			notConfigured = append(notConfigured, a)
+			continue
 		}
 		found = append(found, store.SyncAddr{LocalIP: a.LocalIP, PublicIP: a.PublicIP, Iface: a.Iface, Primary: a.Primary,
 			Provider: a.Provider, ENI: a.ENI, Instance: a.Instance, Region: a.Region})
@@ -365,7 +424,8 @@ func (s *Server) syncNodeIPs(w http.ResponseWriter, r *http.Request) {
 			cloudNotes = append(cloudNotes, e)
 		}
 	}
-	writeJSON(w, 200, map[string]any{"result": out, "note": res.Note, "instance_type": res.InstanceType, "cloud_notes": cloudNotes})
+	writeJSON(w, 200, map[string]any{"result": out, "note": res.Note, "instance_type": res.InstanceType, "cloud_notes": cloudNotes,
+		"not_configured": notConfigured, "configure": protocols.NodeHasFeature(n, contract.FeatureConfigureIP)})
 }
 
 // listAllIPs: GET /api/ips — every pool IP of every node (search/filter).

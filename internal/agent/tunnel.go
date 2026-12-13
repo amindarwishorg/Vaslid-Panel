@@ -32,16 +32,17 @@ import (
 // unmarked traffic, the management plane is never in a tunnel.
 
 const (
-	tunMarkBase  = 0x40000000
-	tunMarkMask  = "0xf000ffff"
-	tunTableBase = 3000
-	tunSrcPref   = 1298 // exit: replies of kernel servers (WireGuard) by source port
-	tunSrcDrop   = 1299 // ... unreachable without the tunnel (strict)
-	tunRulePref  = 1300 // lookup the tunnel table
-	tunDropPref  = 1301 // unreachable when the table has no route (fail-closed)
-	tunProbePort = 51899
-	tunMaxSlot   = 16000 // 16001.. are benchmark slots
-	tunBenchMax  = 16100
+	tunMarkBase    = 0x40000000
+	tunMarkMask    = "0xf000ffff"
+	tunMarkMaskVal = 0xf000ffff
+	tunTableBase   = 3000
+	tunSrcPref     = 1298 // exit: replies of kernel servers (WireGuard) by source port
+	tunSrcDrop     = 1299 // ... unreachable without the tunnel (strict)
+	tunRulePref    = 1300 // lookup the tunnel table
+	tunDropPref    = 1301 // unreachable when the table has no route (fail-closed)
+	tunProbePort   = 51899
+	tunMaxSlot     = 16000 // 16001.. are benchmark slots
+	tunBenchMax    = 16100
 )
 
 // ipsecTunOverhead: IPv4 + UDP + the largest ESP overhead of a client's
@@ -84,7 +85,12 @@ func validTunnel(t contract.TunnelSpec, bench bool) error {
 		return fmt.Errorf("mtu %d", t.MTU)
 	}
 	switch t.Engine {
-	case contract.TunnelWireGuard:
+	case contract.TunnelWireGuard, contract.TunnelWGReality, contract.TunnelWGHysteria:
+		if contract.IsCarrierEngine(t.Engine) {
+			if err := validCarrier(t); err != nil {
+				return err
+			}
+		}
 		if !wgKeyRe.MatchString(t.PrivateKey) || !wgKeyRe.MatchString(t.PeerPublicKey) || (t.PSK != "" && !wgKeyRe.MatchString(t.PSK)) {
 			return errors.New("wireguard keys")
 		}
@@ -161,6 +167,16 @@ func RenderTunnelIPTables(specs []contract.TunnelSpec) string {
 		if net.ParseIP(t.PeerAddr) != nil {
 			if t.Engine == contract.TunnelIPsec {
 				fmt.Fprintf(&b, "-A VASLID-TUN-IN -s %s/32 -p udp -m multiport --dports %d,%d -j ACCEPT\n", t.PeerAddr, contract.TunnelIKEPort, contract.TunnelNATTPort)
+			} else if contract.IsCarrierEngine(t.Engine) {
+				// the exit's carrier server, from the relay only (the relay
+				// dials out; its WireGuard talks to 127.0.0.1)
+				if t.Role == "exit" && t.Carrier != nil {
+					proto := "tcp"
+					if t.Engine == contract.TunnelWGHysteria {
+						proto = "udp"
+					}
+					fmt.Fprintf(&b, "-A VASLID-TUN-IN -s %s/32 -p %s --dport %d -j ACCEPT\n", t.PeerAddr, proto, t.Carrier.Port)
+				}
 			} else {
 				fmt.Fprintf(&b, "-A VASLID-TUN-IN -s %s/32 -p udp --dport %d -j ACCEPT\n", t.PeerAddr, t.Port)
 			}
@@ -214,6 +230,7 @@ type tunnelMgr struct {
 	applied  map[int]contract.TunnelSpec // slot -> spec
 	status   map[int64]*contract.TunnelStatus
 	lastIPT  string
+	lastDF   string               // last applied RenderTunnelDF
 	probes   map[int]*net.UDPConn // slot -> echo responder on the inner address
 	ctr      map[int][3]uint64    // slot -> rx, tx, unix time (rates)
 	egress   map[int]time.Time    // slot -> last egress check
@@ -266,6 +283,8 @@ func (a *Agent) applyTunnels(ctx context.Context, st *contract.NodeState, plan *
 		if n, ok := want[slot]; !ok || n.Engine != old.Engine || n.Role != old.Role || n.ID != old.ID {
 			a.tunTeardown(ctx, old)
 			delete(tm.applied, slot)
+		} else if gone := tunPortsChanged(old, n); len(gone) > 0 {
+			a.tunFlushDNAT(ctx, old.IngressIP, gone)
 		}
 	}
 	a.tunSweep(ctx, want) // leftovers of an earlier agent run (crash, restore)
@@ -280,6 +299,10 @@ func (a *Agent) applyTunnels(ctx context.Context, st *contract.NodeState, plan *
 		switch t.Engine {
 		case contract.TunnelWireGuard:
 			err = a.tunWireGuard(ctx, t)
+		case contract.TunnelWGReality, contract.TunnelWGHysteria:
+			if err = a.tunWireGuard(ctx, t); err == nil {
+				err = a.tunCarrier(ctx, t)
+			}
 		case contract.TunnelIPsec:
 			err = a.tunXFRM(ctx, t, plan.MainIface)
 			swanSpecs = append(swanSpecs, t)
@@ -293,6 +316,16 @@ func (a *Agent) applyTunnels(ctx context.Context, st *contract.NodeState, plan *
 			continue
 		}
 		s.Version, s.Up = t.Version, true
+		if old, had := tm.applied[slot]; t.Role == "relay" {
+			// ports this tunnel forwards from now on: a client's retries may
+			// hold an entry made before (delivered locally, or to another
+			// tunnel's exit)
+			if !had {
+				a.tunFlushDNAT(ctx, t.IngressIP, t.Ports)
+			} else if added := tunPortsChanged(t, old); len(added) > 0 {
+				a.tunFlushDNAT(ctx, t.IngressIP, added)
+			}
+		}
 		tm.applied[slot] = t
 		if t.Role == "exit" {
 			plan.TunIfaces = append(plan.TunIfaces, tunIface(t.Slot))
@@ -355,7 +388,13 @@ func (a *Agent) tunWireGuard(ctx context.Context, t contract.TunnelSpec) error {
 	if t.PSK != "" {
 		fmt.Fprintf(&b, "PresharedKey = %s\n", t.PSK)
 	}
-	if ep := a.tunResolve(ctx, t.PeerAddr); ep != "" {
+	if contract.IsCarrierEngine(t.Engine) {
+		// the relay sends to its carrier client; the exit answers whatever
+		// address its carrier server forwarded from (127.0.0.1)
+		if t.Role == "relay" {
+			fmt.Fprintf(&b, "Endpoint = 127.0.0.1:%d\n", t.Carrier.LocalPort)
+		}
+	} else if ep := a.tunResolve(ctx, t.PeerAddr); ep != "" {
 		fmt.Fprintf(&b, "Endpoint = %s\n", net.JoinHostPort(ep, strconv.Itoa(t.Port)))
 	}
 	if t.Role == "relay" {
@@ -578,6 +617,9 @@ func (a *Agent) tunFirewall(ctx context.Context, specs []contract.TunnelSpec) er
 		}
 		a.tun.lastIPT = ipt
 	}
+	if err := a.tunDF(ctx, specs); err != nil {
+		return fmt.Errorf("df: %v", err)
+	}
 	n := a.net
 	n.hook(ctx, "mangle", "PREROUTING", "VASLID-TUN-PRE", "I")
 	n.hook(ctx, "mangle", "OUTPUT", "VASLID-TUN-OUT", "A") // after the shaper's marks: the routing bits win
@@ -586,6 +628,73 @@ func (a *Agent) tunFirewall(ctx context.Context, specs []contract.TunnelSpec) er
 	n.hook(ctx, "nat", "PREROUTING", "VASLID-TUN-NAT", "I")
 	n.hook(ctx, "filter", "INPUT", "VASLID-TUN-IN", "I")
 	n.hook(ctx, "filter", "FORWARD", "VASLID-TUN-FWD", "I")
+	return nil
+}
+
+// TunDFTable is the nftables table that lets the relay fragment clients'
+// packets inside a tunnel (v1.6.0).
+const TunDFTable = "ip vaslid_tun"
+
+// RenderTunnelDF renders the relay's DF-clear table. A client's full-size
+// UDP packet (WireGuard, ESP-in-UDP of IKEv2/XAuth/L2TP, QUIC) is up to
+// 1500 bytes with DF set (userspace WireGuard, kernel IPsec, Go sockets);
+// the tunnel carries 1420 (WireGuard) or 1400 (IPsec). Without this the
+// relay drops the packet and answers "fragmentation needed", which many
+// access networks (mobile in particular) filter: connected, the exit IP
+// shows, but every upload and HTTPS POST stalls (real, session 19, with a
+// client MTU that ignores the lowered one of the subscription). Clearing
+// DF on the packets entering a tunnel lets the relay fragment them; the
+// fragments travel inside the encrypted tunnel (the underlay never carries
+// IP fragments) and the exit reassembles them. TCP keeps its MSS clamp, so
+// it is not fragmented. The packet also gets a new IP ID from a counter:
+// kernel IPsec (ESP-in-UDP) and unconnected UDP sockets send DF packets
+// with ID 0, and the exit's reassembly mixes up fragments of different
+// packets that share an ID (real: 32 concurrent uploads through an
+// IPsec-engine tunnel, ESP integrity errors on the exit, every flow
+// stalled). A DF packet is never a fragment, so its ID is free. ("<< 16":
+// nft converts the 32-bit counter to network order and writes its first
+// two bytes, which are 0 for every value below 65536 without the shift;
+// the shift needs kernel 5.6+.) The table is empty-and-removed on a node with no
+// relay tunnel. Priority -140: after the iptables mangle marks (-150) and
+// before routing (the forward MTU check).
+func RenderTunnelDF(specs []contract.TunnelSpec) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "add table %s\ndelete table %s\n", TunDFTable, TunDFTable)
+	var relay []contract.TunnelSpec
+	for _, t := range specs {
+		if t.Role == "relay" {
+			relay = append(relay, t)
+		}
+	}
+	if len(relay) == 0 {
+		return b.String()
+	}
+	sort.Slice(relay, func(i, j int) bool { return relay[i].Slot < relay[j].Slot })
+	fmt.Fprintf(&b, "add table %s\nadd chain %s pre { type filter hook prerouting priority -140; policy accept; }\n", TunDFTable, TunDFTable)
+	for _, t := range relay {
+		fmt.Fprintf(&b, "add rule %s pre meta mark & 0x%08x == 0x%08x ip frag-off & 0x4000 != 0 ip id set numgen inc mod 65536 << 16 ip frag-off set ip frag-off & 0xbfff\n",
+			TunDFTable, tunMarkMaskVal, tunMarkBase|t.Slot)
+	}
+	return b.String()
+}
+
+func (a *Agent) tunDF(ctx context.Context, specs []contract.TunnelSpec) error {
+	doc := RenderTunnelDF(specs)
+	if doc == a.tun.lastDF {
+		return nil
+	}
+	f, err := os.CreateTemp(a.net.TmpDir, "tundf-*.nft")
+	if err != nil {
+		return err
+	}
+	f.WriteString(doc)
+	f.Close()
+	defer os.Remove(f.Name())
+	if out, err := a.Runner.Run(ctx, "nft", "-f", f.Name()); err != nil {
+		a.tun.lastDF = ""
+		return fmt.Errorf("%v %s", err, lastLines(string(out), 3))
+	}
+	a.tun.lastDF = doc
 	return nil
 }
 
@@ -599,6 +708,7 @@ func (a *Agent) tunHooksMissing(ctx context.Context) bool {
 func (a *Agent) tunTeardown(ctx context.Context, t contract.TunnelSpec) {
 	dev, table, mark := tunIface(t.Slot), strconv.Itoa(tunTable(t.Slot)), tunMark(t.Slot)
 	a.Runner.Run(ctx, "ip", "link", "del", dev)
+	a.tunCarrierStop(ctx, t.Slot)
 	a.Runner.Run(ctx, "ip", "-4", "route", "flush", "table", table)
 	for i := 0; i < 3; i++ {
 		a.Runner.Run(ctx, "ip", "-4", "rule", "del", "fwmark", mark, "lookup", table)
@@ -608,11 +718,51 @@ func (a *Agent) tunTeardown(ctx context.Context, t contract.TunnelSpec) {
 	// flows forwarded through it end now (a client reconnects to whatever
 	// its configuration says, never through a stale DNAT)
 	a.Runner.Run(ctx, "conntrack", "-D", "--mark", mark)
+	if t.Role == "relay" {
+		a.tunFlushDNAT(ctx, t.IngressIP, t.Ports)
+	}
 	if c := a.tun.probes[t.Slot]; c != nil {
 		c.Close()
 		delete(a.tun.probes, t.Slot)
 	}
 	delete(a.tun.ctr, t.Slot)
+}
+
+// tunPortsChanged: the relay ports of old that n does not forward the same
+// way (removed, or now to another exit address/port).
+func tunPortsChanged(old, n contract.TunnelSpec) []contract.TunnelPort {
+	if old.Role != "relay" {
+		return nil
+	}
+	if old.IngressIP != n.IngressIP || old.ExitLocal != n.ExitLocal {
+		return old.Ports
+	}
+	keep := map[contract.TunnelPort]bool{}
+	for _, p := range n.Ports {
+		keep[contract.TunnelPort{Proto: p.Proto, Ingress: p.Ingress, Exit: p.Exit}] = true
+	}
+	var out []contract.TunnelPort
+	for _, p := range old.Ports {
+		if !keep[contract.TunnelPort{Proto: p.Proto, Ingress: p.Ingress, Exit: p.Exit}] {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// tunFlushDNAT deletes the relay's conntrack entries of ingress ports. The
+// relay marks packets (not connections), so "conntrack -D --mark" misses
+// its DNAT entries: found on the real relay, a phone's IKE retries kept a
+// UDP 500 entry alive that still pointed at the exit of a tunnel that had
+// been disabled, while the port's packets now went into another tunnel
+// (dropped there: "no answer" until the client gave up).
+func (a *Agent) tunFlushDNAT(ctx context.Context, ingress string, ports []contract.TunnelPort) {
+	if net.ParseIP(ingress) == nil {
+		return
+	}
+	for _, p := range ports {
+		a.Runner.Run(ctx, "conntrack", "-D", "-p", p.Proto, "--orig-dst", ingress, "--orig-port-dst", strconv.Itoa(p.Ingress))
+	}
 }
 
 // tunSweep removes vt* interfaces and tunnel rules that are not wanted
@@ -627,6 +777,16 @@ func (a *Agent) tunSweep(ctx context.Context, want map[int]contract.TunnelSpec) 
 		}
 		if _, ok := want[slot]; !ok && slot <= tunMaxSlot {
 			a.tunTeardown(ctx, contract.TunnelSpec{Slot: slot})
+		}
+	}
+	units, _ := filepath.Glob(a.Cfg.sys("/etc/systemd/system/vaslid-tuncar-*.service"))
+	for _, u := range units {
+		slot, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(filepath.Base(u), "vaslid-tuncar-"), ".service"))
+		if err != nil {
+			continue
+		}
+		if w, ok := want[slot]; !ok || !contract.IsCarrierEngine(w.Engine) {
+			a.tunCarrierStop(ctx, slot)
 		}
 	}
 	out, err := a.Runner.Run(ctx, "ip", "-4", "rule", "show")
@@ -739,7 +899,7 @@ func (a *Agent) tunHeal(ctx context.Context) {
 		}
 		var herr error
 		switch t.Engine {
-		case contract.TunnelWireGuard:
+		case contract.TunnelWireGuard, contract.TunnelWGReality, contract.TunnelWGHysteria:
 			herr = a.tunWireGuard(ctx, t)
 		case contract.TunnelIPsec:
 			herr = a.tunXFRM(ctx, t, DetectMainIface(ctx, a.Runner))
@@ -791,7 +951,7 @@ func (a *Agent) tunCollect(ctx context.Context) {
 		rx := readUint(a.Cfg.sys("/sys/class/net/" + dev + "/statistics/rx_bytes"))
 		tx := readUint(a.Cfg.sys("/sys/class/net/" + dev + "/statistics/tx_bytes"))
 		upd.RxBytes, upd.TxBytes = rx, tx
-		if t.Engine == contract.TunnelWireGuard {
+		if contract.IsWGEngine(t.Engine) {
 			if out, err := a.Runner.Run(ctx, "wg", "show", dev, "latest-handshakes"); err == nil {
 				for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 					if f := strings.Fields(l); len(f) == 2 {

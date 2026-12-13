@@ -198,3 +198,61 @@ func TestRestoreEndsAppSessionsAndInsecureMode(t *testing.T) {
 		t.Fatalf("new credentials expected after the start: %v", err)
 	}
 }
+
+// V-23: an external device revoked after the backup stays revoked when that
+// backup is restored on the same panel (its link does not work again, no
+// new VPN credentials); a device that was active at both times stays
+// active; another panel's devices are never matched.
+func TestRestoreKeepsLaterRevocations(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	p := Paths{DBPath: filepath.Join(dir, "a", "vaslid.db"), MasterKey: filepath.Join(dir, "a", "master.key"), PKIDir: filepath.Join(dir, "a", "pki")}
+	os.MkdirAll(p.PKIDir, 0o700)
+	key, _ := secretbox.LoadOrCreateKey(p.MasterKey)
+	box, _ := secretbox.New(key)
+	d, err := db.Open(p.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := store.New(d, box)
+	u, _ := s.CreateUser(ctx, store.UserInput{Username: "ext", DeviceLimit: 3}, 0)
+	gone, tokGone, err := s.CreateExternalDevice(ctx, u.ID, "router")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, tokKept, _ := s.CreateExternalDevice(ctx, u.ID, "laptop")
+	var buf bytes.Buffer
+	if err := Create(ctx, d, p, &buf); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RevokeAppDevice(ctx, gone.ID, "leaked link"); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	st, err := Stage(bytes.NewReader(buf.Bytes()), 1<<30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Install(p); err != nil { // the same panel
+		t.Fatal(err)
+	}
+	d2, _ := db.Open(p.DBPath)
+	defer d2.Close()
+	s2 := store.New(d2, box)
+	s2.EnsureDefaults(ctx)
+	if dev, _ := s2.GetAppDevice(ctx, gone.ID); dev == nil || dev.RevokedAt == nil || dev.RevokeReason != "leaked link" {
+		t.Fatal("the device revoked after the backup is active again")
+	}
+	if _, _, err := s2.GetUserByDeviceToken(ctx, tokGone); err == nil {
+		t.Fatal("the revoked device's link works again after the restore")
+	}
+	if _, err := s2.DeviceCredOf(ctx, gone.ID); err == nil {
+		t.Fatal("the revoked device got VPN credentials again")
+	}
+	if dev, _ := s2.GetAppDevice(ctx, kept.ID); dev == nil || dev.RevokedAt != nil {
+		t.Fatal("a device active before and after the backup was revoked")
+	}
+	if _, _, err := s2.GetUserByDeviceToken(ctx, tokKept); err != nil {
+		t.Fatalf("the kept device's link must work: %v", err)
+	}
+}

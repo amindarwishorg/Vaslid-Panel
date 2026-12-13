@@ -1,5 +1,37 @@
 # Known gaps and risks (honest list)
 
+## v1.6.0 / Vaslid VPN 1.3.0 (V-34, docs/test-evidence.md, v1.6.0 sections)
+
+67. **Many concurrent uploads through the relay's IPsec engine** — Fixed
+    and Verified. With 32 or more flows every upload stalled: fragments of
+    client ESP packets shared IP ID 0, and the exit's reassembly mixed
+    them up. The relay now gives each DF-cleared packet a fresh ID, and
+    client SAs use a 1024-packet replay window. Real: 8/32/64 flows, ICMP
+    passed or filtered, client MTU 1280/1420/1500 (V-31).
+68. **Tunnel engines on lossy paths** (simulation, V-07). wg-reality
+    (WireGuard over TCP) collapses at 3 % loss (TCP over TCP), while
+    WireGuard and wg-hysteria2 keep working. With UDP blocked only
+    wg-reality works, and when WireGuard is fingerprinted, wg-reality and
+    wg-hysteria2 both work. The UI explains the choice. No single engine
+    suits every network.
+69. **Shared (total) speed limit, an online node that serves nothing**
+    keeps a 5 % floor of the cap (gap 1, V-20). Two serving nodes reach
+    their fair shares within 8–12 s.
+70. **Battery drain** is measured on the emulator only. Doze keeps the VPN
+    connected, and the app's wakelocks and alarms are negligible (V-30).
+    Real radio and battery use needs a physical phone: NOT TESTED.
+71. **IKEv1 PSK per address** (L2TP/XAuth on one IP share it): EXTERNAL
+    LIMITATION of IKEv1 Main Mode (V-26, gap 8/51, unchanged).
+72. **TCP half-close through Xray**: unchanged on Xray 26.11.9 (gap 59,
+    V-27).
+73. **Restore ends every app session** (by design, W-55): users of the app
+    sign in again with their code after a restore. A device revoked after
+    the backup stays revoked (V-23, fixed).
+74. **Owner-reported IKEv2/WireGuard Tunnel failures on the phone**: the
+    causes reproduced with Linux clients are fixed (V-01/V-02 DF, V-31 IP
+    ID and replay window). Confirmation on the owner's phone is pending
+    (OWNER REPORTED → to be re-checked by the owner).
+
 ## v1.3.0 / Vaslid VPN 1.0.0
 
 58. **Google developer verification / Play Protect for the direct APK**
@@ -29,7 +61,8 @@
     not half-close and are not affected. Fixing it means patching
     Xray-core on nodes and in the app (not done: no divergence from
     upstream); the test logs the result, so an Xray update that keeps
-    half-close shows up at once.
+    half-close shows up at once. Re-measured v1.6.0 with the official
+    v26.11.9, v26.10.31 and v26.2.6 binaries: unchanged.
 
 60. **Node Xray stays on v26.3.27** — closed in v1.4.0: nodes install
     Xray v26.11.9 (GO-2026-6651 fixed). Its new default refuses private
@@ -42,9 +75,18 @@
     unsupported with the reason (v1.4.0: unless the admin enables "Allow
     insecure Xray configurations", default off); subscription links are
     unchanged. Use REALITY or TLS inbounds for VLESS/Trojan.
-62. A first connection right after an IP is re-enabled can fail while the
-    node applies the change (seen once: 1 of 12 probes on AWS ip3, then
-    3/3 OK).
+62. **First connection after an IP is re-enabled** — Fixed and Verified in
+    v1.6.0 (V-29). The cause: enabling or disabling an IP restarted xray,
+    and a restarted xray holds every authenticated REALITY client until its
+    REALITY listener has probed the target (Xray-core/REALITY: 5 s read
+    deadline, then 5 s sleeps): 5–10 s for every REALITY user of the node,
+    not only the re-enabled IP (measured: first OK 6.5/10.5/10.4 s after the
+    enable). The address outbound and the routing rules are now applied
+    live (no restart): first OK 0.61–0.77 s after the enable (the next
+    probe), 0 failures after it, 0 xray restarts. Still true for any change
+    that does restart xray (new core, port or transport, Xray version
+    switch): REALITY clients can wait up to ~10 s right after it
+    (upstream behaviour).
 63. **Kernel quota backstop (plan D3)** — implemented in v1.4.0: a per-user
     kernel byte bound backs the byte lease on every plane (Xray, Hysteria2,
     WireGuard, IKEv2, XAuth, L2TP). Real overshoot within 2 % + 256 KiB of
@@ -280,7 +322,17 @@ Supported: Ubuntu 24.04 (amd64/arm64) for panel and nodes; validated with up to
 5000 extra users and 2 nodes. Out of scope of v1.0.0: Ubuntu 26.04, more than
 5000 users or 2 nodes (not measured).
 
-1. **Cross-node (aggregate) speed limit** (*shared total*): split by demand —
+1. **Cross-node (aggregate) speed limit** (*shared total*). v1.6.0 (V-20),
+   measured on Hetzner + AWS at 40 Mbit/s:
+   - **Total:** 35–36 Mbit/s in total, 18 + 18 steady; one node alone 34.5.
+   - **Start:** a node starting from idle reaches its share after 4–6 s
+     alone and 8–12 s with two nodes (before: 10–20 s at the 2 Mbit/s floor).
+   - **Flapping fixed:** the split now uses the last second's rate; it used a
+     rate up to 10 s old, which cut a just-raised share back to 3 Mbit/s at
+     every poll.
+   - **Remaining:** each online node where the user is not served (e.g. a
+     relay) still keeps a 5 % floor of the cap.
+   Split by demand —
    the only active node gets the cap at once, several active nodes share it
    by demand (max-min fair), an idle node keeps a 5 % floor. Measured on rc.6
    over a real path with 40 Mbit/s: 38 on one node, 20 + 20 on two; a re-split
@@ -300,7 +352,13 @@ Supported: Ubuntu 24.04 (amd64/arm64) for panel and nodes; validated with up to
    L2TP, on the up event for IKEv2/XAuth (ms after the handshake),
    within ~0.2–0.7 s for Xray (no login hook in xray; measured: 0.51 s,
    131 KB through before the cut). Two new devices on two nodes within one
-   poll cycle can both get in; the panel then rejects the newer one (~4 s).
+   poll cycle can both get in; the panel then rejects the newer one. v1.6.0
+   (V-22): a node that admits a new device wakes the panel at once, which
+   collects it, pushes the leases and rejects the newer device right away.
+   Measured with two devices starting within the same 50 ms on Hetzner and
+   AWS: the newer one was refused from the start in 4 of 6 runs, and was cut
+   after 3.0 s and 4.9 s in the other two (before: 9.5 s). It cannot reach
+   0: neither node can know of the other's device before it has admitted it.
    One device = one source IP (several phones behind one NAT address count
    as one device); a device that changes its address while its old session
    is still open is refused until the old one ends.

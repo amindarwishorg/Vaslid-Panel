@@ -21,16 +21,19 @@ import (
 // in-process and the extra device kicked). Before, the panel found extra
 // devices only after a node collection and its own poll (~4–5 s).
 //
-// Two new devices on two nodes within the same poll cycle can both be
-// admitted (each node sees the other's only after the panel's next push); the
-// panel's own enforcement (DevicePlan) still rejects the newer one then.
+// Two new devices on two nodes at the same moment can both be admitted (each
+// node sees the other's only after the panel's next push). Since v1.6.0 a
+// node that admits a new device wakes the panel's long-poll (GET /v1/wait):
+// the panel collects it and pushes the leases at once, so the window is one
+// collection (~0.1–0.5 s) instead of the 5 s poll; the panel's own
+// enforcement (DevicePlan) still rejects the newer one if both got in.
 // Without the panel the limit stays; the other nodes' devices are trusted for
 // deviceOthersTTL, then only this node's devices count.
 
 const (
 	deviceOthersTTL   = 2 * time.Minute
-	deviceAdmitMemory = 20 * time.Second // a just-admitted device counts before the next collection sees it
-	deviceCheckEvery  = 500 * time.Millisecond
+	deviceAdmitMemory = 20 * time.Second       // a just-admitted device counts before the next collection sees it
+	deviceCheckEvery  = 250 * time.Millisecond // v1.6.0: was 500 ms
 )
 
 // setDeviceLeases stores the leases of a policy update. It reports whether
@@ -139,6 +142,12 @@ func (a *Agent) deviceAdmitLocked(uid int64, identity string) bool {
 		a.devAdmitted[uid] = map[string]time.Time{}
 	}
 	a.devAdmitted[uid][identity] = now
+	if !set[identity] {
+		// a new device of a limited user: the other nodes must count it
+		// now, not after the panel's next poll (two new devices on two
+		// nodes within one poll cycle could both get in)
+		a.want.wake()
+	}
 	return true
 }
 

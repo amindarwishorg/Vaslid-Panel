@@ -23,7 +23,46 @@ package contract
 const (
 	TunnelWireGuard = "wireguard" // kernel WireGuard (ChaCha20-Poly1305, UDP)
 	TunnelIPsec     = "ipsec"     // IKEv2 + ESP (AES-GCM), route-based (XFRM interface), UDP-encapsulated
+	// v1.6.0 carrier engines: the same kernel WireGuard tunnel (L3, keys,
+	// replay protection, fail-closed routing, real client address on the
+	// exit) carried between relay and exit by another transport:
+	TunnelWGReality  = "wg-reality"   // Xray VLESS + REALITY over TCP (looks like TLS to ServerName; works with UDP blocked)
+	TunnelWGHysteria = "wg-hysteria2" // Hysteria2 (QUIC, Salamander obfuscation, pinned certificate; for lossy links)
 )
+
+// IsCarrierEngine: the engine is WireGuard carried by Xray or Hysteria2.
+func IsCarrierEngine(e string) bool { return e == TunnelWGReality || e == TunnelWGHysteria }
+
+// IsWGEngine: the tunnel interface is kernel WireGuard.
+func IsWGEngine(e string) bool { return e == TunnelWireGuard || IsCarrierEngine(e) }
+
+// FeatureTunnelCarriers: the agent runs the carrier engines (v1.6.0).
+const FeatureTunnelCarriers = "tunnel_carriers"
+
+// TunnelCarrier is the transport of a carrier engine (TunnelSpec.Carrier).
+// The exit listens on Port of its management address (TCP for REALITY, UDP
+// for Hysteria2) and forwards only to its own WireGuard port (WGPort on
+// 127.0.0.1); the relay's WireGuard sends to 127.0.0.1:LocalPort, where
+// the carrier client listens.
+type TunnelCarrier struct {
+	Port      int `json:"port"`
+	LocalPort int `json:"local_port"`
+	WGPort    int `json:"wg_port"`
+	// REALITY: one VLESS client id; the exit has the private key, the relay
+	// the public key; ShortID and ServerName (the TLS site it looks like).
+	UUID        string `json:"uuid,omitempty"`
+	RealityPriv string `json:"reality_private_key,omitempty"`
+	RealityPub  string `json:"reality_public_key,omitempty"`
+	ShortID     string `json:"short_id,omitempty"`
+	ServerName  string `json:"server_name,omitempty"`
+	// Hysteria2: password, Salamander obfuscation password; the exit has
+	// the certificate and key, the relay pins the certificate's SHA-256.
+	Password   string `json:"password,omitempty"`
+	Obfs       string `json:"obfs,omitempty"`
+	CertPEM    string `json:"cert_pem,omitempty"`
+	KeyPEM     string `json:"key_pem,omitempty"`
+	CertSHA256 string `json:"cert_sha256,omitempty"`
+}
 
 // FeatureTunnel: the agent runs TunnelSpecs (both sides).
 const FeatureTunnel = "tunnel"
@@ -66,6 +105,8 @@ type TunnelSpec struct {
 	// EchoURL (exit side): an address echo service the exit IP's egress is
 	// checked against (the panel's /api/echo-ip).
 	EchoURL string `json:"echo_url,omitempty"`
+	// Carrier: the transport of a carrier engine (v1.6.0).
+	Carrier *TunnelCarrier `json:"carrier,omitempty"`
 }
 
 // TunnelPort is a forwarded (protocol, port): clients dial Ingress on the

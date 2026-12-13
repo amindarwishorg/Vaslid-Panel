@@ -10,6 +10,7 @@ import Modal from '../components/Modal.vue'
 import Copy from '../components/Copy.vue'
 import BarChart from '../components/BarChart.vue'
 import IPPool from '../components/IPPool.vue'
+import XrayManager from '../components/XrayManager.vue'
 
 const route = useRoute()
 const nodes = ref([])
@@ -219,6 +220,7 @@ async function runJob(kind) {
         </div>
       </div>
       <IPPool v-if="n" :node-id="n.id" />
+      <XrayManager v-if="n" :key="'xm' + n.id" :node-id="n.id" />
     </div>
     <div v-else class="card empty">{{ t('یک نود انتخاب یا اضافه کنید') }}</div>
 

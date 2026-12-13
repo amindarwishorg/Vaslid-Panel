@@ -156,6 +156,9 @@
     <string name="about_brand_default">Vaslid VPN، برنامه رسمی اتصال به سرورهای پنل شما.</string>
     <string name="website">وب‌سایت</string>
     <string name="legal_title">حقوقی و مجوزها</string>
+    <string name="legal_operator">ارائه‌دهنده سرویس</string>
+    <string name="legal_privacy">حریم خصوصی</string>
+    <string name="legal_terms">شرایط استفاده</string>
     <string name="source_code_official">کد منبع رسمی (شامل بخش strongSwan با مجوز GPLv2)</string>
     <string name="refreshing">در حال به‌روزرسانی…</string>
     <string name="refresh_failed_network">به‌روزرسانی انجام نشد: اتصال به پنل برقرار نشد.</string>

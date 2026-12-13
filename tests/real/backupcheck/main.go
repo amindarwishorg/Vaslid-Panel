@@ -21,6 +21,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/amindarwishorg/vaslid-panel/internal/backup"
 	"github.com/amindarwishorg/vaslid-panel/internal/db"
@@ -138,10 +139,10 @@ func main() {
 	}
 	for _, t := range rt {
 		k := t.Keys
-		filled := k.RelayPriv != "" && k.ExitPriv != "" && k.WGPSK != ""
+		filled := k.RelayPriv != "" && k.ExitPriv != "" && k.WGPSK != "" && (!strings.HasPrefix(t.Engine, "wg-") || k.HasCarrier())
 		same := k == live[t.ID]
 		plain := false
-		for _, s := range []string{k.RelayPriv, k.ExitPriv, k.WGPSK, k.IPsecPSK} {
+		for _, s := range []string{k.RelayPriv, k.ExitPriv, k.WGPSK, k.IPsecPSK, k.XUUID, k.RealityPriv, k.HyPassword, k.HyObfs, k.HyKeyPEM} {
 			if s != "" && bytes.Contains(raw, []byte(s)) {
 				plain = true
 			}
@@ -150,7 +151,7 @@ func main() {
 		if !filled || !same || plain {
 			ok, bad = "MISMATCH", bad+1
 		}
-		fmt.Printf("tunnel %d keys: decrypted %v, equal to live %v, in archive as plain text %v  %s\n", t.ID, filled, same, plain, ok)
+		fmt.Printf("tunnel %d (%s) keys: decrypted %v, equal to live %v, in archive as plain text %v  %s\n", t.ID, t.Engine, filled, same, plain, ok)
 	}
 	_ = io.Discard
 	if bad > 0 {

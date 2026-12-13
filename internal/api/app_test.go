@@ -623,3 +623,45 @@ func TestAppConfigEndpointGeo(t *testing.T) {
 		t.Fatal("config without its location")
 	}
 }
+
+// TestAppTextsLegalExitIPAPI (V-17/V-18/V-19): the admin saves texts, legal
+// information and the exit IP toggle; a removed override is gone (not kept
+// by decoding into the saved map); the app's account response carries them.
+func TestAppTextsLegalExitIPAPI(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	h.login("owner", "owner-password-1", "")
+	code, raw := h.do("GET", "/api/app/text-keys", nil, false)
+	var keys []store.AppTextKey
+	json.Unmarshal([]byte(raw["_raw"].(string)), &keys)
+	if code != 200 || len(keys) < 10 || keys[0].Fa == "" {
+		t.Fatalf("text keys: %d %d", code, len(keys))
+	}
+	_, set := h.do("GET", "/api/app/settings", nil, false)
+	set["texts"] = map[string]any{"connect": map[string]any{"fa": "وصل شو", "en": "Go"}, "disconnect": map[string]any{"en": "Stop"}}
+	set["legal"] = map[string]any{"operator_en": "Example Ltd", "privacy_url": "https://example.com/p"}
+	set["hide_exit_ip"] = true
+	if code, m := h.do("PUT", "/api/app/settings", set, true); code != 200 {
+		t.Fatalf("save: %d %v", code, m)
+	}
+	delete(set, "texts")
+	set["texts"] = map[string]any{"connect": map[string]any{"fa": "وصل شو", "en": "Go"}}
+	if code, m := h.do("PUT", "/api/app/settings", set, true); code != 200 || len(m["texts"].(map[string]any)) != 1 {
+		t.Fatalf("removed override kept: %d %v", code, m["texts"])
+	}
+	set["texts"] = map[string]any{"login_title": map[string]any{"fa": "x"}}
+	if code, _ := h.do("PUT", "/api/app/settings", set, true); code != 400 {
+		t.Fatalf("unknown text key accepted: %d", code)
+	}
+	u, _ := h.s.CreateUser(ctx, store.UserInput{Username: "textuser", DataLimitGB: 5}, 0)
+	lc, _ := h.s.SetLoginCode(ctx, u.ID, "")
+	d := newAppDev(h)
+	if st, _ := d.enroll(lc); st != 200 {
+		t.Fatal(st)
+	}
+	_, m := d.call("GET", "/api/app/v1/account", nil, d.access)
+	s := m["settings"].(map[string]any)
+	if s["hide_exit_ip"] != true || s["texts"].(map[string]any)["connect"].(map[string]any)["en"] != "Go" || s["legal"].(map[string]any)["operator_en"] != "Example Ltd" {
+		t.Fatalf("app settings: %v", s)
+	}
+}

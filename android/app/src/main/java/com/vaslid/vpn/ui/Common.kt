@@ -10,6 +10,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
@@ -21,6 +22,16 @@ import com.vaslid.vpn.R
 /** True when the UI language is Persian (the default). */
 @Composable
 fun isFa(): Boolean = LocalConfiguration.current.locales[0].language != "en"
+
+/** The panel's text overrides (v1.6.0), provided by HomeScreen. */
+val LocalAppTexts = staticCompositionLocalOf<Map<String, Pair<String, String>>> { emptyMap() }
+
+/** The app text [id], or the panel's override of [key] in the current language. */
+@Composable
+fun txt(id: Int, key: String): String {
+    val o = LocalAppTexts.current[key]
+    return (if (isFa()) o?.first else o?.second)?.takeIf { it.isNotEmpty() } ?: stringResource(id)
+}
 
 fun setLanguage(tag: String) = AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(tag))
 

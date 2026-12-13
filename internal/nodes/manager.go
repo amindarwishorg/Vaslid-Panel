@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -505,6 +506,14 @@ func (m *Manager) updateCoreStatuses(ctx context.Context, n *store.Node, st *con
 			switch {
 			case ok && s.Running && s.Error == "":
 				m.S.SetCoreNodeStatus(ctx, c.ID, n.ID, "running", "")
+			case ok && s.Running && strings.HasPrefix(s.Error, "certificate: "):
+				// v1.6.0: the service runs; a certificate message concerns
+				// the inbounds it names (xray: "TAG: ..."), and an order in
+				// progress is not a failure. Real, AWS hot-add (V-12): every
+				// core of the node showed "error" for ~10 s while Let's
+				// Encrypt issued the certificate of one TLS inbound.
+				st, msg := certCoreStatus(c, s.Error)
+				m.S.SetCoreNodeStatus(ctx, c.ID, n.ID, st, msg)
 			case ok:
 				m.S.SetCoreNodeStatus(ctx, c.ID, n.ID, "error", firstNonEmpty(s.Error, "سرویس اجرا نمی‌شود"))
 			case applyErr != "":
@@ -514,6 +523,53 @@ func (m *Manager) updateCoreStatuses(ctx context.Context, n *store.Node, st *con
 			}
 		}
 	}
+}
+
+var certTagRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,48}$`)
+
+// certCoreStatus: the status of core c on a running service whose error is
+// a certificate message ("certificate: a7-x: ...; a7-y: ..." for xray, one
+// message for hysteria2): "running" with the message while the order is in
+// progress, "error" once it failed, "running" without a message when no
+// part names one of c's inbounds.
+func certCoreStatus(c *store.Core, svcErr string) (string, string) {
+	body := strings.TrimPrefix(svcErr, "certificate: ")
+	var mine []string
+	if c.Protocol == contract.ProtoXray {
+		tags := map[string]bool{}
+		for _, ib := range c.Inbounds {
+			tags[ib.Tag] = true
+		}
+		seen := map[string]bool{}
+		// parts are "TAG: message"; a message may itself contain "; "
+		var parts []string
+		for _, p := range strings.Split(body, "; ") {
+			if tag, _, ok := strings.Cut(p, ": "); ok && certTagRe.MatchString(tag) || len(parts) == 0 {
+				parts = append(parts, p)
+			} else {
+				parts[len(parts)-1] += "; " + p
+			}
+		}
+		for _, part := range parts {
+			tag, _, ok := strings.Cut(part, ": ")
+			if ok && tags[tag] && !seen[part] {
+				seen[part] = true
+				mine = append(mine, part)
+			}
+		}
+	} else {
+		mine = []string{body}
+	}
+	if len(mine) == 0 {
+		return "running", ""
+	}
+	msg := "certificate: " + strings.Join(mine, "; ")
+	for _, p := range mine {
+		if !strings.Contains(p, "(in progress;") {
+			return "error", msg
+		}
+	}
+	return "running", msg
 }
 
 func isIPsec(p string) bool {
@@ -1099,6 +1155,45 @@ func (m *Manager) DiscoverIPs(ctx context.Context, n *store.Node) (*contract.Dis
 		return nil, err
 	}
 	return &out, nil
+}
+
+// XrayInfo reads the node's Xray version state (feature xray_manager).
+func (m *Manager) XrayInfo(ctx context.Context, n *store.Node) (*contract.XrayManagerState, error) {
+	var out contract.XrayManagerState
+	if err := m.call(ctx, n, http.MethodGet, "/v1/xray", nil, &out, 30*time.Second); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// XrayInstall switches the node to an official Xray release ("bundled" =
+// the build of the node's release). The agent downloads, verifies, tests,
+// switches and smoke-tests, and switches back by itself on failure.
+func (m *Manager) XrayInstall(ctx context.Context, n *store.Node, version, by string) (*contract.XrayManagerState, error) {
+	var out contract.XrayManagerState
+	if err := m.call(ctx, n, http.MethodPost, "/v1/xray/install", map[string]string{"version": version, "by": by}, &out, 6*time.Minute); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// XrayRollback switches the node back to its previous Xray version.
+func (m *Manager) XrayRollback(ctx context.Context, n *store.Node, by string) (*contract.XrayManagerState, error) {
+	var out contract.XrayManagerState
+	if err := m.call(ctx, n, http.MethodPost, "/v1/xray/rollback", map[string]string{"by": by}, &out, 6*time.Minute); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ConfigureIP asks the agent to add an address assigned at the provider
+// to the node's OS (v1.6.0, feature configure_ip).
+func (m *Manager) ConfigureIP(ctx context.Context, n *store.Node, local string) (map[string]any, error) {
+	var out map[string]any
+	if err := m.call(ctx, n, http.MethodPost, "/v1/ips/configure", map[string]string{"local_ip": local}, &out, 30*time.Second); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // syncL2TPHosts creates the per-IP L2TP hosts of a node whose agent now

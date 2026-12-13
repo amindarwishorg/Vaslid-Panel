@@ -102,6 +102,10 @@ async function load() {
 }
 const tunnelsByIP = ref({})
 const tunState = (x) => (!x.enabled ? t('غیرفعال') : x.routes ? (x.mode === 'strict' ? t('فقط از تانل') : t('از تانل')) : t('در حال راه‌اندازی'))
+// v1.6.0 (V-13): readiness of an address added to an online node
+const readyLabel = (s) => t({ configuring: 'در حال پیکربندی', certificate_pending: 'در انتظار گواهی', ready: 'آماده', online: 'آنلاین', error: 'خطا', disabled: 'غیرفعال' }[s] || s)
+const readyClass = (s) => ({ online: 'b-active', ready: 'b-active', error: 'b-limited', disabled: '' }[s] ?? 'b-on_hold')
+const readyDetail = (d) => ({ 'local address not configured on the node': t('آدرس روی سیستم‌عامل نود تنظیم نشده (netplan / ip addr)'), 'node offline': t('نود آفلاین است') }[d] || d)
 const pending = computed(() => data.value.ips.some((ip) => ip.status === 'releasing' || ip.status === 'provisioning'))
 function schedule() {
   clearTimeout(timer)
@@ -174,6 +178,18 @@ async function save() {
 async function discover() {
   disc.value = { busy: true }
   try { disc.value = await get(`/nodes/${props.nodeId}/ips/discover`) } catch (e) { disc.value = { error: e.message } }
+}
+// v1.6.0: the agent adds an address assigned at the provider to the OS
+// (no reinstall, no netplan edit), then the pool is synced
+const confBusy = ref({})
+async function configureOS(a) {
+  confBusy.value = { ...confBusy.value, [a.local_ip]: true }
+  try {
+    await act(() => post(`/nodes/${props.nodeId}/ips/configure`, { local_ip: a.local_ip }), t('آدرس روی نود تنظیم شد؛ همگام‌سازی…'))
+    disc.value = null
+    syncRes.value = null
+    await sync()
+  } catch { /* shown by act */ } finally { confBusy.value = { ...confBusy.value, [a.local_ip]: false } }
 }
 function addDiscovered(a) {
   disc.value = null
@@ -265,8 +281,11 @@ async function doAssign(u) {
               <div v-if="accessOf(ip) === 'dedicated'">{{ ip.owner_name || '—' }}</div>
               <div v-else-if="accessOf(ip) === 'selected'" class="small ltr" style="max-width:220px">{{ memberNames(ip).join('، ') }}</div>
               <div class="small muted" v-if="ip.core_ids.length || ip.host_ids.length">{{ toFa(ip.core_ids.length) }} {{ t('هسته') }} · {{ toFa(ip.host_ids.length) }} {{ t('هاست') }}</div></td>
-            <td class="small"><span :class="ip.os_state === 'ok' ? 'good-text' : ip.os_state === 'missing' ? 'bad-text' : 'muted'">{{ t({ ok: 'تنظیم‌شده', missing: 'تنظیم نشده', unknown: 'نامشخص' }[ip.os_state] || ip.os_state) }}</span>
+            <td class="small"><div v-if="data.readiness && data.readiness[ip.id]" data-testid="ippool-ready"><span class="badge" :class="readyClass(data.readiness[ip.id].state)" :data-state="data.readiness[ip.id].state">{{ readyLabel(data.readiness[ip.id].state) }}</span>
+                <div class="small bad-text ltr" v-if="data.readiness[ip.id].detail && data.readiness[ip.id].detail !== ip.last_error" data-testid="ippool-ready-detail">{{ readyDetail(data.readiness[ip.id].detail) }}</div></div>
+              <span :class="ip.os_state === 'ok' ? 'good-text' : ip.os_state === 'missing' ? 'bad-text' : 'muted'">{{ t({ ok: 'تنظیم‌شده', missing: 'تنظیم نشده', unknown: 'نامشخص' }[ip.os_state] || ip.os_state) }}</span>
               <div v-if="ip.missing_since" class="bad-text">{{ t('در همگام‌سازی پیدا نشد') }}</div>
+              <button v-if="ip.os_state === 'missing' && (data.features || []).includes('configure_ip')" class="sm primary" data-testid="ippool-row-configure" :disabled="!!confBusy[ip.local_ip]" @click="configureOS(ip)"><Icon name="bolt" />{{ t('تنظیم روی سیستم‌عامل نود') }}</button>
               <div v-if="ip.checked_at" class="muted ltr">{{ toFa(dt(ip.checked_at)) }}</div></td>
  <td class="row" style="gap:4px;flex-wrap:wrap">
               <span v-if="busy[ip.id]" class="muted small" data-testid="ippool-busy">…</span>
@@ -338,7 +357,10 @@ async function doAssign(u) {
           <tbody><tr v-for="a in disc.addrs" :key="a.local_ip">
             <td class="ltr">{{ a.local_ip }}/{{ a.prefix }} <span class="badge" v-if="a.primary">{{ t('اصلی') }}</span></td>
             <td class="ltr">{{ a.public_ip || '—' }}</td><td class="ltr">{{ a.iface }}</td>
-            <td><span v-if="a.in_pool" class="muted small">{{ t('در Pool') }}</span><button v-else-if="!a.primary" class="sm" @click="addDiscovered(a)"><Icon name="plus" />{{ t('افزودن') }}</button></td>
+            <td><span v-if="a.in_pool" class="muted small">{{ t('در Pool') }}</span>
+              <button v-else-if="a.iface === '(not configured)' && (data.features || []).includes('configure_ip')" class="sm primary" data-testid="ippool-configure" :disabled="!!confBusy[a.local_ip]" @click="configureOS(a)"><Icon name="bolt" />{{ t('تنظیم روی سیستم‌عامل نود') }}</button>
+              <span v-else-if="a.iface === '(not configured)'" class="small muted">{{ t('ابتدا آدرس را روی سیستم‌عامل نود تنظیم کنید') }}</span>
+              <button v-else-if="!a.primary" class="sm" @click="addDiscovered(a)"><Icon name="plus" />{{ t('افزودن') }}</button></td>
           </tr></tbody>
         </table>
       </template>
@@ -366,6 +388,14 @@ async function doAssign(u) {
         <div>{{ t('بدون تغییر') }}: {{ toFa(syncRes.result.unchanged) }}</div>
         <div v-for="x in syncRes.result.skipped" :key="x" class="muted ltr">{{ x }}</div>
         <div v-for="x in syncRes.result.errors" :key="x" class="bad-text ltr">{{ x }}</div>
+        <div v-if="(syncRes.not_configured || []).length" class="alert warn" data-testid="ippool-sync-notconf">
+          <div>{{ t('این آدرس‌ها در ارائه‌دهنده به سرور وصل شده‌اند اما روی سیستم‌عامل نود تنظیم نشده‌اند و به Pool اضافه نشدند:') }}</div>
+          <div v-for="a in syncRes.not_configured" :key="a.local_ip" class="row" style="gap:8px;align-items:center">
+            <span class="ltr">{{ a.local_ip }}{{ a.public_ip ? ' → ' + a.public_ip : '' }}{{ a.eni ? ' (' + a.eni + ')' : '' }}</span>
+            <button v-if="syncRes.configure" class="sm primary" data-testid="ippool-sync-configure" :disabled="!!confBusy[a.local_ip]" @click="configureOS(a)"><Icon name="bolt" />{{ t('تنظیم روی سیستم‌عامل نود') }}</button>
+          </div>
+          <div v-if="!syncRes.configure" class="small">{{ t('ایجنت این نود قدیمی است: آدرس را دستی (netplan) تنظیم کنید یا نود را آپدیت کنید.') }}</div>
+        </div>
         <div v-for="x in syncRes.cloud_notes || []" :key="x" class="bad-text ltr" data-testid="ippool-cloud-note">{{ x }}</div>
         <div class="hint">{{ t('IPهای جدید «آزاد» ثبت می‌شوند و تا تعیین دسترسی برای هیچ کاربری استفاده نمی‌شوند. IPهای دستی هرگز حذف یا بازنویسی نمی‌شوند.') }}</div>
       </div>

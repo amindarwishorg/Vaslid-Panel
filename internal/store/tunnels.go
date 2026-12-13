@@ -2,14 +2,23 @@ package store
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
+	"math/big"
 	"net"
 	"regexp"
+	"slices"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/curve25519"
 )
@@ -75,7 +84,74 @@ type TunnelKeys struct {
 	ExitPriv  string `json:"exit_priv"`
 	WGPSK     string `json:"wg_psk"`
 	IPsecPSK  string `json:"ipsec_psk"`
+	// v1.6.0 carrier engines (created with the tunnel, or when an older
+	// tunnel first switches to a carrier engine; rotated with the others)
+	XUUID       string `json:"x_uuid,omitempty"`
+	RealityPriv string `json:"reality_priv,omitempty"`
+	ShortID     string `json:"short_id,omitempty"`
+	HyPassword  string `json:"hy_password,omitempty"`
+	HyObfs      string `json:"hy_obfs,omitempty"`
+	HyCertPEM   string `json:"hy_cert_pem,omitempty"`
+	HyKeyPEM    string `json:"hy_key_pem,omitempty"`
 }
+
+// HasCarrier reports whether the carrier secrets exist.
+func (k TunnelKeys) HasCarrier() bool {
+	return k.XUUID != "" && k.RealityPriv != "" && k.ShortID != "" && k.HyPassword != "" && k.HyObfs != "" && k.HyCertPEM != "" && k.HyKeyPEM != ""
+}
+
+// RealityPub derives the REALITY public key (base64url, no padding).
+func (k TunnelKeys) RealityPub() string {
+	b, err := base64.RawURLEncoding.DecodeString(k.RealityPriv)
+	if err != nil || len(b) != 32 {
+		return ""
+	}
+	pub, err := curve25519.X25519(b, curve25519.Basepoint)
+	if err != nil {
+		return ""
+	}
+	return base64.RawURLEncoding.EncodeToString(pub)
+}
+
+// HyCertSHA256 is the pin of the Hysteria2 certificate (AA:BB:… form).
+func (k TunnelKeys) HyCertSHA256() string {
+	blk, _ := pem.Decode([]byte(k.HyCertPEM))
+	if blk == nil {
+		return ""
+	}
+	sum := sha256.Sum256(blk.Bytes)
+	parts := make([]string, len(sum))
+	for i, c := range sum {
+		parts[i] = fmt.Sprintf("%02X", c)
+	}
+	return strings.Join(parts, ":")
+}
+
+// addCarrierKeys fills the carrier secrets.
+func (k *TunnelKeys) addCarrierKeys() {
+	rnd := func(n int) []byte { b := make([]byte, n); rand.Read(b); return b }
+	u := rnd(16)
+	u[6], u[8] = (u[6]&0x0f)|0x40, (u[8]&0x3f)|0x80
+	k.XUUID = fmt.Sprintf("%x-%x-%x-%x-%x", u[0:4], u[4:6], u[6:8], u[8:10], u[10:16])
+	priv := rnd(32)
+	priv[0] &= 248
+	priv[31] = (priv[31] & 127) | 64
+	k.RealityPriv = base64.RawURLEncoding.EncodeToString(priv)
+	k.ShortID = fmt.Sprintf("%x", rnd(8))
+	k.HyPassword = base64.RawURLEncoding.EncodeToString(rnd(24))
+	k.HyObfs = base64.RawURLEncoding.EncodeToString(rnd(24))
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	serial, _ := rand.Int(rand.Reader, big.NewInt(1<<62))
+	tpl := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: "tunnel.vaslid"}, DNSNames: []string{"tunnel.vaslid"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(10, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	der, _ := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	kd, _ := x509.MarshalECPrivateKey(key)
+	k.HyCertPEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	k.HyKeyPEM = string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kd}))
+}
+
+// TunnelEngines lists the engines a tunnel can use.
+var TunnelEngines = []string{"wireguard", "ipsec", "wg-reality", "wg-hysteria2"}
 
 // RelayPub / ExitPub derive the WireGuard public keys.
 func (k TunnelKeys) RelayPub() string { return wgPub(k.RelayPriv) }
@@ -120,7 +196,7 @@ func (in *TunnelInput) normalize() error {
 	if in.Engine == "" {
 		in.Engine = "wireguard"
 	}
-	if in.Engine != "wireguard" && in.Engine != "ipsec" {
+	if !slices.Contains(TunnelEngines, in.Engine) {
 		return ErrTunnelEngine
 	}
 	if in.Mode == "" {
@@ -272,8 +348,10 @@ func newTunnelKeys() TunnelKeys {
 	rand.Read(psk[:])
 	var ike [32]byte
 	rand.Read(ike[:])
-	return TunnelKeys{RelayPriv: newWGKey(), ExitPriv: newWGKey(), WGPSK: base64.StdEncoding.EncodeToString(psk[:]),
+	k := TunnelKeys{RelayPriv: newWGKey(), ExitPriv: newWGKey(), WGPSK: base64.StdEncoding.EncodeToString(psk[:]),
 		IPsecPSK: base64.RawURLEncoding.EncodeToString(ike[:])}
+	k.addCarrierKeys()
+	return k
 }
 
 // TunnelPortBase: the underlay port of a tunnel is TunnelPortBase+slot.
@@ -362,6 +440,16 @@ func (s *Store) UpdateTunnel(ctx context.Context, id int64, in TunnelInput) (*Tu
 	}
 	bump := in.Engine != old.Engine || in.RelayNodeID != old.RelayNodeID || in.IngressIP != old.IngressIP || in.Mode != old.Mode || in.Scope != old.Scope
 	err = s.Tx(ctx, func(tx *sql.Tx) error {
+		if !old.Keys.HasCarrier() {
+			// a tunnel from before v1.6.0: add the carrier secrets (the
+			// WireGuard and IPsec keys stay)
+			k := old.Keys
+			k.addCarrierKeys()
+			b, _ := json.Marshal(k)
+			if _, err := tx.ExecContext(ctx, `UPDATE tunnels SET keys=? WHERE id=?`, s.seal(string(b)), id); err != nil {
+				return err
+			}
+		}
 		v := old.ConfigVersion
 		if bump {
 			v++
@@ -488,6 +576,12 @@ func (s *Store) SetTunnelPorts(ctx context.Context, t *Tunnel, ingressIP string,
 			return err
 		}
 		for _, p := range ports {
+			// a port kept by a disabled tunnel goes to the enabled one
+			// (RelayPortsInUse no longer counts it)
+			if _, err := tx.ExecContext(ctx, `DELETE FROM tunnel_ports WHERE relay_node_id=? AND ingress_ip=? AND proto=? AND ingress_port=? AND tunnel_id<>?
+				AND tunnel_id IN (SELECT id FROM tunnels WHERE enabled=0)`, t.RelayNodeID, ingressIP, p.Proto, p.IngressPort, t.ID); err != nil {
+				return err
+			}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO tunnel_ports(tunnel_id,relay_node_id,ingress_ip,proto,ingress_port,exit_port,kind) VALUES(?,?,?,?,?,?,?)`,
 				t.ID, t.RelayNodeID, ingressIP, p.Proto, p.IngressPort, p.ExitPort, p.Kind); err != nil {
 				if strings.Contains(err.Error(), "UNIQUE") {
@@ -507,7 +601,12 @@ func (s *Store) SetTunnelPorts(ctx context.Context, t *Tunnel, ingressIP string,
 
 // RelayPortsInUse: ingress ports of the relay held by other tunnels.
 func (s *Store) RelayPortsInUse(ctx context.Context, relayID, exceptTunnel int64, ingressIP string) (map[string]bool, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT proto, ingress_port FROM tunnel_ports WHERE relay_node_id=? AND ingress_ip=? AND tunnel_id<>?`, relayID, ingressIP, exceptTunnel)
+	// only enabled tunnels hold their ports (v1.6.0): a disabled tunnel
+	// kept UDP 500/4500 of the relay address, so no other tunnel there could
+	// carry IPsec clients until it was deleted. A disabled tunnel keeps its
+	// previous assignment and gets it back on enable when still free.
+	rows, err := s.DB.QueryContext(ctx, `SELECT p.proto, p.ingress_port FROM tunnel_ports p JOIN tunnels t ON t.id=p.tunnel_id
+		WHERE p.relay_node_id=? AND p.ingress_ip=? AND p.tunnel_id<>? AND t.enabled=1`, relayID, ingressIP, exceptTunnel)
 	if err != nil {
 		return nil, err
 	}

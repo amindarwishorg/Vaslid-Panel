@@ -739,6 +739,11 @@ func (m *Manager) topUp(ctx context.Context, nodeID int64, want []int64) {
 	}
 	t1 := time.Now()
 	m.pushPolicies(ctx)
+	// v1.6.0 (V-22): a node also wakes the panel when it admits a new device
+	// of a limited user; two nodes that admitted one each at the same moment
+	// are both collected now, so the newer device is rejected here instead
+	// of at the next 5 s poll
+	m.enforceDevices(ctx)
 	m.Log.Debug("lease top-up steps", "node", nodeID, "users", want, "lock_ms", lockMs, "collect_ms", collectMs, "policy_ms", time.Since(t1).Milliseconds())
 }
 

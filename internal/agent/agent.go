@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -40,6 +41,8 @@ type Config struct {
 	DryRun bool `json:"dry_run,omitempty"`
 	// SysRoot prefixes system paths (/etc/swanctl, /etc/ppp...) in tests.
 	SysRoot string `json:"sys_root,omitempty"`
+	// XrayReleaseBase overrides the Xray release download URL (tests).
+	XrayReleaseBase string `json:"-"`
 	// IMDSBase overrides the EC2 metadata URL (tests).
 	IMDSBase string `json:"-"`
 }
@@ -74,6 +77,7 @@ type Agent struct {
 	net     *Netfilter
 	tun     *tunnelMgr
 	bench   *benchState
+	xm      *xrayMgr // v1.6.0 Xray version manager
 	certs   *CertManager
 	hy      *HysteriaClient
 
@@ -107,6 +111,12 @@ type Agent struct {
 	devAt       time.Time
 	devAdmitted map[int64]map[string]time.Time
 	devCheckAt  time.Time
+	// share: the shared speed cap check (sharewake.go), agent loop only
+	share        shareWatch
+	shareCheckAt time.Time
+	// shareRate: per-user rates (bytes/s) of the last share check, under mu
+	shareRate   map[int64]int64
+	shareRateAt time.Time
 	watch       leaseWatcher
 	want        leaseWant // lease top-up requests (leasewant.go)
 	services    map[string]*contract.ServiceStatus
@@ -176,6 +186,7 @@ func New(cfg Config, r Runner, log *slog.Logger) (*Agent, error) {
 		net:      &Netfilter{Runner: r, TmpDir: cfg.DataDir},
 		tun:      newTunnelMgr(),
 		bench:    &benchState{},
+		xm:       &xrayMgr{},
 		certs:    &CertManager{Dir: filepath.Join(cfg.EtcDir, "certs"), CacheDir: filepath.Join(cfg.DataDir, "acme"), Log: log, Sync: cfg.DryRun},
 		hy:       &HysteriaClient{HTTP: &http.Client{Timeout: 5 * time.Second}, Secret: secret},
 		services: map[string]*contract.ServiceStatus{}, reshapeCh: make(chan struct{}, 1), kickedUsers: map[int64]kick{}, kickedXray: map[string]kick{}, kickedHy: map[string]kick{},
@@ -490,7 +501,7 @@ func (a *Agent) reshapeForce(ctx context.Context) {
 }
 
 func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []string, plan *NetPlan) error {
-	rt := &XrayRuntime{Bin: filepath.Join(a.Cfg.BinDir, "xray"), Dir: filepath.Join(a.Cfg.EtcDir, "xray"), Runner: a.Runner}
+	rt := &XrayRuntime{Bin: a.xrayBin(), Dir: filepath.Join(a.Cfg.EtcDir, "xray"), Runner: a.Runner}
 	if st.Xray == nil || len(st.Xray.Inbounds) == 0 {
 		os.Remove(rt.ConfigPath())
 		os.Remove(a.xrayAppliedPath())
@@ -548,7 +559,7 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 	var certErr []string
 	certFor := func(ib contract.XrayInbound) (string, string) {
 		c, k, err := a.certs.Ensure(ctx, ib.TLS)
-		if err != nil {
+		if err != nil && !slices.Contains(certErr, ib.Tag+": "+err.Error()) { // called for the config and the skeleton
 			certErr = append(certErr, ib.Tag+": "+err.Error())
 		}
 		return c, k
@@ -564,7 +575,7 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 	// of restarting xray and dropping every user's sessions.
 	skeleton, err := XraySkeleton(&spec, nil, certFor)
 	shaped := shapedIDs(marks)
-	userOut := XrayUserOutbounds(cfg)
+	userOut := XrayLiveOutbounds(cfg)
 	if err != nil {
 		return err
 	}
@@ -626,7 +637,8 @@ func (a *Agent) applyXray(ctx context.Context, st *contract.NodeState, blocks []
 		a.xconn.read() // connections accepted since the last read
 		live := a.xrayLiveIPs(ctx, &contract.NodeState{Xray: &prev.Spec}, gone)
 		devLive := a.xrayEmailsLiveIPs(ctx, devEmails)
-		if err := a.xrayLive(ctx, rt, prev, &spec, kicks, userOut, cfg, certFor); err != nil {
+		rulesChanged := xrayRules(old) != xrayRules(cfg)
+		if err := a.xrayLive(ctx, rt, prev, &spec, kicks, userOut, rulesChanged, cfg, certFor); err != nil {
 			a.Log.Warn("xray live update failed, restarting", "err", err)
 			runErr = a.systemctl(ctx, "restart", "vaslid-xray")
 		} else {
@@ -1311,7 +1323,7 @@ func (a *Agent) CollectOnce(ctx context.Context) error {
 	}
 	var sessions []contract.Session
 	if st.Xray != nil && len(st.Xray.Inbounds) > 0 {
-		rt := &XrayRuntime{Bin: filepath.Join(a.Cfg.BinDir, "xray"), Runner: a.Runner}
+		rt := &XrayRuntime{Bin: a.xrayBin(), Runner: a.Runner}
 		if d, err := rt.Collect(ctx); err == nil {
 			// Emails carry the protocol (u7.vless). Counters of the pre-0.1
 			// form (u7) are attributed to the user's first xray protocol.
@@ -1608,6 +1620,9 @@ func (a *Agent) Status() *contract.Status {
 	if a.tun != nil {
 		st.Tunnels = a.tunStatus() // own lock (a.mu is never taken under it)
 	}
+	if a.certs != nil {
+		st.Certs = a.certs.Status() // c.mu is taken under a.mu only here
+	}
 	names := make([]string, 0, len(a.services))
 	for n := range a.services {
 		names = append(names, n)
@@ -1742,6 +1757,9 @@ func (a *Agent) Loop(ctx context.Context) {
 	}()
 	// a certificate obtained in the background: re-apply so the services
 	// switch from the temporary self-signed certificate to it
+	a.restoreOSAddrs(ctx)
+	a.certs.Runner, a.certs.LocalFor = a.Runner, a.acmeLocalFor
+	SweepACMERedirect(ctx, a.Runner)
 	a.certs.OnObtained = func() {
 		if err := a.reapply(ctx); err != nil {
 			a.Log.Warn("re-apply after certificate", "err", err)
@@ -1827,6 +1845,10 @@ func (a *Agent) Loop(ctx context.Context) {
 			if time.Since(a.devCheckAt) >= deviceCheckEvery {
 				a.devCheckAt = time.Now()
 				a.xrayDeviceCheck(ctx)
+			}
+			if time.Since(a.shareCheckAt) >= shareCheckEvery {
+				a.shareCheckAt = time.Now()
+				a.sharedSpeedCheck(ctx)
 			}
 			near := a.nearLimit()
 			hit := !near && a.leaseWatch(ctx)
@@ -2039,6 +2061,49 @@ func (a *Agent) kickedDeviceIDs() map[int64]bool {
 				out[did] = true
 			}
 		}
+	}
+	return out
+}
+
+// acmeLocalFor maps the addresses domain resolves to onto this node's local
+// addresses: a pool address by its public IP (AWS EIP -> private IP), or an
+// address configured on an interface (Hetzner Floating IP, main IP).
+func (a *Agent) acmeLocalFor(domain string) []string {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	res, err := a.Resolve(ctx, domain)
+	if err != nil {
+		return nil
+	}
+	pub := map[string]string{}
+	a.mu.Lock()
+	if a.state != nil && a.state.IPPool != nil {
+		for _, p := range a.state.IPPool.IPs {
+			if p.PublicIP != "" && p.LocalIP != "" {
+				pub[p.PublicIP] = p.LocalIP
+			}
+		}
+	}
+	if a.publicIP != "" && pub[a.publicIP] == "" {
+		pub[a.publicIP] = "" // main address: found on an interface below
+	}
+	a.mu.Unlock()
+	onHost := map[string]bool{}
+	for _, l := range a.localAddrs(ctx) {
+		onHost[l.ip] = true
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, r := range res {
+		l := pub[r]
+		if l == "" && onHost[r] {
+			l = r
+		}
+		if l == "" || !onHost[l] || seen[l] {
+			continue
+		}
+		seen[l] = true
+		out = append(out, l)
 	}
 	return out
 }

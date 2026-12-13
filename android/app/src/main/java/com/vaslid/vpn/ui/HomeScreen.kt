@@ -14,6 +14,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -30,6 +32,8 @@ import com.vaslid.vpn.R
 fun HomeScreen(vm: MainViewModel) {
     var tab by rememberSaveable { mutableIntStateOf(2) } // connection first
     val fa = isFa()
+    val acc by vm.account.collectAsStateWithLifecycle()
+    CompositionLocalProvider(LocalAppTexts provides (acc?.texts ?: emptyMap())) {
     Scaffold(
         topBar = {
             TopAppBar(
@@ -40,10 +44,11 @@ fun HomeScreen(vm: MainViewModel) {
         },
         bottomBar = {
             NavigationBar {
-                val items = listOf(R.string.tab_account to Icons.Person, R.string.tab_protocol to Icons.List, R.string.tab_connection to Icons.Power)
-                items.forEachIndexed { i, (label, icon) ->
+                val items = listOf(Triple(R.string.tab_account, "tab_account", Icons.Person), Triple(R.string.tab_protocol, "tab_protocol", Icons.List),
+                    Triple(R.string.tab_connection, "tab_connection", Icons.Power))
+                items.forEachIndexed { i, (label, key, icon) ->
                     NavigationBarItem(selected = tab == i, onClick = { tab = i }, icon = { Icon(icon, null) },
-                        label = { Text(stringResource(label)) }, modifier = Modifier.testTag("tab$i"))
+                        label = { Text(txt(label, key)) }, modifier = Modifier.testTag("tab$i"))
                 }
             }
         },
@@ -56,6 +61,7 @@ fun HomeScreen(vm: MainViewModel) {
                 else -> ConnectionTab(vm, onChoose = { tab = 1 })
             }
         }
+    }
     }
 }
 

@@ -111,6 +111,8 @@ Fail-closed rules (all verified on a real EC2 node, see test-evidence.md):
 
 ## 4. AWS EC2 (Elastic IP ⇄ secondary private IP)
 
+Step by step (fa/en), including a new ENI and a Hetzner Floating IP: `docs/add-ip-guide.md`.
+
 On EC2 a public Elastic IP is not on the instance: it is associated with a
 private IP of an ENI. Per address:
 

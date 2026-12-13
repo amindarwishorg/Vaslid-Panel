@@ -1,5 +1,609 @@
 # Test evidence
 
+## Session 19 — v1.6.0 / Vaslid VPN 1.3.0 development (2026-12-13)
+
+Environment: test panel (Hetzner `paneltest`, v1.5.0), exit nodes `hetzner-node` and
+`aws-california` (us-west-1), relay `relay-tun` (`tun.vaslid.com`); tunnel 1 WireGuard
+engine → EIP1 50.18.100.223, tunnel 2 IPsec engine → EIP2 54.193.133.191, both strict.
+Client = the test panel host, in a network namespace NAT'ed like a mobile network
+(`tests/real/client/tunwg.sh`, `tunipsec.sh`); observer `vt-echo` on the panel host
+(receiver-counted upload). Kind of test: **real servers, real client software**
+(wireguard-go = the userspace WireGuard of Android clients; strongSwan 5.9.13 charon =
+a kernel-IPsec client like Android's built-in VPN), access network **simulated** only
+in one respect: ICMP "fragmentation needed" dropped on the client (`noicmp`).
+
+### V-01/V-02/V-03 Tunnel root cause: DF packets larger than the tunnel MTU
+
+Owner reported (Android 1.2.0, physical phone): IKEv2 and WireGuard through a tunnel do
+not work, direct IKEv2 does. Reproduced on the real relay path:
+
+| Client (through the relay) | Client MTU | ICMP | Exit IP | DNS | Upload 8 MB (receiver) | Download 20 MB | HTTPS POST 64 kB |
+|---|---|---|---|---|---|---|---|
+| WireGuard (wireguard-go), tunnel 1 | 1360 (panel's value) | yes | 50.18.100.223 | ok | 8 000 000 B, 4.3 s | 20 MB, 5.3 s | 200 |
+| same | 1360 | **no** | 50.18.100.223 | ok | 8 000 000 B, 4.3 s | 20 MB, 5.4 s | 200 |
+| same | **1420** (stale/manual config, clients ignoring the hint) | **no** | 50.18.100.223 | ok | **0 B (30 s timeout)** | 20 MB, 5.4 s | **FAIL** |
+| IKEv2 EAP (kernel IPsec), tunnel 2 | path default (1500) | yes | 54.193.133.191 | ok | 8 000 000 B, 6.5 s | 20 MB | 200 |
+| same | path default | **no** | 54.193.133.191 | ok | **0 B (30 s timeout)** | 20 MB | **FAIL** |
+| same | inner 1360 | no | 54.193.133.191 | ok | 8 000 000 B, 4.7 s | 20 MB, 5.3 s | 200 |
+| XAuth PSK (kernel IPsec, IKEv1), tunnel 2 | path default | **no** | 54.193.133.191 | ok | **0 B (30 s timeout)** | 20 MB, 5.2 s | **FAIL** |
+
+Symptom = owner's report: connected, the exit IP and DNS work, downloads work, every
+upload and HTTPS POST stalls. Cause: VPN clients send full-size UDP with DF set
+(userspace WireGuard; ESP-in-UDP copies DF from the inner TCP packet); the relay's
+tunnel carries 1420 (WireGuard) / 1400 (IPsec); the relay drops the packet and sends
+ICMP "fragmentation needed", which the client never receives on networks that filter
+ICMP (common on mobile networks). v1.5.0 lowered the MTU only in the configurations the
+panel generates, which native clients (Android's built-in IKEv2/IPsec), old downloaded
+configs and manual setups do not use.
+
+Fix (agent, `RenderTunnelDF`): an nftables table `ip vaslid_tun` on the relay clears DF
+on packets carrying a tunnel mark (prerouting, priority mangle+10, before the forward
+MTU check). The relay fragments them inside the encrypted tunnel; the underlay never
+carries IP fragments; the exit reassembles. Kernel lab first (`dflab.sh`, netns only,
+Ubuntu 24.04 kernel): 0/20 DF datagrams of 1472 B through a 1420 link without the rule,
+20/20 with it. Root CI test `TestRealTunnelDFClear` does the same with the rendered table.
+
+After deploying the dev agent (v1.6.0-dev.354, 27a8f84) on the relay only:
+
+| Client | MTU | ICMP | Exit IP | Upload 8 MB | Download 20 MB | HTTPS POST |
+|---|---|---|---|---|---|---|
+| WireGuard (wireguard-go), tunnel 1 | 1420 | no | 50.18.100.223 | 8 000 000 B, 4.x s | 20 MB, 5.2 s | 200 |
+| IKEv2 EAP kernel client, tunnel 2 | path default | no | 54.193.133.191 | 8 000 000 B, 4.x s | 20 MB, 5.4 s | 200 |
+| XAuth kernel client, tunnel 2 | path default | no | 54.193.133.191 | 8 000 000 B, 4.6 s | 20 MB | 200 |
+
+### V-04 L2TP/IPsec through a tunnel; V-01 IKEv2 through the WireGuard engine
+
+L2TP/IPsec (kernel transport-mode SA + xl2tpd + pppd in the client netns, ICMP filtered),
+user ded1, EIP2 via tunnel 2 (IPsec engine), relay with the fix:
+
+| PPP MTU | Exit IP | DNS | Upload 8 MB | Download 20 MB | HTTPS POST |
+|---|---|---|---|---|---|
+| 1400 | 54.193.133.191 | ok | 8 000 000 B, 4.x s | 20 MB, 6.x s | 200 |
+| 1500 | 54.193.133.191 | ok | 8 000 000 B, 4.3 s | 20 MB, 6.x s | 200 |
+
+First data transfer of L2TP through the IPsec engine (v1.5.0: rendered only).
+
+Bug found while moving UDP 500/4500 to the WireGuard engine: a **disabled** tunnel kept
+its relay ports (query and the unique index of `tunnel_ports`), so tunnel 1 logged
+"port 500/udp held by another tunnel" every cycle and never carried IPsec. Fixed: only
+enabled tunnels hold ports, an enabled tunnel takes a port kept by a disabled one
+(`TestRelayPortsOfDisabledTunnelFree`; panel v1.6.0-dev.356). After the fix, tunnel 1
+(WireGuard engine, scope all, tunnel 2 disabled), user shared1, IKEv2 EAP kernel client:
+
+| ICMP | Exit IP | Upload 8 MB | Download 20 MB | HTTPS POST |
+|---|---|---|---|---|
+| no | 50.18.100.223 | 8 000 000 B, 4.65 s | 20 MB | 200 |
+| yes | 50.18.100.223 | 8 000 000 B, 4.61 s | 20 MB, 5.3 s | 200 |
+| WireGuard MTU 1420, no ICMP (regression) | 50.18.100.223 | 8 000 000 B, 4.26 s | 20 MB, 5.3 s | 200 |
+
+Then restored: tunnel 1 selected cores 41–45, tunnel 2 enabled again (took 500/4500 back).
+
+### V-10…V-13 AWS hot-add (us-west-1, c7i-flex.large, node aws-california)
+
+Baseline: one ENI (eni-0829…, enp39s0), main 172.31.27.86 → 18.145.66.11, EIP1
+172.31.22.180 → 50.18.100.223, EIP2 172.31.27.161 → 54.193.133.191 (both tunnelled
+through the relay), instance limits 3 ENIs × 10 IPv4.
+
+**Reproduction of the owner's report (agent v1.5.0, then dev builds).**
+1. Secondary private IP 172.31.19.95 + EIP3 13.56.44.151 on the existing ENI, DNS
+   ip3.californiatest.vaslid.com. Discovery listed it as `(not configured)` and **sync
+   skipped it silently** (owner: "partial IP detection"). Configured by hand like the
+   owner (`ip addr add`), sync added it (IP 6).
+2. The wizard without a domain: non-TLS variants ok. With the domain and TLS variants:
+   **every xray core of the IP (REALITY, VMess-WS, SS included) and hysteria2 were
+   reported ✗ error** "obtaining a Let's Encrypt certificate (in progress)" although the
+   certificate came ~10 s later (owner: "TLS error").
+3. A node-wide core on port 80 (VLESS-WS moved to 80, as an admin may do): every order
+   failed, `acme ... err="port 80 unavailable: listen tcp :80: bind: address already in
+   use"`, TLS cores served the self-signed certificate (owner: "port busy" + TLS errors).
+   With a core bound to the new IP's port 80 only, the order still succeeded.
+
+**Fixes (dev.358–364) and real results.**
+| Check | Result |
+|---|---|
+| Port 80 held node-wide by xray, new ACME order for ip3 (agent dev.358) | `acme: port 80 busy, challenge redirected addresses=172.31.19.95`, certificate obtained in 3.7 s, no `vaslid-acme-80` rule left; `openssl s_client` on 13.56.44.151:443: issuer Let's Encrypt YE1 |
+| `TestRealACMERedirect80` (root, netns, relay host) | PASS (challenge via redirect, pass-through to the real listener, no rule after undo) |
+| *Configure on the node OS* for 172.31.19.95 after removing it (owner's case, agent dev.360) | `{"iface":"enp39s0","prefix":20}` (prefix from the subnet in IMDS); `os-addrs.json` written |
+| Address removed, agent restarted (reboot persistence) | re-added after 2 s |
+| New ENI eni-0af5… (vaslid-ca-eni2, device 1) + EIP4 13.56.219.193 on 172.31.26.73 | Ubuntu brought enp40s0 up by DHCP (metric 200); sync added IP 7 (`ready`) |
+| Wizard on IP 7 with domain ip4.californiatest.vaslid.com (panel dev.361), certificate removed first | "… issuing Let's Encrypt certificate", "✓ valid certificate issued", vless-ws-tls `cert_verified=true` |
+| Readiness (`GET /nodes/2/ips`) | main/IP2/IP3/IP6 `online`, IP 7 `ready` before cores |
+
+Real traffic from the panel host (`tests/real/client/ipcheck.sh`, xray/hysteria clients with
+certificate verification, upload counted by the receiver vt-echo), user shared1:
+
+| IP | Configs | Exit IP | Upload 8 MiB | Download 20 MiB | HTTPS POST |
+|---|---|---|---|---|---|
+| EIP4 13.56.219.193 (new ENI) | 6 xray (trojan-tcp-tls, vless-tcp-reality, vless-tcp-tls, vless-ws-tls, vmess-ws, ss-2022) + hysteria2 (LE cert) | 13.56.219.193 ×7 | 8 388 608 B ×7 | 20 971 520 B ×7 | 200 ×7 |
+| EIP3 13.56.44.151 (existing ENI) | same 6 xray + hysteria2 | 13.56.44.151 ×7 | 8 388 608 B ×7 | 20 971 520 B ×7 | 200 ×7 |
+| EIP4 | WireGuard (wireguard-go, MTU 1420, ICMP filtered) | 13.56.219.193 | 8 000 000 B, 4.4 s | 20 MB, 5.3 s | 200 |
+| EIP4 | IKEv2 EAP (kernel) | 13.56.219.193 | 8 000 000 B | 20 MB, 5.5 s | 200 |
+| EIP4 | XAuth PSK (kernel) | 13.56.219.193 | 8 000 000 B, 4.9 s | 20 MB | 200 |
+| EIP4 | L2TP/IPsec (PPP MTU 1400) | 13.56.219.193 | 8 000 000 B | 20 MB, 7.x s | 200 |
+
+Hysteria2 on EIP3 was created before the IP had a domain and kept its self-signed
+certificate (`insecure` link): documented in `docs/add-ip-guide.md` (domain first).
+No stop/start of the instance.
+
+### V-14 Hetzner: new Floating IP on an online node (nbg1, Vaslid-Node-Test)
+
+New FIP vaslid-test-fip2 167.233.177.86 assigned with `hcloud floating-ip assign` (the
+existing fip1 167.233.191.168 kept). Without a Hetzner token in the test panel, the IP was
+added by hand (public = local, kind floating, domain fip2.hztest.vaslid.com): the agent
+(dev.363) put 167.233.177.86/32 on eth0 within seconds (pool logic since v1.0.1), readiness
+`ready`. Wizard (all variants): 12 cores ✓, Let's Encrypt waited for and issued,
+`cert_verified=true` on 10443/12443/20000. Real traffic (panel host → Nuremberg):
+
+| Configs | Exit IP | Upload 8 MiB | Download 20 MiB | HTTPS POST |
+|---|---|---|---|---|
+| 6 xray + hysteria2 (LE cert) | 167.233.177.86 ×7 | 8 388 608 B ×7 | 20 971 520 B ×7 | 200 ×7 |
+| WireGuard (MTU 1420, no ICMP) | 167.233.177.86 | 8 000 000 B, 0.09 s | 20 MB, 0.22 s | 200 |
+| IKEv2 EAP / XAuth / L2TP (kernel clients) | 167.233.177.86 ×3 | 8 000 000 B ×3 | 20 MB ×3 | 200 ×3 |
+
+### V-15/V-16 Xray version manager (real, AWS node, agent/panel dev.366–367)
+
+Release list from GitHub (20 newest, real): v26.11.9 … v26.2.4; GHSA-5wf9-h793-w73c
+(`>= v26.1.13`, patched `>= v26.7.11`) marks v26.1.13–v26.6.27 (first build showed every
+release from v26.1.13 as vulnerable: GitHub gives only the lower bound; fixed, dev.367).
+
+| Step | Result |
+|---|---|
+| Install v26.10.31 (downgrade from bundled v26.11.9) | 7 s: download, SHA2-256 from `.dgst` ok, `run -test` ok, drop-in `50-vaslid-xray-version.conf`, restart, smoke ok; `ps`: `/var/lib/vaslid-agent/xray-versions/v26.10.31/xray run …` |
+| Real traffic on v26.10.31 | EIP4: 7/7 PASS (6 xray + hysteria2), main IP: 11/11 PASS |
+| Install v26.2.6, then v26.2.4 (oldest listed, pre-release) | both switched, EIP4 7/7 PASS each → `MinCompatible = v26.2.4` (oldest verified) |
+| Rollback | v26.2.4 → v26.2.6 (previous) |
+| Auto on + round | `updated v26.2.6 -> v26.11.9`; second round `up to date (v26.11.9)` |
+| Auto off + round | no node touched |
+| Node status after each switch | online, `xray_version` follows, no apply error |
+
+Automatic rollback on a failing smoke test, checksum mismatch, config rejected, lock,
+staged stop at the first failed node: unit/integration tests (`TestXrayInstallFailures`,
+`TestXrayManagerAPI` with two real agents). Not reproduced on the real node: every listed
+official release passed the node's config test.
+
+### V-27 TCP half-close on current Xray (`TestXrayHalfClose`, panel host)
+
+| Xray (official binaries, checksum verified) | Control exchange | Answer after half-close |
+|---|---|---|
+| v26.11.9 | GOT 16 on VLESS-WS, VMess-WS, SS-2022, SS classic | lost on all four |
+| v26.10.31 | same | lost on all four |
+| v26.2.6 | same | lost on all four |
+
+Still Xray-core behaviour (known gap 59). On the relay host the control case failed too
+(harness only: no netfilter rule there touches local traffic, same test passes on the
+panel host), so that run is not counted.
+
+### V-06/V-07 carrier tunnel engines (real relay Vaslid-Tunnel-Test, agents dev.373–375)
+
+New engines `wg-reality` (WireGuard over VLESS+REALITY/TCP) and `wg-hysteria2`
+(WireGuard over Hysteria2/QUIC, Salamander, pinned certificate).
+
+- Loopback test with the official binaries (Xray 26.11.9, Hysteria 2 from the
+  release bundle): a datagram through the relay side reaches the exit's
+  WireGuard port and returns. A relay asking the exit for any other local
+  port gets nothing: Xray `blocked`, Hysteria `rejected`.
+  - Found: Xray 26.x blocks loopback targets of a freedom outbound by
+    default, so the exit sets `finalRules`: allow exactly the WireGuard port.
+- Real tunnels on one relay address, next to the existing WG (1) and IPsec (2) tunnels:
+  - 3 `wg-reality` → Hetzner FIP2 167.233.177.86
+  - 4 `wg-hysteria2` → AWS EIP4 13.56.219.193
+  - 5 `wg-reality` → AWS EIP3 13.56.44.151
+  - Status active, handshake ages, egress = exit IP.
+  - Found: the panel showed "no handshake" because the agent collected
+    handshakes for `wireguard` only. Fixed in dev.374.
+
+| Through | Xray (6 configs) | Hysteria2 | WireGuard client | IKEv2 | XAuth | L2TP | Exit |
+|---|---|---|---|---|---|---|---|
+| wg-reality (3) | 6 PASS | PASS | PASS | PASS | PASS | PASS | 167.233.177.86 |
+| wg-hysteria2 (4) | 6 PASS | PASS | PASS (MTU 1220) | PASS | PASS | PASS | 13.56.219.193 |
+
+Each PASS is exit IP + 8 MB upload counted by the receiver + 20 MB download
++ HTTPS POST (ipcheck.sh, tunwg.sh, tunipsec.sh).
+
+**Bug found and fixed (V-09; possible contributor to OWNER REPORTED "IKEv2 tunnel fails").**
+When 500/4500 moved from one tunnel to another, the client's IKE retries
+kept a relay conntrack entry DNATed to the old exit
+(`reply src=167.233.177.86 … mark=0`). The packets went into the new
+tunnel and were dropped there: "no answer". `conntrack -D --mark` never
+matched, because the relay marks packets, not connections. Since dev.375 the
+relay flushes the DNAT entries of every port that leaves or joins a tunnel
+(TestTunFlushDNAT). Re-run: IKEv2/XAuth/L2TP pass through tunnel 4; 500/4500
+moved back to tunnel 2; carriers show `held_by`.
+
+**Iran-like SIMULATION (not a test from Iran)**
+- Setup: tests/real/impair.sh on the relay and the AWS exit, touching only
+  traffic between their public addresses; management SSH to the AWS node
+  goes through the panel host.
+- Client: the panel host, one VLESS-REALITY config per tunnel. Budget:
+  120 s for 20 MB down and 8 MB up.
+
+| Profile | WireGuard | wg-reality | wg-hysteria2 |
+|---|---|---|---|
+| none | 50.7 / 23.6 Mbit/s | 44.0 / 18.4 | 45.6 / 11.2 |
+| lossy (80±20 ms, 3 % loss, both ways) | 8.1 / 3.1 | **0.5 / 0.9 (fails)** | 8.8 / 1.6 |
+| heavy (150±40 ms, 8 % loss, dup, reorder) | 1.3 / 0.9 (budget missed) | 0.1 / 0.5 | 0.7 / 2.9 |
+| udpblock (all UDP relay↔exit dropped) | **dead** | **47.3 / 18.6** | dead |
+| wgdpi (WG handshake initiations dropped, both ways, after rekey) | **dead** | 44.4 / 12.8 | 41.1 / 21.3 |
+
+Reading:
+- REALITY is the engine for blocked UDP.
+- Hysteria2 is the engine for fingerprinted WireGuard and lossy paths;
+  under heavy loss it keeps the best upload.
+- REALITY must not be used on lossy paths: TCP-over-TCP collapses.
+
+The UI explains this per engine.
+
+### V-08/V-25 several tunnels; backup with 5 tunnels
+
+- 5 tunnels on one relay address, 2 exit nodes, mixed engines. Disabling
+  and enabling one tunnel at a time left the others active.
+- `vaslid-panel backup` on the test panel, then `backupcheck`:
+  - tunnels 5/5, ports 39/39, events 270, all equal;
+  - every key decrypts and equals the live keys (WG, IPsec, REALITY and
+    Hysteria2 secrets);
+  - no key is in the archive in plain text;
+  - the archive was deleted afterwards.
+
+### V-36 panel upgrade paths to v1.6.0 (local, scratch data)
+
+The binaries were built from the tags v1.3.0, v1.4.2 and v1.5.0 and from
+HEAD (schema 18), and ran on one scratch data directory (TLS off,
+127.0.0.1). The data was seeded through the v1.3.0 API: 2 nodes, a group,
+Xray core with REALITY / VMess-WS / Trojan-TLS / SS-2022, WireGuard,
+Hysteria2, IKEv2, XAuth, L2TP, public and group-only hosts, and 4 users
+with quota, expiry, device and speed limits. A snapshot was taken before
+and after each upgrade: users, groups, cores, hosts, nodes, and every
+user's subscription (items hashed plus the raw body). Each snapshot records
+the schema of the binary that served it.
+
+| Path | Result |
+|---|---|
+| v1.3.0 (13) → HEAD (18) | only the two documented differences: `speed_scope` none → `node` (migration 0014), VMess `scy` (W-51) |
+| v1.4.2 (16) → HEAD (18) | identical, subscriptions included |
+| v1.5.0 (17) → HEAD (18) | identical, subscriptions included |
+| Rollback: v1.5.0 on the migrated data | refuses: "database schema v18 is newer than this binary (v17)" |
+
+The first attempt was invalid: an old panel from the "before" snapshot
+outlived the harness's stop, so the "after" snapshot came from the same old
+binary. The harness now refuses to start while the port is taken and
+records each snapshot's schema.
+
+### V-24 app behaviours on 1.3.0-rc.1 (emulator `vaslid-test`, ded1)
+
+| Behaviour | Result |
+|---|---|
+| Tabs (Account / Protocol / Connection) | all three, RTL order |
+| Protocol tab | servers hetzner-node and aws-california; groups Xray · 10, Hysteria2, WireGuard, IKEv2; 9 and 11 endpoint rows |
+| Refresh | "آخرین به‌روزرسانی: همین الان" |
+| Group test (Xray, hetzner-node) | 8 of 10 rows with a latency (165–171 ms), measured from the phone outside the VPN |
+| Connect | VLESS REALITY gRPC on hetzner-node: connected in 7 s, exit 91.107.255.138 |
+| Switch while connected | selecting trojan-gRPC on aws-california: the app reconnected by itself in 3 s, exit 18.145.66.11 (OWNER VERIFIED behaviour, kept) |
+| Disconnect | «قطع» |
+| Account tab | username, about, legal (licences, source), licences, source, logout |
+
+### V-31 concurrent flows (8 / 32 / 64), before the fix below
+
+Each flow is one 4 MB download plus one 1 MB upload, all at the same time.
+Uploads are counted by the receiver (`flows.sh`). The client is the test
+panel host.
+
+| Path | 8 | 32 | 64 |
+|---|---|---|---|
+| Xray direct, Hetzner node | all complete | all complete | all complete |
+| Xray direct, AWS node | all complete | all complete | all complete |
+| WireGuard via relay (tunnel 1), ICMP passed / filtered | all complete | all complete | all complete |
+| IKEv2 direct, AWS node / Hetzner node (32 flows) | — | all complete | — |
+| IKEv2 via relay (tunnel 2, IPsec engine), ICMP passed / filtered | all complete | **downloads complete, uploads 0/32** | **downloads complete, uploads 0–2/64** |
+
+16 flows through tunnel 2 passed; 32 stalled every upload at once (client
+`ss`: cwnd 1, RTO ~20 s, backoff 5). The tunnel itself stayed up: a 1300-byte
+ping went through during the stall. On the exit, `XfrmInStateProtoError`
+(ESP integrity failures on the client's SA) rose by about 7,100 in one run,
+while the relay's fragment counters and the exit's reassembly counters
+stayed clean (34,800 packets → 69,600 fragments, 1 reassembly failure).
+
+Cause: the client's ESP-in-UDP packets leave with DF and **IP ID 0**
+(tcpdump: `id 0, offset 0, flags [DF]`). The relay clears DF so it can
+fragment them inside the tunnel (V-01/V-02), so every fragment carries
+ID 0. With many packets in flight, the exit's reassembly combines
+fragments of different packets, and ESP rejects the result.
+
+Two fixes:
+
+- **Relay (dev.403):** the DF-clear rule also sets a fresh IP ID from a
+  counter (`ip id set numgen inc mod 65536 << 16`). Without the shift, nft
+  writes the first two bytes of the network-order 32-bit value, which are
+  always 0.
+- **Nodes (dev.404):** client CHILD_SAs get `replay_window = 1024`, against
+  strongSwan's default of 32.
+
+`TestRealTunnelDFClear` (real kernel, as root, on the test panel host) now
+checks that the datagrams arrive with distinct IDs. Without the fix it fails
+(`20 1`); with it, it passes.
+
+After the fixes, IKEv2 via relay (tunnel 2):
+
+| Flows | ICMP passed | ICMP filtered |
+|---|---|---|
+| 8 | all complete, 90 Mbit/s | all complete, 90 Mbit/s |
+| 32 | all complete, 221 Mbit/s | all complete, 178–247 Mbit/s |
+| 64 | all complete, 175 Mbit/s | all complete, 92–101 Mbit/s |
+
+On the exit, `XfrmInStateProtoError` stayed at 0 new and
+`XfrmInStateSeqError` at 0 new during the last 32+64 run; before the
+replay-window change that counter had risen by about 31,000 in one run.
+WireGuard via relay (tunnel 1) still completes 8 / 32 / 64.
+
+### V-30 Doze / battery (emulator `vaslid-test`, 1.3.0-rc.1, ded1)
+
+The run went:
+
+1. Connected to trojan-gRPC on aws-california (exit 18.145.66.11).
+2. Reset batterystats, simulated unplugging, turned the screen off, and ran
+   `dumpsys deviceidle force-idle` (deep state `IDLE`). The app is **not**
+   on the idle whitelist.
+3. Probed through the VPN from the device shell: exit 18.145.66.11 at
+   +5 s and at +180 s, still `IDLE`.
+4. Left Doze: the app was still connected (no reconnect) and the exit
+   answered.
+
+Battery for the 185 s unplugged with the screen off:
+
+- Foreground service: 3 m 4 s.
+- Wakelocks: only the system's own (ActivityManager-Sleep 77 ms,
+  WifiSuspend 26 ms).
+- Wakeup alarms: one (NETWORK_LINGER_COMPLETE).
+
+The emulator cannot measure real battery drain or radio power. That part
+is for a physical phone.
+
+### V-32 upload through the relay tunnels, mobile-like client link (SIMULATION)
+
+The client's access link was impaired with netem in its namespace only
+(`NETEM=`, both directions), after the V-31 fixes. Each run had a 30 s
+budget for 8 MB up and 20 MB down, and the upload was counted by the
+receiver. The base RTT to the AWS exits is about 165 ms. netem's ±20 ms
+jitter also reorders packets.
+
+| Client link | Client TCP | WireGuard via relay: up / down | IKEv2 via relay: up / down |
+|---|---|---|---|
+| +80 ±20 ms, 1 % loss | cubic | up incomplete in 30 s / 20 MB in 19 s | up incomplete / 16.7 of 20 MB |
+| +80 ±20 ms, 3 % loss | cubic | up incomplete / 20 MB in 29 s | up incomplete / 16.7 of 20 MB |
+| +80 ±20 ms, 1 % loss | bbr | 8 MB complete / 20 MB in 21 s | 8 MB in 14 s / 17.7 of 20 MB |
+| +80 ±20 ms, 3 % loss | bbr | 8 MB complete / 20 MB in 28 s | 8 MB in 15 s / 15.4 of 20 MB |
+
+The HTTPS POST (64 kB) answered 200 in every row.
+
+Reading: on a lossy, reordering access link the upload rate is set by the
+client's own TCP. With cubic it collapses, and with BBR the same tunnels
+deliver the upload. The upload study of v1.4.x (above) measured the same
+collapse without a VPN. No server-side setting changes the phone's
+sender. The tunnels themselves lose nothing extra: with a clean client link
+they carry 8/32/64 flows in full (V-31).
+
+### V-33 black-box checks from outside (test hosts only)
+
+| Check | Result |
+|---|---|
+| API without a session (`/api/users`, `/nodes`, `/settings`, `/backup`, `/auth/me`, `/app/devices`) | 401 everywhere; POST without a session or CSRF token: 401 |
+| Panel root `/` | 404 (the SPA is under its secret path); the SPA sends a strict CSP (`default-src 'self'`, `frame-ancestors 'none'`) |
+| Headers | HSTS 1 year, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy: no-referrer`, `Permissions-Policy` |
+| Wrong logins (bogus username, 12 tries) | 401 ×10, then 429 |
+| Path traversal (`..`, `%2e%2e`, `..%2f` on /, /sub, /static, /api) | 404, or a redirect to the cleaned path; no file content |
+| Random subscription tokens | 404 (no oracle) |
+| TLS on the panel | TLS 1.0 and 1.1 refused (protocol-version alert); 1.2 and 1.3 accepted |
+| Agent API 62050 from the internet | filtered (timeout) on all three nodes |
+| Agent API 62050 from the panel host without a client certificate | the TLS 1.3 handshake requests a client certificate, then the connection is dropped (curl 56) |
+| UDP 1701 (L2TP) without IPsec | dropped (`--pol none -j DROP`) |
+| Listening sockets (all hosts, `ss`) | only the panel, the cores (xray, hysteria, charon, xl2tpd, kernel WireGuard), the carrier engines, sshd, and the agent on 62050. The tunnel probe 51899 is bound to the tunnels' inner addresses. The bench port 51897 opens only during an admin-started benchmark (same-size echo, no amplification). The test tooling (`vt-echo` on the panel host and relay, `vt-sink2` on the relay) is noted for cleanup. |
+
+The code review (subagent, read-only, every change of this release)
+reported no finding at or above 80 % confidence. Neither part found a
+Critical or High issue.
+
+### V-36 app upgrade paths to 1.3.0-rc.1 (emulator `vaslid-test`)
+
+The official APKs 1.0.0 (v1.3.0 release), 1.1.0 (v1.4.0) and 1.2.0 (v1.5.0)
+were each checked against their release `Vaslid-VPN-SHA256SUMS`.
+1.3.0-rc.1 was built with `scripts/android/build.sh` and release-signed by
+the same signer (`f9d8b662…`).
+
+Each path ran these steps: uninstall, install the old APK, sign in as ded1
+(code from the panel, typed by the script and never shown), connect, then
+`adb install -r` 1.3.0-rc.1, start it and connect again.
+
+| Path | Before the upgrade | After the upgrade |
+|---|---|---|
+| 1.0.0 → 1.3.0-rc.1 | connected, exit 91.107.255.138 (11 s) | login kept; connected, exit 91.107.255.138 (8 s) |
+| 1.1.0 → 1.3.0-rc.1 | connected, exit 91.107.255.138 (12 s) | login kept; connected, exit 91.107.255.138 (8 s) |
+| 1.2.0 → 1.3.0-rc.1 | connected, exit 91.107.255.138 (12 s) | login kept; connected, exit 91.107.255.138 (8 s) |
+
+Two refusals on the way were designed limits, not faults:
+
+- The device limit: the emulator's earlier registrations were still active.
+  They were revoked through the API.
+- The per-code login limit of 5: it was reset with
+  `PUT /users/3/app {"reset_login_count":true}`.
+
+### V-23 / V-25 live backup and restore on the test panel (dev.398)
+
+1. An external device (id 13) was created for pub1; its link answered 200.
+2. A backup was downloaded through the API (62 MB, owner only).
+3. Device 13 was revoked; its link answered 404.
+4. The backup was restored through the API, and the panel was back within
+   about 3 s.
+
+| Check after the restore | Result |
+|---|---|
+| Device 13 (revoked after the backup) | still revoked, link **404** (V-23) |
+| Tunnels 1–5 (WG, IPsec, wg-reality ×2, wg-hysteria2) | all `active` |
+| WireGuard via relay (tunnel 1), shared1 | exit 50.18.100.223, 8 MB up / 20 MB down, HTTPS 200 |
+| IKEv2 via relay (tunnel 2), ded1 | exit 54.193.133.191, 8 MB up / 20 MB down, HTTPS 200 |
+| Restore review | "3 nodes compared, 0 users held for review" |
+
+Side effect, as designed: every app session ended (W-55), so app users of
+the test panel (the emulator, and the owner's phone for user app1) sign in
+again with their login code. The devices stay registered and none was
+revoked. The backup file was deleted after the test.
+
+### V-21 accounting across nodes, protocols and relay tunnels (real)
+
+`tests/real/client/acct.sh` and `tunipsec.sh` moved a known payload per path
+(upload counted by the receiver, vt-echo on the panel host). The charge was
+read from the panel database (`usage_daily` per node/protocol and
+`used_bytes`) 12 s after each step.
+
+| Path | User | Payload up/down | Charged (node/protocol) up/down |
+|---|---|---|---|
+| Xray REALITY → Hetzner | shared1 | 8 MiB / 20 MiB | 1/vless 8.39 / 20.98 MB (= payload) |
+| Xray REALITY → AWS | shared1 | 8 MiB / 20 MiB | 2/vless 8.39 / 20.98 MB (= payload) |
+| WireGuard via relay (tunnel 1 → AWS ip1) | shared1 | 8 / 20 MB | 2/wireguard 9.11 / 21.65 MB |
+| IKEv2 → Hetzner direct | shared1 | 8 / 20 MB | 1/ikev2 8.46 / 21.03 MB |
+| IKEv2 via relay (tunnel 2 → AWS ip2) | ded1 | 8 / 20 MB | 2/ikev2 8.67 / 21.17 MB |
+| XAuth via relay (tunnel 2) | ded1 | 8 / 20 MB | 2/ipsec 8.66 / 21.16 MB |
+| L2TP via relay (tunnel 2) | ded1 | 8 / 20 MB | 2/l2tp 8.66 / 21.55 MB |
+
+Tunnel traffic is charged once, on the exit node; the relay charges
+nothing. The VPN protocols count inner IP packets, 3–8 % above the TCP
+payload.
+
+**Quota across two nodes** (quota1, 1 GiB, REALITY downloads from both
+client hosts at once, `quota-run.sh`): Hetzner received 1068.01 MB and AWS
+6.15 MB, total 1074.16 MB. The panel counted 1074.16 MB, the same as the
+clients. Overshoot was **+0.40 MiB** over 1024 MiB, both downloads were cut
+after 8 s, and new connections were refused on both nodes. The usage was
+then reset.
+
+**Found on the way: self-signed IKEv2 on a hot-added IP.** IKEv2 to ip3
+(13.56.44.151) failed with AUTH_FAILED: the server sent
+`O=Vaslid, CN=13.56.44.151` (self-signed), and the RSA Let's Encrypt
+certificate was missing from the node's report. The wizard had provisioned
+the IP before it had a domain, and later runs reused the core. Since
+dev.396, saving the IP (it has a domain) switched core 59 to Let's Encrypt.
+The node reported the RSA certificate 5 s later, and IKEv2 to ip3 passed
+(exit 13.56.44.151, 8 MB upload, 20 MB download, HTTPS POST 200).
+
+### V-20 shared (total) speed limit, Hetzner + AWS (real, user speed40, 40 Mbit/s)
+
+`tests/real/client/speedlong.sh` ran a REALITY download from the panel host
+to Hetzner (a) and from the relay host to AWS (b), started in the same
+second. Rates are per 2 s window (Mbit/s). The panel's stored
+`node_user_policy.rate/speed` was sampled every second.
+
+| Build | Scope | Who | a | b |
+|---|---|---|---|---|
+| dev.390 | node | a+b, 60 s | 38.2 avg | 35.8 avg (each node its own 40) |
+| dev.390 | total | a+b, 60 s | 1.9 for 10 s, then 16–18 | 1.9 for 10–20 s, then 17.2 |
+| dev.390 | total | a alone | 10.6 first 10 s, then 34.4 | — |
+| dev.391 (wake only) | total | a+b | floor 12 s | floor 26 s (woken with stale rates: worse) |
+| dev.393 | total | a+b | share log: 19 → **3** → 19 every 5 s (flapping) | same |
+| dev.394 | total | a+b (t1) | 11.3 at 6 s, 18.2 from 10 s | 17.6 from 10 s |
+| dev.394 | total | a+b (t2) | 19.9 from 12 s | 15.5 at 10 s, 17.8 from 12 s |
+| dev.394 | total | a alone (t3) | **33.2 from 6 s**, 34.5 steady | — |
+
+The flapping had a root cause: the panel split the cap by the rate in the
+agent's counters. That was the average over the last collection interval
+(5 s), read at the next panel poll, so up to ~10 s old. The database showed
+Hetzner at 1.9 Mbit/s while it was really running at 34.5. dev.394 reports
+the rate measured by the 1 s share check, so the stored rates followed
+reality (18.3/18.0). The total never exceeded the cap.
+
+### V-22 device admission window (real, user dev2 with limit 1)
+
+`tests/real/client/devrace.sh`: device A (panel host → Hetzner, REALITY)
+and device B (relay host → AWS, REALITY) started xray within the same
+50 ms and probed every 100 ms for 15 s. One device must stay and the other
+must be refused.
+
+| Build | Run | A (Hetzner) | B (AWS) |
+|---|---|---|---|
+| dev.374 (before) | 1 | kept | admitted, cut after **9.5 s** |
+| dev.374 | 2 | kept | refused from the start |
+| agents dev.384 | 1 | kept | cut after 3.0 s |
+| agents dev.384 | 2, 3 | kept | refused from the start |
+| + panel dev.386 | 2, 4 | kept | refused from the start |
+| + panel dev.386 | 3 | kept | cut after 4.9 s |
+
+(dev.386 run 1 overlapped a V-29 disable/enable that restarted the
+Hetzner xray: not counted.)
+
+### V-29 first connection after an IP is re-enabled (real, Hetzner node, fip1, user own1)
+
+`tests/real/client/firstconn.sh` (panel host) used the config saved
+before the disable, as a phone would. It started a fresh xray client every
+second, then made one HTTPS request through it. Between runs fip1 was
+disabled for 30 s, then enabled.
+
+| Build | Inbound | Before the enable | First OK after the enable | Fails after the first OK |
+|---|---|---|---|---|
+| dev.384 | REALITY 11443 | 0/6 | 6.5 s | 0 |
+| dev.384 | REALITY 11443 | 0/6 | 10.5 s | 0 |
+| dev.384 | Trojan-TLS 10443 | 0/3 | 2.7 s | 0 |
+| dev.384 | REALITY 11443 | 0/6 | 10.4 s | 0 |
+| dev.388 | REALITY 11443 | 0/6 | **0.61 s** | 0 |
+| dev.388 | Trojan-TLS 10443 | 0/3 | **0.77 s** | 0 |
+| dev.388 | REALITY 11443 | 0/6 | **0.63 s** | 0 |
+
+Diagnosis on dev.384 (tcpdump on the node plus the xray access log): the TCP
+and REALITY handshake were done at once, but xray logged the request
+"accepted" exactly 5.0 s later. The enable had restarted xray. A new REALITY
+listener probes its target (`DetectPostHandshakeRecordsLens`, 5 s read
+deadline), and `Server()` holds authenticated connections in 5 s sleeps
+until the probe ends (xtls/reality `tls.go`, `record_detect.go`). On dev.388
+there were 0 xray restarts and 0 failed live updates in 4 minutes of
+disable/enable.
+
+### V-28 IPsec accounting across rekeys (real, Hetzner node, user app1)
+
+The test client (charon in a netns on the panel host) rekeyed every 15 s.
+The payload was 8 MB up + 20 MB down + 60 MB paced at 1 MB/s (57 s); the
+panel charge was read before and 25 s after.
+
+| Protocol | Rekeys during the transfer | Moved | Charged |
+|---|---|---|---|
+| IKEv2 | child SA #5, IKE SA #4 | 88 MB | 91 MB |
+| XAuth (IKEv1) | child SA #5, IKE SA #5 | 88 MB | 92 MB |
+
+Neither double counting (a child counted again after a rekey) nor lost
+finals (a child deleted between polls). The rest is inner IP/TCP headers.
+
+### V-26 XAuth/L2TP PSK on one IP
+
+A protocol limitation, not a panel choice. In IKEv1 Main Mode the PSK is
+selected from the addresses before the peer's ID is known (the ID payload is
+encrypted with keys derived from that PSK, RFC 2409 §5.4). XAuth and L2TP
+clients (Android, iOS, Windows) use Main Mode, so one address has one PSK.
+Aggressive Mode would allow per-identity keys but exposes a crackable PSK
+hash, so it is not offered. Separate PSKs: put XAuth and L2TP on different
+IPs (per-IP independence verified on charon, known gap 51).
+
+### V-23 revoked device and restore (test)
+
+TestRestoreKeepsLaterRevocations covers this. An external device revoked
+after the backup stays revoked after the restore on the same panel: no
+link, no VPN credentials. A device active at both times stays active, and a
+restore onto another panel matches nothing. Without the fix the test fails
+("active again").
+
+### V-17/V-18/V-19 app texts, Legal, exit IP (tests)
+
+- Store, API, app parser and UI tests listed in the plan.
+- The panel's defaults equal the app's strings.xml (test).
+- Removing an override in the UI removes it from the saved settings. Found
+  and fixed: decoding into the saved map would have kept it.
+
+Emulator AVD `vaslid-test` (not a phone): debug build of the dev branch,
+test panel dev.382, user app1. The app data was cleared first (it was still
+signed in to a retired Virginia panel, which was not contacted).
+
+| Panel setting | App |
+|---|---|
+| texts connect, state_disconnected, tab_connection (fa/en) | "وصل شو", "آماده", "خانه"; English: "Home" |
+| hide_exit_ip on | connected, "connection checked 5 s ago" (verification runs), no exit IP / place lines |
+| legal operator, privacy link, notice | Legal section: licenses and the source offer unchanged, then operator, "Privacy policy" link, notice; English "Vaslid Test Co" |
+| restored defaults | "Connection" tab; Connected shows "Verified exit IP 91.107.x.x", Nuremberg · Germany |
+
+
 ## Session 18 — v1.5.0 / Vaslid VPN 1.2.0 development (2026-12-12)
 
 Test environment only (California `us-west-1` node, Hetzner test panel,

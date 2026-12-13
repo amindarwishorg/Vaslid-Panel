@@ -184,8 +184,11 @@ func TestRealTunnelRulesAccepted(t *testing.T) {
 	e.Ports = append(e.Ports, contract.TunnelPort{Proto: "udp", Ingress: 4500, Exit: 4500})
 	e2 := e
 	e2.Slot, e2.Engine = 9, contract.TunnelIPsec
+	r3, e3 := carrierPair(t, contract.TunnelWGReality)
+	r4, e4 := carrierPair(t, contract.TunnelWGHysteria)
+	r3.Slot, e3.Slot, r4.Slot, e4.Slot = 10, 10, 11, 11
 	f := filepath.Join(t.TempDir(), "rules")
-	doc := RenderTunnelIPTables([]contract.TunnelSpec{r, r2, e, e2})
+	doc := RenderTunnelIPTables([]contract.TunnelSpec{r, r2, e, e2, r3, e3, r4, e4})
 	os.WriteFile(f, []byte(doc), 0o600)
 	if out, err := exec.Command(bin, "--test", "--noflush", f).CombinedOutput(); err != nil {
 		t.Fatalf("iptables-restore rejected the tunnel rules: %v\n%s\n%s", err, out, doc)
@@ -347,5 +350,126 @@ func TestTunnelIPsecClientMSS(t *testing.T) {
 	want := fmt.Sprintf("-A VASLID-TUN-MSS -i %s -p tcp -m policy --dir in --pol ipsec -m tcp --tcp-flags SYN,RST SYN -m tcpmss --mss %d:1536 -j TCPMSS --set-mss %d\n", tunIface(e.Slot), mss+1, mss)
 	if !strings.Contains(doc, want) || mss < 1200 || mss > 1300 {
 		t.Fatalf("missing %q (mtu %d):\n%s", want, e.MTU, doc)
+	}
+}
+
+// TestRenderTunnelDF: the relay clears DF only on packets of its own
+// tunnels (by tunnel mark); an exit or a node without tunnels gets no
+// rule and the table is removed (v1.6.0, V-01/V-02).
+func TestRenderTunnelDF(t *testing.T) {
+	r, e := tunPair()
+	r2 := r
+	r2.Slot = 2
+	doc := RenderTunnelDF([]contract.TunnelSpec{r, e, r2})
+	for _, want := range []string{
+		"add table ip vaslid_tun\ndelete table ip vaslid_tun\n",
+		"type filter hook prerouting priority -140",
+		"meta mark & 0xf000ffff == 0x40000002 ip frag-off & 0x4000 != 0 ip id set numgen inc mod 65536 << 16 ip frag-off set ip frag-off & 0xbfff",
+		"meta mark & 0xf000ffff == 0x40000007 ",
+	} {
+		if !strings.Contains(doc, want) {
+			t.Errorf("missing %q in\n%s", want, doc)
+		}
+	}
+	if strings.Index(doc, "0x40000002") > strings.Index(doc, "0x40000007") {
+		t.Error("rules must be sorted by slot (stable output, no needless re-apply)")
+	}
+	for _, specs := range [][]contract.TunnelSpec{nil, {e}} {
+		if d := RenderTunnelDF(specs); strings.Contains(d, "chain") || !strings.HasSuffix(d, "delete table ip vaslid_tun\n") {
+			t.Errorf("no relay tunnel must remove the table only:\n%s", d)
+		}
+	}
+}
+
+// TestRealTunnelDFClear: on the real kernel (root CI), a client that sends
+// full-size UDP with DF set and never sees ICMP "fragmentation needed"
+// gets its datagrams through a narrower tunnel only with the rendered
+// DF-clear table (the root cause of WireGuard/IKEv2 through a relay
+// stalling on mobile networks, session 19). Network namespaces only.
+func TestRealTunnelDFClear(t *testing.T) {
+	if os.Getenv("VASLID_REAL_NETFILTER") != "1" || os.Geteuid() != 0 {
+		t.Skip("set VASLID_REAL_NETFILTER=1 and run as root")
+	}
+	for _, b := range []string{"nft", "ip", "iptables", "python3"} {
+		if _, err := exec.LookPath(b); err != nil {
+			t.Skip(b + " not installed")
+		}
+	}
+	run := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command(args[0], args[1:]...).CombinedOutput(); err != nil {
+			t.Fatalf("%v: %v %s", args, err, out)
+		}
+	}
+	ns := []string{"vdfc", "vdfr", "vdfs"}
+	for _, n := range ns {
+		exec.Command("ip", "netns", "del", n).Run()
+		run("ip", "netns", "add", n)
+		defer exec.Command("ip", "netns", "del", n).Run()
+		run("ip", "-n", n, "link", "set", "lo", "up")
+	}
+	run("ip", "link", "add", "vdfc0", "netns", "vdfc", "type", "veth", "peer", "name", "vdfr0", "netns", "vdfr")
+	run("ip", "link", "add", "vdfr1", "netns", "vdfr", "type", "veth", "peer", "name", "vdfs0", "netns", "vdfs")
+	run("ip", "-n", "vdfc", "addr", "add", "10.252.0.2/24", "dev", "vdfc0")
+	run("ip", "-n", "vdfc", "link", "set", "vdfc0", "up")
+	run("ip", "-n", "vdfc", "route", "add", "default", "via", "10.252.0.1")
+	run("ip", "-n", "vdfr", "addr", "add", "10.252.0.1/24", "dev", "vdfr0")
+	run("ip", "-n", "vdfr", "link", "set", "vdfr0", "up")
+	run("ip", "-n", "vdfr", "addr", "add", "10.252.1.1/24", "dev", "vdfr1")
+	run("ip", "-n", "vdfr", "link", "set", "vdfr1", "mtu", "1420", "up")
+	run("ip", "-n", "vdfs", "addr", "add", "10.252.1.2/24", "dev", "vdfs0")
+	run("ip", "-n", "vdfs", "link", "set", "vdfs0", "mtu", "1420", "up")
+	run("ip", "-n", "vdfs", "route", "add", "default", "via", "10.252.1.1")
+	run("ip", "netns", "exec", "vdfr", "sysctl", "-q", "-w", "net.ipv4.ip_forward=1")
+	run("ip", "netns", "exec", "vdfc", "iptables", "-A", "INPUT", "-p", "icmp", "--icmp-type", "fragmentation-needed", "-j", "DROP")
+	r, _ := tunPair()
+	// the relay's tunnel mark, set as RenderTunnelIPTables does
+	run("ip", "netns", "exec", "vdfr", "iptables", "-t", "mangle", "-A", "PREROUTING", "-i", "vdfr0", "-p", "udp", "--dport", "9999", "-j", "MARK", "--set-xmark", tunMark(r.Slot))
+	send := func() string {
+		t.Helper()
+		srv := exec.Command("ip", "netns", "exec", "vdfs", "timeout", "5", "python3", "-I", "-c", `
+import socket
+# raw: the (reassembled) IP packets with their header, to read the IP ID
+s=socket.socket(socket.AF_INET,socket.SOCK_RAW,socket.IPPROTO_UDP); s.settimeout(3); n=0; ids=set()
+try:
+  while True:
+    d=s.recv(65535); h=(d[0]&15)*4
+    if int.from_bytes(d[h+2:h+4],"big")==9999 and len(d)-h-8==1472:
+      n+=1; ids.add(int.from_bytes(d[4:6],"big"))
+except Exception: pass
+print(n, len(ids))`)
+		var out strings.Builder
+		srv.Stdout = &out
+		if err := srv.Start(); err != nil {
+			t.Fatal(err)
+		}
+		exec.Command("sleep", "0.5").Run()
+		run("ip", "netns", "exec", "vdfc", "python3", "-I", "-c", `
+import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+s.setsockopt(socket.IPPROTO_IP, 10, 2)
+for i in range(20): s.sendto(b"x"*1472, ("10.252.1.2",9999))`)
+		srv.Wait()
+		return strings.TrimSpace(out.String())
+	}
+	if got := send(); got != "0 0" {
+		t.Fatalf("without the table %s (of 20 DF datagrams: arrived, distinct IP IDs) passed a 1420-byte link (test setup wrong)", got)
+	}
+	f := filepath.Join(t.TempDir(), "df.nft")
+	for _, doc := range []string{RenderTunnelDF([]contract.TunnelSpec{r}), RenderTunnelDF([]contract.TunnelSpec{r})} {
+		os.WriteFile(f, []byte(doc), 0o600)
+		run("ip", "netns", "exec", "vdfr", "nft", "-f", f)
+	}
+	// all 20 arrive, each with its own IP ID: an unconnected UDP socket and
+	// kernel IPsec (ESP-in-UDP) send DF packets with ID 0, and fragments of
+	// different packets with one ID are mixed up in the exit's reassembly
+	// (real: 32 concurrent uploads through an IPsec-engine tunnel, ESP
+	// integrity errors on the exit, every flow stalled)
+	if got := send(); got != "20 20" {
+		t.Fatalf("with the DF-clear table %s (arrived, distinct IP IDs), want 20 20", got)
+	}
+	os.WriteFile(f, []byte(RenderTunnelDF(nil)), 0o600)
+	run("ip", "netns", "exec", "vdfr", "nft", "-f", f)
+	if out, _ := exec.Command("ip", "netns", "exec", "vdfr", "nft", "list", "tables").CombinedOutput(); strings.Contains(string(out), "vaslid_tun") {
+		t.Fatal("table left behind without relay tunnels")
 	}
 }

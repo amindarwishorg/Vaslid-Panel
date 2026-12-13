@@ -283,6 +283,9 @@ func (sn *Snapshot) tunnelSpecs(nodeID int64) []contract.TunnelSpec {
 		if relay == nil || exit == nil || ip == nil || !NodeHasFeature(relay, contract.FeatureTunnel) || !NodeHasFeature(exit, contract.FeatureTunnel) {
 			continue
 		}
+		if contract.IsCarrierEngine(t.Engine) && (!NodeHasFeature(relay, contract.FeatureTunnelCarriers) || !NodeHasFeature(exit, contract.FeatureTunnelCarriers) || !t.Keys.HasCarrier()) {
+			continue // both agents must run the carrier (v1.6.0)
+		}
 		local := ip.LocalIP
 		if local == "" {
 			local = ip.PublicIP
@@ -314,10 +317,38 @@ func (sn *Snapshot) tunnelSpecs(nodeID int64) []contract.TunnelSpec {
 		if t.Engine == contract.TunnelIPsec {
 			spec.PrivateKey, spec.PeerPublicKey = "", ""
 		}
+		if contract.IsCarrierEngine(t.Engine) {
+			spec.Carrier = carrierSpec(t, spec.Role)
+		}
 		out = append(out, spec)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Slot < out[j].Slot })
 	return out
+}
+
+// carrierSpec is one side's transport of a carrier engine: only the
+// secrets that side needs (the relay never gets the REALITY private key or
+// the Hysteria2 certificate key).
+func carrierSpec(t *store.Tunnel, role string) *contract.TunnelCarrier {
+	c := &contract.TunnelCarrier{Port: t.Port, LocalPort: t.Port + 2000, WGPort: t.Port}
+	switch t.Engine {
+	case contract.TunnelWGReality:
+		c.UUID, c.ShortID, c.ServerName = t.Keys.XUUID, t.Keys.ShortID, DefaultRealitySNI
+		if role == "exit" {
+			c.RealityPriv = t.Keys.RealityPriv
+		} else {
+			c.RealityPub = t.Keys.RealityPub()
+		}
+	case contract.TunnelWGHysteria:
+		c.Port = t.Port + 1000
+		c.Password, c.Obfs = t.Keys.HyPassword, t.Keys.HyObfs
+		if role == "exit" {
+			c.CertPEM, c.KeyPEM = t.Keys.HyCertPEM, t.Keys.HyKeyPEM
+		} else {
+			c.CertSHA256 = t.Keys.HyCertSHA256()
+		}
+	}
+	return c
 }
 
 // TunnelRoutes reports whether clients are sent to the relay: the tunnel
@@ -349,8 +380,13 @@ func (v *TunnelView) hostIP(h *store.Host, cores map[int64]*store.Core, ipv *IPV
 
 // TunnelInnerMTU is the MTU of a tunnel interface (underlay 1500).
 func TunnelInnerMTU(engine string) int {
-	if engine == contract.TunnelIPsec {
+	switch engine {
+	case contract.TunnelIPsec:
 		return 1400
+	case contract.TunnelWGHysteria:
+		// a WireGuard packet travels as one UDP message in QUIC: kept
+		// close to one QUIC datagram (Hysteria2 fragments bigger ones)
+		return 1280
 	}
 	return 1420
 }

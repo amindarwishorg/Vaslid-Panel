@@ -414,6 +414,7 @@ func (s *Server) appAccount(w http.ResponseWriter, r *http.Request) {
 			"primary_color": set.PrimaryColor, "accent_color": set.AccentColor, "mock_location": set.MockLocation,
 			"auto_reconnect_default": set.AutoReconnect, "welcome_fa": set.WelcomeFa, "welcome_en": set.WelcomeEn,
 			"min_version_code": set.MinVersion, "about": set.About,
+			"hide_exit_ip": set.HideExitIP, "legal": set.Legal, "texts": set.Texts,
 		},
 		"update": s.appUpdateInfo(ctx, d.Flavor),
 	}

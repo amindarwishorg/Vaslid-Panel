@@ -5,6 +5,55 @@ All notable changes of Vaslid Panel. Versions follow [semver](https://semver.org
 [docs/release-readiness.md](docs/release-readiness.md)). Every release on GitHub
 carries the installers, bundles, `SHA256SUMS` and four checksum-pinned commands.
 
+## [1.6.0] — 2026-12-13
+
+Minor release; schema 17 → 18 (additive). Update the panel, then every node (exit
+nodes first, then the relay): the tunnel, IP and Xray fixes are in the agent.
+Vaslid VPN Android 1.3.0 ships with this release.
+Upgrade notes: [docs/upgrade-1.6.0.md](docs/upgrade-1.6.0.md).
+
+- **Relay tunnels fixed for uploads and many flows** (owner report: IKEv2 Tunnel and
+  WireGuard Tunnel fail; real tests with Linux clients):
+  - a client's full-size DF packets (userspace WireGuard, kernel IPsec, QUIC) did not
+    fit the tunnel and the "fragmentation needed" answer is filtered on mobile
+    networks: connected, exit IP shown, every upload stalled. The relay fragments
+    them inside the tunnel;
+  - with 32 or more concurrent uploads through the IPsec engine every flow stalled:
+    the fragments shared IP ID 0 and the exit mixed them up. Each packet gets a
+    fresh ID; client IPsec SAs use a 1024-packet replay window. Verified with
+    8/32/64 flows, ICMP passed or filtered, client MTU 1280/1420/1500;
+  - a disabled tunnel releases UDP 500/4500, and conntrack entries of ports that
+    change tunnel are flushed (IKE retries kept going to the old exit).
+- **Two new tunnel engines**: wg-reality (WireGuard over VLESS+REALITY/TCP, for
+  blocked UDP) and wg-hysteria2 (WireGuard over Hysteria2/QUIC, for lossy paths
+  and fingerprinted WireGuard), with the engine choice explained in the UI and
+  an Iran-like network *simulation* (not a test from Iran) in the evidence.
+  Several tunnels on one relay; one holds UDP 500/4500.
+- **Adding an IP while the node runs** (AWS EIP/ENI, Hetzner Floating IP): the
+  agent configures provider-assigned addresses on the OS, discovery lists missing
+  ones with "Configure on the node OS", the wizard waits for Let's Encrypt and shows
+  per-inbound certificate state (no false "TLS error"), the ACME challenge works
+  when port 80 is taken, readiness per IP. Guides: docs/add-ip-guide.md (fa/en).
+  Automatic IKEv2 cores of an IP with a domain use Let's Encrypt (Android refuses
+  self-signed certificates); existing ones are switched at panel start.
+- **Xray version manager** (per node): official releases with stable / pre-release /
+  recommended / vulnerable / incompatible marks, install, downgrade, rollback, back to
+  bundled; optional automatic updates (off by default, stable only, staged one node at
+  a time, the first failure stops the round). Checksum, config test and smoke test,
+  switch back on failure; node and panel updates keep the choice.
+- **Live changes without stalls**: enabling or disabling a pool IP is applied to
+  Xray live; before, the restart stalled every REALITY client of the node 5–10 s.
+- **Limits react faster**: a node that admits a new device wakes the panel, so the
+  device limit holds across nodes within seconds (often at once); a shared (total) speed
+  cap is re-split within seconds when a user starts on another node.
+- **Restore**: a device revoked after the backup stays revoked (its link too).
+- **App settings**: Legal section with operator information, optional "hide the
+  verified exit IP" (display only), app texts customisable with preview and reset.
+- **Vaslid VPN 1.3.0** (Android): applies the panel's Legal, exit-IP and text
+  settings. Upgrades from 1.0.0/1.1.0/1.2.0 keep the login.
+- Measured, unchanged: TCP half-close is lost inside Xray-core (known gap 59);
+  IKEv1 PSK per address (gap 8/51). Known gaps 67–74 (docs/known-gaps.md).
+
 ## [1.5.0] — 2026-12-12
 
 Minor release; schema 16 → 17 (additive). Update the panel, then every node (the

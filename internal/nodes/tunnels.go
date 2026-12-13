@@ -141,6 +141,9 @@ func EvaluateTunnel(t *store.Tunnel, relay, exit *store.Node, ip *store.NodeIP, 
 	case !protocols.NodeHasFeature(relay, contract.FeatureTunnel) || !protocols.NodeHasFeature(exit, contract.FeatureTunnel):
 		u.Status, u.Error = store.TunFailed, "نسخه ایجنت سرور ورودی یا نود خروجی تانل را پشتیبانی نمی‌کند؛ ایجنت را آپدیت کنید"
 		return u
+	case contract.IsCarrierEngine(t.Engine) && (!protocols.NodeHasFeature(relay, contract.FeatureTunnelCarriers) || !protocols.NodeHasFeature(exit, contract.FeatureTunnelCarriers)):
+		u.Status, u.Error = store.TunFailed, "موتور "+t.Engine+" ایجنت v1.6.0 روی هر دو سرور می‌خواهد؛ ایجنت را آپدیت کنید"
+		return u
 	case relay.Status == "offline" || relay.Status == "pending":
 		u.Status, u.Error = store.TunUnreachable, "سرور ورودی در دسترس نیست"
 		return u
