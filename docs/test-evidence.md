@@ -244,6 +244,30 @@ The UI explains this per engine.
   - no key is in the archive in plain text;
   - the archive was deleted afterwards.
 
+### V-36 panel upgrade paths to v1.6.0 (local, scratch data)
+
+The binaries were built from the tags v1.3.0, v1.4.2 and v1.5.0 and from
+HEAD (schema 18), and ran on one scratch data directory (TLS off,
+127.0.0.1). The data was seeded through the v1.3.0 API: 2 nodes, a group,
+Xray core with REALITY / VMess-WS / Trojan-TLS / SS-2022, WireGuard,
+Hysteria2, IKEv2, XAuth, L2TP, public and group-only hosts, and 4 users
+with quota, expiry, device and speed limits. A snapshot was taken before
+and after each upgrade: users, groups, cores, hosts, nodes, and every
+user's subscription (items hashed plus the raw body). Each snapshot records
+the schema of the binary that served it.
+
+| Path | Result |
+|---|---|
+| v1.3.0 (13) → HEAD (18) | only the two documented differences: `speed_scope` none → `node` (migration 0014), VMess `scy` (W-51) |
+| v1.4.2 (16) → HEAD (18) | identical, subscriptions included |
+| v1.5.0 (17) → HEAD (18) | identical, subscriptions included |
+| Rollback: v1.5.0 on the migrated data | refuses: "database schema v18 is newer than this binary (v17)" |
+
+The first attempt was invalid: an old panel from the "before" snapshot
+outlived the harness's stop, so the "after" snapshot came from the same old
+binary. The harness now refuses to start while the port is taken and
+records each snapshot's schema.
+
 ### V-23 / V-25 live backup and restore on the test panel (dev.398)
 
 1. An external device (id 13) was created for pub1; its link answered 200.
