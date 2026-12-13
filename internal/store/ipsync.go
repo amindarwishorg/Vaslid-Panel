@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 // IP sync (v1.1.0): the node reports every IPv4 address it has (and, on
@@ -208,6 +209,12 @@ func (s *Store) refreshSynced(ctx context.Context, ip *NodeIP, a SyncAddr, actor
 				if err := ipEvent(ctx, tx, now, ip.ID, ip.NodeID, actor, "sync_public", ip.PublicIP+" -> "+a.PublicIP+" (main address)"); err != nil {
 					return err
 				}
+				// v1.7.0 (F-170-06): names the IP wizard made from the old
+				// address ("ip-54-67-159-216-wireguard") follow it; names
+				// the admin chose stay
+				if err := renameAutoNames(ctx, tx, ip.PublicIP, a.PublicIP); err != nil {
+					return err
+				}
 			} else if unused {
 				set = append(set, "public_ip=?")
 				args = append(args, a.PublicIP)
@@ -243,4 +250,28 @@ func (s *Store) NodeIPSyncState(ctx context.Context, nodeID int64) (*int64, stri
 	var msg string
 	s.DB.QueryRowContext(ctx, `SELECT ip_synced_at,ip_sync_error FROM nodes WHERE id=?`, nodeID).Scan(&at, &msg)
 	return ptrInt(at), msg
+}
+
+// AutoNamePrefix is the prefix the IP wizard gives cores and hosts of an
+// address without an owner ("ip-203-0-113-7-").
+func AutoNamePrefix(ip string) string { return "ip-" + strings.ReplaceAll(ip, ".", "-") + "-" }
+
+// renameAutoNames moves the auto-generated core names and host remarks of
+// oldIP to newIP (a core name already taken keeps the old one). SQLite
+// length/substr count characters: " · " is 3.
+func renameAutoNames(ctx context.Context, tx *sql.Tx, oldIP, newIP string) error {
+	if ValidIPv4(oldIP) == "" || ValidIPv4(newIP) == "" {
+		return nil
+	}
+	o, n := AutoNamePrefix(oldIP), AutoNamePrefix(newIP)
+	if _, err := tx.ExecContext(ctx, `UPDATE OR IGNORE cores SET name=?||substr(name,?) WHERE substr(name,1,?)=?`, n, len(o)+1, len(o), o); err != nil {
+		return err
+	}
+	// host remarks are "<node> · <core name>[ · <address>]"
+	if _, err := tx.ExecContext(ctx, `UPDATE hosts SET remark=replace(remark,?,?) WHERE instr(remark,?)>0`, o, n, o); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE hosts SET remark=substr(remark,1,length(remark)-?)||? WHERE substr(remark,-?)=?`,
+		utf8.RuneCountInString(" · "+oldIP), " · "+newIP, utf8.RuneCountInString(" · "+oldIP), " · "+oldIP)
+	return err
 }
