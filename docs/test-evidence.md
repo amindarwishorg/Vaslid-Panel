@@ -268,6 +268,30 @@ outlived the harness's stop, so the "after" snapshot came from the same old
 binary. The harness now refuses to start while the port is taken and
 records each snapshot's schema.
 
+### V-36 app upgrade paths to 1.3.0-rc.1 (emulator `vaslid-test`)
+
+The official APKs 1.0.0 (v1.3.0 release), 1.1.0 (v1.4.0) and 1.2.0 (v1.5.0)
+were each checked against their release `Vaslid-VPN-SHA256SUMS`.
+1.3.0-rc.1 was built with `scripts/android/build.sh` and release-signed by
+the same signer (`f9d8b662…`).
+
+Each path ran these steps: uninstall, install the old APK, sign in as ded1
+(code from the panel, typed by the script and never shown), connect, then
+`adb install -r` 1.3.0-rc.1, start it and connect again.
+
+| Path | Before the upgrade | After the upgrade |
+|---|---|---|
+| 1.0.0 → 1.3.0-rc.1 | connected, exit 91.107.255.138 (11 s) | login kept; connected, exit 91.107.255.138 (8 s) |
+| 1.1.0 → 1.3.0-rc.1 | connected, exit 91.107.255.138 (12 s) | login kept; connected, exit 91.107.255.138 (8 s) |
+| 1.2.0 → 1.3.0-rc.1 | connected, exit 91.107.255.138 (12 s) | login kept; connected, exit 91.107.255.138 (8 s) |
+
+Two refusals on the way were designed limits, not faults:
+
+- The device limit: the emulator's earlier registrations were still active.
+  They were revoked through the API.
+- The per-code login limit of 5: it was reset with
+  `PUT /users/3/app {"reset_login_count":true}`.
+
 ### V-23 / V-25 live backup and restore on the test panel (dev.398)
 
 1. An external device (id 13) was created for pub1; its link answered 200.
