@@ -83,6 +83,10 @@ func swanIfID(s *contract.StrongSwanSpec, local string) string {
 // and its PSK is stored under that identity. Two IKEv1 cores on the same
 // address therefore need the same PSK (the panel enforces it); cores on
 // different addresses have independent PSKs.
+//
+// Every client CHILD_SA has replay_window = 1024 (strongSwan default 32):
+// many concurrent flows through a relay tunnel reorder ESP packets by more
+// than 32, which the default window drops as replays (V-31).
 func RenderSwanctl(s *contract.StrongSwanSpec, blocked map[int64]bool, mainOnly string) string {
 	var b strings.Builder
 	b.WriteString("# Managed by vaslid-agent. Do not edit.\nconnections {\n")
@@ -125,6 +129,7 @@ func RenderSwanctl(s *contract.StrongSwanSpec, blocked map[int64]bool, mainOnly 
       %s {
         local_ts = 0.0.0.0/0
         esp_proposals = aes256gcm16,aes128gcm16,aes256-sha256,aes128-sha256,aes256-sha1,default
+        replay_window = 1024
         dpd_action = clear
         rekey_time = 0s
 %s      }
@@ -154,6 +159,7 @@ func RenderSwanctl(s *contract.StrongSwanSpec, blocked map[int64]bool, mainOnly 
       %s {
         local_ts = 0.0.0.0/0
         esp_proposals = aes256gcm16,aes256-sha256,aes128-sha256,default
+        replay_window = 1024
         dpd_action = clear
 %s      }
     }
@@ -191,6 +197,7 @@ func RenderSwanctl(s *contract.StrongSwanSpec, blocked map[int64]bool, mainOnly 
       %s {
         local_ts = 0.0.0.0/0
         esp_proposals = aes256-sha256,aes256-sha1,aes128-sha1,3des-sha1,default
+        replay_window = 1024
         dpd_action = clear
 %s      }
     }
@@ -218,6 +225,7 @@ func RenderSwanctl(s *contract.StrongSwanSpec, blocked map[int64]bool, mainOnly 
         local_ts = dynamic[udp/1701]
         remote_ts = dynamic[udp]
         esp_proposals = aes256-sha1,aes128-sha1,3des-sha1,default
+        replay_window = 1024
         dpd_action = clear
 %s      }
     }
