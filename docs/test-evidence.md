@@ -3290,6 +3290,70 @@ runs; the documented maxima include them); revocation: Xray 0.38–0.46 s, IKEv2
 SA 4.8 s, re-login refused; shared IP (n4) PASS; loopback (n2) PASS; panel
 health ok; all services active on both nodes, 0 panics, 0 errors.
 
+## Session 20 (2026-12-13): v1.7.0 / Vaslid VPN 1.4.0 — endpoint matrix, tunnel fixes, app
+
+Test environment only (paneltest, Hetzner node test, relay, AWS us-west-1
+test EC2). No production host, region or DNS was touched. Builds:
+`v1.7.0-dev.418`–`.419` (branch `dev/v1.7.0`), app `1.4.0-rc.2` (release
+signed, signer `f9d8b662…`, same key as 1.0–1.3).
+
+**Endpoint matrix** (`android/engine/cmd/epmatrix`: signs in through the App
+API as an app device of user app1 and runs every `/config` endpoint with the
+app's own engine code; HTTPS exit IP, DNS through the proxy, UDP echo,
+receiver-counted download/upload; run from the test panel host, a
+datacentre, not a phone network):
+
+| Run | Result |
+|---|---|
+| v1.6.0 agents | 66 endpoints: 45 PASS, 2 UNSUPPORTED (plain VLESS/WS, by design), 11 IPsec (harness has no IPsec client), 2 DNS_ERROR (Shadowsocks via tunnels 4, 5), 5 NO_DOWNLOAD (tunnel 5, wg-reality), 1 NO_UPLOAD (WireGuard via tunnel 4, wg-hysteria2 = `ip-13-56-219-193-wireguard`) |
+| dev.418 (F-170-01…03 fixed) | **53 PASS**, 2 UNSUPPORTED, 11 IPsec not run; repeats of the formerly failing 56, 58, 69, 71: PASS ×7 (58 once NO_UPLOAD at 16 MB with a 25 s limit, PASS ×3 with 60 s: 10.6–15.5 Mbit/s up) |
+| Hysteria2 with Salamander obfuscation (cores 12, 57) | 12 PASS (562/340 Mbit/s), 57 PASS through the relay (28/30 Mbit/s); 28, 44 unobfuscated PASS |
+
+Root causes (measured): carrier loopback sockets dropped kernel WireGuard
+bursts (`ss -uamp` drops 2165–13341 per socket, UdpRcvbufErrors 18637 on
+the exit); Xray's UDP inbound pipe (16 KiB, discard on overflow) lost ~6 %
+of full-size packets on the wg-reality upload (679 in / 636 out on
+loopback, independent of MTU 1100–1360); the port allocator split the TCP
+and UDP of one Shadowsocks port.
+
+**Tunnel delete on the real relay (§24):** temporary wireguard tunnel 6
+(relay → Hetzner FIP1, fallback mode, one core) created, active, then
+disabled and deleted while 45 (tunnel 1), 58 (tunnel 5) and 83 (tunnel 3)
+carried traffic: **12/12 PASS**; on the relay exactly tunnel 6's ip rules
+(1300/1301 mark 0x40000006), DNAT, MSS, FWD and IN rules and `vt6` were
+removed, nothing else changed; the exit node has no `vt6` and no rule.
+
+**Hetzner Floating IP discovery (§22):** `GET /api/nodes/1/ips/discover`
+with the read-only token: server 180212581, both test Floating IPs
+reported assigned, both configured on eth0.
+
+**App 1.4.0-rc.2 on the emulator (AVD vaslid-test, release-signed APK):**
+- rc.1 crashed at start (R8 vs WorkManager's Room database): found only by
+  launching the release APK; replaced by JobScheduler (rc.2) — starts.
+- Connected through Xray (AWS, exit 18.145.66.11), a Hysteria2 group ping
+  on the Hetzner node: the node saw all 4 probe sessions from the test
+  machine's own address, **not** from the VPN exit (protected sockets,
+  outside the tunnel); 165 ms, first connection 1607 ms.
+- Ping tabs: a test running in the Xray tab does not show in the
+  WireGuard tab; a WireGuard test started meanwhile runs beside it.
+- Panel settings end to end: "refresh every app" revision 1 — the
+  connected app went `prepared` → `applied` at its next heartbeat by
+  itself; maintenance popup shown once (max 1), not again after a restart;
+  Legal hidden from Account → "Legal and licences" opens it with the
+  operator's title, the licences and the official source; unsupported
+  endpoints hidden.
+- Notification while downloading: `↑ 517 B/s ↓ 780 KB/s`, session totals
+  `↑ 63.5 KB ↓ 61.3 MB`, chronometer, private on the lock screen.
+- IPsec (strongSwan helper) on this emulator: the SAs come up and carry a
+  few KB, the app's HTTPS check through them fails and it reconnects;
+  **app 1.3.0 behaves the same** on this emulator today: an environment
+  limitation of the test machine's network, not a 1.4.0 change. IPsec in
+  1.4.0 and the ping protection while IPsec is up need the owner's phone.
+
+**Not executed this session:** IPsec endpoint harness; matrix for users
+other than app1; physical phone (owner list in docs/v1.7.0-plan.md);
+three ENIs (needs AWS sign-in); long stability runs.
+
 ## Not executed (see known-gaps.md)
 Physical client devices other than the owner's iPhone (Android, Windows,
 macOS, IKEv2 PSK mode); Ubuntu 26.04; more than 5000 users or 2 nodes; an

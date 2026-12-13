@@ -159,3 +159,20 @@ supported, 30 min).
 | 409 | `key_in_use` | this device key is enrolled already: create a new key |
 | 429 | `rate_limited` | back off (brute-force budget or request rate) |
 | 503 | `busy` | download slots full: retry later |
+
+## v1.7.0 additions
+
+- `GET /info` → `hide_server_address` (bool): the sign-in screen does not show the
+  address the app already has (stamp, pairing link, last sign-in).
+- `GET /account` → `refresh_rev` (top level) and in `settings`:
+  `refresh {manual_only, skip_on_open, on_connect, interval_minutes}`,
+  `popups {welcome|maintenance|update: {enabled, title_fa, title_en, text_fa,
+  text_en, max_shows, rev, from, until, required}}`, `hide_unsupported`,
+  `hide_server_address`; `legal` gains `hidden, title_fa, title_en,
+  privacy_label_fa/en, terms_label_fa/en, order[]`.
+- `GET /config` records the current refresh revision as received (header
+  `X-Vaslid-Refresh-Rev`).
+- `POST /state` accepts `applied_rev` and `apply_error`; the answer carries
+  `refresh_rev` and `refresh_spread_s` (the app waits a random delay up to the
+  spread before fetching).
+All fields are optional; apps before 1.4.0 ignore them.
