@@ -364,7 +364,7 @@ func TestRenderTunnelDF(t *testing.T) {
 	for _, want := range []string{
 		"add table ip vaslid_tun\ndelete table ip vaslid_tun\n",
 		"type filter hook prerouting priority -140",
-		"meta mark & 0xf000ffff == 0x40000002 ip frag-off & 0x4000 != 0 ip frag-off set ip frag-off & 0xbfff",
+		"meta mark & 0xf000ffff == 0x40000002 ip frag-off & 0x4000 != 0 ip id set numgen inc mod 65536 << 16 ip frag-off set ip frag-off & 0xbfff",
 		"meta mark & 0xf000ffff == 0x40000007 ",
 	} {
 		if !strings.Contains(doc, want) {
@@ -428,12 +428,16 @@ func TestRealTunnelDFClear(t *testing.T) {
 	send := func() string {
 		t.Helper()
 		srv := exec.Command("ip", "netns", "exec", "vdfs", "timeout", "5", "python3", "-I", "-c", `
-import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.bind(("0.0.0.0",9999)); s.settimeout(3); n=0
+import socket
+# raw: the (reassembled) IP packets with their header, to read the IP ID
+s=socket.socket(socket.AF_INET,socket.SOCK_RAW,socket.IPPROTO_UDP); s.settimeout(3); n=0; ids=set()
 try:
   while True:
-    d,_=s.recvfrom(65535); n+= len(d)==1472
+    d=s.recv(65535); h=(d[0]&15)*4
+    if int.from_bytes(d[h+2:h+4],"big")==9999 and len(d)-h-8==1472:
+      n+=1; ids.add(int.from_bytes(d[4:6],"big"))
 except Exception: pass
-print(n)`)
+print(n, len(ids))`)
 		var out strings.Builder
 		srv.Stdout = &out
 		if err := srv.Start(); err != nil {
@@ -447,16 +451,21 @@ for i in range(20): s.sendto(b"x"*1472, ("10.252.1.2",9999))`)
 		srv.Wait()
 		return strings.TrimSpace(out.String())
 	}
-	if got := send(); got != "0" {
-		t.Fatalf("without the table %s of 20 DF datagrams passed a 1420-byte link (test setup wrong)", got)
+	if got := send(); got != "0 0" {
+		t.Fatalf("without the table %s (of 20 DF datagrams: arrived, distinct IP IDs) passed a 1420-byte link (test setup wrong)", got)
 	}
 	f := filepath.Join(t.TempDir(), "df.nft")
 	for _, doc := range []string{RenderTunnelDF([]contract.TunnelSpec{r}), RenderTunnelDF([]contract.TunnelSpec{r})} {
 		os.WriteFile(f, []byte(doc), 0o600)
 		run("ip", "netns", "exec", "vdfr", "nft", "-f", f)
 	}
-	if got := send(); got != "20" {
-		t.Fatalf("with the DF-clear table %s of 20 datagrams arrived, want 20", got)
+	// all 20 arrive, each with its own IP ID: an unconnected UDP socket and
+	// kernel IPsec (ESP-in-UDP) send DF packets with ID 0, and fragments of
+	// different packets with one ID are mixed up in the exit's reassembly
+	// (real: 32 concurrent uploads through an IPsec-engine tunnel, ESP
+	// integrity errors on the exit, every flow stalled)
+	if got := send(); got != "20 20" {
+		t.Fatalf("with the DF-clear table %s (arrived, distinct IP IDs), want 20 20", got)
 	}
 	os.WriteFile(f, []byte(RenderTunnelDF(nil)), 0o600)
 	run("ip", "netns", "exec", "vdfr", "nft", "-f", f)

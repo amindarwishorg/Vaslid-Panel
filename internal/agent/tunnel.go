@@ -646,7 +646,15 @@ const TunDFTable = "ip vaslid_tun"
 // DF on the packets entering a tunnel lets the relay fragment them; the
 // fragments travel inside the encrypted tunnel (the underlay never carries
 // IP fragments) and the exit reassembles them. TCP keeps its MSS clamp, so
-// it is not fragmented. The table is empty-and-removed on a node with no
+// it is not fragmented. The packet also gets a new IP ID from a counter:
+// kernel IPsec (ESP-in-UDP) and unconnected UDP sockets send DF packets
+// with ID 0, and the exit's reassembly mixes up fragments of different
+// packets that share an ID (real: 32 concurrent uploads through an
+// IPsec-engine tunnel, ESP integrity errors on the exit, every flow
+// stalled). A DF packet is never a fragment, so its ID is free. ("<< 16":
+// nft converts the 32-bit counter to network order and writes its first
+// two bytes, which are 0 for every value below 65536 without the shift;
+// the shift needs kernel 5.6+.) The table is empty-and-removed on a node with no
 // relay tunnel. Priority -140: after the iptables mangle marks (-150) and
 // before routing (the forward MTU check).
 func RenderTunnelDF(specs []contract.TunnelSpec) string {
@@ -664,7 +672,7 @@ func RenderTunnelDF(specs []contract.TunnelSpec) string {
 	sort.Slice(relay, func(i, j int) bool { return relay[i].Slot < relay[j].Slot })
 	fmt.Fprintf(&b, "add table %s\nadd chain %s pre { type filter hook prerouting priority -140; policy accept; }\n", TunDFTable, TunDFTable)
 	for _, t := range relay {
-		fmt.Fprintf(&b, "add rule %s pre meta mark & 0x%08x == 0x%08x ip frag-off & 0x4000 != 0 ip frag-off set ip frag-off & 0xbfff\n",
+		fmt.Fprintf(&b, "add rule %s pre meta mark & 0x%08x == 0x%08x ip frag-off & 0x4000 != 0 ip id set numgen inc mod 65536 << 16 ip frag-off set ip frag-off & 0xbfff\n",
 			TunDFTable, tunMarkMaskVal, tunMarkBase|t.Slot)
 	}
 	return b.String()

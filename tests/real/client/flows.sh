@@ -3,14 +3,14 @@
 # (upload counted by the receiver, vt-echo /sink) at the same time; one summary line.
 # CURLX: extra curl arguments (e.g. a SOCKS proxy).
 run_flows() {
-  local X=$1 N=$2 OBS=$3 d i; d=$(mktemp -d)
+  local X=$1 N=$2 OBS=$3 d i pids=(); d=$(mktemp -d)
   head -c 1000000 /dev/urandom > $d/up.bin
   local t0; t0=$(date +%s.%N)
   for i in $(seq 1 "$N"); do
-    $X curl -4 -s ${CURLX:-} --max-time 90 -o /dev/null -w '%{size_download}\n' "http://$OBS:18080/bytes?n=4000000" > $d/d$i 2>/dev/null &
-    $X curl -4 -s ${CURLX:-} --max-time 90 -o - --data-binary @$d/up.bin "http://$OBS:18080/sink" > $d/u$i 2>/dev/null &
+    $X curl -4 -s ${CURLX:-} --max-time 90 -o /dev/null -w '%{size_download}\n' "http://$OBS:18080/bytes?n=4000000" > $d/d$i 2>/dev/null & pids+=($!)
+    $X curl -4 -s ${CURLX:-} --max-time 90 -o - --data-binary @$d/up.bin "http://$OBS:18080/sink" > $d/u$i 2>/dev/null & pids+=($!)
   done
-  wait
+  wait "${pids[@]}"  # only the flows: the caller may run its own background client (xflows.sh)
   python3 -I - "$d" "$N" "$t0" "$(date +%s.%N)" <<'PY'
 import sys
 d,n,t0,t1=sys.argv[1],int(sys.argv[2]),float(sys.argv[3]),float(sys.argv[4])

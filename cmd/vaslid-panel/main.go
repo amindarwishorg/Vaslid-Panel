@@ -173,7 +173,7 @@ func run() error {
 
 	go mgr.Run(ctx)
 	go srv.PingLoop(ctx)
-	go srv.XrayAutoLoop(ctx) // v1.6.0: automatic Xray updates (off unless enabled per node)
+	go srv.XrayAutoLoop(ctx)     // v1.6.0: automatic Xray updates (off unless enabled per node)
 	srv.UpgradeIKEv2Domains(ctx) // v1.6.0: self-signed automatic IKEv2 cores of IPs with a domain
 	go func() {
 		t := time.NewTicker(5 * time.Second)
