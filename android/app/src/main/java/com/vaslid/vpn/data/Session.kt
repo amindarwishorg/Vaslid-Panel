@@ -119,7 +119,39 @@ class Session(private val ctx: Context) {
     suspend fun account(): Account {
         val o = authed { a, t -> a.get("/account", t) }
         store.put("account", o.toString())
+        o.optJSONArray("bases")?.let { arr -> followBase((0 until arr.length()).map { arr.optString(it) }) }
         return Parse.account(o).also { accountFlow.value = it }
+    }
+
+    /**
+     * v1.7.0 (§19): the panel lists its official app addresses. When this
+     * app's address is no longer one of them (the subscription domain was
+     * changed), it moves to the first official address that is valid HTTPS
+     * and accepts this device's own token (same panel, same device). An
+     * address that is still official is never replaced (operators may hand
+     * out a mirror). Checked at most every 6 hours per target.
+     */
+    private suspend fun followBase(bases: List<String>) = withContext(Dispatchers.IO) {
+        val cur = panel ?: return@withContext
+        val official = bases.mapNotNull { Bootstrap.normalizeBase(it) }.distinct()
+        if (official.isEmpty() || cur.base in official) return@withContext
+        val me = store.get("device_id")?.toLongOrNull() ?: return@withContext
+        val now = System.currentTimeMillis()
+        for (nb in official) {
+            val key = "base_try:" + nb
+            if (now - (store.get(key)?.toLongOrNull() ?: 0L) < 6 * 3600_000L) continue
+            store.put(key, now.toString())
+            val ok = try {
+                val t = store.get("access") ?: return@withContext
+                PanelApi(nb, direct).get("/whoami", t).optLong("device_id", -1L) == me
+            } catch (_: Exception) {
+                false
+            }
+            if (ok) {
+                panel = cur.copy(base = nb)
+                return@withContext
+            }
+        }
     }
 
     fun cachedAccount(): Account? = store.get("account")?.let { runCatching { Parse.account(JSONObject(it)) }.getOrNull() }

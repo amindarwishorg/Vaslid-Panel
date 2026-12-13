@@ -424,6 +424,10 @@ func (s *Server) appAccount(w http.ResponseWriter, r *http.Request) {
 		"update": s.appUpdateInfo(ctx, d.Flavor),
 		// v1.7.0 (X-11): the current "refresh every app" revision
 		"refresh_rev": s.S.AppRefreshRevision(ctx).Rev,
+		// v1.7.0 (§19): the panel's official app addresses; an app whose
+		// address is no longer one of them (the subscription domain was
+		// changed) moves to the first that accepts its token
+		"bases": s.appBases(ctx, r),
 	}
 	writeJSON(w, 200, resp)
 }
@@ -624,7 +628,7 @@ func clipStr(s string, n int) string {
 // location the panel has for that IP, used by "Sync Location").
 func (s *Server) appWhoami(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
-	resp := map[string]any{"ip": ip}
+	resp := map[string]any{"ip": ip, "device_id": appDevice(r).ID}
 	if g := s.S.IPGeo(r.Context(), ip); g != nil {
 		resp["geo"] = g
 	}

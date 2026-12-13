@@ -175,4 +175,13 @@ supported, 30 min).
 - `POST /state` accepts `applied_rev` and `apply_error`; the answer carries
   `refresh_rev` and `refresh_spread_s` (the app waits a random delay up to the
   spread before fetching).
+- `GET /account` → `bases[]`: the official app addresses (subscription domain
+  first, then the panel domain). An app whose address is no longer listed (the
+  subscription domain was changed) moves to the first listed address that
+  answers `GET /whoami` with its own `device_id` over valid HTTPS; a listed
+  address is never replaced.
+- `GET /whoami` → `device_id`.
+- On a subscription domain that differs from the panel domain only the
+  subscription pages, this API and `/api/health` are served (admin API,
+  agent enrolment and the echo check: 404).
 All fields are optional; apps before 1.4.0 ignore them.

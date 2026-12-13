@@ -58,3 +58,41 @@ func TestSubDomainServesUsersOnly(t *testing.T) {
 		t.Fatalf("sub with port = %d", got)
 	}
 }
+
+// §19: the account lists the official app addresses (subscription domain
+// first); whoami names the device, so an app can check that a new address
+// is the same panel before it moves there.
+func TestAppAccountBases(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	u, _ := h.s.CreateUser(ctx, store.UserInput{Username: "bases"}, 0)
+	code, _ := h.s.SetLoginCode(ctx, u.ID, "")
+	d := newAppDev(h)
+	d.enroll(code)
+	bases := func() []any {
+		_, m := d.call("GET", "/api/app/v1/account", nil, d.access)
+		b, _ := m["bases"].([]any)
+		return b
+	}
+	if b := bases(); len(b) != 1 || !strings.HasPrefix(b[0].(string), "https://") {
+		t.Fatalf("no domains: %v", b)
+	}
+	h.s.SetSetting(ctx, store.SetPanelDomain, "panel.example.com")
+	h.s.SetSetting(ctx, store.SetSubDomain, "sub.example.com")
+	if b := bases(); len(b) != 2 || b[0] != "https://sub.example.com" || b[1] != "https://panel.example.com" {
+		t.Fatalf("two domains: %v", b)
+	}
+	h.s.SetSetting(ctx, store.SetPanelPort, "8443")
+	if b := bases(); b[0] != "https://sub.example.com:8443" || b[1] != "https://panel.example.com:8443" {
+		t.Fatalf("port: %v", b)
+	}
+	h.s.SetSetting(ctx, store.SetSubDomain, "")
+	h.s.SetSetting(ctx, store.SetPanelPort, "")
+	if b := bases(); len(b) != 1 || b[0] != "https://panel.example.com" {
+		t.Fatalf("panel domain only: %v", b)
+	}
+	_, m := d.call("GET", "/api/app/v1/whoami", nil, d.access)
+	if int64(m["device_id"].(float64)) != d.id {
+		t.Fatalf("whoami: %v", m)
+	}
+}
