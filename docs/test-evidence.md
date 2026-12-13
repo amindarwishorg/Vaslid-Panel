@@ -3359,7 +3359,13 @@ the endpoint's IP, DNS, 8 MB upload and 20 MB download counted by the
 receiver, HTTPS POST 200. Together with the app harness: **64 of 66
 endpoints PASS from the datacentre, 2 UNSUPPORTED by design.**
 
-**Not executed this session:** matrix for users other than app1; physical phone (owner list in docs/v1.7.0-plan.md);
+**Other test users** (one harness device each, app engine; IPsec with
+`tunipsec.sh`): own1 29/29 + IPsec on its dedicated FIP1 2/2 (+4 shared
+with app1's), ded1 28/28 + IKEv2/XAuth through the relay's IPsec tunnel
+2/2, pub1 24/24, shared1 53/53; every user 2 UNSUPPORTED (plain VLESS/WS);
+the remaining IPsec endpoints are the same hosts as app1's (PASS above).
+
+**Not executed this session:** physical phone (owner list in docs/v1.7.0-plan.md);
 three ENIs (needs AWS sign-in); long stability runs.
 
 ## Not executed (see known-gaps.md)
