@@ -85,7 +85,12 @@ func validTunnel(t contract.TunnelSpec, bench bool) error {
 		return fmt.Errorf("mtu %d", t.MTU)
 	}
 	switch t.Engine {
-	case contract.TunnelWireGuard:
+	case contract.TunnelWireGuard, contract.TunnelWGReality, contract.TunnelWGHysteria:
+		if contract.IsCarrierEngine(t.Engine) {
+			if err := validCarrier(t); err != nil {
+				return err
+			}
+		}
 		if !wgKeyRe.MatchString(t.PrivateKey) || !wgKeyRe.MatchString(t.PeerPublicKey) || (t.PSK != "" && !wgKeyRe.MatchString(t.PSK)) {
 			return errors.New("wireguard keys")
 		}
@@ -162,6 +167,16 @@ func RenderTunnelIPTables(specs []contract.TunnelSpec) string {
 		if net.ParseIP(t.PeerAddr) != nil {
 			if t.Engine == contract.TunnelIPsec {
 				fmt.Fprintf(&b, "-A VASLID-TUN-IN -s %s/32 -p udp -m multiport --dports %d,%d -j ACCEPT\n", t.PeerAddr, contract.TunnelIKEPort, contract.TunnelNATTPort)
+			} else if contract.IsCarrierEngine(t.Engine) {
+				// the exit's carrier server, from the relay only (the relay
+				// dials out; its WireGuard talks to 127.0.0.1)
+				if t.Role == "exit" && t.Carrier != nil {
+					proto := "tcp"
+					if t.Engine == contract.TunnelWGHysteria {
+						proto = "udp"
+					}
+					fmt.Fprintf(&b, "-A VASLID-TUN-IN -s %s/32 -p %s --dport %d -j ACCEPT\n", t.PeerAddr, proto, t.Carrier.Port)
+				}
 			} else {
 				fmt.Fprintf(&b, "-A VASLID-TUN-IN -s %s/32 -p udp --dport %d -j ACCEPT\n", t.PeerAddr, t.Port)
 			}
@@ -282,6 +297,10 @@ func (a *Agent) applyTunnels(ctx context.Context, st *contract.NodeState, plan *
 		switch t.Engine {
 		case contract.TunnelWireGuard:
 			err = a.tunWireGuard(ctx, t)
+		case contract.TunnelWGReality, contract.TunnelWGHysteria:
+			if err = a.tunWireGuard(ctx, t); err == nil {
+				err = a.tunCarrier(ctx, t)
+			}
 		case contract.TunnelIPsec:
 			err = a.tunXFRM(ctx, t, plan.MainIface)
 			swanSpecs = append(swanSpecs, t)
@@ -357,7 +376,13 @@ func (a *Agent) tunWireGuard(ctx context.Context, t contract.TunnelSpec) error {
 	if t.PSK != "" {
 		fmt.Fprintf(&b, "PresharedKey = %s\n", t.PSK)
 	}
-	if ep := a.tunResolve(ctx, t.PeerAddr); ep != "" {
+	if contract.IsCarrierEngine(t.Engine) {
+		// the relay sends to its carrier client; the exit answers whatever
+		// address its carrier server forwarded from (127.0.0.1)
+		if t.Role == "relay" {
+			fmt.Fprintf(&b, "Endpoint = 127.0.0.1:%d\n", t.Carrier.LocalPort)
+		}
+	} else if ep := a.tunResolve(ctx, t.PeerAddr); ep != "" {
 		fmt.Fprintf(&b, "Endpoint = %s\n", net.JoinHostPort(ep, strconv.Itoa(t.Port)))
 	}
 	if t.Role == "relay" {
@@ -663,6 +688,7 @@ func (a *Agent) tunHooksMissing(ctx context.Context) bool {
 func (a *Agent) tunTeardown(ctx context.Context, t contract.TunnelSpec) {
 	dev, table, mark := tunIface(t.Slot), strconv.Itoa(tunTable(t.Slot)), tunMark(t.Slot)
 	a.Runner.Run(ctx, "ip", "link", "del", dev)
+	a.tunCarrierStop(ctx, t.Slot)
 	a.Runner.Run(ctx, "ip", "-4", "route", "flush", "table", table)
 	for i := 0; i < 3; i++ {
 		a.Runner.Run(ctx, "ip", "-4", "rule", "del", "fwmark", mark, "lookup", table)
@@ -691,6 +717,16 @@ func (a *Agent) tunSweep(ctx context.Context, want map[int]contract.TunnelSpec) 
 		}
 		if _, ok := want[slot]; !ok && slot <= tunMaxSlot {
 			a.tunTeardown(ctx, contract.TunnelSpec{Slot: slot})
+		}
+	}
+	units, _ := filepath.Glob(a.Cfg.sys("/etc/systemd/system/vaslid-tuncar-*.service"))
+	for _, u := range units {
+		slot, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(filepath.Base(u), "vaslid-tuncar-"), ".service"))
+		if err != nil {
+			continue
+		}
+		if w, ok := want[slot]; !ok || !contract.IsCarrierEngine(w.Engine) {
+			a.tunCarrierStop(ctx, slot)
 		}
 	}
 	out, err := a.Runner.Run(ctx, "ip", "-4", "rule", "show")

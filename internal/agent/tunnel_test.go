@@ -184,8 +184,11 @@ func TestRealTunnelRulesAccepted(t *testing.T) {
 	e.Ports = append(e.Ports, contract.TunnelPort{Proto: "udp", Ingress: 4500, Exit: 4500})
 	e2 := e
 	e2.Slot, e2.Engine = 9, contract.TunnelIPsec
+	r3, e3 := carrierPair(t, contract.TunnelWGReality)
+	r4, e4 := carrierPair(t, contract.TunnelWGHysteria)
+	r3.Slot, e3.Slot, r4.Slot, e4.Slot = 10, 10, 11, 11
 	f := filepath.Join(t.TempDir(), "rules")
-	doc := RenderTunnelIPTables([]contract.TunnelSpec{r, r2, e, e2})
+	doc := RenderTunnelIPTables([]contract.TunnelSpec{r, r2, e, e2, r3, e3, r4, e4})
 	os.WriteFile(f, []byte(doc), 0o600)
 	if out, err := exec.Command(bin, "--test", "--noflush", f).CombinedOutput(); err != nil {
 		t.Fatalf("iptables-restore rejected the tunnel rules: %v\n%s\n%s", err, out, doc)

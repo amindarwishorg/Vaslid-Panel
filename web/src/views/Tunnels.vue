@@ -38,7 +38,8 @@ const statusText = (s) => ({
   reconnecting: t('در حال اتصال مجدد'), unreachable: t('در دسترس نیست'), failed: t('ناموفق'), disabled: t('غیرفعال'), recovering: t('در حال بازیابی'),
 }[s] || s)
 const statusClass = (s) => ({ active: 'b-active', recovering: 'b-pending', degraded: 'b-pending', reconnecting: 'b-pending', provisioning: 'b-pending', pending: 'b-pending', failed: 'b-error', unreachable: 'b-error' }[s] || '')
-const engineText = (e) => (e === 'ipsec' ? 'IKEv2/IPsec (AES-GCM)' : 'WireGuard')
+const engineText = (e) => ({ ipsec: 'IKEv2/IPsec (AES-GCM)', 'wg-reality': 'WireGuard + REALITY (TCP)', 'wg-hysteria2': 'WireGuard + Hysteria2 (QUIC)' }[e] || 'WireGuard')
+const engineShort = (e) => ({ ipsec: 'IPsec', 'wg-reality': 'WG+REALITY', 'wg-hysteria2': 'WG+Hysteria2' }[e] || 'WireGuard')
 const modeText = (m) => (m === 'fallback' ? t('بازگشت به مسیر مستقیم') : t('سخت‌گیرانه (Fail-Closed)'))
 const relayDot = (r) => (r.status === 'online' ? 'on' : r.status === 'pending' ? 'warn' : 'off')
 const health = (x) => (x.health && typeof x.health === 'object' ? x.health : {})
@@ -206,7 +207,7 @@ const notCarriedText = (list) => list.map((p) => ({ ikev2: 'IKEv2', ipsec: 'XAut
         <div class="hop"><Icon name="phone" /><b>{{ t('کاربر') }}</b><span class="small muted">{{ t('اتصال به') }}</span><span class="ltr small">{{ x.endpoint || x.ingress_domain || x.ingress_ip || '—' }}</span></div>
         <div class="link" :class="{ live: x.routes }"><span class="small">{{ x.routes ? t('کاربران از این مسیر') : t('کاربران هنوز مستقیم') }}</span></div>
         <div class="hop"><Icon name="cloud" /><b>{{ t('سرور ورودی') }}</b><span class="small">{{ x.relay_name }}</span><span class="ltr small muted">{{ x.relay_address }}</span></div>
-        <div class="link secure" :class="{ live: x.status === 'active' || x.status === 'degraded' || x.status === 'recovering' }"><Icon name="key" /><span class="small">{{ x.engine === 'ipsec' ? 'IPsec' : 'WireGuard' }} · {{ t('رمزنگاری‌شده') }}</span></div>
+        <div class="link secure" :class="{ live: x.status === 'active' || x.status === 'degraded' || x.status === 'recovering' }"><Icon name="key" /><span class="small">{{ engineShort(x.engine) }} · {{ t('رمزنگاری‌شده') }}</span></div>
         <div class="hop"><Icon name="nodes" /><b>{{ t('نود خروجی') }}</b><span class="small">{{ x.exit_name }}</span><span class="ltr small muted">{{ x.exit_domain || '' }}</span></div>
         <div class="link live"><span class="small">{{ t('خروج از') }}</span></div>
         <div class="hop"><Icon name="link" /><b>{{ t('IP خروجی') }}</b><span class="ltr small" data-testid="tunnel-exit-ip">{{ x.exit_ip }}</span>
@@ -262,11 +263,13 @@ const notCarriedText = (list) => list.map((p) => ({ ikev2: 'IKEv2', ipsec: 'XAut
           <option :value="0" disabled>{{ t('انتخاب کنید') }}</option>
           <option v-for="ip in exitIPs" :key="ip.id" :value="ip.id">{{ ip.node_name }} — {{ ip.public_ip }}{{ ip.domain ? ' (' + ip.domain + ')' : '' }}</option>
         </select><span class="hint">{{ t('ترافیک کاربران دقیقاً از همین IP خارج می‌شود؛ IP دیگری جایگزین نمی‌شود.') }}</span></label>
-        <label class="f">{{ t('موتور تانل') }}<select data-testid="tf-engine" v-model="form.engine"><option value="wireguard">WireGuard</option><option value="ipsec">IKEv2/IPsec (AES-GCM)</option></select>
+        <label class="f">{{ t('موتور تانل') }}<select data-testid="tf-engine" v-model="form.engine"><option value="wireguard">WireGuard</option><option value="ipsec">IKEv2/IPsec (AES-GCM)</option><option value="wg-reality">WireGuard + REALITY (TCP)</option><option value="wg-hysteria2">WireGuard + Hysteria2 (QUIC)</option></select>
           <span class="hint" v-if="form.bench">{{ t('پیشنهاد آخرین بنچمارک') }}: <b>{{ engineText(form.bench.recommended) }}</b> ({{ toFa(formatJalali(form.bench.created_at, true)) }})</span>
           <span class="hint" v-else>{{ t('برای پیشنهاد موتور، بنچمارک را اجرا کنید') }}</span></label>
         <label class="f">{{ t('حالت خرابی') }}<select data-testid="tf-mode" v-model="form.mode"><option value="strict">{{ t('سخت‌گیرانه (Fail-Closed)') }}</option><option value="fallback">{{ t('بازگشت به مسیر مستقیم') }}</option></select>
           <span class="hint">{{ form.mode === 'strict' ? t('اگر تانل قطع شود ترافیک قطع می‌شود و هرگز از IP دیگری خارج نمی‌شود؛ اتصال مستقیم به پورت‌های این IP بسته است.') : t('اتصال مستقیم به IP خروجی هم باز می‌ماند؛ هنگام خرابی تانل، لینک‌ها به مسیر مستقیم برمی‌گردند.') }}</span></label>
+        <div class="hint full small" v-if="form.engine === 'wg-reality'" data-testid="tf-engine-hint">{{ t('همان تانل WireGuard که بستهٔ آن بین Relay و Exit داخل اتصال VLESS + REALITY روی TCP می‌رود: برای مسیری که UDP را می‌بندد یا محدود می‌کند و ترافیک را شبیه TLS عادی می‌خواهد. سربار TCP روی TCP: کمی کندتر از WireGuard خالص. هر دو نود باید ایجنت v1.6.0 داشته باشند.') }}</div>
+        <div class="hint full small" v-if="form.engine === 'wg-hysteria2'" data-testid="tf-engine-hint">{{ t('همان تانل WireGuard روی Hysteria2 (QUIC با مبهم‌سازی Salamander و گواهی سنجاق‌شده): برای مسیر پراُفت یا شلوغ و جایی که WireGuard خالص شناسایی و کند می‌شود. هر دو نود باید ایجنت v1.6.0 داشته باشند.') }}</div>
         <div class="alert full" v-if="form.engine === 'ipsec'">{{ t('با موتور IPsec، کاربران IKEv2، XAuth و L2TP این IP از تانل عبور نمی‌کنند و مستقیم وصل می‌مانند (محدودیت کرنل لینوکس در رابط XFRM). موتور WireGuard همه پروتکل‌ها را عبور می‌دهد.') }}</div>
         <label class="f">{{ t('دامنه ورودی') }}<input data-testid="tf-domain" v-model.trim="form.ingress_domain" class="ltr" placeholder="tun.example.com"><span class="hint">{{ t('آدرسی که در لینک کاربران قرار می‌گیرد (باید به IP سرور ورودی اشاره کند). SNI و Remote ID سرویس‌ها تغییر نمی‌کند.') }}</span></label>
         <label class="f">{{ t('IP ورودی (اختیاری)') }}<input data-testid="tf-ingress-ip" v-model.trim="form.ingress_ip" class="ltr" placeholder="auto"><span class="hint">{{ t('خالی = IP اصلی سرور ورودی') }}</span></label>

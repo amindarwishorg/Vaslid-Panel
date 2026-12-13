@@ -901,7 +901,9 @@ export const en = {
   'نام گروه جدید': 'New group name',
   'هم‌زمان با کاربر ساخته و کاربر عضو آن می‌شود؛ اگر ساخت یکی ناموفق باشد هیچ‌کدام ساخته نمی‌شود.': 'is created together with the user, who becomes its member; if either fails, neither is created.',
   'IP اصلی': 'Main IP',
-  'هر هسته IPsec روی نودهای v1.2.0 اتصال مستقل خود را روی IP انتخاب‌شده دارد (بدون انتخاب: IP اصلی نود). برای هر IP یک هسته جدا بسازید؛ روی نودهای قدیمی‌تر یک سرویس مشترک برای همه IPها اجرا می‌شود.': 'On v1.2.0 nodes every IPsec core has its own connection on the selected IP (none selected: the node\'s main IP). Create one core per IP; older nodes run one shared service for all IPs.'
+  'هر هسته IPsec روی نودهای v1.2.0 اتصال مستقل خود را روی IP انتخاب‌شده دارد (بدون انتخاب: IP اصلی نود). برای هر IP یک هسته جدا بسازید؛ روی نودهای قدیمی‌تر یک سرویس مشترک برای همه IPها اجرا می‌شود.': 'On v1.2.0 nodes every IPsec core has its own connection on the selected IP (none selected: the node\'s main IP). Create one core per IP; older nodes run one shared service for all IPs.',
+  'همان تانل WireGuard که بستهٔ آن بین Relay و Exit داخل اتصال VLESS + REALITY روی TCP می‌رود: برای مسیری که UDP را می‌بندد یا محدود می‌کند و ترافیک را شبیه TLS عادی می‌خواهد. سربار TCP روی TCP: کمی کندتر از WireGuard خالص. هر دو نود باید ایجنت v1.6.0 داشته باشند.': 'The same WireGuard tunnel, its packets carried between relay and exit inside a VLESS + REALITY connection over TCP: for a path that blocks or throttles UDP, looking like ordinary TLS. TCP-over-TCP costs a little speed. Both nodes need agent v1.6.0.',
+  'همان تانل WireGuard روی Hysteria2 (QUIC با مبهم‌سازی Salamander و گواهی سنجاق‌شده): برای مسیر پراُفت یا شلوغ و جایی که WireGuard خالص شناسایی و کند می‌شود. هر دو نود باید ایجنت v1.6.0 داشته باشند.': 'The same WireGuard tunnel over Hysteria2 (QUIC, Salamander obfuscation, pinned certificate): for lossy or congested paths and where plain WireGuard is detected and throttled. Both nodes need agent v1.6.0.',
 }
 
 /** Translate: Persian text is the key; English falls back to the key. */
