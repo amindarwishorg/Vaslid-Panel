@@ -290,7 +290,17 @@ Supported: Ubuntu 24.04 (amd64/arm64) for panel and nodes; validated with up to
 5000 extra users and 2 nodes. Out of scope of v1.0.0: Ubuntu 26.04, more than
 5000 users or 2 nodes (not measured).
 
-1. **Cross-node (aggregate) speed limit** (*shared total*): split by demand —
+1. **Cross-node (aggregate) speed limit** (*shared total*). v1.6.0 (V-20),
+   measured on Hetzner + AWS at 40 Mbit/s:
+   - **Total:** 35–36 Mbit/s in total, 18 + 18 steady; one node alone 34.5.
+   - **Start:** a node starting from idle reaches its share after 4–6 s
+     alone and 8–12 s with two nodes (before: 10–20 s at the 2 Mbit/s floor).
+   - **Flapping fixed:** the split now uses the last second's rate; it used a
+     rate up to 10 s old, which cut a just-raised share back to 3 Mbit/s at
+     every poll.
+   - **Remaining:** each online node where the user is not served (e.g. a
+     relay) still keeps a 5 % floor of the cap.
+   Split by demand —
    the only active node gets the cap at once, several active nodes share it
    by demand (max-min fair), an idle node keeps a 5 % floor. Measured on rc.6
    over a real path with 40 Mbit/s: 38 on one node, 20 + 20 on two; a re-split

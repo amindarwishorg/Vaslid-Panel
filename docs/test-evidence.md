@@ -244,6 +244,31 @@ The UI explains this per engine.
   - no key is in the archive in plain text;
   - the archive was deleted afterwards.
 
+### V-20 shared (total) speed limit, Hetzner + AWS (real, user speed40, 40 Mbit/s)
+
+`tests/real/client/speedlong.sh` ran a REALITY download from the panel host
+to Hetzner (a) and from the relay host to AWS (b), started in the same
+second. Rates are per 2 s window (Mbit/s). The panel's stored
+`node_user_policy.rate/speed` was sampled every second.
+
+| Build | Scope | Who | a | b |
+|---|---|---|---|---|
+| dev.390 | node | a+b, 60 s | 38.2 avg | 35.8 avg (each node its own 40) |
+| dev.390 | total | a+b, 60 s | 1.9 for 10 s, then 16–18 | 1.9 for 10–20 s, then 17.2 |
+| dev.390 | total | a alone | 10.6 first 10 s, then 34.4 | — |
+| dev.391 (wake only) | total | a+b | floor 12 s | floor 26 s (woken with stale rates: worse) |
+| dev.393 | total | a+b | share log: 19 → **3** → 19 every 5 s (flapping) | same |
+| dev.394 | total | a+b (t1) | 11.3 at 6 s, 18.2 from 10 s | 17.6 from 10 s |
+| dev.394 | total | a+b (t2) | 19.9 from 12 s | 15.5 at 10 s, 17.8 from 12 s |
+| dev.394 | total | a alone (t3) | **33.2 from 6 s**, 34.5 steady | — |
+
+The flapping had a root cause: the panel split the cap by the rate in the
+agent's counters. That was the average over the last collection interval
+(5 s), read at the next panel poll, so up to ~10 s old. The database showed
+Hetzner at 1.9 Mbit/s while it was really running at 34.5. dev.394 reports
+the rate measured by the 1 s share check, so the stored rates followed
+reality (18.3/18.0). The total never exceeded the cap.
+
 ### V-22 device admission window (real, user dev2 with limit 1)
 
 `tests/real/client/devrace.sh`: device A (panel host → Hetzner, REALITY)
