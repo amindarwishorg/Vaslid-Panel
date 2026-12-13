@@ -251,6 +251,18 @@ The UI explains this per engine.
 - Removing an override in the UI removes it from the saved settings. Found
   and fixed: decoding into the saved map would have kept it.
 
+Emulator AVD `vaslid-test` (not a phone): debug build of the dev branch,
+test panel dev.382, user app1. The app data was cleared first (it was still
+signed in to a retired Virginia panel, which was not contacted).
+
+| Panel setting | App |
+|---|---|
+| texts connect, state_disconnected, tab_connection (fa/en) | "وصل شو", "آماده", "خانه"; English: "Home" |
+| hide_exit_ip on | connected, "connection checked 5 s ago" (verification runs), no exit IP / place lines |
+| legal operator, privacy link, notice | Legal section: licenses and the source offer unchanged, then operator, "Privacy policy" link, notice; English "Vaslid Test Co" |
+| restored defaults | "Connection" tab; Connected shows "Verified exit IP 91.107.x.x", Nuremberg · Germany |
+
+
 ## Session 18 — v1.5.0 / Vaslid VPN 1.2.0 development (2026-12-12)
 
 Test environment only (California `us-west-1` node, Hetzner test panel,
