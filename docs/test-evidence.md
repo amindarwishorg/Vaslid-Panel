@@ -173,6 +173,84 @@ Still Xray-core behaviour (known gap 59). On the relay host the control case fai
 (harness only: no netfilter rule there touches local traffic, same test passes on the
 panel host), so that run is not counted.
 
+### V-06/V-07 carrier tunnel engines (real relay Vaslid-Tunnel-Test, agents dev.373–375)
+
+New engines `wg-reality` (WireGuard over VLESS+REALITY/TCP) and `wg-hysteria2`
+(WireGuard over Hysteria2/QUIC, Salamander, pinned certificate).
+
+- Loopback test with the official binaries (Xray 26.11.9, Hysteria 2 from the
+  release bundle): a datagram through the relay side reaches the exit's
+  WireGuard port and returns. A relay asking the exit for any other local
+  port gets nothing: Xray `blocked`, Hysteria `rejected`.
+  - Found: Xray 26.x blocks loopback targets of a freedom outbound by
+    default, so the exit sets `finalRules`: allow exactly the WireGuard port.
+- Real tunnels on one relay address, next to the existing WG (1) and IPsec (2) tunnels:
+  - 3 `wg-reality` → Hetzner FIP2 167.233.177.86
+  - 4 `wg-hysteria2` → AWS EIP4 13.56.219.193
+  - 5 `wg-reality` → AWS EIP3 13.56.44.151
+  - Status active, handshake ages, egress = exit IP.
+  - Found: the panel showed "no handshake" because the agent collected
+    handshakes for `wireguard` only. Fixed in dev.374.
+
+| Through | Xray (6 configs) | Hysteria2 | WireGuard client | IKEv2 | XAuth | L2TP | Exit |
+|---|---|---|---|---|---|---|---|
+| wg-reality (3) | 6 PASS | PASS | PASS | PASS | PASS | PASS | 167.233.177.86 |
+| wg-hysteria2 (4) | 6 PASS | PASS | PASS (MTU 1220) | PASS | PASS | PASS | 13.56.219.193 |
+
+Each PASS is exit IP + 8 MB upload counted by the receiver + 20 MB download
++ HTTPS POST (ipcheck.sh, tunwg.sh, tunipsec.sh).
+
+**Bug found and fixed (V-09; possible contributor to OWNER REPORTED "IKEv2 tunnel fails").**
+When 500/4500 moved from one tunnel to another, the client's IKE retries
+kept a relay conntrack entry DNATed to the old exit
+(`reply src=167.233.177.86 … mark=0`). The packets went into the new
+tunnel and were dropped there: "no answer". `conntrack -D --mark` never
+matched, because the relay marks packets, not connections. Since dev.375 the
+relay flushes the DNAT entries of every port that leaves or joins a tunnel
+(TestTunFlushDNAT). Re-run: IKEv2/XAuth/L2TP pass through tunnel 4; 500/4500
+moved back to tunnel 2; carriers show `held_by`.
+
+**Iran-like SIMULATION (not a test from Iran)**
+- Setup: tests/real/impair.sh on the relay and the AWS exit, touching only
+  traffic between their public addresses; management SSH to the AWS node
+  goes through the panel host.
+- Client: the panel host, one VLESS-REALITY config per tunnel. Budget:
+  120 s for 20 MB down and 8 MB up.
+
+| Profile | WireGuard | wg-reality | wg-hysteria2 |
+|---|---|---|---|
+| none | 50.7 / 23.6 Mbit/s | 44.0 / 18.4 | 45.6 / 11.2 |
+| lossy (80±20 ms, 3 % loss, both ways) | 8.1 / 3.1 | **0.5 / 0.9 (fails)** | 8.8 / 1.6 |
+| heavy (150±40 ms, 8 % loss, dup, reorder) | 1.3 / 0.9 (budget missed) | 0.1 / 0.5 | 0.7 / 2.9 |
+| udpblock (all UDP relay↔exit dropped) | **dead** | **47.3 / 18.6** | dead |
+| wgdpi (WG handshake initiations dropped, both ways, after rekey) | **dead** | 44.4 / 12.8 | 41.1 / 21.3 |
+
+Reading:
+- REALITY is the engine for blocked UDP.
+- Hysteria2 is the engine for fingerprinted WireGuard and lossy paths;
+  under heavy loss it keeps the best upload.
+- REALITY must not be used on lossy paths: TCP-over-TCP collapses.
+
+The UI explains this per engine.
+
+### V-08/V-25 several tunnels; backup with 5 tunnels
+
+- 5 tunnels on one relay address, 2 exit nodes, mixed engines. Disabling
+  and enabling one tunnel at a time left the others active.
+- `vaslid-panel backup` on the test panel, then `backupcheck`:
+  - tunnels 5/5, ports 39/39, events 270, all equal;
+  - every key decrypts and equals the live keys (WG, IPsec, REALITY and
+    Hysteria2 secrets);
+  - no key is in the archive in plain text;
+  - the archive was deleted afterwards.
+
+### V-17/V-18/V-19 app texts, Legal, exit IP (tests)
+
+- Store, API, app parser and UI tests listed in the plan.
+- The panel's defaults equal the app's strings.xml (test).
+- Removing an override in the UI removes it from the saved settings. Found
+  and fixed: decoding into the saved map would have kept it.
+
 ## Session 18 — v1.5.0 / Vaslid VPN 1.2.0 development (2026-12-12)
 
 Test environment only (California `us-west-1` node, Hetzner test panel,
