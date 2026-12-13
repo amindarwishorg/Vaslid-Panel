@@ -96,3 +96,44 @@ func TestAppAccountBases(t *testing.T) {
 		t.Fatalf("whoami: %v", m)
 	}
 }
+
+// §19: a replaced subscription domain stays served for users (certificate
+// policy, App API, subscription pages) during its grace period, never the
+// admin API; it is not an official address any more, and setting it again
+// takes it off the list.
+func TestSubDomainChangeGrace(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	h.login("owner", "owner-password-1", "")
+	h.s.SetSetting(ctx, store.SetPanelDomain, "panel.example.com")
+	h.s.SetSetting(ctx, store.SetSubDomain, "old.example.com")
+	// PUT /api/settings refuses a domain that does not resolve to this
+	// server; the store call is what the handler runs after saving
+	h.s.SetSetting(ctx, store.SetSubDomain, "new.example.com")
+	if err := h.s.NoteSubDomainChange(ctx, "old.example.com", "new.example.com", "panel.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if p := h.s.PrevSubDomains(ctx); len(p) != 1 || p[0] != "old.example.com" {
+		t.Fatalf("prev: %v", p)
+	}
+	hd := h.srv.Handler()
+	req := func(host, path string) int {
+		r := httptest.NewRequest("GET", "https://"+host+path, nil)
+		w := httptest.NewRecorder()
+		hd.ServeHTTP(w, r)
+		return w.Code
+	}
+	if c := req("old.example.com", "/api/users"); c != 404 {
+		t.Fatalf("admin API on the old subscription domain: %d", c)
+	}
+	if c := req("old.example.com", "/api/app/v1/info"); c != 200 {
+		t.Fatalf("App API on the old subscription domain: %d", c)
+	}
+	// the panel domain never becomes a "previous subscription domain"
+	h.s.NoteSubDomainChange(ctx, "panel.example.com", "new.example.com", "panel.example.com")
+	// back to the old name: it leaves the list
+	h.s.NoteSubDomainChange(ctx, "new.example.com", "old.example.com", "panel.example.com")
+	if p := h.s.PrevSubDomains(ctx); len(p) != 1 || p[0] != "new.example.com" {
+		t.Fatalf("prev after switching back: %v", p)
+	}
+}

@@ -82,8 +82,7 @@ class Session(private val ctx: Context) {
         store.put("refresh", t.getString("refresh_token"))
     }
 
-    private suspend fun refresh() = refreshLock.withLock {
-        val api = api()
+    private suspend fun refresh(api: PanelApi = api()) = refreshLock.withLock {
         val id = store.get("device_id") ?: throw ApiException(401, "token_invalid", "", "")
         val nonce = api.post("/challenge").getString("nonce")
         val r = api.post("/token", JSONObject()
@@ -96,9 +95,18 @@ class Session(private val ctx: Context) {
 
     /** An authenticated call; refreshes once on an expired access token. */
     suspend fun <T> authed(block: (PanelApi, String) -> T): T = withContext(Dispatchers.IO) {
-        val api = api()
+        var api = api()
         try {
-            block(api, store.get("access") ?: throw ApiException(401, "token_invalid", "", ""))
+            try {
+                block(api, store.get("access") ?: throw ApiException(401, "token_invalid", "", ""))
+            } catch (e: java.io.IOException) {
+                // v1.7.0 (§19): this address no longer answers (DNS, TLS,
+                // connection): an official address the panel listed earlier
+                // that accepts this device takes over
+                if (e is ApiException || direct || !moveTo(knownBases(), 10 * 60_000L)) throw e
+                api = api()
+                block(api, store.get("access") ?: throw ApiException(401, "token_invalid", "", ""))
+            }
         } catch (e: ApiException) {
             if (e.status != 401) throw e
             if (e.code == "device_revoked" || e.code == "account_deleted") { localSignOut(e); throw e }
@@ -119,39 +127,56 @@ class Session(private val ctx: Context) {
     suspend fun account(): Account {
         val o = authed { a, t -> a.get("/account", t) }
         store.put("account", o.toString())
-        o.optJSONArray("bases")?.let { arr -> followBase((0 until arr.length()).map { arr.optString(it) }) }
+        o.optJSONArray("bases")?.let { arr ->
+            val bases = (0 until arr.length()).mapNotNull { Bootstrap.normalizeBase(arr.optString(it)) }.distinct()
+            if (bases.isNotEmpty()) {
+                store.put("bases", JSONArray(bases).toString())
+                if (panel?.base !in bases) moveTo(bases, 30 * 60_000L)
+            }
+        }
         return Parse.account(o).also { accountFlow.value = it }
     }
 
+    /** The official app addresses from the last /account (v1.7.0). */
+    private fun knownBases(): List<String> = store.get("bases")?.let { j ->
+        runCatching { JSONArray(j).let { a -> (0 until a.length()).map { a.getString(it) } } }.getOrNull()
+    } ?: emptyList()
+
     /**
-     * v1.7.0 (§19): the panel lists its official app addresses. When this
-     * app's address is no longer one of them (the subscription domain was
-     * changed), it moves to the first official address that is valid HTTPS
-     * and accepts this device's own token (same panel, same device). An
-     * address that is still official is never replaced (operators may hand
-     * out a mirror). Checked at most every 6 hours per target.
+     * v1.7.0 (§19): moves this app to the first of [bases] (official
+     * addresses the panel listed) that is valid HTTPS and accepts this
+     * device: whoami with its own token answers its own device id, or the
+     * device's signed refresh succeeds there. Used when the current address
+     * is no longer official (the subscription domain was changed) or no
+     * longer answers. Each target is tried at most once per [every] ms.
      */
-    private suspend fun followBase(bases: List<String>) = withContext(Dispatchers.IO) {
-        val cur = panel ?: return@withContext
-        val official = bases.mapNotNull { Bootstrap.normalizeBase(it) }.distinct()
-        if (official.isEmpty() || cur.base in official) return@withContext
-        val me = store.get("device_id")?.toLongOrNull() ?: return@withContext
+    private suspend fun moveTo(bases: List<String>, every: Long): Boolean = withContext(Dispatchers.IO) {
+        val cur = panel ?: return@withContext false
+        val me = store.get("device_id")?.toLongOrNull() ?: return@withContext false
         val now = System.currentTimeMillis()
-        for (nb in official) {
-            val key = "base_try:" + nb
-            if (now - (store.get(key)?.toLongOrNull() ?: 0L) < 6 * 3600_000L) continue
+        for (nb in bases) {
+            if (nb == cur.base) continue
+            val key = "base_try:$nb"
+            if (now - (store.get(key)?.toLongOrNull() ?: 0L) < every) continue
             store.put(key, now.toString())
+            val cand = PanelApi(nb, direct)
             val ok = try {
-                val t = store.get("access") ?: return@withContext
-                PanelApi(nb, direct).get("/whoami", t).optLong("device_id", -1L) == me
+                try {
+                    cand.get("/whoami", store.get("access") ?: "").optLong("device_id", -1L) == me
+                } catch (e: ApiException) {
+                    if (e.status != 401 || e.code == "device_revoked" || e.code == "account_deleted") throw e
+                    refresh(cand) // the signed refresh proves the same panel and device
+                    cand.get("/whoami", store.get("access")!!).optLong("device_id", -1L) == me
+                }
             } catch (_: Exception) {
                 false
             }
             if (ok) {
                 panel = cur.copy(base = nb)
-                return@withContext
+                return@withContext true
             }
         }
+        false
     }
 
     fun cachedAccount(): Account? = store.get("account")?.let { runCatching { Parse.account(JSONObject(it)) }.getOrNull() }

@@ -58,6 +58,8 @@ func (m *Manager) domains(ctx context.Context) []string {
 			out = append(out, d)
 		}
 	}
+	// replaced subscription domains in their grace period (apps move over)
+	out = append(out, m.S.PrevSubDomains(ctx)...)
 	m.mu.Lock()
 	for d := range m.extra {
 		out = append(out, d)

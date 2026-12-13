@@ -328,19 +328,27 @@ func (s *Server) Handler() http.Handler {
 	return securityHeaders(s.subDomainGuard(root))
 }
 
-// onSubDomain: the request came in on a subscription domain that is not the
-// panel's own domain.
+// onSubDomain: the request came in on a subscription domain (current, or
+// replaced and still in its grace period) that is not the panel's own domain.
 func (s *Server) onSubDomain(r *http.Request) bool {
 	ctx := r.Context()
-	sub := strings.ToLower(s.S.Setting(ctx, store.SetSubDomain))
-	if sub == "" || sub == strings.ToLower(s.S.Setting(ctx, store.SetPanelDomain)) {
-		return false
-	}
+	panel := strings.ToLower(s.S.Setting(ctx, store.SetPanelDomain))
 	host := strings.ToLower(r.Host)
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
-	return host == sub
+	if host == "" || host == panel {
+		return false
+	}
+	if host == strings.ToLower(s.S.Setting(ctx, store.SetSubDomain)) {
+		return true
+	}
+	for _, d := range s.S.PrevSubDomains(ctx) {
+		if host == d {
+			return true
+		}
+	}
+	return false
 }
 
 // subDomainGuard (v1.7.0, §19): a separate subscription domain serves users
@@ -366,18 +374,12 @@ func (s *Server) front(w http.ResponseWriter, r *http.Request) {
 	if subPath == "" {
 		subPath = "/sub"
 	}
-	host := strings.ToLower(r.Host)
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	}
-	subDomain := strings.ToLower(s.S.Setting(ctx, store.SetSubDomain))
-	panelDomain := strings.ToLower(s.S.Setting(ctx, store.SetPanelDomain))
 	if strings.HasPrefix(r.URL.Path, subPath+"/") {
 		s.subscription(w, r, subPath)
 		return
 	}
-	if subDomain != "" && subDomain != panelDomain && host == subDomain {
-		// The subscription domain never exposes the admin UI.
+	if s.onSubDomain(r) {
+		// A subscription domain (current or replaced) never exposes the admin UI.
 		http.NotFound(w, r)
 		return
 	}
