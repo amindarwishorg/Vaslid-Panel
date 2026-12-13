@@ -357,6 +357,30 @@ Battery for the 185 s unplugged with the screen off:
 The emulator cannot measure real battery drain or radio power. That part
 is for a physical phone.
 
+### V-32 upload through the relay tunnels, mobile-like client link (SIMULATION)
+
+The client's access link was impaired with netem in its namespace only
+(`NETEM=`, both directions), after the V-31 fixes. Each run had a 30 s
+budget for 8 MB up and 20 MB down, and the upload was counted by the
+receiver. The base RTT to the AWS exits is about 165 ms. netem's ±20 ms
+jitter also reorders packets.
+
+| Client link | Client TCP | WireGuard via relay: up / down | IKEv2 via relay: up / down |
+|---|---|---|---|
+| +80 ±20 ms, 1 % loss | cubic | up incomplete in 30 s / 20 MB in 19 s | up incomplete / 16.7 of 20 MB |
+| +80 ±20 ms, 3 % loss | cubic | up incomplete / 20 MB in 29 s | up incomplete / 16.7 of 20 MB |
+| +80 ±20 ms, 1 % loss | bbr | 8 MB complete / 20 MB in 21 s | 8 MB in 14 s / 17.7 of 20 MB |
+| +80 ±20 ms, 3 % loss | bbr | 8 MB complete / 20 MB in 28 s | 8 MB in 15 s / 15.4 of 20 MB |
+
+The HTTPS POST (64 kB) answered 200 in every row.
+
+Reading: on a lossy, reordering access link the upload rate is set by the
+client's own TCP. With cubic it collapses, and with BBR the same tunnels
+deliver the upload. The upload study of v1.4.x (above) measured the same
+collapse without a VPN. No server-side setting changes the phone's
+sender. The tunnels themselves lose nothing extra: with a clean client link
+they carry 8/32/64 flows in full (V-31).
+
 ### V-33 black-box checks from outside (test hosts only)
 
 | Check | Result |

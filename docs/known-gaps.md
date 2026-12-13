@@ -1,5 +1,37 @@
 # Known gaps and risks (honest list)
 
+## v1.6.0 / Vaslid VPN 1.3.0 (V-34, docs/test-evidence.md, v1.6.0 sections)
+
+67. **Many concurrent uploads through the relay's IPsec engine** — Fixed
+    and Verified. With 32 or more flows every upload stalled: fragments of
+    client ESP packets shared IP ID 0, and the exit's reassembly mixed
+    them up. The relay now gives each DF-cleared packet a fresh ID, and
+    client SAs use a 1024-packet replay window. Real: 8/32/64 flows, ICMP
+    passed or filtered, client MTU 1280/1420/1500 (V-31).
+68. **Tunnel engines on lossy paths** (simulation, V-07). wg-reality
+    (WireGuard over TCP) collapses at 3 % loss (TCP over TCP), while
+    WireGuard and wg-hysteria2 keep working. With UDP blocked only
+    wg-reality works, and when WireGuard is fingerprinted, wg-reality and
+    wg-hysteria2 both work. The UI explains the choice. No single engine
+    suits every network.
+69. **Shared (total) speed limit, an online node that serves nothing**
+    keeps a 5 % floor of the cap (gap 1, V-20). Two serving nodes reach
+    their fair shares within 8–12 s.
+70. **Battery drain** is measured on the emulator only. Doze keeps the VPN
+    connected, and the app's wakelocks and alarms are negligible (V-30).
+    Real radio and battery use needs a physical phone: NOT TESTED.
+71. **IKEv1 PSK per address** (L2TP/XAuth on one IP share it): EXTERNAL
+    LIMITATION of IKEv1 Main Mode (V-26, gap 8/51, unchanged).
+72. **TCP half-close through Xray**: unchanged on Xray 26.11.9 (gap 59,
+    V-27).
+73. **Restore ends every app session** (by design, W-55): users of the app
+    sign in again with their code after a restore. A device revoked after
+    the backup stays revoked (V-23, fixed).
+74. **Owner-reported IKEv2/WireGuard Tunnel failures on the phone**: the
+    causes reproduced with Linux clients are fixed (V-01/V-02 DF, V-31 IP
+    ID and replay window). Confirmation on the owner's phone is pending
+    (OWNER REPORTED → to be re-checked by the owner).
+
 ## v1.3.0 / Vaslid VPN 1.0.0
 
 58. **Google developer verification / Play Protect for the direct APK**
