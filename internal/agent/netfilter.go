@@ -722,6 +722,11 @@ func (n *Netfilter) hook(ctx context.Context, table, chain, target string, pos s
 // PoolDrift reports whether the pool chains on the node differ from what
 // was last applied (rules deleted or changed outside the agent); the next
 // Apply then re-renders everything.
+// ForgetRouting (v1.8.0) makes the next apply install the multi-NIC rules
+// and tables again even when the plan did not change (they were removed
+// outside the agent).
+func (n *Netfilter) ForgetRouting() { n.lastNIC = "" }
+
 func (n *Netfilter) PoolDrift(ctx context.Context) bool {
 	if n.lastIPT == "" || len(n.lastEgress) == 0 {
 		return false

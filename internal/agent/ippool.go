@@ -368,23 +368,39 @@ func (a *Agent) ensurePoolAddrs(ctx context.Context, spec *contract.IPPoolSpec, 
 			o := contract.IPObservation{LocalIP: ip.LocalIP, Present: present[ip.LocalIP]}
 			l := net.ParseIP(ip.LocalIP)
 			if !o.Present && l != nil && l.To4() != nil && !a.Cfg.DryRun {
-				prefix := 32
-				for _, x := range addrs {
-					if x.iface != mainIface {
+				dev, prefix := mainIface, 32
+				if oa, ec2, err := a.ec2AddrFor(ctx, ip.LocalIP); ec2 {
+					// v1.8.0: on EC2 the address goes on its own ENI's
+					// interface (by MAC); an ENI the OS does not show yet
+					// (DHCP still running at boot) is retried at the next
+					// apply. Before, it was added to the main interface by
+					// subnet: every ENI of a VPC subnet shares it, and the
+					// source/destination check then dropped its traffic.
+					if err != nil {
+						o.Error = lastLines(err.Error(), 1)
+						obs = append(obs, o)
 						continue
 					}
-					if _, n, err := net.ParseCIDR(x.ip + "/" + strconv.Itoa(x.prefix)); err == nil && n.Contains(l) {
-						prefix = x.prefix // same subnet (AWS secondary private IP)
-						break
+					dev, prefix = oa.Iface, oa.Prefix
+					a.Runner.Run(ctx, "ip", "link", "set", "dev", dev, "up")
+				} else {
+					for _, x := range addrs {
+						if x.iface != mainIface {
+							continue
+						}
+						if _, n, err := net.ParseCIDR(x.ip + "/" + strconv.Itoa(x.prefix)); err == nil && n.Contains(l) {
+							prefix = x.prefix // same subnet
+							break
+						}
 					}
 				}
 				cidr := ip.LocalIP + "/" + strconv.Itoa(prefix)
-				if _, err := a.Runner.Run(ctx, "ip", "addr", "add", cidr, "dev", mainIface); err == nil {
+				if _, err := a.Runner.Run(ctx, "ip", "addr", "add", cidr, "dev", dev); err == nil {
 					o.Present = true
-					added[ip.LocalIP] = cidr + " " + mainIface
+					added[ip.LocalIP] = cidr + " " + dev
 					changed = true
 				} else {
-					o.Error = "could not add " + cidr + " to " + mainIface + ": " + lastLines(err.Error(), 1)
+					o.Error = "could not add " + cidr + " to " + dev + ": " + lastLines(err.Error(), 1)
 				}
 			}
 			obs = append(obs, o)

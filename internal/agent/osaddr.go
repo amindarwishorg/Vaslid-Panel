@@ -116,6 +116,9 @@ func (a *Agent) restoreOSAddrs(ctx context.Context) {
 }
 
 func (a *Agent) osAddrFor(ctx context.Context, local string) (OSAddr, error) {
+	if oa, ec2, err := a.ec2AddrFor(ctx, local); ec2 {
+		return oa, err
+	}
 	base := a.Cfg.IMDSBase
 	if base == "" {
 		base = "http://169.254.169.254"
@@ -123,28 +126,6 @@ func (a *Agent) osAddrFor(ctx context.Context, local string) (OSAddr, error) {
 	m := &imds{base: base, http: &http.Client{Timeout: 2 * time.Second}}
 	cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	if _, err := m.get(cctx, "instance-id"); err == nil {
-		macs, _ := m.get(cctx, "network/interfaces/macs/")
-		for _, mac := range strings.Fields(macs) {
-			mac = strings.TrimSuffix(mac, "/")
-			locals, _ := m.get(cctx, "network/interfaces/macs/"+mac+"/local-ipv4s")
-			if !containsField(locals, local) {
-				continue
-			}
-			cidr, _ := m.get(cctx, "network/interfaces/macs/"+mac+"/subnet-ipv4-cidr-block")
-			_, n, err := net.ParseCIDR(strings.TrimSpace(cidr))
-			if err != nil {
-				return OSAddr{}, fmt.Errorf("subnet of %s: %q", mac, cidr)
-			}
-			prefix, _ := n.Mask.Size()
-			iface := a.ifaceByMAC(mac)
-			if iface == "" {
-				return OSAddr{}, fmt.Errorf("no interface with MAC %s yet (a new ENI: wait until the OS sees it, then retry)", mac)
-			}
-			return OSAddr{LocalIP: local, Prefix: prefix, Iface: iface}, nil
-		}
-		return OSAddr{}, fmt.Errorf("%s is not assigned to this instance (EC2 metadata)", local)
-	}
 	if id, err := hetznerMeta(cctx, m.http, base, "instance-id"); err == nil && id != "" {
 		ip := net.ParseIP(local)
 		if ip.IsPrivate() {
@@ -159,6 +140,44 @@ func (a *Agent) osAddrFor(ctx context.Context, local string) (OSAddr, error) {
 		return OSAddr{}, errors.New("main interface not found")
 	}
 	return OSAddr{}, errors.New("no cloud metadata (AWS or Hetzner): configure the address on the OS by hand")
+}
+
+// ec2AddrFor (v1.8.0) finds, on EC2, the interface and prefix of local:
+// the ENI whose metadata lists it, by MAC. ec2 false: not an EC2 instance.
+// An address of an ENI whose interface the OS does not show yet is an
+// error, never the main interface: EC2's source/destination check drops
+// traffic of an address on another ENI.
+func (a *Agent) ec2AddrFor(ctx context.Context, local string) (oa OSAddr, ec2 bool, err error) {
+	base := a.Cfg.IMDSBase
+	if base == "" {
+		base = "http://169.254.169.254"
+	}
+	m := &imds{base: base, http: &http.Client{Timeout: 2 * time.Second}}
+	cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	if _, err := m.get(cctx, "instance-id"); err != nil {
+		return OSAddr{}, false, nil
+	}
+	macs, _ := m.get(cctx, "network/interfaces/macs/")
+	for _, mac := range strings.Fields(macs) {
+		mac = strings.TrimSuffix(mac, "/")
+		locals, _ := m.get(cctx, "network/interfaces/macs/"+mac+"/local-ipv4s")
+		if !containsField(locals, local) {
+			continue
+		}
+		cidr, _ := m.get(cctx, "network/interfaces/macs/"+mac+"/subnet-ipv4-cidr-block")
+		_, n, err := net.ParseCIDR(strings.TrimSpace(cidr))
+		if err != nil {
+			return OSAddr{}, true, fmt.Errorf("subnet of %s: %q", mac, cidr)
+		}
+		prefix, _ := n.Mask.Size()
+		iface := a.ifaceByMAC(mac)
+		if iface == "" {
+			return OSAddr{}, true, fmt.Errorf("no interface with MAC %s yet (a new ENI: wait until the OS sees it, then retry)", mac)
+		}
+		return OSAddr{LocalIP: local, Prefix: prefix, Iface: iface}, true, nil
+	}
+	return OSAddr{}, true, fmt.Errorf("%s is not assigned to this instance (EC2 metadata)", local)
 }
 
 func containsField(s, v string) bool {

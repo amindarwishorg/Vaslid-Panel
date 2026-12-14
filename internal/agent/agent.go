@@ -105,6 +105,8 @@ type Agent struct {
 	wgLive         map[string]*wgLiveState // per interface; used under applyMu
 	xconn          *xrayConnTracker        // xray client connection -> user
 	lastEff        *contract.NodeState     // effective state of the last apply (applyMu)
+	lastRules      []string                // v1.8.0: the agent's policy rules after the last apply (mu)
+	lastTables     []string                // ... and the tables they look up
 	cutSeen        map[int64]time.Time     // cut users still seen transferring (mu)
 	watchFull      atomic.Bool             // the lease watch re-decides its close set now
 	kqForce        map[int64]bool          // kernel thresholds to move at the next watch read (a.mu)
@@ -336,6 +338,21 @@ func (a *Agent) reapply(ctx context.Context) error {
 	return a.applyLocked(ctx, st)
 }
 
+// reapplyRouting (v1.8.0) is reapply that also installs the multi-NIC
+// rules and tables again (removed outside the agent; the plan is unchanged).
+func (a *Agent) reapplyRouting(ctx context.Context) error {
+	a.applyMu.Lock()
+	defer a.applyMu.Unlock()
+	a.net.ForgetRouting()
+	a.mu.Lock()
+	st := a.state
+	a.mu.Unlock()
+	if st == nil {
+		return nil
+	}
+	return a.applyLocked(ctx, st)
+}
+
 // applyLocked is Apply with applyMu held.
 func (a *Agent) applyLocked(ctx context.Context, orig *contract.NodeState) error {
 	normalizeState(orig)
@@ -418,6 +435,9 @@ func (a *Agent) applyLocked(ctx context.Context, orig *contract.NodeState) error
 	}
 	a.endScoped(ctx, a.lastEff, st, gone)
 	a.lastEff = st
+	if !a.Cfg.DryRun {
+		a.recordRouting(ctx) // v1.8.0: the heal loop restores them if networkd removes them
+	}
 	if len(errs) > 0 {
 		return errors.New(strings.Join(errs, "; "))
 	}
@@ -1764,6 +1784,9 @@ func (a *Agent) Loop(ctx context.Context) {
 	// a certificate obtained in the background: re-apply so the services
 	// switch from the temporary self-signed certificate to it
 	a.restoreOSAddrs(ctx)
+	if !a.Cfg.DryRun && a.ensureNetworkdDropIn() {
+		a.Log.Info("systemd-networkd told to keep the agent's rules and routes (networkd.conf.d/60-vaslid-agent.conf)")
+	}
 	a.certs.Runner, a.certs.LocalFor = a.Runner, a.acmeLocalFor
 	SweepACMERedirect(ctx, a.Runner)
 	a.certs.OnObtained = func() {
@@ -1885,6 +1908,12 @@ func (a *Agent) Loop(ctx context.Context) {
 			a.reshape(ctx)
 		case <-heal.C:
 			a.healXray(ctx)
+			if !a.Cfg.DryRun && a.routingDrift(ctx) {
+				a.Log.Warn("policy rules or routing tables removed outside the agent (systemd-networkd?); re-applying")
+				if err := a.reapplyRouting(ctx); err != nil {
+					a.Log.Warn("re-apply after routing drift", "err", err)
+				}
+			}
 			if !a.Cfg.DryRun && a.poolActive() && (a.net.PoolDrift(ctx) || a.poolAddrDrift(ctx)) {
 				a.Log.Warn("ip pool rules or addresses changed outside the agent; re-applying")
 				if err := a.reapply(ctx); err != nil {

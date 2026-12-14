@@ -107,9 +107,13 @@ PY
 )
     set -- $e1; lxc config device add ec2 "$1" nic nictype=bridged parent=vpcbr name="$1" hwaddr="$2" mtu=9001 >/dev/null
     lxc start ec2; sleep 5
-    lxc exec ec2 -- sh -c 'rm -f /etc/netplan/*.yaml; cat > /etc/netplan/50-cloud-init.yaml; chmod 600 /etc/netplan/50-cloud-init.yaml; netplan apply' < $D/netplan.yaml
+    # EC2's cloud-init renders every ENI at each boot and on hotplug; the
+    # container's (NoCloud) renders only the first: the ENIs get their own
+    # file that cloud-init never rewrites
+    lxc exec ec2 -- sh -c 'cat > /etc/netplan/60-awssim-enis.yaml; chmod 600 /etc/netplan/60-awssim-enis.yaml; netplan apply' < $D/netplan.yaml
   fi
   lxc info ec2 2>/dev/null | grep -q "Status: RUNNING" || lxc start ec2   # after a host reboot
+  lxc exec ec2 -- test -f /etc/netplan/60-awssim-enis.yaml || lxc exec ec2 -- sh -c 'cat > /etc/netplan/60-awssim-enis.yaml; chmod 600 /etc/netplan/60-awssim-enis.yaml; netplan apply' < $D/netplan.yaml
   echo "awssim up: host $HOSTIP, container ec2"; "$0" status ;;
 apply) render; echo applied ;;
 add-eni)
