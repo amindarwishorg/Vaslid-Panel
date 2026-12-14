@@ -423,7 +423,7 @@ func (s *Server) appAccount(w http.ResponseWriter, r *http.Request) {
 		},
 		"update": s.appUpdateInfo(ctx, d.Flavor),
 		// v1.7.0 (X-11): the current "refresh every app" revision
-		"refresh_rev": s.S.AppRefreshRevision(ctx).Rev,
+		"refresh_rev": s.S.AppRefreshTarget(ctx, d.ID),
 		// v1.7.0 (§19): the panel's official app addresses; an app whose
 		// address is no longer one of them (the subscription domain was
 		// changed) moves to the first that accepts its token
@@ -470,9 +470,11 @@ func (s *Server) appConfig(w http.ResponseWriter, r *http.Request) {
 	// W-16: this device's own VPN credentials (nil: none yet / revoked)
 	dev, _ := s.S.DeviceCredOf(ctx, d.ID)
 	cfg := sc.AppConfigFor(s.hostMeta(ctx, sc), dev)
-	// X-11: the "refresh every app" revision this answer satisfies
-	rev := s.S.AppRefreshRevision(ctx).Rev
+	// X-11: the "refresh every app" revision this answer satisfies (v1.8.0:
+	// or one asked of this device alone), and what it got
+	rev := s.S.AppRefreshTarget(ctx, d.ID)
 	s.S.MarkAppConfigReceived(ctx, d.ID, rev)
+	s.S.MarkAppConfigFetched(ctx, d.ID, cfg.Version)
 	w.Header().Set("X-Vaslid-Refresh-Rev", strconv.FormatInt(rev, 10))
 	writeJSON(w, 200, cfg)
 }
@@ -559,6 +561,7 @@ func (s *Server) appState(w http.ResponseWriter, r *http.Request) {
 	}
 	// X-11: the revision the app applied (or why not), and the current one
 	rr := s.S.AppRefreshRevision(ctx)
+	rr.Rev = s.S.AppRefreshTarget(ctx, d.ID)
 	if req.AppliedRev > 0 && req.AppliedRev <= rr.Rev {
 		s.S.MarkAppConfigApplied(ctx, d.ID, req.AppliedRev, clipStr(req.ApplyError, 60))
 	}

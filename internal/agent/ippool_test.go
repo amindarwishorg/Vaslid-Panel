@@ -142,6 +142,40 @@ func TestXrayInboundEgress(t *testing.T) {
 	}
 }
 
+// v1.8.0 (gap 80 on the AWS simulation): with a second ENI, a new IPsec
+// session's first packet could pass the pool gate before its routing mark
+// existed (iptables-restore commits nat, filter, mangle in turn), leave by
+// the main interface un-NATed and pin that in conntrack. A mapped address
+// now passes only towards its own egress interface, and unknown addresses
+// are dropped towards every NIC, not only the main one.
+func TestPoolGateFollowsEgressInterface(t *testing.T) {
+	p := NetPlan{MainIface: "ens5", Pools: []string{"10.72.0.0/16"},
+		Egress:      map[string]string{"10.72.0.1": "172.31.26.73", "10.72.0.2": EgressShared},
+		EgressIface: map[string]string{"172.31.26.73": "ens6"},
+		NICs:        []NICRoute{{Iface: "ens6", Gateway: "172.31.16.1", Index: 7, Locals: []string{"172.31.26.73"}}},
+		StrictPools: []string{"10.72.0.0/16"}}
+	r := RenderIPTables(p)
+	for _, m := range []string{
+		"-A VASLID-POOL -s 10.72.0.1/32 -o ens6 -j RETURN",
+		"-A VASLID-POOL -s 10.72.0.2/32 -o ens5 -j RETURN",
+		"-A VASLID-POOL -s 10.72.0.0/16 -o ens5 -j DROP",
+		"-A VASLID-POOL -s 10.72.0.0/16 -o ens6 -j DROP",
+		"-A VASLID-EGRESS -s 10.72.0.1/32 -o ens6 -j SNAT --to-source 172.31.26.73",
+		"-A VASLID-ROUTE -s 10.72.0.1/32 -j MARK --set-mark 0x30000007",
+	} {
+		if !strings.Contains(r, m+"\n") {
+			t.Errorf("missing %q\n%s", m, r)
+		}
+	}
+	if strings.Contains(r, "VASLID-POOL -s 10.72.0.1/32 -j RETURN") || strings.Contains(r, "VASLID-POOL -s 10.72.0.1/32 -o ens5 -j RETURN") {
+		t.Error("the ens6 session must not pass towards ens5 (its SNAT is -o ens6)")
+	}
+	// every RETURN precedes the drops
+	if strings.LastIndex(r, "-j RETURN\n-A VASLID-POOL -s 10.72.0.0/16") < 0 {
+		t.Errorf("returns must precede the strict drops:\n%s", r)
+	}
+}
+
 func TestRenderPoolIPTables(t *testing.T) {
 	p := NetPlan{MainIface: "ens5", Pools: []string{"10.73.0.0/16"},
 		Egress:      map[string]string{"10.66.0.8": "172.31.0.10", "10.73.0.5": EgressShared, "10.73.0.9": EgressDrop, "bad": "1.1.1.1"},
@@ -152,7 +186,7 @@ func TestRenderPoolIPTables(t *testing.T) {
 	must := []string{
 		"-A VASLID-EGRESS -s 10.66.0.8/32 -o ens5 -j SNAT --to-source 172.31.0.10",
 		"-A VASLID-POOL -s 10.73.0.9/32 -j DROP", "-A VASLID-POOL -d 10.73.0.9/32 -j DROP",
-		"-A VASLID-POOL -s 10.73.0.5/32 -j RETURN", "-A VASLID-POOL -s 10.66.0.8/32 -j RETURN",
+		"-A VASLID-POOL -s 10.73.0.5/32 -o ens5 -j RETURN", "-A VASLID-POOL -s 10.66.0.8/32 -o ens5 -j RETURN",
 		"-A VASLID-POOL -s 10.73.0.0/16 -o ens5 -j DROP",
 		"-A VASLID-IPIN -d 172.31.0.10/32 -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN",
 		"-A VASLID-IPIN -d 172.31.0.10/32 -p tcp --dport 443 -j RETURN",
@@ -173,7 +207,7 @@ func TestRenderPoolIPTables(t *testing.T) {
 		}
 	}
 	// the drop of blocked addresses precedes the strict-pool returns
-	if strings.Index(r, "-s 10.73.0.9/32 -j DROP") > strings.Index(r, "-s 10.73.0.5/32 -j RETURN") {
+	if strings.Index(r, "-s 10.73.0.9/32 -j DROP") > strings.Index(r, "-s 10.73.0.5/32 -o ens5 -j RETURN") {
 		t.Error("blocked address must be dropped before the returns")
 	}
 	// without a pool: empty pool chains, no SNAT

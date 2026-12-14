@@ -649,7 +649,7 @@ func TestAppTextsLegalExitIPAPI(t *testing.T) {
 	if code, m := h.do("PUT", "/api/app/settings", set, true); code != 200 || len(m["texts"].(map[string]any)) != 1 {
 		t.Fatalf("removed override kept: %d %v", code, m["texts"])
 	}
-	set["texts"] = map[string]any{"login_title": map[string]any{"fa": "x"}}
+	set["texts"] = map[string]any{"login_privacy": map[string]any{"fa": "x"}} // a fixed statement
 	if code, _ := h.do("PUT", "/api/app/settings", set, true); code != 400 {
 		t.Fatalf("unknown text key accepted: %d", code)
 	}
@@ -728,6 +728,11 @@ func TestAppRefreshAllAndPopups(t *testing.T) {
 	if st, _ := h.do("PUT", "/api/app/settings", set, true); st != 400 {
 		t.Fatalf("required update without an APK accepted: %d", st)
 	}
+	// v1.8.0: a dialog that cannot be closed needs an APK just as much
+	set["popups"] = map[string]any{"update": map[string]any{"enabled": true, "allow_dismiss": false}}
+	if st, _ := h.do("PUT", "/api/app/settings", set, true); st != 400 {
+		t.Fatalf("non-dismissible update without an APK accepted: %d", st)
+	}
 	set["popups"] = map[string]any{"welcome": map[string]any{"enabled": true, "text_fa": "خوش آمدید", "max_shows": 1},
 		"maintenance": map[string]any{"enabled": true, "text_en": "maintenance ‮reversed"}}
 	if st, _ := h.do("PUT", "/api/app/settings", set, true); st != 400 {
@@ -744,19 +749,97 @@ func TestAppRefreshAllAndPopups(t *testing.T) {
 	if st, m := h.do("PUT", "/api/app/settings", set, true); st != 200 {
 		t.Fatalf("save: %d %v", st, m)
 	}
-	if st, m := h.do("POST", "/api/app/popups/welcome/reset", nil, true); st != 200 || m["popups"].(map[string]any)["welcome"].(map[string]any)["rev"].(float64) != 1 {
+	// v1.8.0: the welcome dialog belongs to a sign-in; it has no reset
+	if st, _ := h.do("POST", "/api/app/popups/welcome/reset", nil, true); st != 400 {
+		t.Fatalf("welcome reset accepted: %d", st)
+	}
+	if st, m := h.do("POST", "/api/app/popups/maintenance/reset", nil, true); st != 200 || m["popups"].(map[string]any)["maintenance"].(map[string]any)["rev"].(float64) != 1 {
 		t.Fatalf("reset: %d %v", st, m)
 	}
 	_, set = h.do("GET", "/api/app/settings", nil, false)
-	set["popups"].(map[string]any)["welcome"].(map[string]any)["rev"] = 0 // the form cannot lower it
+	set["popups"].(map[string]any)["maintenance"].(map[string]any)["rev"] = 0 // the form cannot lower it
 	h.do("PUT", "/api/app/settings", set, true)
 	_, m = newer.call("GET", "/api/app/v1/account", nil, newer.access)
 	s := m["settings"].(map[string]any)
 	w := s["popups"].(map[string]any)["welcome"].(map[string]any)
+	mt := s["popups"].(map[string]any)["maintenance"].(map[string]any)
+	up := s["popups"].(map[string]any)["update"].(map[string]any)
 	legal := s["legal"].(map[string]any)
-	if w["rev"].(float64) != 1 || w["text_fa"] != "خوش آمدید" || s["hide_unsupported"] != true ||
+	if w["rev"].(float64) != 0 || mt["rev"].(float64) != 1 || up["allow_dismiss"] != true || w["text_fa"] != "خوش آمدید" || s["hide_unsupported"] != true ||
 		s["refresh"].(map[string]any)["interval_minutes"].(float64) != 360 || legal["hidden"] != true ||
-		fmt.Sprint(legal["order"]) != "[terms privacy operator notice licenses]" {
+		fmt.Sprint(legal["order"]) != "[terms privacy operator notice links licenses]" {
 		t.Fatalf("account settings: %v", s)
+	}
+}
+
+// v1.8.0: the per-user refresh view and the per-user retry.
+func TestAppRefreshUsers(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	h.login("owner", "owner-password-1", "")
+	u, _ := h.s.CreateUser(ctx, store.UserInput{Username: "perusr"}, 0)
+	code, _ := h.s.SetLoginCode(ctx, u.ID, "")
+	h.s.PatchAppAccess(ctx, u.ID, store.AppAccessPatch{MaxDevices: ptr(5)})
+	a, b := newAppDev(h), newAppDev(h)
+	a.enroll(code)
+	b.enroll(code)
+	h.s.TouchAppDevice(ctx, a.id, "198.51.100.7", "1.5.0", 1_005_000, "", "", 0)
+	h.s.TouchAppDevice(ctx, b.id, "198.51.100.8", "1.5.0", 1_005_000, "", "", 0)
+	row := func() map[string]any {
+		st, m := h.do("GET", "/api/app/refresh-users", nil, false)
+		if st != 200 {
+			t.Fatalf("refresh-users: %d %v", st, m)
+		}
+		for _, r := range m["users"].([]any) {
+			if r := r.(map[string]any); r["username"] == "perusr" {
+				return r
+			}
+		}
+		t.Fatal("user missing")
+		return nil
+	}
+	if r := row(); r["refresh"] != "pending" || r["online"].(float64) != 2 || len(r["devices"].([]any)) != 2 {
+		t.Fatalf("before any fetch: %v", r)
+	}
+	// one device fetches: the other still pending
+	a.call("GET", "/api/app/v1/config", nil, a.access)
+	if r := row(); r["refresh"] != "pending" || r["last_fetch"].(float64) == 0 {
+		t.Fatalf("one fetched: %v", r)
+	}
+	b.call("GET", "/api/app/v1/config", nil, b.access)
+	if r := row(); r["refresh"] != "updated" {
+		t.Fatalf("both fetched: %v", r)
+	}
+	// retry for this user: a revision for its devices only, throttled
+	st, m := h.do("POST", fmt.Sprintf("/api/app/refresh-users/%d", u.ID), nil, true)
+	if st != 200 {
+		t.Fatalf("retry: %d %v", st, m)
+	}
+	rev := m["rev"].(float64)
+	if st, _ := h.do("POST", fmt.Sprintf("/api/app/refresh-users/%d", u.ID), nil, true); st != 429 {
+		t.Fatalf("second retry within 30 s: %d", st)
+	}
+	_, s := a.call("POST", "/api/app/v1/state", map[string]any{"state": "connected"}, a.access)
+	if s["refresh_rev"].(float64) != rev {
+		t.Fatalf("device not asked: %v", s)
+	}
+	if r := row(); r["refresh"] != "pending" {
+		t.Fatalf("after retry: %v", r)
+	}
+	for _, d := range []*appDev{a, b} {
+		d.call("GET", "/api/app/v1/config", nil, d.access)
+		d.call("POST", "/api/app/v1/state", map[string]any{"state": "connected", "applied_rev": rev}, d.access)
+	}
+	if r := row(); r["refresh"] != "updated" {
+		t.Fatalf("after apply: %v", r)
+	}
+	// a device that goes offline before the next change is never "updated"
+	h.s.DB.Exec(`UPDATE app_devices SET last_seen_at=? WHERE id=?`, time.Now().Unix()-3600, b.id)
+	h.s.DB.Exec(`UPDATE app_devices SET cfg_version='old' WHERE id=?`, b.id)
+	if r := row(); r["refresh"] != "offline" {
+		t.Fatalf("offline device with an old configuration: %v", r)
+	}
+	if st, _ := h.do("POST", "/api/app/refresh-users/999999", nil, true); st != 400 {
+		t.Fatalf("user without devices: %d", st)
 	}
 }

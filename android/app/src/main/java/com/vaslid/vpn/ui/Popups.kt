@@ -24,12 +24,12 @@ import com.vaslid.vpn.BuildConfig
 import com.vaslid.vpn.R
 import com.vaslid.vpn.data.Account
 import com.vaslid.vpn.data.Popup
+import com.vaslid.vpn.update.UpdatePolicy
 import com.vaslid.vpn.update.Updater
-import com.vaslid.vpn.util.Versions
 import kotlinx.coroutines.launch
 
 /** A popup that applies now: its kind, the panel's texts and the per-device counter key. */
-internal data class Due(val kind: String, val p: Popup, val key: String, val required: Boolean = false)
+internal data class Due(val kind: String, val p: Popup, val key: String, val required: Boolean = false, val dismissible: Boolean = true)
 
 /**
  * Which panel popup applies now (X-12), one at a time, most important
@@ -37,14 +37,23 @@ internal data class Due(val kind: String, val p: Popup, val key: String, val req
  * [shown] = how often this device showed a key, [thisRun] = keys shown in
  * this app run.
  */
-internal fun duePopup(a: Account, nowSec: Long, justSignedIn: Boolean, shown: (String) -> Int, thisRun: Set<String>): Due? {
+internal fun duePopup(a: Account, nowSec: Long, justSignedIn: Boolean, shown: (String) -> Int, thisRun: Set<String>,
+                      versionCode: Long = BuildConfig.VERSION_CODE.toLong(), versionName: String = BuildConfig.VERSION_NAME): Due? {
     fun counted(p: Popup, key: String) = key !in thisRun && (p.maxShows == 0 || shown(key) < p.maxShows)
-    val up = a.update?.takeIf { Versions.isNewer(it.versionCode, it.versionName, BuildConfig.VERSION_CODE.toLong(), BuildConfig.VERSION_NAME) }
-    a.popups["update"]?.takeIf { up != null && it.activeAt(nowSec) }?.let { p ->
-        val required = p.required || up!!.mandatory || a.minVersionCode > BuildConfig.VERSION_CODE
-        val key = "update:${p.rev}:${up!!.versionCode}"
-        // a required update is asked for on every start; dismissing is not offered
-        if (required && key !in thisRun || counted(p, key)) return Due("update", p, key, required)
+    val st = UpdatePolicy.of(a, nowSec, versionCode, versionName)
+    if (st.available) {
+        val up = a.update!!
+        val p = a.popups["update"]?.takeIf { it.activeAt(nowSec) }
+            ?: if (st.required) Popup(true, "", "", "", "", 0, 0, 0, 0, true, false) else null
+        if (p != null) {
+            val key = "update:${p.rev}:${up.versionCode}"
+            // v1.8.0: a dialog that cannot be closed, or a required update, is
+            // due on every start whatever the counter says (only a failed
+            // attempt closes it, for that run: never a lock-out); otherwise the
+            // panel's counter applies
+            if (((!st.dismissible || st.required) && key !in thisRun) || counted(p, key))
+                return Due("update", p, key, st.required, st.dismissible)
+        }
     }
     a.popups["maintenance"]?.takeIf { it.activeAt(nowSec) }?.let { p ->
         val key = "maintenance:${p.rev}"
@@ -52,10 +61,10 @@ internal fun duePopup(a: Account, nowSec: Long, justSignedIn: Boolean, shown: (S
     }
     a.popups["welcome"]?.takeIf { it.activeAt(nowSec) }?.let { p ->
         val key = "welcome:${p.rev}"
-        // after a sign-in while the account's sign-ins (panel counter, kept
-        // across reinstalls) are within max_shows; after a reset (new
-        // revision) once on every device
-        val ok = if (justSignedIn) p.maxShows == 0 || a.loginCount <= p.maxShows else p.rev > 0 && shown(key) == 0
+        // v1.8.0: only right after a sign-in with a login code, while the
+        // account's sign-ins (panel counter, kept across reinstalls) are within
+        // max_shows; never after an app restart, a refresh or a panel reset
+        val ok = justSignedIn && (p.maxShows == 0 || a.loginCount <= p.maxShows)
         if (ok && key !in thisRun) return Due("welcome", p, key)
     }
     return null
@@ -87,28 +96,49 @@ fun PopupHost(vm: MainViewModel) {
         stringResource(when (due.kind) { "update" -> R.string.popup_update_title; "maintenance" -> R.string.popup_maintenance_title; else -> R.string.popup_welcome_title })
     }
     val text = (if (fa) p.textFa else p.textEn).ifEmpty { if (fa) p.textEn else p.textFa }.ifEmpty {
-        if (due.kind == "update") stringResource(R.string.update_available, a.update?.versionName ?: "") else ""
+        if (due.kind == "update") txt(R.string.update_available, "update_available", a.update?.versionName ?: "") else ""
     }
+    val upd by Updater.status.collectAsStateWithLifecycle()
+    val failed = due.kind == "update" && upd is Updater.Status.Failed
+    // closable: by the panel's setting, or after a failed attempt (for this run only)
+    val closable = due.dismissible || failed
     AlertDialog(
-        onDismissRequest = { if (!due.required) done() },
-        properties = DialogProperties(dismissOnBackPress = !due.required, dismissOnClickOutside = !due.required),
+        onDismissRequest = { if (closable) done() },
+        properties = DialogProperties(dismissOnBackPress = closable, dismissOnClickOutside = closable),
         modifier = Modifier.testTag("popup_${due.kind}"),
         title = { Text(title) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (text.isNotEmpty()) Text(text)
-                if (due.required) Text(stringResource(R.string.update_required))
+                if (due.required) Text(txt(R.string.update_required, "update_required"))
+                if (due.kind == "update") when (val s = upd) {
+                    is Updater.Status.Downloading -> Text(txt(R.string.update_downloading, "update_downloading", com.vaslid.vpn.util.Format.bytes(s.done, fa)), Modifier.testTag("popup_update_progress"))
+                    Updater.Status.Verifying -> Text(txt(R.string.update_verifying, "update_verifying"))
+                    Updater.Status.Installing -> Text(txt(R.string.update_installing, "update_installing"))
+                    is Updater.Status.Failed -> Text(txt(R.string.update_failed, "update_failed", s.code), color = androidx.compose.material3.MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("popup_update_failed"))
+                    else -> {}
+                }
+                // fallback when the in-app download cannot work: the subscription page offers the APK
+                if (failed && a.subscriptionUrl.isNotEmpty()) TextButton(onClick = {
+                    runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(a.subscriptionUrl))) }
+                }, modifier = Modifier.testTag("popup_update_browser")) { Text(txt(R.string.update_browser, "update_browser")) }
             }
         },
         confirmButton = {
-            if (due.kind == "update") TextButton(onClick = {
-                if (BuildConfig.SELF_UPDATE) scope.launch { Updater.run(ctx, vm.session) }
-                else runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + ctx.packageName))) }
-                // a required update stays on screen until the new version runs
-                if (!due.required) done()
-            }, modifier = Modifier.testTag("popup_update_now")) { Text(stringResource(if (BuildConfig.SELF_UPDATE) R.string.update_now else R.string.update_open_store)) }
-            else TextButton(onClick = done, modifier = Modifier.testTag("popup_ok")) { Text(stringResource(R.string.ok)) }
+            if (due.kind == "update") {
+                val busy = upd is Updater.Status.Downloading || upd == Updater.Status.Verifying || upd == Updater.Status.Installing
+                TextButton(enabled = !busy, onClick = {
+                    if (BuildConfig.SELF_UPDATE) scope.launch { Updater.run(ctx, vm.session) }
+                    else runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + ctx.packageName))) }
+                    // a dialog that cannot be closed stays until the new version runs
+                    if (due.dismissible && !BuildConfig.SELF_UPDATE) done()
+                }, modifier = Modifier.testTag("popup_update_now")) {
+                    Text(stringResource(if (!BuildConfig.SELF_UPDATE) R.string.update_open_store else if (failed) R.string.retry else R.string.update_now))
+                }
+            } else TextButton(onClick = done, modifier = Modifier.testTag("popup_ok")) { Text(txt(R.string.ok, "ok")) }
         },
-        dismissButton = if (due.kind == "update" && !due.required) ({ TextButton(onClick = done, modifier = Modifier.testTag("popup_later")) { Text(stringResource(R.string.later)) } }) else null,
+        dismissButton = if (due.kind == "update" && closable) ({ TextButton(onClick = done, modifier = Modifier.testTag("popup_later")) {
+            Text(stringResource(if (due.dismissible) R.string.later else R.string.close)) } }) else null,
     )
 }

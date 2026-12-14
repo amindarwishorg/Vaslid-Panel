@@ -171,4 +171,14 @@
     <string name="legal_more">Legal and licences</string>
     <string name="login_panel_ready">Service ready</string>
     <string name="notif_totals">This session: ↑ %1$s  ↓ %2$s</string>
+    <string name="update_required_connect">Update the app to connect.</string>
+    <string name="update_browser">Download from the subscription page</string>
+    <string name="menu">Menu</string>
+    <string name="speed_test">Speed test of this server</string>
+    <string name="speed_test_hint">Measured outside the VPN without disconnecting; uses about 12 MB of your data (15 s at most).</string>
+    <string name="speed_start">Start speed test</string>
+    <string name="speed_running">Testing…</string>
+    <string name="speed_result">Download %1$s · Upload %2$s</string>
+    <string name="speed_failed">The speed test failed.</string>
+    <string name="speed_used">Data used: %1$s</string>
 </resources>

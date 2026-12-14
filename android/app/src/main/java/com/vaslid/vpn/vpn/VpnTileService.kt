@@ -23,8 +23,9 @@ class VpnTileService : TileService() {
             c.disconnect(userInitiated = true)
         } else {
             val ep = if (app.session.signedIn.value) c.selectedEndpoint() else null
-            if (ep == null || (ep.engine == "xray" && VpnService.prepare(this) != null) || ep.engine == "ikev2") {
-                openApp() // sign in, choose, consent: needs the UI
+            if (ep == null || (ep.engine == "xray" && VpnService.prepare(this) != null) || ep.engine == "ikev2" ||
+                com.vaslid.vpn.update.UpdatePolicy.blocksConnect(app.session.cachedAccount())) {
+                openApp() // sign in, choose, consent, a required update: needs the UI
             } else {
                 c.connect(ep)
             }

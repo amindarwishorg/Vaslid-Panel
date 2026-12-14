@@ -116,6 +116,7 @@ var (
 	child    = flag.String("child", "", "internal: test the endpoint in this file (JSON) and print the result")
 	wgMTU    = flag.Int("wgmtu", 0, "override the WireGuard MTU of endpoints (diagnostics)")
 	hardMax  = flag.Duration("hard", 150*time.Second, "kill an endpoint test after this long")
+	speed    = flag.Bool("speed", false, "run the app's optional speed test (engine.SpeedTest, the app's sizes and URLs) on the selected endpoints instead of the matrix")
 )
 
 func main() {
@@ -199,6 +200,19 @@ func main() {
 		}
 	}
 	engine.SetBootstrapDNS("")
+	if *speed {
+		// v1.8.0: the app's speed test with its own constants (MainViewModel:
+		// 10 MB down, 2 MB up, 15 s; Cloudflare, never an AWS-hosted target)
+		for _, e := range eps {
+			if len(want) > 0 && !want[e.ID] {
+				continue
+			}
+			t0 := time.Now()
+			out := engine.SpeedTest(string(e.Raw), "https://speed.cloudflare.com/__down?bytes=10000000", "https://speed.cloudflare.com/__up", 10_000_000, 2_000_000, 15000)
+			fmt.Printf("%4d %-55s %-9s speed %s (%.1fs)\n", e.ID, trunc(e.Remark, 55), e.Protocol, out, time.Since(t0).Seconds())
+		}
+		return
+	}
 	var results []Result
 	for _, e := range eps {
 		if len(want) > 0 && !want[e.ID] {

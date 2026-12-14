@@ -74,16 +74,16 @@ fun LoginScreen(vm: MainViewModel) {
                 TextButton(onClick = { setLanguage(if (fa) "en" else "fa") }) { Text(if (fa) "English" else "فارسی") }
             }
             BrandMark(88.dp)
-            Text(stringResource(R.string.login_title), style = MaterialTheme.typography.headlineSmall)
+            Text(txt(R.string.login_title, "login_title"), style = MaterialTheme.typography.headlineSmall)
             if (signOut != null) {
-                Text(signOut!!.message(fa).ifEmpty { stringResource(R.string.signed_out_revoked) },
+                Text(signOut!!.message(fa).ifEmpty { txt(R.string.signed_out_revoked, "signed_out_revoked") },
                     color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
             }
             // which panel this app talks to
             if (panel != null && !editPanel) {
-                Section(stringResource(R.string.login_panel)) {
+                Section(txt(R.string.login_panel, "login_panel")) {
                     val addr = panel!!.base.removePrefix("https://")
-                    Text(panel!!.name.ifEmpty { if (hideAddr) stringResource(R.string.login_panel_ready) else addr },
+                    Text(panel!!.name.ifEmpty { if (hideAddr) txt(R.string.login_panel_ready, "login_panel_ready") else addr },
                         style = MaterialTheme.typography.bodyLarge, modifier = Modifier.testTag("panel_shown"))
                     // v1.7.0 (§19): the user sees where the login code goes
                     // (unless the operator hides it) and can always change
@@ -94,25 +94,25 @@ fun LoginScreen(vm: MainViewModel) {
                             modifier = Modifier.testTag("panel_address"))
                     }
                     TextButton(onClick = { editPanel = true; panelText = if (hideAddr) "" else panel!!.base }) {
-                        Text(stringResource(R.string.login_change_panel))
+                        Text(txt(R.string.login_change_panel, "login_change_panel"))
                     }
                 }
             } else {
-                if (panel == null) Text(stringResource(R.string.login_panel_missing), textAlign = TextAlign.Center,
+                if (panel == null) Text(txt(R.string.login_panel_missing, "login_panel_missing"), textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedTextField(panelText, { panelText = it; panelBad = false }, Modifier.fillMaxWidth().testTag("panel"),
-                    label = { Text(stringResource(R.string.login_panel_address)) }, singleLine = true,
-                    isError = panelBad, supportingText = { if (panelBad) Text(stringResource(R.string.login_panel_invalid)) },
+                    label = { Text(txt(R.string.login_panel_address, "login_panel_address")) }, singleLine = true,
+                    isError = panelBad, supportingText = { if (panelBad) Text(txt(R.string.login_panel_invalid, "login_panel_invalid")) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { if (vm.setPanelAddress(panelText)) editPanel = false else panelBad = true }))
-                Button({ if (vm.setPanelAddress(panelText)) editPanel = false else panelBad = true }) { Text(stringResource(R.string.ok)) }
+                Button({ if (vm.setPanelAddress(panelText)) editPanel = false else panelBad = true }) { Text(txt(R.string.ok, "ok")) }
             }
-            Text(stringResource(R.string.login_hint), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(txt(R.string.login_hint, "login_hint"), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedTextField(
                 value = code,
                 onValueChange = { code = Format.normalizeCode(it) },
                 modifier = Modifier.fillMaxWidth().testTag("code"),
-                label = { Text(stringResource(R.string.login_code)) },
+                label = { Text(txt(R.string.login_code, "login_code")) },
                 singleLine = true,
                 textStyle = MaterialTheme.typography.headlineSmall.copy(fontFamily = FontFamily.Monospace, letterSpacing = 8.sp, textAlign = TextAlign.Center),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, keyboardType = KeyboardType.Ascii,
@@ -122,13 +122,13 @@ fun LoginScreen(vm: MainViewModel) {
                 supportingText = {
                     when {
                         err != null -> Text(err!!)
-                        netErr -> Text(stringResource(R.string.network_error))
+                        netErr -> Text(txt(R.string.network_error, "network_error"))
                     }
                 },
             )
             Button(onClick = { vm.login(code, fa) }, enabled = !busy && code.length == 6 && panel != null && !editPanel,
                 modifier = Modifier.fillMaxWidth().height(52.dp).testTag("login")) {
-                if (busy) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp) else Text(stringResource(R.string.login_button))
+                if (busy) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp) else Text(txt(R.string.login_button, "login_button"))
             }
             Spacer(Modifier.height(8.dp))
             Text(stringResource(R.string.login_privacy), style = MaterialTheme.typography.bodySmall,

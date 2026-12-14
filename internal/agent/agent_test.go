@@ -24,7 +24,8 @@ func testAgent(t *testing.T) (*Agent, *FakeRunner) {
 	t.Helper()
 	dir := t.TempDir()
 	r := &FakeRunner{Outputs: map[string][]byte{"systemctl is-active": []byte("active\n"), "ip -o route get": []byte("1.1.1.1 via 10.0.0.1 dev ens3 src 10.0.0.5\n")}}
-	cfg := Config{EtcDir: filepath.Join(dir, "etc"), DataDir: filepath.Join(dir, "data"), BinDir: "/bin", SysRoot: filepath.Join(dir, "root")}
+	cfg := Config{EtcDir: filepath.Join(dir, "etc"), DataDir: filepath.Join(dir, "data"), BinDir: "/bin", SysRoot: filepath.Join(dir, "root"),
+		IMDSBase: "http://127.0.0.1:1"} // no cloud metadata (never the real 169.254.169.254)
 	a, err := New(cfg, r, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)

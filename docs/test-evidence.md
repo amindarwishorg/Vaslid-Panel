@@ -3466,6 +3466,144 @@ setting: the new renderer). Backup/restore on schema 19: integration tests
 **Not executed this session:** physical phone (owner list in docs/v1.7.0-plan.md);
 three ENIs (needs AWS sign-in); long stability runs.
 
+## Session 21 (2026-12-14): v1.8.0 / Vaslid VPN 1.5.0 — gap 80, AWS simulation, DR, app
+
+Scope rules of this session: **no AWS contact** (owner order 2026-12-14). Every
+AWS feature below was exercised on `tests/real/awssim` (an LXD "EC2" with an
+IMDSv2 mock, ENIs as bridge ports and Hetzner floating IPs as EIPs, on the
+Hetzner test server Vaslid-Node2-Test). Such results are marked
+**SIMULATED / INTEGRATION VERIFIED — LIVE AWS NOT AVAILABLE**. Production
+(91.107.182.86, the AWS account, customer DNS) was not touched.
+
+### Gap 80 — IPsec download stall through a relay tunnel: root cause and fix (Y-01…Y-04)
+
+- **Root cause (reproduced, SIMULATED).** The relay forwards with DNAT and
+  keeps the client's address; IKE/NAT-T use the fixed ports 500/4500. A
+  client that reaches the exit node directly (fallback mode, or a mobile
+  client switching between the relay entry and the exit address) within the
+  conntrack timeout of a relayed session hits the *same* conntrack entry,
+  which still carries the tunnel's CONNMARK. The exit then routes every
+  reply into the tunnel (inner MTU 1280) instead of back out of the
+  interface the packet arrived on: full-size ESP replies need fragmenting,
+  DF packets are dropped (`IpFragFails`, ICMP frag-needed) and downloads
+  stall. Capture on the exit: 21 packets in on the ENI (`ens6`), 27 replies
+  out on the tunnel `vt7`. In strict mode the same packets also passed
+  (they are not NEW).
+- **Fix (agent, `internal/agent/tunnel.go`).** Fallback: a packet that
+  arrives on any other interface for the exit address clears the tunnel
+  CONNMARK (`! -i vtS -d EXIT -m connmark --mark M -j CONNMARK --set-xmark
+  0x0/0xf000ffff`), so replies follow the arrival path. Strict: such packets
+  are dropped (`VASLID-TUN-IN … -j DROP`). Unit tests in `tunnel_test.go`;
+  the rules are accepted by the real kernel tools (`TestRealTunnelRulesAccepted`,
+  iptables 1.8.10 nf_tables, run as root on Vaslid-Node2-Test).
+- **Two more agent bugs found on the way (fixed):** (1) the first packets
+  of a session to an address on a second ENI could leave by the primary ENI
+  before the pool gate mapped it (DNS failed in 5 of 30 runs; 0 of 29
+  after the gate follows the egress interface, `TestPoolGateFollowsEgressInterface`);
+  (2) in a container the carriers restarted on every share change because a
+  refused UDP buffer sysctl looked like a change (23 restarts/h; now read back
+  and logged once, `TestEnsureUDPBuffersRefusedWrite`).
+- **Verification, 30 cycles (SIMULATED topology, real kernels, real
+  strongSwan/xl2tpd clients on the test panel host, tunnel 7
+  wg-hysteria2 → awssim ENI2, fallback mode so that both paths are
+  allowed):** modes cycle IKEv2 → XAuth → L2TP, the path alternates every
+  three runs between the relay entry and the exit address directly (same
+  client tuple — the trigger). Per run: exit IP, DNS, 8 MB upload and 20 MB
+  download counted by the receiver, 8 concurrent 4 MB downloads + 8
+  concurrent 1 MB uploads, HTTPS POST (speed.cloudflare.com), exit
+  `IpFragFails` delta.
+  - Result: 25 valid runs, **25/25 PASS** on every check (relay 15/15,
+    direct IKEv2/XAuth 10/10). Fragfails: 0 in 23 runs; +2 in one relay
+    L2TP run that still passed (PMTU discovery at the 1280 inner MTU);
+    "+5" in run 5 is a measurement artefact (the SSH read of the counter
+    before the run timed out, so the absolute value was printed).
+  - The 5 direct **L2TP** runs were **invalid** and are not counted: the
+    harness dialled L2TP to the relay name while the IPsec SA went to the
+    exit, ppp0 never came up and the checks ran outside the VPN (exit = the
+    client host). Harness fixed (`VIA` applies to L2TP; abort when ppp0 is
+    not up or when the exit IP equals the client host).
+  - L2TP re-run, alternating relay/direct every run: 9 runs executed,
+    **9/9 PASS** (relay 5/5, direct 4/4, exit 167.233.189.79 each time);
+    run 4 NOT EXECUTED (management SSH from the test machine reset).
+  - Accounting: panel-counted bytes vs payload moved by valid runs:
+    1933 MB / 1700 MB (×1.14) and 715 MB / 612 MB (×1.17) — encapsulation
+    and ACK overhead, no double counting (×2) and no missing traffic.
+  - Strict mode restored afterwards: relay run PASS, direct arrival refused
+    (SA not up) — as intended.
+- Earlier runs on real Hetzner nodes (tunnel 6 → Vaslid-Node-Test, before
+  the fix): 30/30 PASS — the stall needs the dual-path tuple reuse, which
+  the Hetzner set-up did not produce in that run.
+- Status: **FIXED AND VERIFIED (SIMULATED topology for the EC2 side)**.
+
+### Endpoint matrix (§8) — real Hetzner nodes, app engine (Y-10…Y-14)
+
+`android/engine/cmd/epmatrix` (the app's own engine and Xray 26.11.9) run on
+the test panel host (datacentre link), signed in through the App API as a
+new app device of the test user `v180app`. Receiver-counted 8 MB up and
+down per endpoint, exit IP compared with the expected IP.
+
+| Path | Endpoints | Result |
+|---|---|---|
+| Direct, Vaslid-Node-Test primary (Trojan gRPC/TCP, VLESS gRPC-Reality/TCP-Reality/TCP-TLS/WS-TLS, VMess TCP/WS-TLS, SS-2022, SS-AES, Hysteria2, WireGuard) | 12 | 12/12 PASS |
+| Direct, `vless-ws-none` | 1 | refused by the app (plain, unencrypted transport): by design, NOT APPLICABLE |
+| IKEv2 / XAuth / L2TP on the primary (IPsec harness, strongSwan + xl2tpd) | 3 | 3/3 PASS (exit, DNS, 8 MB up, 20 MB down, HTTPS POST) |
+| Tunnel **wg-reality** (relay → fip2) | 8 | 8/8 PASS, exit 167.233.177.86 |
+| Tunnel **wg-hysteria2** (relay → fip3) | 7 | 7/7 PASS, exit 167.233.182.241 |
+| Tunnel **wireguard** (same tunnel, engine switched) | 7 | 7/7 PASS |
+| Tunnel **ipsec** (same tunnel, engine switched) | 7 | 7/7 PASS |
+| IPsec clients through a relay | — | gap-80 runs above (tunnel 7, IKEv2/XAuth/L2TP) |
+
+The IPsec entries of fip2/fip3 stay direct while tunnel 7 holds UDP
+500/4500 on the relay's ingress address (documented: IPsec ports cannot be
+remapped). Accounting for `v180app` after all runs: 984 MB counted for
+≈ 900 MB of payload plus checks — no double counting.
+
+Runs from the test machine itself (Mac) are **not** valid throughput
+evidence: its uplink measured 31 kB/s without any VPN and its traffic goes
+through a local proxy (ICMP to Germany answered in 0.8 ms). Upload checks
+there failed for every protocol for that reason — EXTERNAL LIMITATION of
+the test machine, not a product fault.
+
+### App speed test, notification, refresh, ping (§9, §10) — emulator + engine
+
+- **Speed test fault found and fixed:** on a slow link the download used the
+  whole 15 s budget and the upload was never measured ("ارسال —"). The
+  download now gets at most 60 % of the remaining time and still reports
+  what it moved (`TestSpeedViaSlowLinkStillMeasuresUpload`, fails without
+  the fix). Emulator on the slow link afterwards: download 0.3–0.8 Mbit/s,
+  upload 0.4 Mbit/s, 18 s. Datacentre (epmatrix `-speed`, the app's
+  constants): 12/12 endpoints measured both ways in 0.5–0.9 s, exactly
+  10 MB / 2 MB (the caps). PASS.
+- **No VPN disconnect:** VPN connected (`متصل`) before, during and after the
+  speed test on the emulator; the speed-test bytes do not appear in the
+  session totals (separate engine instance outside the tunnel). PASS.
+- **Notification:** chronometer from the session start, live ↑/↓ rate,
+  server, "این نشست" totals. After a server switch while connected
+  (trojan-grpc → vless-grpc-reality) the session start (`when`) was
+  unchanged and the totals kept growing (↑29.4→74.6 kB, ↓66.9→334 kB): no
+  reset, no double count. PASS (emulator). Rekey/reconnect over hours on a
+  phone: owner checklist.
+- **Offline refresh:** Wi-Fi and data off → Refresh shows "به‌روزرسانی انجام
+  نشد: اتصال به پنل برقرار نشد" and "اطلاعات ذخیره‌شده نمایش داده می‌شود"; never
+  "updated". Network back → "آخرین به‌روزرسانی: همین الان", the VPN reconnected
+  by itself. PASS.
+- **Ping:** group test while connected: results per endpoint, "آخرین آزمون:
+  همین الان", sort-by-delay reorders the list; the selected server and the
+  connection did not change. PASS (emulator). Absolute values on this
+  emulator include the test machine's local proxy, so accuracy against a
+  reference RTT could not be judged here (see the datacentre connect times
+  in the matrix: 32–272 ms first-connect, consistent with handshakes).
+- **Security review (independent subagent, static, v1.8.0 diff):** no
+  critical/high/medium findings. Fixed: L1 (device revocation after a
+  restore now needs no newer node vouching for the device; decided at the
+  end of the review), L3 (refresh revision race; `TestAppRefreshRevisionConcurrent`
+  fails without the lock), L4 (IMDS subnet bounds; `TestEC2AddrForValidatesIMDS`),
+  L6 (speed test start/cancel/start), info items (throttle map pruning,
+  interface validation). Documented: L2 (uncertain; per-user comparison
+  kept: revoked credentials must never revive), L5 (fallback-mode mark
+  clearing by a spoofed tuple degrades only that session; strict mode is
+  the recommended mode), networkd drop-in removal on agent removal.
+
 ## Not executed (see known-gaps.md)
 Physical client devices other than the owner's iPhone (Android, Windows,
 macOS, IKEv2 PSK mode); Ubuntu 26.04; more than 5000 users or 2 nodes; an

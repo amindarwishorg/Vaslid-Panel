@@ -67,6 +67,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Set by a successful sign-in until the welcome popup was considered (X-12). */
     val justSignedIn = MutableStateFlow(false)
+    /** set when Connect was refused because an update is required (the connection tab explains it) */
+    val connectBlocked = MutableStateFlow(false)
+    /** the Legal page (menu or Account shortcut) and the licence texts shown over everything */
+    val legalOpen = MutableStateFlow(false)
+    val notices = MutableStateFlow<List<String>?>(null)
     /** Popups shown in this app run (a "show every time" popup appears once per run). */
     val popupsThisRun = mutableSetOf<String>()
 
@@ -259,6 +264,48 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setSortByPing(v: Boolean) { sortByPing.value = v; session.sortByPing = v }
 
+    /**
+     * v1.8.0: the optional speed test of the selected server, started by the
+     * user. A separate engine instance with protected sockets (outside the
+     * VPN, the running connection and the kill switch untouched), at most
+     * [SPEED_DOWN] + [SPEED_UP] bytes and [SPEED_TIME_MS]: real traffic of
+     * this account, counted in its quota by the server like any other.
+     */
+    val speed = MutableStateFlow<Speed?>(null)
+    val speedRunning = MutableStateFlow(false)
+    private var speedJob: Job? = null
+
+    fun speedTest() {
+        val ep = config.value?.endpoints?.firstOrNull { it.id == selected.value && it.usable && it.engine == "xray" } ?: return
+        // isCompleted, not isActive: a cancelled job stays incomplete until
+        // the blocking engine call returns, so start/cancel/start never runs
+        // two engine instances at once (security review v1.8.0 L6)
+        if (speedJob?.isCompleted == false) return
+        speedJob = viewModelScope.launch {
+            speedRunning.value = true
+            speed.value = null
+            try {
+                val js = withContext(Dispatchers.IO) {
+                    BootstrapDns.apply(getApplication())
+                    Engine.speedTest(ep.raw, SPEED_DOWN_URL, SPEED_UP_URL, SPEED_DOWN, SPEED_UP, SPEED_TIME_MS)
+                }
+                currentCoroutineContext().ensureActive()
+                val o = JSONObject(js)
+                speed.value = Speed(ep.id, o.optLong("down_bps", -1), o.optLong("up_bps", -1),
+                    o.optLong("down_bytes") + o.optLong("up_bytes"), o.optString("error"))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                speed.value = Speed(ep.id, -1, -1, 0, "error")
+            } finally {
+                speedRunning.value = false
+            }
+        }
+    }
+
+    /** Stops waiting for the result (the engine stops by its own limits within [SPEED_TIME_MS]). */
+    fun cancelSpeedTest() { speedJob?.cancel(); speedRunning.value = false }
+
     fun setGregorian(v: Boolean) { gregorian.value = v; session.gregorian = v }
     fun setAutoReconnect(v: Boolean) { autoReconnect.value = v; session.autoReconnect = v }
     fun setMockLocation(v: Boolean) { mockLocation.value = v; session.mockLocation = v; connection.mockSettingChanged() }
@@ -269,6 +316,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             connection.disconnect(userInitiated = true)
         } else {
             val ep = config.value?.endpoints?.firstOrNull { it.id == selected.value && it.usable } ?: return
+            // v1.8.0: a required update blocks new connections (never cuts a running one)
+            if (com.vaslid.vpn.update.UpdatePolicy.blocksConnect(account.value)) { connectBlocked.value = true; return }
             connection.connect(ep)
         }
     }
@@ -284,6 +333,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 }
+
+/** Speed test limits (the engine caps them again: 25 MB, 5 MB, 20 s). */
+const val SPEED_DOWN = 10_000_000L
+const val SPEED_UP = 2_000_000L
+const val SPEED_TIME_MS = 15_000L
+const val SPEED_DOWN_URL = "https://speed.cloudflare.com/__down?bytes=10000000"
+const val SPEED_UP_URL = "https://speed.cloudflare.com/__up"
+
+/** One speed test: bits per second (-1 = not measured) and the bytes it used. */
+data class Speed(val endpointId: Long, val downBps: Long, val upBps: Long, val bytes: Long, val error: String)
 
 /** Engines whose endpoints can be measured. */
 val PINGABLE = setOf("xray", "ikev2", "charon")

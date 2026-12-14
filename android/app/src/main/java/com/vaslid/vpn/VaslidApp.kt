@@ -5,6 +5,9 @@ import android.content.Context
 import com.vaslid.vpn.data.Session
 import com.vaslid.vpn.vpn.ConnectionManager
 import com.vaslid.vpn.vpn.Notifications
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 class VaslidApp : Application() {
@@ -28,6 +31,32 @@ class VaslidApp : Application() {
             }
         }
         com.vaslid.vpn.data.RefreshWorker.schedule(this, session.accountFlow.value?.refresh?.periodicMinutes ?: 0)
+        activeRefresh()
+    }
+
+    /** The app is on screen (MainActivity started); set by the activity. */
+    val uiVisible = kotlinx.coroutines.flow.MutableStateFlow(false)
+
+    /**
+     * v1.8.0: the panel's "while active" refresh: every N minutes while the
+     * app is on screen or the VPN is on. A plain coroutine timer: no alarm,
+     * no wake lock, so Doze simply pauses it; counted from the last
+     * successful refresh (any source), a failure waits a full interval
+     * again (no retry storm against the panel), with up to 10 % jitter.
+     */
+    private fun activeRefresh() = appScope.launch {
+        combine(uiVisible, connection.state, session.accountFlow) { v, st, acc ->
+            val m = acc?.refresh?.activeMinutes ?: 0
+            if (m > 0 && (v || st.active)) m else 0
+        }.distinctUntilChanged().collectLatest { m ->
+            if (m == 0) return@collectLatest
+            val period = m * 60_000L
+            while (true) {
+                val due = session.lastRefresh + period - System.currentTimeMillis()
+                if (due > 0) { kotlinx.coroutines.delay(due + kotlin.random.Random.nextLong(0, period / 10 + 1)); continue }
+                if (!refreshNow("active")) kotlinx.coroutines.delay(period)
+            }
+        }
     }
 
     private val appScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)

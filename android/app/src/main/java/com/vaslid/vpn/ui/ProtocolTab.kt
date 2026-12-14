@@ -102,19 +102,19 @@ fun ProtocolTab(vm: MainViewModel, onChosen: () -> Unit) {
                 Text(txt(R.string.endpoints_title, "endpoints_title"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                 if (refreshing) CircularProgressIndicator(Modifier.size(18.dp).padding(end = 4.dp), strokeWidth = 2.dp)
                 TextButton(onClick = { vm.refresh() }, enabled = !refreshing, modifier = Modifier.testTag("refresh")) {
-                    Text(if (refreshing) stringResource(R.string.refreshing) else txt(R.string.refresh, "refresh"))
+                    Text(if (refreshing) txt(R.string.refreshing, "refreshing") else txt(R.string.refresh, "refresh"))
                 }
             }
             when {
                 refreshError.isNotEmpty() -> Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.testTag("refresh_error")) {
                     Text(stringResource(if (refreshError == "network") R.string.refresh_failed_network else R.string.refresh_failed_server),
                         color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { vm.refresh() }, enabled = !refreshing) { Text(stringResource(R.string.retry)) }
+                    TextButton(onClick = { vm.refresh() }, enabled = !refreshing) { Text(txt(R.string.retry, "retry")) }
                 }
-                lastRefresh > 0 -> Text(stringResource(R.string.refreshed_ago, ago(now - lastRefresh, fa)),
+                lastRefresh > 0 -> Text(txt(R.string.refreshed_ago, "refreshed_ago", ago(now - lastRefresh, fa)),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("refreshed"))
             }
-            if (offline) Text(stringResource(R.string.offline_data), color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall)
+            if (offline) Text(txt(R.string.offline_data, "offline_data"), color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall)
         }
 
         if (servers.size > 1 && server != null) {
@@ -124,7 +124,7 @@ fun ProtocolTab(vm: MainViewModel, onChosen: () -> Unit) {
                     Tab(selected = s == server, onClick = { serverKey = s.key; showOther = false }, modifier = Modifier.testTag("server:${s.node}"),
                         text = {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(listOf(flag(s.cc), s.node.ifEmpty { stringResource(R.string.other_servers) }).filter { it.isNotEmpty() }.joinToString(" "),
+                                Text(listOf(flag(s.cc), s.node.ifEmpty { txt(R.string.other_servers, "other_servers") }).filter { it.isNotEmpty() }.joinToString(" "),
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (s.place.isNotEmpty()) Text(s.place, style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -192,7 +192,7 @@ private fun groupLabel(g: String) = when (g) {
     "wireguard" -> "WireGuard"
     "ikev2" -> "IKEv2"
     "ipsec" -> "IPsec/XAuth"
-    else -> stringResource(R.string.other_protocols)
+    else -> txt(R.string.other_protocols, "other_protocols")
 }
 
 @Composable
@@ -200,7 +200,7 @@ private fun ServerHeader(s: Server, modifier: Modifier) {
     Row(modifier.fillMaxWidth().testTag("group"), verticalAlignment = Alignment.CenterVertically) {
         if (s.cc.isNotEmpty()) Text(flag(s.cc), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(end = 8.dp))
         Column(Modifier.weight(1f)) {
-            Text(s.node.ifEmpty { stringResource(R.string.other_servers) }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text(s.node.ifEmpty { txt(R.string.other_servers, "other_servers") }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             if (s.place.isNotEmpty()) Text(s.place, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
@@ -214,18 +214,18 @@ private fun GroupTest(list: List<Endpoint>, pings: Map<Long, Ping>, run: Pair<In
     Column(Modifier.fillMaxWidth().testTag("group_test")) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             val last = list.mapNotNull { pings[it.id]?.at }.maxOrNull()
-            Text(if (last != null) stringResource(R.string.tested_ago, ago(now - last, fa)) else txt(R.string.ping_hint, "ping_hint"),
+            Text(if (last != null) txt(R.string.tested_ago, "tested_ago", ago(now - last, fa)) else txt(R.string.ping_hint, "ping_hint"),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
             if (run == null) OutlinedButton(onClick = onTest, modifier = Modifier.testTag("test_group")) { Text(txt(R.string.test_group, "test_group")) }
-            else TextButton(onClick = onCancel, modifier = Modifier.testTag("test_cancel")) { Text(stringResource(R.string.cancel)) }
+            else TextButton(onClick = onCancel, modifier = Modifier.testTag("test_cancel")) { Text(txt(R.string.cancel, "cancel")) }
         }
         if (run != null) {
             LinearProgressIndicator(progress = { if (run.second > 0) run.first.toFloat() / run.second else 0f },
                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
-            Text(stringResource(R.string.test_progress, Format.digits(run.first.toString(), fa), Format.digits(run.second.toString(), fa)),
+            Text(txt(R.string.test_progress, "test_progress", Format.digits(run.first.toString(), fa), Format.digits(run.second.toString(), fa)),
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (list.any { pings[it.id]?.insideVpn == true }) Text(stringResource(R.string.ping_inside_vpn),
+        if (list.any { pings[it.id]?.insideVpn == true }) Text(txt(R.string.ping_inside_vpn, "ping_inside_vpn"),
             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary, modifier = Modifier.testTag("ping_inside_vpn"))
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { onSort(!sortByPing) }.testTag("sort_by_ping")) {
             Checkbox(checked = sortByPing, onCheckedChange = onSort)
@@ -239,10 +239,10 @@ private fun GroupTest(list: List<Endpoint>, pings: Map<Long, Ping>, run: Pair<In
 private fun ago(ms: Long, fa: Boolean): String {
     val m = (ms / 60_000).coerceAtLeast(0)
     return when {
-        m < 1 -> stringResource(R.string.ago_now)
-        m < 60 -> stringResource(R.string.ago_min, Format.digits(m.toString(), fa))
-        m < 48 * 60 -> stringResource(R.string.ago_hour, Format.digits((m / 60).toString(), fa))
-        else -> stringResource(R.string.ago_day, Format.digits((m / 1440).toString(), fa))
+        m < 1 -> txt(R.string.ago_now, "ago_now")
+        m < 60 -> txt(R.string.ago_min, "ago_min", Format.digits(m.toString(), fa))
+        m < 48 * 60 -> txt(R.string.ago_hour, "ago_hour", Format.digits((m / 60).toString(), fa))
+        else -> txt(R.string.ago_day, "ago_day", Format.digits((m / 1440).toString(), fa))
     }
 }
 
@@ -254,7 +254,7 @@ private fun SecurityBadge(cls: String) {
         "reality" -> "REALITY" to Brand.Green
         "tls" -> "TLS" to Brand.Green
         "ipsec" -> "IPsec" to Brand.Green
-        "protocol" -> stringResource(R.string.sec_protocol) to primary
+        "protocol" -> txt(R.string.sec_protocol, "sec_protocol") to primary
         "tls_noverify", "none" -> stringResource(R.string.sec_weak) to Brand.Red
         else -> return
     }
@@ -265,15 +265,15 @@ private fun SecurityBadge(cls: String) {
 
 @Composable
 private fun PingButton(p: Ping?, busy: Boolean, fa: Boolean, onTest: () -> Unit) {
-    val failed = stringResource(R.string.delay_failed)
+    val failed = txt(R.string.delay_failed, "delay_failed")
     TextButton(onClick = onTest, enabled = !busy, modifier = Modifier.testTag("ping")) {
         if (busy) { CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); return@TextButton }
         Column(horizontalAlignment = Alignment.End) {
             val ms = p?.shownMs ?: -1
             val desc = when {
-                p == null -> stringResource(R.string.test_delay)
+                p == null -> txt(R.string.test_delay, "test_delay")
                 !p.ok -> failed
-                else -> stringResource(R.string.delay_ms, Format.digits(ms.toString(), fa))
+                else -> txt(R.string.delay_ms, "delay_ms", Format.digits(ms.toString(), fa))
             }
             Text(desc, color = when {
                 p == null -> MaterialTheme.colorScheme.primary
@@ -283,7 +283,7 @@ private fun PingButton(p: Ping?, busy: Boolean, fa: Boolean, onTest: () -> Unit)
             }, modifier = Modifier.semantics { contentDescription = desc })
             // the first connection's setup, when the steady round trip is shown
             if (p != null && p.ok && p.rttMs >= 0 && p.setupMs >= 0 && p.metric == "http")
-                Text(stringResource(R.string.ping_setup, Format.digits(p.setupMs.toString(), fa)), style = MaterialTheme.typography.labelSmall,
+                Text(txt(R.string.ping_setup, "ping_setup", Format.digits(p.setupMs.toString(), fa)), style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (p != null && p.ok && p.metric == "ike") Text(stringResource(R.string.ping_ike), style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -309,13 +309,13 @@ private fun EndpointRow(ep: Endpoint, selected: Boolean, ping: Ping?, busy: Bool
         }
         if (ep.access.isNotEmpty()) AssistChip(onClick = {}, label = {
             Text(when (ep.access) {
-                "dedicated" -> stringResource(R.string.access_dedicated)
-                "selected" -> stringResource(R.string.access_selected)
-                else -> stringResource(R.string.access_public)
+                "dedicated" -> txt(R.string.access_dedicated, "access_dedicated")
+                "selected" -> txt(R.string.access_selected, "access_selected")
+                else -> txt(R.string.access_public, "access_public")
             })
         })
         if (!ep.usable) {
-            Text(stringResource(R.string.not_in_app), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
+            Text(txt(R.string.not_in_app, "not_in_app"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
             Text(when (if (ep.engine == "charon") "charon_missing" else ep.reason) {
                 "charon_missing" -> stringResource(R.string.err_charon_missing)
                 "legacy_vpn" -> stringResource(R.string.reason_legacy_vpn)

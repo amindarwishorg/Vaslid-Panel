@@ -41,10 +41,13 @@ type TLSProvider interface {
 
 // Server wires dependencies for the HTTP handlers.
 type Server struct {
-	S     *store.Store
-	Nodes *nodes.Manager
-	CA    *certs.CA
-	Jobs  *jobs.Registry
+	// v1.8.0: per-user refresh retries (throttle)
+	refreshUserMu sync.Mutex
+	refreshUserAt map[int64]int64
+	S             *store.Store
+	Nodes         *nodes.Manager
+	CA            *certs.CA
+	Jobs          *jobs.Registry
 
 	subKeyMu sync.Mutex
 	subKey   []byte

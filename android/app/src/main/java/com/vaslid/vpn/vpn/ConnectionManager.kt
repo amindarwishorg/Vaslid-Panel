@@ -62,24 +62,36 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
      * new CHILD_SA). Shown to the user only: the quota is the server's
      * accounting, never these numbers.
      */
-    private var accUp = 0L
-    private var accDown = 0L
-    private var runUp = 0L
-    private var runDown = 0L
-    private var lastUp = 0L
-    private var lastDown = 0L
+    private val traffic = SessionTraffic()
+    private fun resetSessionTraffic() = traffic.reset()
+    private fun fold() = traffic.fold()
+    private fun sessionRates(up: Long, down: Long): JSONObject = traffic.reading(up, down).let {
+        JSONObject().put("up", it.up).put("down", it.down).put("up_rate", it.upRate).put("down_rate", it.downRate)
+    }
 
-    private fun resetSessionTraffic() { accUp = 0; accDown = 0; runUp = 0; runDown = 0; lastUp = 0; lastDown = 0 }
+    /**
+     * v1.8.0: when this VPN session began (0 = none). Kept across rekeys,
+     * reconnects and a switch to another server, like the traffic totals:
+     * the notification's timer and the Connection tab count the whole
+     * session, not the last engine run.
+     */
+    private var sessionSince = 0L
 
-    private fun fold() { accUp += runUp; accDown += runDown; runUp = 0; runDown = 0; lastUp = 0; lastDown = 0 }
+    private fun since(): Long {
+        if (sessionSince == 0L) sessionSince = System.currentTimeMillis()
+        return sessionSince
+    }
 
-    private fun sessionRates(up: Long, down: Long): JSONObject {
-        if (up < runUp || down < runDown) fold() // the engine restarted between two readings
-        runUp = up; runDown = down
-        val o = JSONObject().put("up", accUp + up).put("down", accDown + down)
-            .put("up_rate", maxOf(0L, up - lastUp)).put("down_rate", maxOf(0L, down - lastDown))
-        lastUp = up; lastDown = down
-        return o
+    /** A new session (the user connects from disconnected) or a move of a running one (totals kept). */
+    private fun beginOrCarry(cur: Endpoint?) {
+        if (_state.value.active) {
+            // take the last reading of the run that ends, then carry it: no bytes lost, none counted twice
+            cur?.let { runCatching { readRates(it) } }
+            fold()
+        } else {
+            resetSessionTraffic()
+            sessionSince = 0L
+        }
     }
 
     private fun readRates(ep: Endpoint): JSONObject? = when (ep.engine) {
@@ -168,8 +180,9 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
         if (!ep.usable) return
         session.wantConnected = true
         session.selectedEndpoint = ep.id
+        val cur = activeEndpoint()
         job?.cancel()
-        resetSessionTraffic()
+        beginOrCarry(cur)
         set(VpnState.Connecting(ep))
         job = scope.launch {
             // fresh config when the panel is reachable (the endpoint may have
@@ -251,7 +264,7 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
         }
         session.wantConnected = true
         pending = ep
-        resetSessionTraffic()
+        beginOrCarry(activeEndpoint())
         set(VpnState.Connecting(ep))
         job?.cancel()
         job = scope.launch { runXray(svc, ep) }
@@ -289,7 +302,7 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
             if (ok) {
                 attempt = 0
                 lastVerified.value = System.currentTimeMillis()
-                set(VpnState.Connected(ep, System.currentTimeMillis()))
+                set(VpnState.Connected(ep, since()))
                 afterConnected(ep)
                 // watch: two failed checks in a row = connection lost
                 var misses = 0
@@ -461,7 +474,7 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
         }
         c.watch(onUp = {
             if (_state.value !is VpnState.Connected) {
-                set(VpnState.Connected(ep, System.currentTimeMillis()))
+                set(VpnState.Connected(ep, since()))
                 scope.launch { afterConnected(ep) }
             }
         }, onDown = {
@@ -527,6 +540,7 @@ class ConnectionManager(private val ctx: Context, private val session: Session) 
             mock.stop()
             exit.value = null
             rates.value = null
+            sessionSince = 0L
             set(VpnState.Disconnected(error))
             if (prev.active) runCatching { session.reportState("disconnected") }
         }

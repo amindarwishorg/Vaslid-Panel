@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/amindarwishorg/vaslid-panel/internal/contract"
 )
 
 func fakeIMDS(t *testing.T, m map[string]string) *httptest.Server {
@@ -122,5 +124,84 @@ func TestDiscoverSkipsTunnelIfaces(t *testing.T) {
 	}
 	if strings.Join(got, ",") != "ens5,vtx" {
 		t.Fatalf("%v", got)
+	}
+}
+
+// Regression (AWS simulation, v1.8.0): after a reboot the pool address of a
+// second ENI whose DHCP had not finished was added to the main interface
+// (same VPC subnet), where EC2's source/destination check drops its
+// traffic; the EIP stayed dead. On EC2 a pool address goes only on its own
+// ENI's interface; while that interface is missing it is reported and
+// retried, never put on another ENI.
+func TestPoolAddrOnItsOwnENI(t *testing.T) {
+	srv := fakeIMDS(t, map[string]string{
+		"instance-id":              "i-1",
+		"network/interfaces/macs/": "0a:00:00:00:00:01/\n0a:00:00:00:00:02/",
+		"network/interfaces/macs/0a:00:00:00:00:01/local-ipv4s":            "172.31.27.86\n172.31.22.180",
+		"network/interfaces/macs/0a:00:00:00:00:01/subnet-ipv4-cidr-block": "172.31.16.0/20",
+		"network/interfaces/macs/0a:00:00:00:00:02/local-ipv4s":            "172.31.26.73",
+		"network/interfaces/macs/0a:00:00:00:00:02/subnet-ipv4-cidr-block": "172.31.16.0/20",
+	})
+	root := t.TempDir()
+	addIface := func(name, mac string) {
+		d := filepath.Join(root, "sys/class/net", name)
+		os.MkdirAll(d, 0o755)
+		os.WriteFile(filepath.Join(d, "address"), []byte(mac+"\n"), 0o644)
+	}
+	addIface("ens5", "0a:00:00:00:00:01")
+	r := &FakeRunner{Outputs: map[string][]byte{"ip -o -4 addr show": []byte("2: ens5    inet 172.31.27.86/20 metric 100 scope global dynamic ens5")}}
+	a := &Agent{Cfg: Config{IMDSBase: srv.URL, SysRoot: root, DataDir: t.TempDir()}, Runner: r, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	spec := &contract.IPPoolSpec{IPs: []contract.PoolIP{{LocalIP: "172.31.22.180"}, {LocalIP: "172.31.26.73"}}}
+	obs := a.ensurePoolAddrs(context.Background(), spec, "ens5")
+	calls := strings.Join(r.Calls, "\n")
+	if strings.Contains(calls, "172.31.26.73/20 dev ens5") {
+		t.Fatalf("second ENI's address put on the main interface:\n%s", calls)
+	}
+	if !strings.Contains(calls, "ip addr add 172.31.22.180/20 dev ens5") {
+		t.Fatalf("secondary IP of the main ENI not added:\n%s", calls)
+	}
+	if obs[1].Present || !strings.Contains(obs[1].Error, "no interface with MAC") {
+		t.Fatalf("missing ENI not reported: %+v", obs[1])
+	}
+	// the ENI's interface appears: the address goes there, with its subnet
+	addIface("ens6", "0a:00:00:00:00:02")
+	r.Calls = nil
+	obs = a.ensurePoolAddrs(context.Background(), spec, "ens5")
+	if c := strings.Join(r.Calls, "\n"); !strings.Contains(c, "ip addr add 172.31.26.73/20 dev ens6") || !obs[1].Present {
+		t.Fatalf("not added to its ENI: %+v\n%s", obs[1], c)
+	}
+}
+
+// Security review v1.8.0 L4: an out-of-range subnet from the metadata
+// service (a /0 would install a route covering everything) is refused, and
+// a host without a metadata service is not asked again on every apply.
+func TestEC2AddrForValidatesIMDS(t *testing.T) {
+	for _, cidr := range []string{"0.0.0.0/0", "10.0.0.0/7", "fd00::/64"} {
+		srv := fakeIMDS(t, map[string]string{
+			"instance-id":              "i-1",
+			"network/interfaces/macs/": "0a:00:00:00:00:01/",
+			"network/interfaces/macs/0a:00:00:00:00:01/local-ipv4s":            "172.31.0.5",
+			"network/interfaces/macs/0a:00:00:00:00:01/subnet-ipv4-cidr-block": cidr,
+		})
+		root := t.TempDir()
+		d := filepath.Join(root, "sys/class/net/ens5")
+		os.MkdirAll(d, 0o755)
+		os.WriteFile(filepath.Join(d, "address"), []byte("0a:00:00:00:00:01\n"), 0o644)
+		a := &Agent{Cfg: Config{IMDSBase: srv.URL, SysRoot: root}, Runner: &FakeRunner{}}
+		if oa, ec2, err := a.ec2AddrFor(context.Background(), "172.31.0.5"); !ec2 || err == nil {
+			t.Fatalf("%s accepted: %+v %v %v", cidr, oa, ec2, err)
+		}
+	}
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits++; w.WriteHeader(404) }))
+	defer srv.Close()
+	a := &Agent{Cfg: Config{IMDSBase: srv.URL}, Runner: &FakeRunner{}}
+	for i := 0; i < 3; i++ {
+		if _, ec2, _ := a.ec2AddrFor(context.Background(), "10.0.0.5"); ec2 {
+			t.Fatal("not EC2")
+		}
+	}
+	if first := hits; first == 0 || first > 3 {
+		t.Fatalf("metadata asked %d times for 3 lookups", first)
 	}
 }

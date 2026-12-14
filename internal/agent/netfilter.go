@@ -83,6 +83,27 @@ func (p NetPlan) egressIface(local string) string {
 	return p.MainIface
 }
 
+// egressIfaces: the main interface and every other NIC's, sorted, once.
+func (p NetPlan) egressIfaces() []string {
+	seen := map[string]bool{p.MainIface: true}
+	out := []string{p.MainIface}
+	var more []string
+	for _, r := range p.NICs {
+		if validIface(r.Iface) && !seen[r.Iface] {
+			seen[r.Iface] = true
+			more = append(more, r.Iface)
+		}
+	}
+	for _, i := range p.EgressIface {
+		if validIface(i) && !seen[i] {
+			seen[i] = true
+			more = append(more, i)
+		}
+	}
+	sort.Strings(more)
+	return append(out, more...)
+}
+
 // Egress values besides a local address.
 const (
 	EgressShared = "*"
@@ -255,13 +276,27 @@ func RenderIPTables(p NetPlan) string {
 		}
 	}
 	if len(p.StrictPools) > 0 {
+		// v1.8.0: a mapped address passes only towards the interface of its
+		// egress. iptables-restore commits nat, filter and mangle one after
+		// the other: between this RETURN and the session's routing mark
+		// (mangle, last) a new session's first packet left by the main
+		// interface, matched neither its SNAT (-o its own NIC) nor the
+		// shared NAT, and went out with its private source; its conntrack
+		// entry then kept every retry un-NATed (AWS simulation, two ENIs:
+		// the first DNS lookup after an IKEv2/XAuth connect timed out, 5 of
+		// 30 runs). Now such a packet is dropped (no conntrack entry is
+		// confirmed for a dropped packet) and the client's retry passes.
 		for _, src := range sortedKeys(p.Egress) {
-			if p.Egress[src] != EgressDrop && net.ParseIP(src) != nil {
-				fmt.Fprintf(&b, "-A VASLID-POOL -s %s/32 -j RETURN\n", src)
+			if v := p.Egress[src]; v != EgressDrop && net.ParseIP(src) != nil {
+				fmt.Fprintf(&b, "-A VASLID-POOL -s %s/32 -o %s -j RETURN\n", src, p.egressIface(v))
 			}
 		}
-		for _, pool := range p.StrictPools {
-			fmt.Fprintf(&b, "-A VASLID-POOL -s %s -o %s -j DROP\n", pool, p.MainIface)
+		// unknown addresses: dropped towards every interface the node's
+		// traffic leaves by (the main one and other NICs' addresses)
+		for _, iface := range p.egressIfaces() {
+			for _, pool := range p.StrictPools {
+				fmt.Fprintf(&b, "-A VASLID-POOL -s %s -o %s -j DROP\n", pool, iface)
+			}
 		}
 	}
 	// VASLID-IPIN (top of INPUT): a dedicated address accepts only what its
@@ -722,6 +757,11 @@ func (n *Netfilter) hook(ctx context.Context, table, chain, target string, pos s
 // PoolDrift reports whether the pool chains on the node differ from what
 // was last applied (rules deleted or changed outside the agent); the next
 // Apply then re-renders everything.
+// ForgetRouting (v1.8.0) makes the next apply install the multi-NIC rules
+// and tables again even when the plan did not change (they were removed
+// outside the agent).
+func (n *Netfilter) ForgetRouting() { n.lastNIC = "" }
+
 func (n *Netfilter) PoolDrift(ctx context.Context) bool {
 	if n.lastIPT == "" || len(n.lastEgress) == 0 {
 		return false
@@ -817,6 +857,16 @@ func (n *Netfilter) Apply(ctx context.Context, p NetPlan) error {
 			// new rules: never a previous owner's address)
 			for src, old := range n.lastEgress {
 				if p.Egress[src] != old {
+					n.Runner.Run(ctx, "conntrack", "-D", "-s", src)
+				}
+			}
+			// v1.8.0: a newly mapped address too: a flow it started before
+			// its mapping (an earlier session of the same address, a packet
+			// of the commit window) would keep that start's NAT. Not on the
+			// first apply after a start (lastEgress nil): the kernel kept
+			// the previous run's rules and their flows are right.
+			for _, src := range sortedKeys(p.Egress) {
+				if _, had := n.lastEgress[src]; n.lastEgress != nil && !had && net.ParseIP(src) != nil {
 					n.Runner.Run(ctx, "conntrack", "-D", "-s", src)
 				}
 			}
