@@ -73,6 +73,7 @@ type Agent struct {
 	// (ensureUDPBuffers): the carriers restart once to get them.
 	udpBuffersRaised bool
 	udpBufWarned     map[string]bool // v1.8.0: limits the kernel refused (logged once)
+	notEC2Until      atomic.Int64    // v1.8.0: no EC2 metadata service until then (unix seconds)
 	Cfg              Config
 	Runner           Runner
 	Log              *slog.Logger

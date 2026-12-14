@@ -44,6 +44,13 @@ type reviewState struct {
 	// DeviceCreds (v1.8.0): the backup's devices had their own credentials
 	// on the nodes (set at the restore); devices are compared only then.
 	DeviceCreds bool `json:"device_creds"`
+	// DevGone/DevKept (v1.8.0): devices a node with a state newer than the
+	// backup no longer serves / still serves. Revocation waits for the end
+	// of the review and needs no newer node to still serve the device, so
+	// one wrong (or compromised) node cannot revoke a device on its own word
+	// while another node vouches for it.
+	DevGone map[int64]string `json:"dev_gone,omitempty"`
+	DevKept map[int64]bool   `json:"dev_kept,omitempty"`
 }
 
 func (m *Manager) loadReview(ctx context.Context) (*reviewState, bool) {
@@ -207,14 +214,47 @@ func (m *Manager) reviewDevices(ctx context.Context, r *reviewState, n *store.No
 			}
 		}
 	}
-	sort.Slice(gone, func(i, j int) bool { return gone[i] < gone[j] })
+	if r.DevGone == nil {
+		r.DevGone = map[int64]string{}
+	}
+	if r.DevKept == nil {
+		r.DevKept = map[int64]bool{}
+	}
+	for id := range served {
+		r.DevKept[id] = true
+	}
 	for _, id := range gone {
+		if _, ok := r.DevGone[id]; !ok {
+			r.DevGone[id] = n.Name
+		}
+	}
+}
+
+// revokeGoneDevices revokes, at the end of the review, the backup's devices
+// that a node with a newer state dropped and no such node still serves.
+func (m *Manager) revokeGoneDevices(ctx context.Context, r *reviewState) int {
+	var ids []int64
+	for id := range r.DevGone {
+		if !r.DevKept[id] {
+			ids = append(ids, id)
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	n := 0
+	for _, id := range ids {
 		if err := m.S.RevokeAppDevice(ctx, id, "restore review: revoked after the backup"); err != nil {
 			m.Log.Error("post-restore review: revoke device", "device", id, "err", err)
 			continue
 		}
-		m.S.Audit(ctx, "system", "restore_review_device", strconv.FormatInt(id, 10), "revoked: node "+n.Name+" (state newer than the backup) no longer served this device", "")
+		n++
+		m.S.Audit(ctx, "system", "restore_review_device", strconv.FormatInt(id, 10), "revoked: node "+r.DevGone[id]+" (state newer than the backup) no longer served this device and no other node did", "")
 	}
+	for id := range r.DevGone {
+		if r.DevKept[id] {
+			m.S.Audit(ctx, "system", "restore_review_device_conflict", strconv.FormatInt(id, 10), "kept: node "+r.DevGone[id]+" no longer served this device but another node with a newer state did", "")
+		}
+	}
+	return n
 }
 
 func containsID(ids []int64, id int64) bool {
@@ -253,8 +293,9 @@ func (m *Manager) finishReview(ctx context.Context, r *reviewState, force bool) 
 	if len(gone) > 0 && len(r.Done) > 0 {
 		m.holdUsers(ctx, gone, "served by no node any more (disabled or deleted after the backup)")
 	}
+	revoked := m.revokeGoneDevices(ctx, r)
 	m.S.SetSetting(ctx, store.SetRestoreReview, "")
-	m.S.Audit(ctx, "system", "restore_review_done", "", fmt.Sprintf("%d nodes compared, %d users held for review", len(r.Done), len(gone)), "")
+	m.S.Audit(ctx, "system", "restore_review_done", "", fmt.Sprintf("%d nodes compared, %d users held for review, %d devices revoked", len(r.Done), len(gone), revoked), "")
 }
 
 func (m *Manager) holdUsers(ctx context.Context, uids []int64, why string) {

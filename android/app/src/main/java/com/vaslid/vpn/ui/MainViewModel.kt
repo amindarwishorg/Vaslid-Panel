@@ -277,7 +277,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun speedTest() {
         val ep = config.value?.endpoints?.firstOrNull { it.id == selected.value && it.usable && it.engine == "xray" } ?: return
-        if (speedJob?.isActive == true) return
+        // isCompleted, not isActive: a cancelled job stays incomplete until
+        // the blocking engine call returns, so start/cancel/start never runs
+        // two engine instances at once (security review v1.8.0 L6)
+        if (speedJob?.isCompleted == false) return
         speedJob = viewModelScope.launch {
             speedRunning.value = true
             speed.value = null

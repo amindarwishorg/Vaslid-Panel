@@ -152,10 +152,16 @@ func (a *Agent) ec2AddrFor(ctx context.Context, local string) (oa OSAddr, ec2 bo
 	if base == "" {
 		base = "http://169.254.169.254"
 	}
+	if until := a.notEC2Until.Load(); until > 0 && time.Now().Unix() < until {
+		return OSAddr{}, false, nil
+	}
 	m := &imds{base: base, http: &http.Client{Timeout: 2 * time.Second}}
 	cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	if _, err := m.get(cctx, "instance-id"); err != nil {
+		// not EC2 (or no metadata service): do not wait for it again on
+		// every apply while it holds the apply lock
+		a.notEC2Until.Store(time.Now().Add(10 * time.Minute).Unix())
 		return OSAddr{}, false, nil
 	}
 	macs, _ := m.get(cctx, "network/interfaces/macs/")
@@ -171,9 +177,15 @@ func (a *Agent) ec2AddrFor(ctx context.Context, local string) (oa OSAddr, ec2 bo
 			return OSAddr{}, true, fmt.Errorf("subnet of %s: %q", mac, cidr)
 		}
 		prefix, _ := n.Mask.Size()
+		if n.IP.To4() == nil || prefix < 8 || prefix > 32 {
+			return OSAddr{}, true, fmt.Errorf("subnet of %s: %q out of range", mac, cidr)
+		}
 		iface := a.ifaceByMAC(mac)
 		if iface == "" {
 			return OSAddr{}, true, fmt.Errorf("no interface with MAC %s yet (a new ENI: wait until the OS sees it, then retry)", mac)
+		}
+		if !ifaceRe.MatchString(iface) {
+			return OSAddr{}, true, fmt.Errorf("invalid interface %q", iface)
 		}
 		return OSAddr{LocalIP: local, Prefix: prefix, Iface: iface}, true, nil
 	}

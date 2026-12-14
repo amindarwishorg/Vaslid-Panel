@@ -3466,6 +3466,75 @@ setting: the new renderer). Backup/restore on schema 19: integration tests
 **Not executed this session:** physical phone (owner list in docs/v1.7.0-plan.md);
 three ENIs (needs AWS sign-in); long stability runs.
 
+## Session 21 (2026-12-14): v1.8.0 / Vaslid VPN 1.5.0 — gap 80, AWS simulation, DR, app
+
+Scope rules of this session: **no AWS contact** (owner order 2026-12-14). Every
+AWS feature below was exercised on `tests/real/awssim` (an LXD "EC2" with an
+IMDSv2 mock, ENIs as bridge ports and Hetzner floating IPs as EIPs, on the
+Hetzner test server Vaslid-Node2-Test). Such results are marked
+**SIMULATED / INTEGRATION VERIFIED — LIVE AWS NOT AVAILABLE**. Production
+(91.107.182.86, the AWS account, customer DNS) was not touched.
+
+### Gap 80 — IPsec download stall through a relay tunnel: root cause and fix (Y-01…Y-04)
+
+- **Root cause (reproduced, SIMULATED).** The relay forwards with DNAT and
+  keeps the client's address; IKE/NAT-T use the fixed ports 500/4500. A
+  client that reaches the exit node directly (fallback mode, or a mobile
+  client switching between the relay entry and the exit address) within the
+  conntrack timeout of a relayed session hits the *same* conntrack entry,
+  which still carries the tunnel's CONNMARK. The exit then routes every
+  reply into the tunnel (inner MTU 1280) instead of back out of the
+  interface the packet arrived on: full-size ESP replies need fragmenting,
+  DF packets are dropped (`IpFragFails`, ICMP frag-needed) and downloads
+  stall. Capture on the exit: 21 packets in on the ENI (`ens6`), 27 replies
+  out on the tunnel `vt7`. In strict mode the same packets also passed
+  (they are not NEW).
+- **Fix (agent, `internal/agent/tunnel.go`).** Fallback: a packet that
+  arrives on any other interface for the exit address clears the tunnel
+  CONNMARK (`! -i vtS -d EXIT -m connmark --mark M -j CONNMARK --set-xmark
+  0x0/0xf000ffff`), so replies follow the arrival path. Strict: such packets
+  are dropped (`VASLID-TUN-IN … -j DROP`). Unit tests in `tunnel_test.go`;
+  the rules are accepted by the real kernel tools (`TestRealTunnelRulesAccepted`,
+  iptables 1.8.10 nf_tables, run as root on Vaslid-Node2-Test).
+- **Two more agent bugs found on the way (fixed):** (1) the first packets
+  of a session to an address on a second ENI could leave by the primary ENI
+  before the pool gate mapped it (DNS failed in 5 of 30 runs; 0 of 29
+  after the gate follows the egress interface, `TestPoolGateFollowsEgressInterface`);
+  (2) in a container the carriers restarted on every share change because a
+  refused UDP buffer sysctl looked like a change (23 restarts/h; now read back
+  and logged once, `TestEnsureUDPBuffersRefusedWrite`).
+- **Verification, 30 cycles (SIMULATED topology, real kernels, real
+  strongSwan/xl2tpd clients on the test panel host, tunnel 7
+  wg-hysteria2 → awssim ENI2, fallback mode so that both paths are
+  allowed):** modes cycle IKEv2 → XAuth → L2TP, the path alternates every
+  three runs between the relay entry and the exit address directly (same
+  client tuple — the trigger). Per run: exit IP, DNS, 8 MB upload and 20 MB
+  download counted by the receiver, 8 concurrent 4 MB downloads + 8
+  concurrent 1 MB uploads, HTTPS POST (speed.cloudflare.com), exit
+  `IpFragFails` delta.
+  - Result: 25 valid runs, **25/25 PASS** on every check (relay 15/15,
+    direct IKEv2/XAuth 10/10). Fragfails: 0 in 23 runs; +2 in one relay
+    L2TP run that still passed (PMTU discovery at the 1280 inner MTU);
+    "+5" in run 5 is a measurement artefact (the SSH read of the counter
+    before the run timed out, so the absolute value was printed).
+  - The 5 direct **L2TP** runs were **invalid** and are not counted: the
+    harness dialled L2TP to the relay name while the IPsec SA went to the
+    exit, ppp0 never came up and the checks ran outside the VPN (exit = the
+    client host). Harness fixed (`VIA` applies to L2TP; abort when ppp0 is
+    not up or when the exit IP equals the client host).
+  - L2TP re-run, alternating relay/direct every run: 9 runs executed,
+    **9/9 PASS** (relay 5/5, direct 4/4, exit 167.233.189.79 each time);
+    run 4 NOT EXECUTED (management SSH from the test machine reset).
+  - Accounting: panel-counted bytes vs payload moved by valid runs:
+    1933 MB / 1700 MB (×1.14) and 715 MB / 612 MB (×1.17) — encapsulation
+    and ACK overhead, no double counting (×2) and no missing traffic.
+  - Strict mode restored afterwards: relay run PASS, direct arrival refused
+    (SA not up) — as intended.
+- Earlier runs on real Hetzner nodes (tunnel 6 → Vaslid-Node-Test, before
+  the fix): 30/30 PASS — the stall needs the dual-path tuple reuse, which
+  the Hetzner set-up did not produce in that run.
+- Status: **FIXED AND VERIFIED (SIMULATED topology for the EC2 side)**.
+
 ## Not executed (see known-gaps.md)
 Physical client devices other than the owner's iPhone (Android, Windows,
 macOS, IKEv2 PSK mode); Ubuntu 26.04; more than 5000 users or 2 nodes; an

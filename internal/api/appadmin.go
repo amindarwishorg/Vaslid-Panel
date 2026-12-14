@@ -520,6 +520,13 @@ func (s *Server) apiAppRefreshUser(w http.ResponseWriter, r *http.Request) {
 	if s.refreshUserAt == nil {
 		s.refreshUserAt = map[int64]int64{}
 	}
+	if len(s.refreshUserAt) > 256 { // prune: only the last 30 s matter
+		for k, at := range s.refreshUserAt {
+			if now-at >= 30 {
+				delete(s.refreshUserAt, k)
+			}
+		}
+	}
 	if at := s.refreshUserAt[id]; now-at < 30 {
 		s.refreshUserMu.Unlock()
 		writeJSON(w, 429, map[string]any{"error": "۳۰ ثانیه پس از درخواست قبلی دوباره تلاش کنید", "retry_after": 30 - (now - at)})

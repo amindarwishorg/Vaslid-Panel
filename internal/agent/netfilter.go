@@ -89,13 +89,13 @@ func (p NetPlan) egressIfaces() []string {
 	out := []string{p.MainIface}
 	var more []string
 	for _, r := range p.NICs {
-		if r.Iface != "" && !seen[r.Iface] {
+		if validIface(r.Iface) && !seen[r.Iface] {
 			seen[r.Iface] = true
 			more = append(more, r.Iface)
 		}
 	}
 	for _, i := range p.EgressIface {
-		if i != "" && !seen[i] {
+		if validIface(i) && !seen[i] {
 			seen[i] = true
 			more = append(more, i)
 		}

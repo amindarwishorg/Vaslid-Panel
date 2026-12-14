@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -189,6 +190,11 @@ func (r *AppRefreshRev) next() int64 {
 	return r.Seq
 }
 
+// appRefreshMu serialises the read-modify-write of the refresh revision
+// (security review v1.8.0 L3: a per-user retry racing "refresh all" could
+// write back the older revision and lose the global request).
+var appRefreshMu sync.Mutex
+
 // AppRefreshRevision returns the current request (Rev 0 = never).
 func (s *Store) AppRefreshRevision(ctx context.Context) AppRefreshRev {
 	var r AppRefreshRev
@@ -205,6 +211,8 @@ func (s *Store) RequestAppRefresh(ctx context.Context, spread int) (AppRefreshRe
 	if spread < 0 || spread > 3600 {
 		return AppRefreshRev{}, &ValidationError{Msg: "بازه پخش باید بین ۰ تا ۳۶۰۰ ثانیه باشد"}
 	}
+	appRefreshMu.Lock()
+	defer appRefreshMu.Unlock()
 	r := s.AppRefreshRevision(ctx)
 	r.Rev = r.next()
 	r.At, r.SpreadSeconds = s.now(), spread
@@ -216,6 +224,8 @@ func (s *Store) RequestAppRefresh(ctx context.Context, spread int) (AppRefreshRe
 // again (the admin's retry for that user): a new revision for those
 // devices only. Returns it.
 func (s *Store) RequestUserAppRefresh(ctx context.Context, userID int64) (int64, error) {
+	appRefreshMu.Lock()
+	defer appRefreshMu.Unlock()
 	r := s.AppRefreshRevision(ctx)
 	rev := r.next()
 	b, _ := json.Marshal(r)

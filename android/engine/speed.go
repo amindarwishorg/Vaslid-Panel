@@ -24,6 +24,7 @@ const (
 	speedMaxDown = 25 << 20
 	speedMaxUp   = 5 << 20
 	speedMaxTime = 20 * time.Second
+	downShare    = 60 // percent of the time left after the warm-up that the download may use
 )
 
 type speedResult struct {
@@ -62,7 +63,9 @@ func SpeedTest(endpointJSON, downURL, upURL string, downBytes, upBytes, timeoutM
 		return speedResult{DownBps: -1, UpBps: -1, Error: "start"}.json()
 	}
 	defer in.Close()
-	dial := func(ctx context.Context, network, addr string) (net.Conn, error) { return dialThrough(ctx, in, network, addr) }
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return dialThrough(ctx, in, network, addr)
+	}
 	return speedVia(dial, downURL, upURL, int64(downBytes), int64(upBytes), time.Duration(timeoutMs)*time.Millisecond).json()
 }
 
@@ -91,15 +94,24 @@ func speedVia(dial dialFunc, downURL, upURL string, down, up int64, timeout time
 		}
 	}
 	if down > 0 {
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, downURL, nil)
+		// On a slow link the download would use the whole budget and the
+		// upload would never be measured: the download gets at most
+		// downShare of the time left, and what it moved by then counts.
+		dctx, dcancel := ctx, context.CancelFunc(func() {})
+		if dl, ok := ctx.Deadline(); ok && up > 0 {
+			dctx, dcancel = context.WithDeadline(ctx, time.Now().Add(time.Until(dl)*downShare/100))
+		}
+		req, _ := http.NewRequestWithContext(dctx, http.MethodGet, downURL, nil)
 		t := time.Now()
 		resp, err := cl.Do(req)
 		if err != nil {
+			dcancel()
 			r.Error = errCode(err)
 			return r
 		}
 		n, _ := io.Copy(io.Discard, io.LimitReader(resp.Body, down))
 		resp.Body.Close()
+		dcancel()
 		r.DownBytes = n
 		if d := time.Since(t); n > 0 && d > 0 {
 			r.DownBps = int64(float64(n*8) / d.Seconds())

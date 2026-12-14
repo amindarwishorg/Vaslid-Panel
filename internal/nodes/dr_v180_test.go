@@ -27,7 +27,7 @@ import (
 //  5. quota consumed  6. the database deleted entirely (files gone)
 //  7. the old backup restored  8. the revoked device's link and
 //     credentials refused  9. quota not re-granted (gap reconciled once)
-// 10. the allowed users and devices work, the panel is fenced (new
+//  10. the allowed users and devices work, the panel is fenced (new
 //     generation). The node stands for every node: it holds the newer
 //     state and the usage counters the lost panel acknowledged.
 func TestDisasterRecoveryWithoutLiveDB(t *testing.T) {

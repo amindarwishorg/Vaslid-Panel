@@ -171,3 +171,37 @@ func TestPoolAddrOnItsOwnENI(t *testing.T) {
 		t.Fatalf("not added to its ENI: %+v\n%s", obs[1], c)
 	}
 }
+
+// Security review v1.8.0 L4: an out-of-range subnet from the metadata
+// service (a /0 would install a route covering everything) is refused, and
+// a host without a metadata service is not asked again on every apply.
+func TestEC2AddrForValidatesIMDS(t *testing.T) {
+	for _, cidr := range []string{"0.0.0.0/0", "10.0.0.0/7", "fd00::/64"} {
+		srv := fakeIMDS(t, map[string]string{
+			"instance-id":              "i-1",
+			"network/interfaces/macs/": "0a:00:00:00:00:01/",
+			"network/interfaces/macs/0a:00:00:00:00:01/local-ipv4s":            "172.31.0.5",
+			"network/interfaces/macs/0a:00:00:00:00:01/subnet-ipv4-cidr-block": cidr,
+		})
+		root := t.TempDir()
+		d := filepath.Join(root, "sys/class/net/ens5")
+		os.MkdirAll(d, 0o755)
+		os.WriteFile(filepath.Join(d, "address"), []byte("0a:00:00:00:00:01\n"), 0o644)
+		a := &Agent{Cfg: Config{IMDSBase: srv.URL, SysRoot: root}, Runner: &FakeRunner{}}
+		if oa, ec2, err := a.ec2AddrFor(context.Background(), "172.31.0.5"); !ec2 || err == nil {
+			t.Fatalf("%s accepted: %+v %v %v", cidr, oa, ec2, err)
+		}
+	}
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits++; w.WriteHeader(404) }))
+	defer srv.Close()
+	a := &Agent{Cfg: Config{IMDSBase: srv.URL}, Runner: &FakeRunner{}}
+	for i := 0; i < 3; i++ {
+		if _, ec2, _ := a.ec2AddrFor(context.Background(), "10.0.0.5"); ec2 {
+			t.Fatal("not EC2")
+		}
+	}
+	if first := hits; first == 0 || first > 3 {
+		t.Fatalf("metadata asked %d times for 3 lookups", first)
+	}
+}
