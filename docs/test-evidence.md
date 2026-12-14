@@ -3411,6 +3411,37 @@ differences only in runtime fields (`hosts.ping_at`, `nodes.last_sync_at`,
 setting: the new renderer). Backup/restore on schema 19: integration tests
 (`internal/backup`, CI); not repeated on the real server this session.
 
+### v1.7.0-rc.1 and v1.7.0 (stable) from the official releases (tag 2d26690, PR #21)
+
+- Release workflow: both tags built and published by CI; `SHA256SUMS` OK;
+  build provenance (`gh attestation verify`) bound to `refs/tags/v1.7.0-rc.1`
+  and `refs/tags/v1.7.0`, commit 2d26690.
+- App from the tag (clean worktree): `1.4.0-rc.5` (RC) and `1.4.0` (stable),
+  signer `f9d8b662…`; the APK downloaded from the RC release is
+  byte-identical to the local build and matches `Vaslid-VPN-SHA256SUMS`.
+- Test panel and the three nodes updated with the published
+  `update-panel.sh` / `update-node.sh` (sha256-pinned), rc.1 then v1.7.0:
+  `vaslid-panel v1.7.0 (2d26690) schema v19`, agents `v1.7.0 (2d26690)`,
+  tunnel carriers and framers active, 0 failed units.
+- **Matrix on rc.1** (app engine, all five test users): app1 53/53,
+  own1 29/29, ded1 28/28, pub1 24/24, shared1 53/53 PASS (2 UNSUPPORTED
+  each, by design). IPsec (11 + L2TP): 10 PASS at once; `60` and `73`
+  failed the first run (see below), repeat 60 PASS ×4.
+- **Stability, 30 min on rc.1**: 20 rounds × 9 endpoints (the owner's
+  WireGuard/Hysteria2 endpoints, obfuscated Hysteria2, wg-reality and
+  wg-hysteria2 tunnels, Xray) = **180/180 PASS**; panel RSS 33 → 32 MB,
+  agents 10–12 MB, 0 panic/fatal, 0 error-level agent log lines, 0 failed
+  units.
+- **Official APK (rc.5) on the emulator**: install over rc.4, sign-in (own1),
+  connected, verified exit 91.107.255.138, notification with speed — PASS.
+- **Open: intermittent download stall of IPsec clients through tunnel 4
+  (wg-hysteria2 → ip4)**: SA up, DNS, upload and HTTPS POST fine, a 20 MB
+  download stayed at 0 bytes for 30 s — once without other load about 15
+  minutes after the node update restarted the carriers, twice while the
+  stability run saturated the same tunnel. Afterwards 10/10 clean runs
+  (IKEv2 and XAuth) without parallel load, no fragmentation or xfrm error
+  deltas on the exit. Known gap 80.
+
 **Not executed this session:** physical phone (owner list in docs/v1.7.0-plan.md);
 three ENIs (needs AWS sign-in); long stability runs.
 
