@@ -5,7 +5,7 @@ import { ref, computed, onMounted } from 'vue'
 import Switch from '../components/Switch.vue'
 import UserApp from '../components/UserApp.vue'
 import { get, put, post, del, act, confirmBox, can, toast, session } from '../lib/api.js'
-import { t } from '../lib/i18n.js'
+import { t, statusLabel } from '../lib/i18n.js'
 import { toFa, ago, formatBytes } from '../lib/format.js'
 import { formatJalali } from '../lib/jalali.js'
 
@@ -42,7 +42,26 @@ const upload = ref({ file: null, flavor: 'direct', notes_fa: '', notes_en: '', m
 const refreshStatus = ref(null)
 const refreshSpread = ref(120)
 const statusLabels = { applied: 'اعمال شد', received: 'دریافت شد', failed: 'ناموفق', prepared: 'آماده (در انتظار اپ)', offline: 'آفلاین', unsupported: 'پشتیبانی نمی‌شود (اپ قدیمی)' }
-async function loadRefreshStatus() { refreshStatus.value = await get('/app/refresh-status') }
+async function loadRefreshStatus() { refreshStatus.value = await get('/app/refresh-status'); await loadRefreshUsers() }
+// v1.8.0: the refresh per user, paged (the panel builds every device's configuration)
+const refreshUsers = ref(null)
+const refreshFilter = ref('')
+const refreshUserStatus = { updated: 'به‌روز', pending: 'در انتظار', failed: 'ناموفق', offline: 'آفلاین (به‌روز نیست)', unsupported: 'اپ قدیمی' }
+async function loadRefreshUsers(more = false) {
+  const off = more && refreshUsers.value ? refreshUsers.value.users.length : 0
+  const r = await get(`/app/refresh-users?offset=${off}&limit=100`)
+  if (more && refreshUsers.value) {
+    refreshUsers.value.users.push(...r.users)
+    for (const [k, n] of Object.entries(r.counts || {})) refreshUsers.value.counts[k] = (refreshUsers.value.counts[k] || 0) + n
+  } else refreshUsers.value = r
+}
+const shownRefreshUsers = computed(() => (refreshUsers.value?.users || []).filter((u) => !refreshFilter.value || u.refresh === refreshFilter.value))
+const refreshProgress = computed(() => { const r = refreshUsers.value; if (!r || !r.users.length) return 0; return Math.round(100 * (r.counts.updated || 0) / r.users.length) })
+async function retryUser(u) {
+  const out = await act(() => post(`/app/refresh-users/${u.id}`), t('درخواست ثبت شد'))
+  if (out) await loadRefreshUsers()
+}
+const minRev = (devs, k) => devs.length ? Math.min(...devs.map((d) => d[k])) : 0
 async function refreshAll() {
   if (!(await confirmBox(t('همه اپ‌ها سرورها و پروتکل‌های خود را دوباره دریافت کنند؟ اعتبارنامه‌ای عوض نمی‌شود و کسی از حساب خارج نمی‌شود.')))) return
   const r = await act(() => post('/app/refresh-all', { spread_seconds: Number(refreshSpread.value) || 0 }), t('درخواست ثبت شد'))
@@ -225,6 +244,33 @@ const evLabel = (k) => ({
           <table class="t small resp"><thead><tr><th>{{ t('کاربر') }}</th><th>{{ t('دستگاه') }}</th><th>{{ t('نسخه') }}</th><th>{{ t('وضعیت') }}</th></tr></thead>
             <tbody><tr v-for="d in refreshStatus.devices" :key="d.device_id"><td>{{ d.username }}</td><td>{{ d.name }}</td><td class="ltr">{{ d.app_version }}</td>
               <td>{{ t(statusLabels[d.status]) }}<span v-if="d.error" class="muted"> · {{ d.error }}</span></td></tr></tbody></table>
+        </div>
+        <div v-if="refreshUsers" data-testid="refresh-users" style="margin-top:10px">
+          <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:6px">
+            <b>{{ t('وضعیت هر کاربر') }} ({{ toFa(refreshUsers.total) }})</b>
+            <span class="row" style="gap:6px;flex-wrap:wrap">
+              <button class="sm" :class="{ primary: !refreshFilter }" @click="refreshFilter = ''">{{ t('همه') }}</button>
+              <button v-for="(l, k) in refreshUserStatus" :key="k" class="sm" :class="{ primary: refreshFilter === k }" @click="refreshFilter = k" :data-testid="'refresh-users-filter-' + k">{{ t(l) }}: {{ toFa(refreshUsers.counts[k] || 0) }}</button>
+            </span>
+          </div>
+          <div class="progress" :title="toFa(refreshProgress) + '%'" data-testid="refresh-users-progress"><div :style="{ width: refreshProgress + '%' }"></div></div>
+          <div class="muted small">{{ t('«به‌روز» فقط وقتی که همه دستگاه‌های گزارش‌دهنده پیکربندی فعلی را گرفته و درخواست را اعمال کرده باشند؛ دستگاه آفلاین هرگز به‌روز نشان داده نمی‌شود. «تلاش دوباره» فقط از دستگاه‌های همین کاربر می‌خواهد دوباره دریافت کنند (حداکثر هر ۳۰ ثانیه).') }}</div>
+          <div class="table-wrap">
+            <table class="t small resp"><thead><tr><th>{{ t('کاربر') }}</th><th>{{ t('وضعیت') }}</th><th>{{ t('دستگاه‌ها (آنلاین)') }}</th><th>{{ t('سرورهای قابل استفاده') }}</th><th>{{ t('پروتکل‌ها') }}</th><th>{{ t('نودها') }}</th><th>{{ t('درخواست / اعمال‌شده') }}</th><th>{{ t('آخرین دریافت') }}</th><th></th></tr></thead>
+              <tbody><tr v-for="u in shownRefreshUsers" :key="u.id" :data-testid="'refresh-user-' + u.username">
+                <td>{{ u.username }}<span v-if="u.status !== 'active'" class="muted"> · {{ statusLabel(u.status) }}</span></td>
+                <td :data-testid="'refresh-user-status-' + u.username"><span class="chip" :class="{ ok: u.refresh === 'updated', bad: u.refresh === 'failed' }">{{ t(refreshUserStatus[u.refresh] || u.refresh) }}</span>
+                  <div v-for="d in u.devices.filter((x) => x.error)" :key="d.id" class="muted">{{ d.name }}: {{ d.error }}</div></td>
+                <td>{{ toFa(u.devices.length) }} ({{ toFa(u.online) }})</td>
+                <td>{{ toFa(u.endpoints) }}</td>
+                <td class="ltr">{{ u.protocols.join(', ') }}</td>
+                <td>{{ u.nodes.join('، ') }}</td>
+                <td>{{ toFa(minRev(u.devices, 'target_rev')) }} / {{ toFa(minRev(u.devices, 'applied_rev')) }}</td>
+                <td>{{ u.last_fetch ? ago(u.last_fetch) : '—' }}</td>
+                <td><button class="sm" @click="retryUser(u)" v-if="u.refresh !== 'unsupported'" :data-testid="'refresh-user-retry-' + u.username">{{ t('تلاش دوباره') }}</button></td>
+              </tr></tbody></table>
+          </div>
+          <button class="sm" v-if="refreshUsers.users.length < refreshUsers.total" @click="loadRefreshUsers(true)">{{ t('بیشتر') }}</button>
         </div>
       </div>
       <div v-if="settings && !releases.some((r) => r.active && r.flavor === 'direct')" class="alert">{{ t('هنوز نسخه فعالی بارگذاری نشده است؛ دکمه دانلود در صفحه اشتراک نمایش داده نمی‌شود.') }}</div>
@@ -506,6 +552,10 @@ const evLabel = (k) => ({
 
 <style scoped>
 .app-preview { margin-top: 10px; max-width: 320px; border: 1px solid var(--border, #ddd); border-radius: 14px; padding: 12px; display: flex; flex-direction: column; gap: 6px; }
+.progress { height: 6px; background: var(--border, #e5e7eb); border-radius: 3px; overflow: hidden; margin: 6px 0; }
+.progress > div { height: 100%; background: var(--ok, #0E9F6E); }
+.chip.ok { color: var(--ok, #0E9F6E); }
+.chip.bad { color: var(--danger, #c0392b); }
 .pv-link { color: var(--primary, #2563EB); }
 .pv-state { font-size: 1.2em; font-weight: 600; color: var(--ok, #0E9F6E); }
 .pv-tabs { display: flex; justify-content: space-around; border-top: 1px solid var(--border, #ddd); padding-top: 6px; font-size: .85em; }

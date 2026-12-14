@@ -771,3 +771,75 @@ func TestAppRefreshAllAndPopups(t *testing.T) {
 		t.Fatalf("account settings: %v", s)
 	}
 }
+
+// v1.8.0: the per-user refresh view and the per-user retry.
+func TestAppRefreshUsers(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	h.login("owner", "owner-password-1", "")
+	u, _ := h.s.CreateUser(ctx, store.UserInput{Username: "perusr"}, 0)
+	code, _ := h.s.SetLoginCode(ctx, u.ID, "")
+	h.s.PatchAppAccess(ctx, u.ID, store.AppAccessPatch{MaxDevices: ptr(5)})
+	a, b := newAppDev(h), newAppDev(h)
+	a.enroll(code)
+	b.enroll(code)
+	h.s.TouchAppDevice(ctx, a.id, "198.51.100.7", "1.5.0", 1_005_000, "", "", 0)
+	h.s.TouchAppDevice(ctx, b.id, "198.51.100.8", "1.5.0", 1_005_000, "", "", 0)
+	row := func() map[string]any {
+		st, m := h.do("GET", "/api/app/refresh-users", nil, false)
+		if st != 200 {
+			t.Fatalf("refresh-users: %d %v", st, m)
+		}
+		for _, r := range m["users"].([]any) {
+			if r := r.(map[string]any); r["username"] == "perusr" {
+				return r
+			}
+		}
+		t.Fatal("user missing")
+		return nil
+	}
+	if r := row(); r["refresh"] != "pending" || r["online"].(float64) != 2 || len(r["devices"].([]any)) != 2 {
+		t.Fatalf("before any fetch: %v", r)
+	}
+	// one device fetches: the other still pending
+	a.call("GET", "/api/app/v1/config", nil, a.access)
+	if r := row(); r["refresh"] != "pending" || r["last_fetch"].(float64) == 0 {
+		t.Fatalf("one fetched: %v", r)
+	}
+	b.call("GET", "/api/app/v1/config", nil, b.access)
+	if r := row(); r["refresh"] != "updated" {
+		t.Fatalf("both fetched: %v", r)
+	}
+	// retry for this user: a revision for its devices only, throttled
+	st, m := h.do("POST", fmt.Sprintf("/api/app/refresh-users/%d", u.ID), nil, true)
+	if st != 200 {
+		t.Fatalf("retry: %d %v", st, m)
+	}
+	rev := m["rev"].(float64)
+	if st, _ := h.do("POST", fmt.Sprintf("/api/app/refresh-users/%d", u.ID), nil, true); st != 429 {
+		t.Fatalf("second retry within 30 s: %d", st)
+	}
+	_, s := a.call("POST", "/api/app/v1/state", map[string]any{"state": "connected"}, a.access)
+	if s["refresh_rev"].(float64) != rev {
+		t.Fatalf("device not asked: %v", s)
+	}
+	if r := row(); r["refresh"] != "pending" {
+		t.Fatalf("after retry: %v", r)
+	}
+	for _, d := range []*appDev{a, b} {
+		d.call("GET", "/api/app/v1/config", nil, d.access)
+		d.call("POST", "/api/app/v1/state", map[string]any{"state": "connected", "applied_rev": rev}, d.access)
+	}
+	if r := row(); r["refresh"] != "updated" {
+		t.Fatalf("after apply: %v", r)
+	}
+	// a device that goes offline before the next change is never "updated"
+	h.s.DB.Exec(`UPDATE app_devices SET last_seen_at=? WHERE id=?`, time.Now().Unix()-3600, b.id)
+	h.s.DB.Exec(`UPDATE app_devices SET cfg_version='old' WHERE id=?`, b.id)
+	if r := row(); r["refresh"] != "offline" {
+		t.Fatalf("offline device with an old configuration: %v", r)
+	}
+	if st, _ := h.do("POST", "/api/app/refresh-users/999999", nil, true); st != 400 {
+		t.Fatalf("user without devices: %d", st)
+	}
+}

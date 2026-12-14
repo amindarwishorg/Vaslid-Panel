@@ -2,10 +2,12 @@ package api
 
 import (
 	"net/http"
+	"sort"
 	"strconv"
 
 	"github.com/amindarwishorg/vaslid-panel/internal/auth"
 	"github.com/amindarwishorg/vaslid-panel/internal/store"
+	"github.com/amindarwishorg/vaslid-panel/internal/subscription"
 )
 
 // Admin side of the Vaslid app (v1.3.0): settings, statistics, releases,
@@ -20,6 +22,8 @@ func (s *Server) appAdminRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/app/popups/{name}/reset", need(auth.PermSettings, s.apiAppPopupReset))
 	m.HandleFunc("POST /api/app/refresh-all", need(auth.PermUsers, s.apiAppRefreshAll))
 	m.HandleFunc("GET /api/app/refresh-status", need(auth.PermUsers, s.apiAppRefreshStatus))
+	m.HandleFunc("GET /api/app/refresh-users", need(auth.PermUsers, s.apiAppRefreshUsers))
+	m.HandleFunc("POST /api/app/refresh-users/{id}", need(auth.PermUsers, s.apiAppRefreshUser))
 	m.HandleFunc("GET /api/app/stats", need(auth.PermUsers, s.apiAppStats))
 	m.HandleFunc("GET /api/app/events", need(auth.PermUsers, s.apiAppEvents))
 	m.HandleFunc("GET /api/app/devices", need(auth.PermUsers, s.apiAppDevices))
@@ -403,4 +407,131 @@ func (s *Server) apiAppRefreshStatus(w http.ResponseWriter, r *http.Request) {
 		devs = []store.AppRefreshDevice{}
 	}
 	writeJSON(w, 200, map[string]any{"revision": rev, "counts": counts, "devices": devs})
+}
+
+// apiAppRefreshUsers (v1.8.0) is the per-user view of the refresh: every
+// user with app devices, what the app gets now (usable endpoints, their
+// protocols and nodes) and, per device, the revision asked, received and
+// applied, when it last fetched and whether that was the current
+// configuration. Paged (limit 100): it builds each device's configuration.
+func (s *Server) apiAppRefreshUsers(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit <= 0 || limit > 100 {
+		limit = 100
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	byUser, err := s.S.AppRefreshUserDevices(ctx)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	ids := make([]int64, 0, len(byUser))
+	for id := range byUser {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	total := len(ids)
+	if offset > total {
+		offset = total
+	}
+	ids = ids[offset:min(total, offset+limit)]
+	type userRow struct {
+		ID        int64                        `json:"id"`
+		Username  string                       `json:"username"`
+		Status    string                       `json:"status"` // user status (active, limited...)
+		Refresh   string                       `json:"refresh"`
+		Endpoints int                          `json:"endpoints"`
+		Protocols []string                     `json:"protocols"`
+		Nodes     []string                     `json:"nodes"`
+		Devices   []store.AppRefreshUserDevice `json:"devices"`
+		Online    int                          `json:"online"`
+		LastFetch int64                        `json:"last_fetch"`
+	}
+	rows := []userRow{}
+	counts := map[string]int{}
+	for _, id := range ids {
+		u, err := s.S.GetUser(ctx, id)
+		if err != nil {
+			continue
+		}
+		row := userRow{ID: id, Username: u.Username, Status: u.Status, Devices: byUser[id], Protocols: []string{}, Nodes: []string{}}
+		current := map[int64]string{}
+		if store.Allowed(u.Status) {
+			if sc, err := subscription.Load(ctx, s.S, u); err == nil {
+				meta := s.hostMeta(ctx, sc)
+				protos, nodes := map[string]bool{}, map[string]bool{}
+				for _, e := range sc.AppConfigFor(meta, nil).Endpoints {
+					if e.Reason != "" {
+						continue // the app cannot use it
+					}
+					row.Endpoints++
+					if p := e.Variant; p != "" && !protos[p] {
+						protos[p] = true
+						row.Protocols = append(row.Protocols, p)
+					} else if p == "" && !protos[e.Protocol] {
+						protos[e.Protocol] = true
+						row.Protocols = append(row.Protocols, e.Protocol)
+					}
+					if e.NodeName != "" && !nodes[e.NodeName] {
+						nodes[e.NodeName] = true
+						row.Nodes = append(row.Nodes, e.NodeName)
+					}
+				}
+				for _, d := range row.Devices {
+					dev, _ := s.S.DeviceCredOf(ctx, d.ID)
+					current[d.ID] = sc.AppConfigFor(meta, dev).Version
+				}
+			}
+		} else {
+			for _, d := range row.Devices {
+				current[d.ID] = "blocked-" + u.Status
+			}
+		}
+		for _, d := range row.Devices {
+			if d.Online {
+				row.Online++
+			}
+			if d.FetchedAt > row.LastFetch {
+				row.LastFetch = d.FetchedAt
+			}
+		}
+		row.Refresh = store.AppRefreshUserStatus(row.Devices, current)
+		counts[row.Refresh]++
+		rows = append(rows, row)
+	}
+	writeJSON(w, 200, map[string]any{"users": rows, "total": total, "offset": offset, "limit": limit, "counts": counts,
+		"revision": s.S.AppRefreshRevision(ctx)})
+}
+
+// apiAppRefreshUser (v1.8.0): retry one user: their app devices fetch
+// again at their next report. At most once per 30 s per user.
+func (s *Server) apiAppRefreshUser(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, &store.ValidationError{Msg: "شناسه نامعتبر"})
+		return
+	}
+	now := s.S.Now().Unix()
+	s.refreshUserMu.Lock()
+	if s.refreshUserAt == nil {
+		s.refreshUserAt = map[int64]int64{}
+	}
+	if at := s.refreshUserAt[id]; now-at < 30 {
+		s.refreshUserMu.Unlock()
+		writeJSON(w, 429, map[string]any{"error": "۳۰ ثانیه پس از درخواست قبلی دوباره تلاش کنید", "retry_after": 30 - (now - at)})
+		return
+	}
+	s.refreshUserAt[id] = now
+	s.refreshUserMu.Unlock()
+	rev, err := s.S.RequestUserAppRefresh(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.audit(r, "app_refresh_user", strconv.FormatInt(id, 10), "rev "+strconv.FormatInt(rev, 10))
+	writeJSON(w, 200, map[string]any{"rev": rev})
 }

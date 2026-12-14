@@ -176,6 +176,17 @@ type AppRefreshRev struct {
 	// SpreadSeconds: the apps spread their fetch over this window (random
 	// delay), so the panel is not hit by every phone in the same second.
 	SpreadSeconds int `json:"spread_seconds"`
+	// Seq (v1.8.0): the last revision handed out, global or per user;
+	// revisions only grow, so an app applies each one once.
+	Seq int64 `json:"seq,omitempty"`
+}
+
+func (r *AppRefreshRev) next() int64 {
+	if r.Seq < r.Rev {
+		r.Seq = r.Rev
+	}
+	r.Seq++
+	return r.Seq
 }
 
 // AppRefreshRevision returns the current request (Rev 0 = never).
@@ -195,10 +206,123 @@ func (s *Store) RequestAppRefresh(ctx context.Context, spread int) (AppRefreshRe
 		return AppRefreshRev{}, &ValidationError{Msg: "بازه پخش باید بین ۰ تا ۳۶۰۰ ثانیه باشد"}
 	}
 	r := s.AppRefreshRevision(ctx)
-	r.Rev++
+	r.Rev = r.next()
 	r.At, r.SpreadSeconds = s.now(), spread
 	b, _ := json.Marshal(r)
 	return r, s.SetSetting(ctx, SetAppRefreshRev, string(b))
+}
+
+// RequestUserAppRefresh (v1.8.0) asks the app devices of one user to fetch
+// again (the admin's retry for that user): a new revision for those
+// devices only. Returns it.
+func (s *Store) RequestUserAppRefresh(ctx context.Context, userID int64) (int64, error) {
+	r := s.AppRefreshRevision(ctx)
+	rev := r.next()
+	b, _ := json.Marshal(r)
+	if err := s.SetSetting(ctx, SetAppRefreshRev, string(b)); err != nil {
+		return 0, err
+	}
+	res, err := s.DB.ExecContext(ctx, `UPDATE app_devices SET cfg_rev_wanted=? WHERE user_id=? AND revoked_at IS NULL AND kind='app'`, rev, userID)
+	if err != nil {
+		return 0, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return 0, &ValidationError{Msg: "این کاربر دستگاه فعالی در اپ ندارد"}
+	}
+	return rev, nil
+}
+
+// AppRefreshTarget is the revision a device must reach: the global request
+// or one asked of it alone, whichever is newer.
+func (s *Store) AppRefreshTarget(ctx context.Context, devID int64) int64 {
+	t := s.AppRefreshRevision(ctx).Rev
+	var w int64
+	s.DB.QueryRowContext(ctx, `SELECT cfg_rev_wanted FROM app_devices WHERE id=?`, devID).Scan(&w)
+	if w > t {
+		t = w
+	}
+	return t
+}
+
+// MarkAppConfigFetched records when a device fetched its endpoints and the
+// digest it got (v1.8.0).
+func (s *Store) MarkAppConfigFetched(ctx context.Context, devID int64, version string) {
+	s.DB.ExecContext(ctx, `UPDATE app_devices SET cfg_fetched_at=?, cfg_version=? WHERE id=?`, s.now(), clipText(version, 80), devID)
+}
+
+// AppRefreshUserDevice is what the per-user view needs of one device.
+type AppRefreshUserDevice struct {
+	ID         int64  `json:"id"`
+	UserID     int64  `json:"-"`
+	Name       string `json:"name"`
+	AppVersion string `json:"app_version"`
+	Build      int    `json:"-"`
+	Online     bool   `json:"online"`
+	LastSeen   *int64 `json:"last_seen_at"`
+	FetchedAt  int64  `json:"fetched_at"`
+	Version    string `json:"-"`
+	Target     int64  `json:"target_rev"`
+	Received   int64  `json:"received_rev"`
+	Applied    int64  `json:"applied_rev"`
+	Error      string `json:"error,omitempty"`
+}
+
+// AppRefreshUserDevices lists the active app devices of the users with
+// ids (all users when ids is empty), grouped by user.
+func (s *Store) AppRefreshUserDevices(ctx context.Context) (map[int64][]AppRefreshUserDevice, error) {
+	global := s.AppRefreshRevision(ctx).Rev
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, user_id, name, app_version, app_build, last_seen_at, cfg_fetched_at, cfg_version,
+		cfg_rev_wanted, cfg_rev_received, cfg_rev_applied, cfg_rev_error
+		FROM app_devices WHERE revoked_at IS NULL AND kind='app' ORDER BY user_id, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64][]AppRefreshUserDevice{}
+	now := s.now()
+	for rows.Next() {
+		var d AppRefreshUserDevice
+		if err := rows.Scan(&d.ID, &d.UserID, &d.Name, &d.AppVersion, &d.Build, &d.LastSeen, &d.FetchedAt, &d.Version,
+			&d.Target, &d.Received, &d.Applied, &d.Error); err != nil {
+			return nil, err
+		}
+		if d.Target < global {
+			d.Target = global
+		}
+		d.Online = d.LastSeen != nil && now-*d.LastSeen <= int64(OfflineAfter.Seconds())
+		out[d.UserID] = append(out[d.UserID], d)
+	}
+	return out, rows.Err()
+}
+
+// AppRefreshUserStatus is one user's state (v1.8.0): updated only when
+// every device that reports has the current configuration; an offline
+// device never counts as updated.
+func AppRefreshUserStatus(devs []AppRefreshUserDevice, current map[int64]string) string {
+	st := "updated"
+	any := false
+	for _, d := range devs {
+		if d.Build > 0 && d.Build < AppRefreshMinBuild {
+			continue // too old to report: not counted
+		}
+		any = true
+		upToDate := d.Version != "" && d.Version == current[d.ID] && (d.Target == 0 || d.Applied >= d.Target)
+		switch {
+		case d.Error != "" && d.Received >= d.Target && d.Applied < d.Target:
+			return "failed"
+		case upToDate:
+		case !d.Online:
+			if st == "updated" {
+				st = "offline"
+			}
+		default:
+			st = "pending"
+		}
+	}
+	if !any {
+		return "unsupported"
+	}
+	return st
 }
 
 // MarkAppConfigReceived records that a device fetched /config at rev.
@@ -250,7 +374,7 @@ func (s *Store) AppRefreshStatus(ctx context.Context) (AppRefreshRev, map[string
 	rev := s.AppRefreshRevision(ctx)
 	counts := map[string]int{"applied": 0, "received": 0, "failed": 0, "prepared": 0, "offline": 0, "unsupported": 0}
 	rows, err := s.DB.QueryContext(ctx, `SELECT d.id, d.user_id, u.username, d.name, d.app_version, d.app_build, d.last_seen_at,
-		d.cfg_rev_received, d.cfg_rev_applied, d.cfg_rev_error, d.cfg_rev_at
+		d.cfg_rev_received, d.cfg_rev_applied, d.cfg_rev_error, d.cfg_rev_at, d.cfg_rev_wanted
 		FROM app_devices d JOIN users u ON u.id=d.user_id
 		WHERE d.revoked_at IS NULL AND d.kind='app' ORDER BY u.username, d.id`)
 	if err != nil {
@@ -262,18 +386,22 @@ func (s *Store) AppRefreshStatus(ctx context.Context) (AppRefreshRev, map[string
 	for rows.Next() {
 		var d AppRefreshDevice
 		var build int
-		var recv, appl int64
-		if err := rows.Scan(&d.DeviceID, &d.UserID, &d.Username, &d.Name, &d.AppVersion, &build, &d.LastSeen, &recv, &appl, &d.Error, &d.At); err != nil {
+		var recv, appl, wanted int64
+		if err := rows.Scan(&d.DeviceID, &d.UserID, &d.Username, &d.Name, &d.AppVersion, &build, &d.LastSeen, &recv, &appl, &d.Error, &d.At, &wanted); err != nil {
 			return rev, counts, nil, err
 		}
+		target := rev.Rev
+		if wanted > target {
+			target = wanted // v1.8.0: a retry for this user
+		}
 		switch {
-		case rev.Rev > 0 && appl >= rev.Rev:
+		case target > 0 && appl >= target:
 			d.Status, d.Error = "applied", ""
 		case build > 0 && build < AppRefreshMinBuild:
 			d.Status = "unsupported"
-		case rev.Rev > 0 && d.Error != "" && recv >= rev.Rev:
+		case target > 0 && d.Error != "" && recv >= target:
 			d.Status = "failed"
-		case rev.Rev > 0 && recv >= rev.Rev:
+		case target > 0 && recv >= target:
 			d.Status = "received"
 		case d.LastSeen == nil || now-*d.LastSeen > int64(OfflineAfter.Seconds()):
 			d.Status = "offline"

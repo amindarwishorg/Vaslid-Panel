@@ -12,6 +12,23 @@ if (typeof document !== 'undefined') watchEffect(() => {
 })
 
 export const en = {
+  // v1.8.0: refresh per user
+  "به‌روز": "Updated",
+  "در انتظار": "Pending",
+  "ناموفق": "Failed",
+  "آفلاین (به‌روز نیست)": "Offline (not updated)",
+  "اپ قدیمی": "Old app",
+  "وضعیت هر کاربر": "Per user",
+  "همه": "All",
+  "«به‌روز» فقط وقتی که همه دستگاه‌های گزارش‌دهنده پیکربندی فعلی را گرفته و درخواست را اعمال کرده باشند؛ دستگاه آفلاین هرگز به‌روز نشان داده نمی‌شود. «تلاش دوباره» فقط از دستگاه‌های همین کاربر می‌خواهد دوباره دریافت کنند (حداکثر هر ۳۰ ثانیه).": "\"Updated\" only when every reporting device fetched the current configuration and applied the request; an offline device is never shown as updated. \"Retry\" asks only this user's devices to fetch again (at most every 30 seconds).",
+  "دستگاه‌ها (آنلاین)": "Devices (online)",
+  "سرورهای قابل استفاده": "Usable servers",
+  "پروتکل‌ها": "Protocols",
+  "نودها": "Nodes",
+  "درخواست / اعمال‌شده": "Asked / applied",
+  "آخرین دریافت": "Last fetch",
+  "تلاش دوباره": "Retry",
+  "بیشتر": "More",
   // v1.8.0: refresh schedule
   "دوره‌ای در پس‌زمینه": "Periodically in the background",
   "دقیقه": "minutes",

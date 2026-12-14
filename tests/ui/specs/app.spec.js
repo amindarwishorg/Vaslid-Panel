@@ -197,3 +197,13 @@ test('APP-07 v1.8.0 refresh schedule: background in hours, while active in minut
   const s = await api.get('/app/settings')
   await api.put('/app/settings', { ...s, refresh: { ...s.refresh, interval_minutes: 0, active_minutes: 0 } })
 })
+
+test('APP-08 v1.8.0 refresh per user: the table, filters and progress render with the API total (statuses and retry: TestAppRefreshUsers)', async ({ page, api }) => {
+  await open(page, '#/app', '/api/app/stats')
+  const users = page.getByTestId('refresh-users')
+  await expect(users).toBeVisible()
+  await expect(page.getByTestId('refresh-users-progress')).toBeVisible()
+  // the API's view and the page agree (no app device yet in a fresh panel: empty list is fine)
+  const r = await api.get('/app/refresh-users')
+  await expect(users).toContainText(String(r.total).replace(/\d/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[d]))
+})
