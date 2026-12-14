@@ -481,6 +481,6 @@ Supported: Ubuntu 24.04 (amd64/arm64) for panel and nodes; validated with up to
     session 20, on rc.1 and stable. During a stall the exit counts
     `IpFragFails` and sends ICMP "fragmentation needed", so a full-size
     packet towards the client takes a 1280-MTU path; the other IPsec
-    addresses never stalled. Workaround: clients on ip4 use inner MTU 1280
-    (10/10 clean). Root cause open. PARTIAL.
+    addresses never stalled. One run with inner MTU 1280 on ip4 was clean
+    (a single run: not yet a proven workaround). Root cause open. PARTIAL.
 
