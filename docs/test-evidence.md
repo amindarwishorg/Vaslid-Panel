@@ -3535,6 +3535,75 @@ Hetzner test server Vaslid-Node2-Test). Such results are marked
   the Hetzner set-up did not produce in that run.
 - Status: **FIXED AND VERIFIED (SIMULATED topology for the EC2 side)**.
 
+### Endpoint matrix (§8) — real Hetzner nodes, app engine (Y-10…Y-14)
+
+`android/engine/cmd/epmatrix` (the app's own engine and Xray 26.11.9) run on
+the test panel host (datacentre link), signed in through the App API as a
+new app device of the test user `v180app`. Receiver-counted 8 MB up and
+down per endpoint, exit IP compared with the expected IP.
+
+| Path | Endpoints | Result |
+|---|---|---|
+| Direct, Vaslid-Node-Test primary (Trojan gRPC/TCP, VLESS gRPC-Reality/TCP-Reality/TCP-TLS/WS-TLS, VMess TCP/WS-TLS, SS-2022, SS-AES, Hysteria2, WireGuard) | 12 | 12/12 PASS |
+| Direct, `vless-ws-none` | 1 | refused by the app (plain, unencrypted transport): by design, NOT APPLICABLE |
+| IKEv2 / XAuth / L2TP on the primary (IPsec harness, strongSwan + xl2tpd) | 3 | 3/3 PASS (exit, DNS, 8 MB up, 20 MB down, HTTPS POST) |
+| Tunnel **wg-reality** (relay → fip2) | 8 | 8/8 PASS, exit 167.233.177.86 |
+| Tunnel **wg-hysteria2** (relay → fip3) | 7 | 7/7 PASS, exit 167.233.182.241 |
+| Tunnel **wireguard** (same tunnel, engine switched) | 7 | 7/7 PASS |
+| Tunnel **ipsec** (same tunnel, engine switched) | 7 | 7/7 PASS |
+| IPsec clients through a relay | — | gap-80 runs above (tunnel 7, IKEv2/XAuth/L2TP) |
+
+The IPsec entries of fip2/fip3 stay direct while tunnel 7 holds UDP
+500/4500 on the relay's ingress address (documented: IPsec ports cannot be
+remapped). Accounting for `v180app` after all runs: 984 MB counted for
+≈ 900 MB of payload plus checks — no double counting.
+
+Runs from the test machine itself (Mac) are **not** valid throughput
+evidence: its uplink measured 31 kB/s without any VPN and its traffic goes
+through a local proxy (ICMP to Germany answered in 0.8 ms). Upload checks
+there failed for every protocol for that reason — EXTERNAL LIMITATION of
+the test machine, not a product fault.
+
+### App speed test, notification, refresh, ping (§9, §10) — emulator + engine
+
+- **Speed test fault found and fixed:** on a slow link the download used the
+  whole 15 s budget and the upload was never measured ("ارسال —"). The
+  download now gets at most 60 % of the remaining time and still reports
+  what it moved (`TestSpeedViaSlowLinkStillMeasuresUpload`, fails without
+  the fix). Emulator on the slow link afterwards: download 0.3–0.8 Mbit/s,
+  upload 0.4 Mbit/s, 18 s. Datacentre (epmatrix `-speed`, the app's
+  constants): 12/12 endpoints measured both ways in 0.5–0.9 s, exactly
+  10 MB / 2 MB (the caps). PASS.
+- **No VPN disconnect:** VPN connected (`متصل`) before, during and after the
+  speed test on the emulator; the speed-test bytes do not appear in the
+  session totals (separate engine instance outside the tunnel). PASS.
+- **Notification:** chronometer from the session start, live ↑/↓ rate,
+  server, "این نشست" totals. After a server switch while connected
+  (trojan-grpc → vless-grpc-reality) the session start (`when`) was
+  unchanged and the totals kept growing (↑29.4→74.6 kB, ↓66.9→334 kB): no
+  reset, no double count. PASS (emulator). Rekey/reconnect over hours on a
+  phone: owner checklist.
+- **Offline refresh:** Wi-Fi and data off → Refresh shows "به‌روزرسانی انجام
+  نشد: اتصال به پنل برقرار نشد" and "اطلاعات ذخیره‌شده نمایش داده می‌شود"; never
+  "updated". Network back → "آخرین به‌روزرسانی: همین الان", the VPN reconnected
+  by itself. PASS.
+- **Ping:** group test while connected: results per endpoint, "آخرین آزمون:
+  همین الان", sort-by-delay reorders the list; the selected server and the
+  connection did not change. PASS (emulator). Absolute values on this
+  emulator include the test machine's local proxy, so accuracy against a
+  reference RTT could not be judged here (see the datacentre connect times
+  in the matrix: 32–272 ms first-connect, consistent with handshakes).
+- **Security review (independent subagent, static, v1.8.0 diff):** no
+  critical/high/medium findings. Fixed: L1 (device revocation after a
+  restore now needs no newer node vouching for the device; decided at the
+  end of the review), L3 (refresh revision race; `TestAppRefreshRevisionConcurrent`
+  fails without the lock), L4 (IMDS subnet bounds; `TestEC2AddrForValidatesIMDS`),
+  L6 (speed test start/cancel/start), info items (throttle map pruning,
+  interface validation). Documented: L2 (uncertain; per-user comparison
+  kept: revoked credentials must never revive), L5 (fallback-mode mark
+  clearing by a spoofed tuple degrades only that session; strict mode is
+  the recommended mode), networkd drop-in removal on agent removal.
+
 ## Not executed (see known-gaps.md)
 Physical client devices other than the owner's iPhone (Android, Windows,
 macOS, IKEv2 PSK mode); Ubuntu 26.04; more than 5000 users or 2 nodes; an
