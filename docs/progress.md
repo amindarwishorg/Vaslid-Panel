@@ -13,6 +13,11 @@ docs/test-evidence.md (session 20).
 - App 1.4.0: per-tab pings with a shared cap, protected also during IPsec,
   notification with speed/totals; JobScheduler (rc.1 WorkManager crash found on the
   emulator with the release APK).
+- Subscription domain: admin API closed there (security finding 170), 30-day grace for
+  a replaced name and apps follow the panel's official addresses (171), address and
+  recovery on the sign-in screen (172).
+- Release: v1.7.0-rc.1 → v1.7.0 (2d26690), official updaters on the test servers,
+  matrix on the official build, 30-min stability 180/180, official APK on the emulator.
 
 ## Session 19 (2026-12-13): v1.6.0 + Vaslid VPN 1.3.0 (dev/v1.6.0 → main, PR #17/#18/#19)
 

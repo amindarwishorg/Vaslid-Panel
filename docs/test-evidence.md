@@ -3411,6 +3411,58 @@ differences only in runtime fields (`hosts.ping_at`, `nodes.last_sync_at`,
 setting: the new renderer). Backup/restore on schema 19: integration tests
 (`internal/backup`, CI); not repeated on the real server this session.
 
+### v1.7.0-rc.1 and v1.7.0 (stable) from the official releases (tag 2d26690, PR #21)
+
+- Release workflow: both tags built and published by CI; `SHA256SUMS` OK;
+  build provenance (`gh attestation verify`) bound to `refs/tags/v1.7.0-rc.1`
+  and `refs/tags/v1.7.0`, commit 2d26690.
+- App from the tag (clean worktree): `1.4.0-rc.5` (RC) and `1.4.0` (stable),
+  signer `f9d8b662…`; the APK downloaded from the RC release is
+  byte-identical to the local build and matches `Vaslid-VPN-SHA256SUMS`.
+- Test panel and the three nodes updated with the published
+  `update-panel.sh` / `update-node.sh` (sha256-pinned), rc.1 then v1.7.0:
+  `vaslid-panel v1.7.0 (2d26690) schema v19`, agents `v1.7.0 (2d26690)`,
+  tunnel carriers and framers active, 0 failed units.
+- **Matrix on rc.1** (app engine, all five test users): app1 53/53,
+  own1 29/29, ded1 28/28, pub1 24/24, shared1 53/53 PASS (2 UNSUPPORTED
+  each, by design). IPsec (11 + L2TP): 10 PASS at once; `60` and `73`
+  failed the first run (see below), repeat 60 PASS ×4.
+- **Matrix on stable v1.7.0** (official updaters, all five users): app1
+  53/53, own1 29/29, ded1 28/28, pub1 24/24, shared1 53/53 PASS; IPsec
+  10/12 at once (`72` and `73` through ip4: download stall, then 2 more
+  stalls and 5 clean runs the same hour).
+- **Stability, 30 min on rc.1**: 20 rounds × 9 endpoints (the owner's
+  WireGuard/Hysteria2 endpoints, obfuscated Hysteria2, wg-reality and
+  wg-hysteria2 tunnels, Xray) = **180/180 PASS**; panel RSS 33 → 32 MB,
+  agents 10–12 MB, 0 panic/fatal, 0 error-level agent log lines, 0 failed
+  units.
+- **Official APK (rc.5) on the emulator**: install over rc.4, sign-in (own1),
+  connected, verified exit 91.107.255.138, notification with speed — PASS.
+- **In-app update 1.3.0 → 1.4.0 (official assets, emulator)**: the test
+  panel's active release is the official 1.4.0 APK (sha and signer match
+  the GitHub release). The official 1.3.0 (from v1.6.0) signed in as own1
+  showed "نسخه جدید 1.4.0 در دسترس است" with the release note; the update
+  downloaded the whole file (31,351,406 bytes served on the ticket),
+  passed the app's sha256 and signer checks and opened Android's "Do you
+  want to update this app?"; after "Update", Google Play Protect asked to
+  scan the app and could not reach Google from this emulator (no Google
+  account): EXTERNAL LIMITATION for the last step (Play Protect was not
+  disabled). The same official APK installed over 1.3.0 (`adb install -r`)
+  kept the sign-in and the selected server and connected (exit
+  91.107.255.138) — PASS. Note: the first update attempt failed because
+  this test machine's resolver still cached the subscription domain as
+  missing from the earlier domain-removal test (public resolvers answered);
+  the update URL uses the subscription domain, by design.
+- **Open: intermittent download stall of IPsec clients through tunnel 4
+  (wg-hysteria2 → ip4)**: SA up, DNS, upload and HTTPS POST fine, a 20 MB
+  download stayed at 0 bytes for 30 s — once without other load about 15
+  minutes after the node update restarted the carriers, twice while the
+  stability run saturated the same tunnel; on stable again 4 of 9 runs
+  through ip4 (both IKEv2 and XAuth). In a stalled run the exit counts
+  `IpFragFails` and sends ICMP "fragmentation needed" (23/24 in one run);
+  clean runs show no such deltas. ip1/ip3/node/fip2/nodetest/L2TP never
+  stalled. Known gap 80.
+
 **Not executed this session:** physical phone (owner list in docs/v1.7.0-plan.md);
 three ENIs (needs AWS sign-in); long stability runs.
 
