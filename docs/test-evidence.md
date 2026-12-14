@@ -3427,6 +3427,10 @@ setting: the new renderer). Backup/restore on schema 19: integration tests
   own1 29/29, ded1 28/28, pub1 24/24, shared1 53/53 PASS (2 UNSUPPORTED
   each, by design). IPsec (11 + L2TP): 10 PASS at once; `60` and `73`
   failed the first run (see below), repeat 60 PASS ×4.
+- **Matrix on stable v1.7.0** (official updaters, all five users): app1
+  53/53, own1 29/29, ded1 28/28, pub1 24/24, shared1 53/53 PASS; IPsec
+  10/12 at once (`72` and `73` through ip4: download stall, then 2 more
+  stalls and 5 clean runs the same hour).
 - **Stability, 30 min on rc.1**: 20 rounds × 9 endpoints (the owner's
   WireGuard/Hysteria2 endpoints, obfuscated Hysteria2, wg-reality and
   wg-hysteria2 tunnels, Xray) = **180/180 PASS**; panel RSS 33 → 32 MB,
@@ -3438,9 +3442,11 @@ setting: the new renderer). Backup/restore on schema 19: integration tests
   (wg-hysteria2 → ip4)**: SA up, DNS, upload and HTTPS POST fine, a 20 MB
   download stayed at 0 bytes for 30 s — once without other load about 15
   minutes after the node update restarted the carriers, twice while the
-  stability run saturated the same tunnel. Afterwards 10/10 clean runs
-  (IKEv2 and XAuth) without parallel load, no fragmentation or xfrm error
-  deltas on the exit. Known gap 80.
+  stability run saturated the same tunnel; on stable again 4 of 9 runs
+  through ip4 (both IKEv2 and XAuth). In a stalled run the exit counts
+  `IpFragFails` and sends ICMP "fragmentation needed" (23/24 in one run);
+  clean runs show no such deltas. ip1/ip3/node/fip2/nodetest/L2TP never
+  stalled. Known gap 80.
 
 **Not executed this session:** physical phone (owner list in docs/v1.7.0-plan.md);
 three ENIs (needs AWS sign-in); long stability runs.

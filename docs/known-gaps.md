@@ -475,10 +475,12 @@ Supported: Ubuntu 24.04 (amd64/arm64) for panel and nodes; validated with up to
     answers; which one works there needs the phone. OWNER REPORTED.
 79. **Three ENIs on one EC2** (§21) and a separate test subscription domain
     (§19): not done in this session. NOT TESTED.
-80. **IPsec clients through a wg-hysteria2 tunnel (tunnel 4)**: an
-    intermittent download stall (0 bytes for 30 s) was seen 3 times in
-    session 20 (once shortly after the carriers restarted, twice under
-    saturation of the same tunnel), not reproducible afterwards (10/10).
-    For IPsec through the relay use the IPsec tunnel engine (tunnel 2) or
-    WireGuard; diagnosis continues. PARTIAL.
+80. **IPsec clients on ip4 (the exit address shared with tunnel 4's
+    wg-hysteria2 carrier)**: an intermittent download stall (0 bytes for
+    30 s; SA, DNS, upload and HTTPS POST fine) in 7 of about 25 runs in
+    session 20, on rc.1 and stable. During a stall the exit counts
+    `IpFragFails` and sends ICMP "fragmentation needed", so a full-size
+    packet towards the client takes a 1280-MTU path; the other IPsec
+    addresses never stalled. Workaround: clients on ip4 use inner MTU 1280
+    (10/10 clean). Root cause open. PARTIAL.
 
