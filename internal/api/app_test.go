@@ -649,7 +649,7 @@ func TestAppTextsLegalExitIPAPI(t *testing.T) {
 	if code, m := h.do("PUT", "/api/app/settings", set, true); code != 200 || len(m["texts"].(map[string]any)) != 1 {
 		t.Fatalf("removed override kept: %d %v", code, m["texts"])
 	}
-	set["texts"] = map[string]any{"login_title": map[string]any{"fa": "x"}}
+	set["texts"] = map[string]any{"login_privacy": map[string]any{"fa": "x"}} // a fixed statement
 	if code, _ := h.do("PUT", "/api/app/settings", set, true); code != 400 {
 		t.Fatalf("unknown text key accepted: %d", code)
 	}
@@ -728,6 +728,11 @@ func TestAppRefreshAllAndPopups(t *testing.T) {
 	if st, _ := h.do("PUT", "/api/app/settings", set, true); st != 400 {
 		t.Fatalf("required update without an APK accepted: %d", st)
 	}
+	// v1.8.0: a dialog that cannot be closed needs an APK just as much
+	set["popups"] = map[string]any{"update": map[string]any{"enabled": true, "allow_dismiss": false}}
+	if st, _ := h.do("PUT", "/api/app/settings", set, true); st != 400 {
+		t.Fatalf("non-dismissible update without an APK accepted: %d", st)
+	}
 	set["popups"] = map[string]any{"welcome": map[string]any{"enabled": true, "text_fa": "خوش آمدید", "max_shows": 1},
 		"maintenance": map[string]any{"enabled": true, "text_en": "maintenance ‮reversed"}}
 	if st, _ := h.do("PUT", "/api/app/settings", set, true); st != 400 {
@@ -744,19 +749,25 @@ func TestAppRefreshAllAndPopups(t *testing.T) {
 	if st, m := h.do("PUT", "/api/app/settings", set, true); st != 200 {
 		t.Fatalf("save: %d %v", st, m)
 	}
-	if st, m := h.do("POST", "/api/app/popups/welcome/reset", nil, true); st != 200 || m["popups"].(map[string]any)["welcome"].(map[string]any)["rev"].(float64) != 1 {
+	// v1.8.0: the welcome dialog belongs to a sign-in; it has no reset
+	if st, _ := h.do("POST", "/api/app/popups/welcome/reset", nil, true); st != 400 {
+		t.Fatalf("welcome reset accepted: %d", st)
+	}
+	if st, m := h.do("POST", "/api/app/popups/maintenance/reset", nil, true); st != 200 || m["popups"].(map[string]any)["maintenance"].(map[string]any)["rev"].(float64) != 1 {
 		t.Fatalf("reset: %d %v", st, m)
 	}
 	_, set = h.do("GET", "/api/app/settings", nil, false)
-	set["popups"].(map[string]any)["welcome"].(map[string]any)["rev"] = 0 // the form cannot lower it
+	set["popups"].(map[string]any)["maintenance"].(map[string]any)["rev"] = 0 // the form cannot lower it
 	h.do("PUT", "/api/app/settings", set, true)
 	_, m = newer.call("GET", "/api/app/v1/account", nil, newer.access)
 	s := m["settings"].(map[string]any)
 	w := s["popups"].(map[string]any)["welcome"].(map[string]any)
+	mt := s["popups"].(map[string]any)["maintenance"].(map[string]any)
+	up := s["popups"].(map[string]any)["update"].(map[string]any)
 	legal := s["legal"].(map[string]any)
-	if w["rev"].(float64) != 1 || w["text_fa"] != "خوش آمدید" || s["hide_unsupported"] != true ||
+	if w["rev"].(float64) != 0 || mt["rev"].(float64) != 1 || up["allow_dismiss"] != true || w["text_fa"] != "خوش آمدید" || s["hide_unsupported"] != true ||
 		s["refresh"].(map[string]any)["interval_minutes"].(float64) != 360 || legal["hidden"] != true ||
-		fmt.Sprint(legal["order"]) != "[terms privacy operator notice licenses]" {
+		fmt.Sprint(legal["order"]) != "[terms privacy operator notice links licenses]" {
 		t.Fatalf("account settings: %v", s)
 	}
 }

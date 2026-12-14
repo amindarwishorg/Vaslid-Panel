@@ -70,10 +70,13 @@ func (s *Server) apiSaveAppSettings(w http.ResponseWriter, r *http.Request) {
 	// a required update needs an APK to update to: the published direct
 	// release (checksum and signer checked at upload), newer than the
 	// minimum version the panel asks for
-	if in.Popups.Update.Enabled && in.Popups.Update.Required {
+	if in.Popups.Update.Enabled && (in.Popups.Update.Required || !in.Popups.Update.Dismissible()) {
 		rel, err := s.S.ActiveAppRelease(r.Context(), "direct")
-		if err != nil || rel.SHA256 == "" || (in.MinVersion > 0 && rel.VersionCode < int64(in.MinVersion)) {
-			writeErr(w, &store.ValidationError{Msg: "به‌روزرسانی اجباری فقط با یک نسخهٔ منتشرشدهٔ APK (با چک‌سام) که از حداقل نسخه جدیدتر باشد ممکن است"})
+		if err == nil && !s.appReleaseFileOK(r.Context(), rel) {
+			err = store.ErrNotFound
+		}
+		if err != nil || rel.SHA256 == "" || rel.VersionCode <= 0 || (in.MinVersion > 0 && rel.VersionCode < int64(in.MinVersion)) {
+			writeErr(w, &store.ValidationError{Msg: "به‌روزرسانی اجباری یا غیرقابل‌بستن فقط با یک نسخهٔ منتشرشدهٔ APK (با چک‌سام، موجود روی پنل) که از حداقل نسخه جدیدتر باشد ممکن است"})
 			return
 		}
 	}

@@ -600,3 +600,10 @@ func (s *Server) pageAppSection(w http.ResponseWriter, r *http.Request, prefix s
 	}
 	return a
 }
+
+// appReleaseFileOK: the release's APK is on disk with the announced size
+// (a forced update must point at a file the app can really download).
+func (s *Server) appReleaseFileOK(_ context.Context, rel *store.AppRelease) bool {
+	st, err := os.Stat(s.releasePath(rel.SHA256))
+	return err == nil && st.Mode().IsRegular() && (rel.Size == 0 || st.Size() == rel.Size)
+}

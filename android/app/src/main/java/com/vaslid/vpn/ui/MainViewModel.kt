@@ -67,6 +67,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Set by a successful sign-in until the welcome popup was considered (X-12). */
     val justSignedIn = MutableStateFlow(false)
+    /** set when Connect was refused because an update is required (the connection tab explains it) */
+    val connectBlocked = MutableStateFlow(false)
+    /** the Legal page (menu or Account shortcut) and the licence texts shown over everything */
+    val legalOpen = MutableStateFlow(false)
+    val notices = MutableStateFlow<List<String>?>(null)
     /** Popups shown in this app run (a "show every time" popup appears once per run). */
     val popupsThisRun = mutableSetOf<String>()
 
@@ -269,6 +274,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             connection.disconnect(userInitiated = true)
         } else {
             val ep = config.value?.endpoints?.firstOrNull { it.id == selected.value && it.usable } ?: return
+            // v1.8.0: a required update blocks new connections (never cuts a running one)
+            if (com.vaslid.vpn.update.UpdatePolicy.blocksConnect(account.value)) { connectBlocked.value = true; return }
             connection.connect(ep)
         }
     }

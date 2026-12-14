@@ -46,6 +46,7 @@ import com.vaslid.vpn.vpn.VaslidVpnService
 import com.vaslid.vpn.vpn.VpnState
 import com.vaslid.vpn.util.Format
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun ConnectionTab(vm: MainViewModel, onChoose: () -> Unit) {
@@ -75,7 +76,7 @@ fun ConnectionTab(vm: MainViewModel, onChoose: () -> Unit) {
         is VpnState.Connected -> txt(R.string.state_connected, "state_connected")
         is VpnState.Connecting -> txt(R.string.state_connecting, "state_connecting")
         is VpnState.Reconnecting -> txt(R.string.state_reconnecting, "state_reconnecting")
-        is VpnState.Disconnecting -> stringResource(R.string.state_disconnecting)
+        is VpnState.Disconnecting -> txt(R.string.state_disconnecting, "state_disconnecting")
         else -> txt(R.string.state_disconnected, "state_disconnected")
     }
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -99,10 +100,21 @@ fun ConnectionTab(vm: MainViewModel, onChoose: () -> Unit) {
         Text(label, style = MaterialTheme.typography.titleLarge, color = color, modifier = Modifier.testTag("state"))
         val s = state
         if (s is VpnState.Connected) Text(Format.duration((now - s.since) / 1000, fa), style = MaterialTheme.typography.titleMedium)
-        if (s is VpnState.Reconnecting) Text(stringResource(R.string.traffic_blocked_while_reconnecting), textAlign = TextAlign.Center,
+        if (s is VpnState.Reconnecting) Text(txt(R.string.traffic_blocked_while_reconnecting, "traffic_blocked_while_reconnecting"), textAlign = TextAlign.Center,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (s is VpnState.Disconnected && s.error != null) Text(errorText(s.error.code, s.error.detail), color = MaterialTheme.colorScheme.error,
             textAlign = TextAlign.Center, modifier = Modifier.testTag("error"))
+        // v1.8.0: a required update blocks new connections; say so and offer it here
+        if (!state.active && com.vaslid.vpn.update.UpdatePolicy.blocksConnect(acc)) {
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            Text(txt(R.string.update_required_connect, "update_required_connect"), color = MaterialTheme.colorScheme.error,
+                textAlign = TextAlign.Center, modifier = Modifier.testTag("update_blocks_connect"))
+            androidx.compose.material3.TextButton(onClick = {
+                if (com.vaslid.vpn.BuildConfig.SELF_UPDATE) scope.launch { com.vaslid.vpn.update.Updater.run(ctx, vm.session) }
+                else runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("market://details?id=" + ctx.packageName))) }
+            }) { Text(stringResource(if (com.vaslid.vpn.BuildConfig.SELF_UPDATE) R.string.update_now else R.string.update_open_store)) }
+        }
 
         Section(txt(R.string.selected_endpoint, "selected_endpoint"), Modifier.clickable { onChoose() }) {
             if (ep == null) Text(txt(R.string.choose_endpoint, "choose_endpoint"), color = MaterialTheme.colorScheme.primary)
@@ -123,7 +135,7 @@ fun ConnectionTab(vm: MainViewModel, onChoose: () -> Unit) {
                         Stat(txt(R.string.upload, "upload"), Format.rate((rates?.optLong("up_rate") ?: 0) / 5, fa), Format.bytes(rates?.optLong("up") ?: 0, fa))
                         Stat(txt(R.string.download, "download"), Format.rate((rates?.optLong("down_rate") ?: 0) / 5, fa), Format.bytes(rates?.optLong("down") ?: 0, fa))
                     }
-                    Text(stringResource(R.string.stats_session_only), style = MaterialTheme.typography.labelSmall,
+                    Text(txt(R.string.stats_session_only, "stats_session_only"), style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 // v1.6.0: the panel may hide the exit IP and its place (display only)
@@ -137,8 +149,8 @@ fun ConnectionTab(vm: MainViewModel, onChoose: () -> Unit) {
                         modifier = Modifier.testTag("exit_place"))
                 }
                 val ago = ((now - verifiedAt) / 1000).coerceAtLeast(0)
-                if (verifiedAt > 0) Text(if (ago < 120) stringResource(R.string.health_checked_s, Format.digits(ago.toString(), fa))
-                    else stringResource(R.string.health_checked_m, Format.digits((ago / 60).toString(), fa)),
+                if (verifiedAt > 0) Text(if (ago < 120) txt(R.string.health_checked_s, "health_checked_s", Format.digits(ago.toString(), fa))
+                    else txt(R.string.health_checked_m, "health_checked_m", Format.digits((ago / 60).toString(), fa)),
                     style = MaterialTheme.typography.labelSmall, color = Brand.Green, modifier = Modifier.padding(top = 4.dp).testTag("health"))
             }
         }
@@ -147,15 +159,22 @@ fun ConnectionTab(vm: MainViewModel, onChoose: () -> Unit) {
         }
         Section(txt(R.string.kill_switch, "kill_switch")) {
             val svc = VaslidVpnService.instance
-            Text(if (svc?.lockdown == true) stringResource(R.string.kill_switch_on) else stringResource(R.string.kill_switch_desc),
+            Text(if (svc?.lockdown == true) txt(R.string.kill_switch_on, "kill_switch_on") else stringResource(R.string.kill_switch_desc),
                 style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = { ctx.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }) { Text(stringResource(R.string.open_vpn_settings)) }
+            // v1.8.0: the operator's own line, under the app's fixed text
+            note("kill_switch_note").takeIf { it.isNotEmpty() }?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("kill_switch_note"))
+            }
+            TextButton(onClick = { ctx.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }) { Text(txt(R.string.open_vpn_settings, "open_vpn_settings")) }
         }
         if (acc?.mockLocationAllowed != false) Section {
             Toggle(txt(R.string.mock_location, "mock_location"), stringResource(R.string.mock_location_desc), mock) { vm.setMockLocation(it) }
+            note("mock_location_note").takeIf { it.isNotEmpty() }?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("mock_location_note"))
+            }
             val ms by vm.connection.mockStatus.collectAsStateWithLifecycle()
             if (mock) when (ms) {
-                MockLocation.Status.ACTIVE -> Text(stringResource(R.string.mock_location_active), color = Brand.Green, modifier = Modifier.testTag("mock_status"))
+                MockLocation.Status.ACTIVE -> Text(txt(R.string.mock_location_active, "mock_location_active"), color = Brand.Green, modifier = Modifier.testTag("mock_status"))
                 MockLocation.Status.NOT_ALLOWED -> {
                     Text(stringResource(R.string.mock_location_not_allowed), color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("mock_status"))
                     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -164,13 +183,13 @@ fun ConnectionTab(vm: MainViewModel, onChoose: () -> Unit) {
                     TextButton(onClick = {
                         runCatching { ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
                             .onFailure { runCatching { ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_DEVICE_INFO_SETTINGS).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } }
-                    }, modifier = Modifier.testTag("mock_open_dev")) { Text(stringResource(R.string.mock_location_open_dev)) }
+                    }, modifier = Modifier.testTag("mock_open_dev")) { Text(txt(R.string.mock_location_open_dev, "mock_location_open_dev")) }
                 }
-                MockLocation.Status.NO_LOCATION -> Text(stringResource(R.string.mock_location_no_geo), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("mock_status"))
+                MockLocation.Status.NO_LOCATION -> Text(txt(R.string.mock_location_no_geo, "mock_location_no_geo"), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("mock_status"))
                 else -> {}
             }
             TextButton(onClick = { ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }) {
-                Text(stringResource(R.string.open_developer_settings))
+                Text(txt(R.string.open_developer_settings, "open_developer_settings"))
             }
         }
     }

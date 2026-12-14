@@ -24,11 +24,19 @@ type AppRefresh struct {
 	// WorkManager: network required, Doze respected, at least 15 min);
 	// 0 = none. At most 30 days.
 	IntervalMinutes int `json:"interval_minutes"`
+	// ActiveMinutes (v1.8.0): while the app is on screen or the VPN is on,
+	// fetch every so many minutes (1 to 1440; 0 = none). No alarm and no
+	// wake lock: the app's own timer, paused when Android sleeps. Apps
+	// before 1.5.0 ignore it.
+	ActiveMinutes int `json:"active_minutes"`
 }
 
 func (r *AppRefresh) validate() error {
 	if r.IntervalMinutes != 0 && (r.IntervalMinutes < 15 || r.IntervalMinutes > 30*24*60) {
 		return &ValidationError{Msg: "فاصله به‌روزرسانی خودکار باید ۰ (خاموش) یا بین ۱۵ دقیقه تا ۳۰ روز باشد"}
+	}
+	if r.ActiveMinutes < 0 || r.ActiveMinutes > 24*60 {
+		return &ValidationError{Msg: "فاصله به‌روزرسانی هنگام باز بودن اپ یا روشن بودن VPN باید ۰ (خاموش) یا بین ۱ تا ۱۴۴۰ دقیقه باشد"}
 	}
 	return nil
 }
@@ -48,10 +56,25 @@ type AppPopup struct {
 	Rev      int   `json:"rev"`
 	From     int64 `json:"from,omitempty"`  // unix seconds, 0 = now
 	Until    int64 `json:"until,omitempty"` // 0 = no end
-	// Update popup: Required = the dialog cannot be dismissed (only with a
-	// published APK newer than the minimum version; Play builds open the
-	// store instead of installing).
+	// Update popup: Required = this app version starts no new VPN
+	// connection until it is updated (a running one is not cut) and the
+	// dialog is due on every start (only with a published APK newer than the
+	// minimum version; Play builds open the store instead of installing).
 	Required bool `json:"required,omitempty"`
+	// AllowDismiss (v1.8.0, update only): the dialog can be closed (Later,
+	// Back, outside). Independent of Required; nil = the v1.7.0 behaviour
+	// (dismissible unless required). Without it only an installed update
+	// (or a failed attempt, for that run) closes it, and MaxShows does not
+	// apply.
+	AllowDismiss *bool `json:"allow_dismiss,omitempty"`
+}
+
+// Dismissible resolves AllowDismiss (see there).
+func (p *AppPopup) Dismissible() bool {
+	if p.AllowDismiss == nil {
+		return !p.Required
+	}
+	return *p.AllowDismiss
 }
 
 // AppPopups: Welcome (after the user's first successful sign-ins: the
@@ -82,6 +105,13 @@ func (p *AppPopup) validate(name string) error {
 	}
 	if p.MaxShows < 0 || p.MaxShows > 1000 || p.Rev < 0 || p.From < 0 || p.Until < 0 || (p.Until > 0 && p.Until <= p.From) {
 		return bad("مقدار نامعتبر است")
+	}
+	if name != "update" {
+		// only the update dialog has these settings
+		p.Required, p.AllowDismiss = false, nil
+	} else {
+		d := p.Dismissible()
+		p.AllowDismiss = &d
 	}
 	return nil
 }
@@ -116,12 +146,14 @@ func keepPopupRevs(old, nw *AppPopups) {
 	nw.Welcome.Rev, nw.Maintenance.Rev, nw.Update.Rev = old.Welcome.Rev, old.Maintenance.Rev, old.Update.Rev
 }
 
-// ResetAppPopup shows a popup again on every device (new revision).
+// ResetAppPopup shows a popup again on every device (new revision). The
+// welcome dialog has no reset (v1.8.0): it belongs to a sign-in with a
+// login code, never to a device that is already signed in.
 func (s *Store) ResetAppPopup(ctx context.Context, name string) (AppSettings, error) {
 	a := s.AppSettings(ctx)
 	switch name {
 	case "welcome":
-		a.Popups.Welcome.Rev++
+		return a, &ValidationError{Msg: "پیام خوش‌آمد فقط پس از ورود با کد نمایش داده می‌شود و بازنشانی ندارد؛ برای نمایش دوباره به یک کاربر، شمارنده ورود او را صفر کنید"}
 	case "maintenance":
 		a.Popups.Maintenance.Rev++
 	case "update":
