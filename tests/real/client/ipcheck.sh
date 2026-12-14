@@ -36,7 +36,8 @@ check() { # socks-port name
   r0=$(curl -s --max-time 5 http://$OBS:18080/sinkstat 2>/dev/null)
   up=$(head -c 8388608 /dev/zero | curl -s --max-time 60 -x socks5h://127.0.0.1:$p -X POST --data-binary @- -o /dev/null -w '%{http_code}/%{size_upload}' http://$OBS:18080/sink)
   dl=$(curl -s --max-time 60 -x socks5h://127.0.0.1:$p -o /dev/null -w '%{size_download}' "http://$OBS:18080/bytes?n=20971520")
-  po=$(head -c 65536 /dev/urandom | curl -s --max-time 30 -x socks5h://127.0.0.1:$p -X POST --data-binary @- -o /dev/null -w '%{http_code}' https://httpbin.org/post)
+  # POST target: Cloudflare (never an AWS-hosted service, owner order 2026-12-14)
+  po=$(head -c 65536 /dev/urandom | curl -s --max-time 30 -x socks5h://127.0.0.1:$p -X POST --data-binary @- -o /dev/null -w '%{http_code}' https://speed.cloudflare.com/__up)
   v=FAIL; [ "$ex" = "$EXIT" ] && [ "${up%%/*}" = 200 ] && [ "$dl" = 20971520 ] && [ "$po" = 200 ] && v=PASS
   printf '%-4s %-48s exit=%s up=%s down=%s post=%s\n' "$v" "$nm" "${ex:-none}" "$up" "$dl" "$po"
 }

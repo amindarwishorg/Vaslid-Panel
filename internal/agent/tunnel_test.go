@@ -134,9 +134,25 @@ func TestRenderTunnelIPTables(t *testing.T) {
 	if strings.Contains(ex5, "--pol none") || strings.Contains(ex5, "--pol ipsec -j") {
 		t.Errorf("ipsec-engine exit uses a match that cannot tell the tunnel SA from a client SA:\n%s", ex5)
 	}
+	// v1.8.0 (gap 80): strict drops a relayed connection that continues
+	// directly (same tuple, not NEW); fallback answers it directly
+	if !strings.Contains(ex, "-A VASLID-TUN-IN ! -i vt7 -d 172.31.15.132/32 -m connmark --mark 0x40000007/0xf000ffff -j DROP\n") {
+		t.Errorf("strict exit must drop a tunnel connection arriving directly:\n%s", ex)
+	}
+	if strings.Contains(ex, "--set-xmark 0x0/") {
+		t.Error("strict exit must not clear the tunnel mark (it drops instead)")
+	}
 	e.Strict = false
-	if strings.Contains(RenderTunnelIPTables([]contract.TunnelSpec{e}), "! -i vt7") {
+	fb := RenderTunnelIPTables([]contract.TunnelSpec{e})
+	if strings.Contains(fb, "-A VASLID-TUN-IN ! -i vt7") {
 		t.Error("non-strict exit must accept direct clients")
+	}
+	clear := "-A VASLID-TUN-PRE ! -i vt7 -d 172.31.15.132/32 -m connmark --mark 0x40000007/0xf000ffff -j CONNMARK --set-xmark 0x0/0xf000ffff\n"
+	if !strings.Contains(fb, clear) {
+		t.Errorf("fallback exit must clear the tunnel mark of a direct packet:\n%s", fb)
+	}
+	if strings.Index(fb, clear) < strings.Index(fb, "-A VASLID-TUN-PRE -i vt7 ") {
+		t.Error("the clear follows the tunnel's own mark rule")
 	}
 	// the agent API / SSH are never reachable from a tunnel: no ACCEPT for them
 	if strings.Contains(ex, "--dport 62050") || strings.Contains(ex, "--dport 22 ") {
@@ -187,8 +203,11 @@ func TestRealTunnelRulesAccepted(t *testing.T) {
 	r3, e3 := carrierPair(t, contract.TunnelWGReality)
 	r4, e4 := carrierPair(t, contract.TunnelWGHysteria)
 	r3.Slot, e3.Slot, r4.Slot, e4.Slot = 10, 10, 11, 11
+	// v1.8.0: a fallback (non-strict) exit renders the connmark clear
+	e5 := e
+	e5.Slot, e5.Strict = 12, false
 	f := filepath.Join(t.TempDir(), "rules")
-	doc := RenderTunnelIPTables([]contract.TunnelSpec{r, r2, e, e2, r3, e3, r4, e4})
+	doc := RenderTunnelIPTables([]contract.TunnelSpec{r, r2, e, e2, r3, e3, r4, e4, e5})
 	os.WriteFile(f, []byte(doc), 0o600)
 	if out, err := exec.Command(bin, "--test", "--noflush", f).CombinedOutput(); err != nil {
 		t.Fatalf("iptables-restore rejected the tunnel rules: %v\n%s\n%s", err, out, doc)

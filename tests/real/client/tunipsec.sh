@@ -119,5 +119,6 @@ if [ -n "${REKEY:-}" ]; then  # a long, paced transfer spanning several rekeys
   echo "child SA now: $($X swanctl --list-sas 2>/dev/null | grep -o -E ' t: #[0-9]+' | tail -1) ike: $($X swanctl --list-sas 2>/dev/null | grep -o -E '^t: #[0-9]+' | tail -1)"
 fi
 if [ -n "${FLOWS:-}" ]; then . $T/flows.sh; for n in $FLOWS; do run_flows "$X" $n $OBS; done; fi  # V-31
-echo "https post 64 kB: $($X curl -4 -sS --max-time 15 -o /dev/null -w '%{http_code} t=%{time_total} up=%{size_upload}' --data-binary @<(head -c 65536 /dev/urandom) https://httpbin.org/post 2>&1 | tr '\n' ' '; r=${PIPESTATUS[0]}; [ "$r" = 0 ] || echo "FAIL rc=$r")"
+# HTTPS POST target: Cloudflare (never an AWS-hosted service: no AWS contact at all, owner order 2026-12-14)
+echo "https post 64 kB: $($X curl -4 -sS --max-time 15 -o /dev/null -w '%{http_code} t=%{time_total} up=%{size_upload}' --data-binary @<(head -c 65536 /dev/urandom) https://speed.cloudflare.com/__up 2>&1 | tr '\n' ' '; r=${PIPESTATUS[0]}; [ "$r" = 0 ] || echo "FAIL rc=$r")"
 rm -f /dev/shm/vtc-up.bin

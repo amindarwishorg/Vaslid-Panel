@@ -72,6 +72,7 @@ type Agent struct {
 	// udpBuffersRaised: this apply raised the UDP socket buffer defaults
 	// (ensureUDPBuffers): the carriers restart once to get them.
 	udpBuffersRaised bool
+	udpBufWarned     map[string]bool // v1.8.0: limits the kernel refused (logged once)
 	Cfg              Config
 	Runner           Runner
 	Log              *slog.Logger

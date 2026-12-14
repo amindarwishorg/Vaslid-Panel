@@ -185,17 +185,42 @@ func TestEnsureUDPBuffers(t *testing.T) {
 	}
 }
 
-// fakeSysctl applies "sysctl -q -w k=v" to files under root.
+// v1.8.0: in a container the kernel refuses the write while sysctl exits
+// 0. Nothing was raised, so the carriers must not restart at every apply.
+func TestEnsureUDPBuffersRefusedWrite(t *testing.T) {
+	root := t.TempDir()
+	r := &fakeSysctl{root: root, readOnly: true}
+	a := &Agent{Cfg: Config{SysRoot: root}, Runner: r, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	for k, v := range map[string]string{"net/core/rmem_default": "212992", "net/core/wmem_default": "212992", "net/core/rmem_max": "4194304", "net/core/wmem_max": "4194304", "net/core/netdev_max_backlog": "1000"} {
+		p := root + "/proc/sys/" + k
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(v+"\n"), 0o644)
+	}
+	for i := 0; i < 3; i++ {
+		if a.ensureUDPBuffers(context.Background()) {
+			t.Fatalf("apply %d: a refused write counted as raised (carriers restart)", i+1)
+		}
+	}
+	if len(r.set) == 0 || len(a.udpBufWarned) == 0 {
+		t.Fatalf("still tried (%v) and logged (%v)", r.set, a.udpBufWarned)
+	}
+}
+
+// fakeSysctl applies "sysctl -q -w k=v" to files under root (readOnly: the
+// write is refused like in a container, exit status still 0).
 type fakeSysctl struct {
-	root string
-	set  []string
+	root     string
+	set      []string
+	readOnly bool
 }
 
 func (f *fakeSysctl) Run(_ context.Context, name string, args ...string) ([]byte, error) {
 	if name == "sysctl" && len(args) == 3 {
 		f.set = append(f.set, args[2])
 		kv := strings.SplitN(args[2], "=", 2)
-		os.WriteFile(f.root+"/proc/sys/"+strings.ReplaceAll(kv[0], ".", "/"), []byte(kv[1]), 0o644)
+		if !f.readOnly {
+			os.WriteFile(f.root+"/proc/sys/"+strings.ReplaceAll(kv[0], ".", "/"), []byte(kv[1]), 0o644)
+		}
 	}
 	return nil, nil
 }

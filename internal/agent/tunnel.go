@@ -137,6 +137,16 @@ func RenderTunnelIPTables(specs []contract.TunnelSpec) string {
 			// decrypted from it (a client's inner traffic never goes back
 			// into the tunnel in clear)
 			fmt.Fprintf(&b, "-A VASLID-TUN-PRE -i %s %s -j CONNMARK --set-xmark %s\n", dev, tunFromRelay(t), mark)
+			if !t.Strict {
+				// v1.8.0 (gap 80): the same connection arriving directly
+				// (fallback mode accepts direct clients; same tuple as a
+				// relayed session: the relay keeps the client's address,
+				// NAT-T fixed ports) answers directly. Before, its replies
+				// kept the tunnel mark and went into the tunnel. The last
+				// path a client used wins; strict mode drops it instead
+				// (VASLID-TUN-IN).
+				fmt.Fprintf(&b, "-A VASLID-TUN-PRE ! -i %s -d %s/32 -m connmark --mark %s -j CONNMARK --set-xmark 0x0/%s\n", dev, t.ExitLocal, mark, tunMarkMask)
+			}
 			fmt.Fprintf(&b, "-A VASLID-TUN-OUT -m connmark --mark %s -j MARK --set-xmark %s\n", mark, mark)
 		}
 		// the tunnel's MTU for TCP (both ways through vtS)
@@ -215,6 +225,15 @@ func RenderTunnelIPTables(specs []contract.TunnelSpec) string {
 				for _, p := range t.Ports {
 					fmt.Fprintf(&b, "-A VASLID-TUN-IN ! -i %s -d %s/32 -p %s --dport %d -m conntrack --ctstate NEW -j DROP\n", dev, t.ExitLocal, p.Proto, p.Exit)
 				}
+				// v1.8.0 (gap 80): nor a connection that came in through the
+				// tunnel and continues directly. The relay keeps the client's
+				// address and NAT-T uses fixed ports, so a client that dials
+				// the exit address directly within the conntrack timeout of
+				// a relayed session has the same tuple: not NEW, it passed,
+				// and its replies followed the connection's tunnel mark into
+				// the tunnel (1280 MTU): IKE and small packets got through,
+				// full-size downloads stalled with IpFragFails.
+				fmt.Fprintf(&b, "-A VASLID-TUN-IN ! -i %s -d %s/32 -m connmark --mark %s -j DROP\n", dev, t.ExitLocal, mark)
 			}
 		}
 		// a tunnel is never a path through this node (no open relay)

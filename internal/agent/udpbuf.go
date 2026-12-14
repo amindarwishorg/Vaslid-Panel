@@ -39,8 +39,27 @@ func (a *Agent) ensureUDPBuffers(ctx context.Context) bool {
 			continue
 		}
 		key := strings.ReplaceAll(kv[0], "/", ".")
-		if _, err := a.Runner.Run(ctx, "sysctl", "-q", "-w", key+"="+kv[1]); err == nil {
-			raised = true
+		if _, err := a.Runner.Run(ctx, "sysctl", "-q", "-w", key+"="+kv[1]); err != nil {
+			continue
+		}
+		// v1.8.0: what the kernel really holds now. sysctl exits 0 when the
+		// write is refused (EPERM in an LXC/LXD/OpenVZ container, where
+		// net.core.*mem_max belong to the host): the agent counted that as
+		// raised at every apply and restarted every tunnel carrier each
+		// time (AWS simulation in LXD: 23 carrier restarts an hour, one
+		// per shared-speed change, each a 5-30 s outage of the tunnel).
+		if b, err := os.ReadFile(p); err == nil {
+			if now, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64); err == nil && now > cur {
+				raised = true
+				continue
+			}
+		}
+		if a.Log != nil && !a.udpBufWarned[key] {
+			if a.udpBufWarned == nil {
+				a.udpBufWarned = map[string]bool{}
+			}
+			a.udpBufWarned[key] = true
+			a.Log.Warn("cannot raise a UDP buffer limit (container or locked kernel setting): tunnels keep the current value", "sysctl", key, "value", cur, "wanted", want)
 		}
 	}
 	return raised
