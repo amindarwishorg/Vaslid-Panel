@@ -22,6 +22,119 @@ type AppliedDigest struct {
 	// PoolAccess (v1.1.0): "selected:<sorted ids>" / "public" per shared
 	// address (absent from older agents)
 	PoolAccess map[string]string `json:"pool_access,omitempty"`
+	// Devices (v1.8.0): per user the app/external devices whose own
+	// credentials the state carries (ids only). A restored panel revokes a
+	// device of its backup that a newer state no longer serves (revoked
+	// after the backup), also when the live database is lost. nil from
+	// older agents.
+	Devices map[int64][]int64 `json:"devices"` // no omitempty: {} = reported, none
+	// IPsec (v1.8.0): per user the digest of its IKEv2/XAuth/L2TP
+	// credentials in the core lists. Users omits them (it reads the pre-
+	// v1.2.0 single cores, which agents normalise away), so a reset of a
+	// user served only by IPsec went unnoticed; a separate map keeps the
+	// digests of older agents comparable. nil from older agents.
+	IPsec map[int64]string `json:"ipsec"`
+}
+
+type ipsecKind struct {
+	kind  string
+	users []PassUser
+}
+
+// ipsecUsers lists the users of every IPsec core of s, single (pre-v1.2.0)
+// and listed alike, so a normalised and a not normalised state agree.
+func ipsecUsers(s *StrongSwanSpec) []ipsecKind {
+	if s == nil {
+		return nil
+	}
+	var out []ipsecKind
+	if s.IKEv2 != nil {
+		out = append(out, ipsecKind{"ike", s.IKEv2.Users})
+	}
+	for _, c := range s.IKEv2Cores {
+		out = append(out, ipsecKind{"ike", c.Users})
+	}
+	if s.XAuth != nil {
+		out = append(out, ipsecKind{"xauth", s.XAuth.Users})
+	}
+	for _, c := range s.XAuthCores {
+		out = append(out, ipsecKind{"xauth", c.Users})
+	}
+	if s.L2TP != nil {
+		out = append(out, ipsecKind{"l2tp", s.L2TP.Users})
+	}
+	for _, c := range s.L2TPCores {
+		out = append(out, ipsecKind{"l2tp", c.Users})
+	}
+	return out
+}
+
+// IPsecDigests returns, per user with IPsec credentials in st, the sha256
+// of them (app device credentials left out, as in UserDigests).
+func IPsecDigests(st *NodeState) map[int64]string {
+	parts := map[int64][]string{}
+	if st != nil {
+		for _, k := range ipsecUsers(st.StrongSwan) {
+			for _, u := range k.users {
+				if u.UserID > 0 && u.Device == 0 {
+					parts[u.UserID] = append(parts[u.UserID], k.kind+"="+u.Name+"|"+u.Password)
+				}
+			}
+		}
+	}
+	out := make(map[int64]string, len(parts))
+	for uid, p := range parts {
+		sort.Strings(p)
+		h := sha256.Sum256([]byte(strings.Join(uniqSorted(p), "\n")))
+		out[uid] = hex.EncodeToString(h[:])
+	}
+	return out
+}
+
+// DeviceIDs returns, per user, the sorted ids of the devices st serves.
+func DeviceIDs(st *NodeState) map[int64][]int64 {
+	seen := map[int64]map[int64]bool{}
+	add := func(uid, dev int64) {
+		if uid <= 0 || dev <= 0 {
+			return
+		}
+		if seen[uid] == nil {
+			seen[uid] = map[int64]bool{}
+		}
+		seen[uid][dev] = true
+	}
+	if st != nil {
+		if st.Xray != nil {
+			for _, ib := range st.Xray.Inbounds {
+				for _, u := range ib.Users {
+					add(u.UserID, u.Device)
+				}
+			}
+		}
+		for _, w := range st.WireGuard {
+			for _, p := range w.Peers {
+				add(p.UserID, p.Device)
+			}
+		}
+		for _, h := range st.Hysteria2 {
+			for _, u := range h.Users {
+				add(u.UserID, u.Device)
+			}
+		}
+		for _, k := range ipsecUsers(st.StrongSwan) {
+			for _, u := range k.users {
+				add(u.UserID, u.Device)
+			}
+		}
+	}
+	out := make(map[int64][]int64, len(seen))
+	for uid, ds := range seen {
+		for d := range ds {
+			out[uid] = append(out[uid], d)
+		}
+		sort.Slice(out[uid], func(i, j int) bool { return out[uid][i] < out[uid][j] })
+	}
+	return out
 }
 
 // UserDigests returns, per user served by st, the sha256 of its credentials

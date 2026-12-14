@@ -97,7 +97,8 @@ func (a *Agent) Handler() http.Handler {
 		rev := a.applied
 		a.mu.Unlock()
 		at := a.panelApplyTime()
-		d := contract.AppliedDigest{Revision: rev, Users: contract.UserDigests(st), PoolOwners: contract.PoolOwners(st), PoolAccess: contract.PoolAccess(st)}
+		d := contract.AppliedDigest{Revision: rev, Users: contract.UserDigests(st), PoolOwners: contract.PoolOwners(st), PoolAccess: contract.PoolAccess(st),
+			Devices: contract.DeviceIDs(st), IPsec: contract.IPsecDigests(st)}
 		if !at.IsZero() {
 			d.AppliedAt = at.Unix()
 		}

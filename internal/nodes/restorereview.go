@@ -41,6 +41,9 @@ type reviewState struct {
 	Done     []int64        `json:"done"`      // nodes reviewed
 	Present  map[int64]bool `json:"present"`   // served by a reviewed node
 	Missing  map[int64]bool `json:"missing"`   // expected by this panel, absent on a reviewed node
+	// DeviceCreds (v1.8.0): the backup's devices had their own credentials
+	// on the nodes (set at the restore); devices are compared only then.
+	DeviceCreds bool `json:"device_creds"`
 }
 
 func (m *Manager) loadReview(ctx context.Context) (*reviewState, bool) {
@@ -120,9 +123,27 @@ func (m *Manager) restoreReview(ctx context.Context, n *store.Node) {
 				r.Present[uid] = true
 			}
 		}
+		// v1.8.0 agents: IPsec credentials (left out of Users)
+		if d.IPsec != nil {
+			for uid, dg := range contract.IPsecDigests(mine) {
+				got, ok := d.IPsec[uid]
+				switch {
+				case !ok:
+					r.Missing[uid] = true
+				case got != dg:
+					if !containsID(reset, uid) {
+						reset = append(reset, uid)
+					}
+					r.Present[uid] = true
+				default:
+					r.Present[uid] = true
+				}
+			}
+		}
 		if len(reset) > 0 {
 			m.holdUsers(ctx, reset, "credentials changed after the backup on node "+n.Name+" (link reset): the restored ones are revoked")
 		}
+		m.reviewDevices(ctx, r, n, d, mine)
 		owners := contract.PoolOwners(mine)
 		access := contract.PoolAccess(mine)
 		ips, _ := m.S.ListNodeIPs(ctx, n.ID)
@@ -153,6 +174,56 @@ func (m *Manager) restoreReview(ctx context.Context, n *store.Node) {
 	}
 	m.saveReview(ctx, r)
 	m.finishReview(ctx, r, false)
+}
+
+// reviewDevices (v1.8.0): a device of the backup that a node state newer
+// than the backup does not serve, while that state serves its user, was
+// revoked after the backup (by the admin, by a login-code change, or its
+// link was revoked). It is revoked again here, so its link and its
+// credentials never work again, also when the restore had no live
+// database to read revocations from (V-23). Compared only with agents
+// that report devices, with a state applied after the backup at a known
+// time, and when the backup's devices had their own credentials.
+func (m *Manager) reviewDevices(ctx context.Context, r *reviewState, n *store.Node, d contract.AppliedDigest, mine *contract.NodeState) {
+	if d.Devices == nil || !r.DeviceCreds || r.BackupAt == 0 || d.AppliedAt < r.BackupAt {
+		return
+	}
+	served := map[int64]bool{}
+	for _, ds := range d.Devices {
+		for _, id := range ds {
+			served[id] = true
+		}
+	}
+	var gone []int64
+	for uid, ds := range contract.DeviceIDs(mine) {
+		if _, ok := d.Users[uid]; !ok {
+			if _, ok := d.IPsec[uid]; !ok {
+				continue // the node does not serve the user: says nothing about its devices
+			}
+		}
+		for _, id := range ds {
+			if !served[id] {
+				gone = append(gone, id)
+			}
+		}
+	}
+	sort.Slice(gone, func(i, j int) bool { return gone[i] < gone[j] })
+	for _, id := range gone {
+		if err := m.S.RevokeAppDevice(ctx, id, "restore review: revoked after the backup"); err != nil {
+			m.Log.Error("post-restore review: revoke device", "device", id, "err", err)
+			continue
+		}
+		m.S.Audit(ctx, "system", "restore_review_device", strconv.FormatInt(id, 10), "revoked: node "+n.Name+" (state newer than the backup) no longer served this device", "")
+	}
+}
+
+func containsID(ids []int64, id int64) bool {
+	for _, v := range ids {
+		if v == id {
+			return true
+		}
+	}
+	return false
 }
 
 // finishReview ends the review when every enrolled node was reviewed or the

@@ -489,6 +489,14 @@ func (s *Staged) prepare(p Paths) error {
 		tx.Rollback()
 		return fmt.Errorf("panel instance: %w", err)
 	}
+	// v1.8.0: did the backup's devices have their own VPN credentials (on
+	// the nodes then)? Only then may the post-restore review revoke a
+	// device that a newer node state no longer serves.
+	devCreds := 0
+	tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('app_devices') WHERE name='vpn_uuid'`).Scan(&devCreds)
+	if devCreds == 1 {
+		tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_devices WHERE revoked_at IS NULL AND vpn_uuid!=''`).Scan(&devCreds)
+	}
 	if err := resetAfterRestoreTx(ctx, tx); err != nil {
 		tx.Rollback()
 		return fmt.Errorf("app sessions: %w", err)
@@ -498,7 +506,7 @@ func (s *Staged) prepare(p Paths) error {
 		return fmt.Errorf("device revocations: %w", err)
 	}
 	// compare with the nodes' newer state before pushing anything
-	marker := fmt.Sprintf(`{"backup_at":%d}`, s.Manifest.CreatedAt)
+	marker := fmt.Sprintf(`{"backup_at":%d,"device_creds":%t}`, s.Manifest.CreatedAt, devCreds > 0)
 	if _, err := tx.ExecContext(ctx, `INSERT INTO settings(key,value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, store.SetRestoreReview, marker); err != nil {
 		tx.Rollback()
 		return fmt.Errorf("restore review: %w", err)

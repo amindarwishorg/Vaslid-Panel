@@ -2,9 +2,15 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/amindarwishorg/vaslid-panel/internal/contract"
 )
 
 // v1.8.0: rules or tables of the last apply that vanish (systemd-networkd
@@ -58,5 +64,43 @@ func TestNetworkdDropIn(t *testing.T) {
 	}
 	if a.ensureNetworkdDropIn() {
 		t.Fatal("rewritten although unchanged")
+	}
+}
+
+// v1.8.0: /v1/applied reports device ids and IPsec digests (no secrets),
+// and an empty device list as {} (an agent that reports, unlike older ones).
+func TestAppliedDigestDevices(t *testing.T) {
+	a, _ := testAgent(t)
+	get := func() map[string]json.RawMessage {
+		rec := httptest.NewRecorder()
+		a.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/applied", nil))
+		var out map[string]json.RawMessage
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("%d %s", rec.Code, rec.Body)
+		}
+		return out
+	}
+	if got := string(get()["devices"]); got != "{}" {
+		t.Fatalf("no state: devices %s, want {}", got)
+	}
+	a.mu.Lock()
+	a.state = &contract.NodeState{
+		WireGuard:  []contract.WireGuardSpec{{Peers: []contract.WGPeer{{UserID: 4, Device: 12, PublicKey: "secret-key"}}}},
+		StrongSwan: &contract.StrongSwanSpec{IKEv2Cores: []contract.IKEv2Spec{{Users: []contract.PassUser{{UserID: 4, Name: "u4", Password: "pw-secret"}}}}},
+	}
+	a.mu.Unlock()
+	out := get()
+	if string(out["devices"]) != `{"4":[12]}` {
+		t.Fatalf("devices %s", out["devices"])
+	}
+	var ipsec map[string]string
+	json.Unmarshal(out["ipsec"], &ipsec)
+	if len(ipsec["4"]) != 64 {
+		t.Fatalf("ipsec %s", out["ipsec"])
+	}
+	for k, v := range out {
+		if strings.Contains(string(v), "secret") {
+			t.Fatalf("%s leaks a secret: %s", k, v)
+		}
 	}
 }
