@@ -22,7 +22,7 @@ class SettingsParseTest {
             "connect":{"fa":" وصل شو ","en":"Go"},
             "disconnect":{"en":"100% off"},
             "state_connected":{"en":"line1\nline2"},
-            "login_title":{"fa":"not customisable"},
+            "kill_switch_desc":{"fa":"not customisable"},
             "tab_account":{"en":"${"x".repeat(17)}"}}}""")
         assertTrue(a.hideExitIp)
         assertEquals("وصل شو" to "Go", a.texts["connect"])

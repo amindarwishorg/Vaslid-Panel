@@ -171,4 +171,7 @@
     <string name="legal_more">Legal and licences</string>
     <string name="login_panel_ready">Service ready</string>
     <string name="notif_totals">This session: ↑ %1$s  ↓ %2$s</string>
+    <string name="update_required_connect">Update the app to connect.</string>
+    <string name="update_browser">Download from the subscription page</string>
+    <string name="menu">Menu</string>
 </resources>

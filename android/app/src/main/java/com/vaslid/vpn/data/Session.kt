@@ -127,6 +127,9 @@ class Session(private val ctx: Context) {
     suspend fun account(): Account {
         val o = authed { a, t -> a.get("/account", t) }
         store.put("account", o.toString())
+        // v1.8.0: the panel's texts stay for the sign-in screen (not secret; this panel only)
+        prefs.edit().putString("texts", o.optJSONObject("settings")?.optJSONObject("texts")?.toString() ?: "{}")
+            .putString("texts_base", panel?.base ?: "").apply()
         o.optJSONArray("bases")?.let { arr ->
             val bases = (0 until arr.length()).mapNotNull { Bootstrap.normalizeBase(arr.optString(it)) }.distinct()
             if (bases.isNotEmpty()) {
@@ -247,6 +250,12 @@ class Session(private val ctx: Context) {
         set(v) = prefs.edit().putLong("refresh_rev_applied", v).apply()
     /** How often this device showed each popup revision ("welcome:3" -> count). */
     fun popupShown(key: String): Int = prefs.getInt("popup_$key", 0)
+    /** The panel's texts from the last sign-in, for the sign-in screen (empty for another panel). */
+    fun loginTexts(): Map<String, Pair<String, String>> {
+        if (prefs.getString("texts_base", null) != panel?.base) return emptyMap()
+        return runCatching { Parse.texts(JSONObject(prefs.getString("texts", "{}")!!)) }.getOrDefault(emptyMap())
+    }
+
     fun markPopupShown(key: String) = prefs.edit().putInt("popup_$key", popupShown(key) + 1).apply()
     var sortByPing: Boolean
         get() = prefs.getBoolean("sort_by_ping", false)

@@ -115,14 +115,46 @@ type AppLegal struct {
 	TermsURL   string   `json:"terms_url"`   // https://
 	NoticeFa   string   `json:"notice_fa"`   // operator notice, plain text
 	NoticeEn   string   `json:"notice_en"`
+	// v1.8.0: HideShortcut also removes the "Legal and licences" button
+	// that replaces a hidden section in the Account tab (the app's menu →
+	// Legal keeps everything reachable). Desc*: an optional line under the
+	// heading. Licenses*/Source*: names of the open-source licences and the
+	// official source code items. Links: extra operator links (item
+	// "links"). Off: optional items switched off in the Account section
+	// ("licenses" too: the menu's Legal page always lists them).
+	HideShortcut bool        `json:"hide_shortcut"`
+	DescFa       string      `json:"desc_fa"`
+	DescEn       string      `json:"desc_en"`
+	LicensesFa   string      `json:"licenses_label_fa"`
+	LicensesEn   string      `json:"licenses_label_en"`
+	SourceFa     string      `json:"source_label_fa"`
+	SourceEn     string      `json:"source_label_en"`
+	Links        []LegalLink `json:"links,omitempty"`
+	Off          []string    `json:"off,omitempty"`
+}
+
+// LegalLink is one extra link of the Legal section (v1.8.0).
+type LegalLink struct {
+	LabelFa string `json:"label_fa"`
+	LabelEn string `json:"label_en"`
+	URL     string `json:"url"`
 }
 
 // LegalItems are the items of the Legal section, in the default order.
-var LegalItems = []string{"operator", "privacy", "terms", "notice", "licenses"}
+var LegalItems = []string{"operator", "privacy", "terms", "notice", "links", "licenses"}
+
+// maxLegalLinks bounds the extra links.
+const maxLegalLinks = 5
+
+// httpsURL: an https link of at most 300 bytes without characters that
+// could break out of an attribute or a URI.
+func httpsURL(u string) bool {
+	return strings.HasPrefix(strings.ToLower(u), "https://") && len(u) > 8 && len(u) <= 300 && !strings.ContainsAny(u, " <>\"'\\")
+}
 
 func (l *AppLegal) validate() error {
 	bad := func(m string) error { return &ValidationError{Msg: m} }
-	for _, p := range []*string{&l.TitleFa, &l.TitleEn, &l.PrivacyFa, &l.PrivacyEn, &l.TermsFa, &l.TermsEn} {
+	for _, p := range []*string{&l.TitleFa, &l.TitleEn, &l.PrivacyFa, &l.PrivacyEn, &l.TermsFa, &l.TermsEn, &l.LicensesFa, &l.LicensesEn, &l.SourceFa, &l.SourceEn} {
 		*p = strings.TrimSpace(*p)
 		if len([]rune(*p)) > 60 || strings.ContainsAny(*p, "<>\r\n") || hasFormatChars(*p) {
 			return bad("عنوان‌های بخش حقوقی حداکثر ۶۰ نویسه، یک خط و بدون < > باشند")
@@ -161,10 +193,47 @@ func (l *AppLegal) validate() error {
 	}
 	for _, p := range []*string{&l.PrivacyURL, &l.TermsURL} {
 		*p = strings.TrimSpace(*p)
-		if *p != "" && (!strings.HasPrefix(strings.ToLower(*p), "https://") || len(*p) <= 8 || len(*p) > 300 || strings.ContainsAny(*p, " <>\"'\\")) {
+		if *p != "" && !httpsURL(*p) {
 			return bad("لینک حریم خصوصی و شرایط استفاده باید با https:// شروع شود")
 		}
 	}
+	for _, p := range []*string{&l.DescFa, &l.DescEn} {
+		*p = strings.TrimSpace(*p)
+		if len([]rune(*p)) > 300 || strings.ContainsAny(*p, "<>") || hasFormatChars(*p) {
+			return bad("توضیح بخش حقوقی حداکثر ۳۰۰ نویسه و بدون < > باشد")
+		}
+	}
+	if len(l.Links) > maxLegalLinks {
+		return bad("حداکثر ۵ پیوند اضافه مجاز است")
+	}
+	for i := range l.Links {
+		k := &l.Links[i]
+		k.LabelFa, k.LabelEn, k.URL = strings.TrimSpace(k.LabelFa), strings.TrimSpace(k.LabelEn), strings.TrimSpace(k.URL)
+		for _, x := range []string{k.LabelFa, k.LabelEn} {
+			if len([]rune(x)) > 60 || strings.ContainsAny(x, "<>\r\n") || hasFormatChars(x) {
+				return bad("نام پیوند حداکثر ۶۰ نویسه، یک خط و بدون < > باشد")
+			}
+		}
+		if (k.LabelFa == "" && k.LabelEn == "") || !httpsURL(k.URL) {
+			return bad("هر پیوند اضافه یک نام و یک نشانی https:// لازم دارد")
+		}
+	}
+	seenOff := map[string]bool{}
+	off := l.Off[:0]
+	for _, it := range l.Off {
+		ok := false
+		for _, k := range LegalItems {
+			ok = ok || k == it
+		}
+		if !ok {
+			return bad("مورد خاموش بخش حقوقی نامعتبر است")
+		}
+		if !seenOff[it] {
+			seenOff[it] = true
+			off = append(off, it)
+		}
+	}
+	l.Off = off
 	return nil
 }
 

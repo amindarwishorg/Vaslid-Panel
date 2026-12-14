@@ -64,64 +64,62 @@ fun AccountTab(vm: MainViewModel) {
     val upd by Updater.status.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var confirm by remember { mutableStateOf(false) }
-    var notices by remember { mutableStateOf<List<String>?>(null) }
-    var legalOpen by remember { mutableStateOf(false) }
-    val a = acc ?: return Text(stringResource(R.string.refresh), Modifier.padding(24.dp))
+    val a = acc ?: return Text(txt(R.string.refresh, "refresh"), Modifier.padding(24.dp))
 
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (offline) Text(stringResource(R.string.offline_data), color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall)
+        if (offline) Text(txt(R.string.offline_data, "offline_data"), color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall)
         (if (fa) a.maintenanceFa else a.maintenanceEn).takeIf { it.isNotBlank() }?.let { Section { Text(it, color = MaterialTheme.colorScheme.tertiary) } }
 
         // update
         a.update?.takeIf { Versions.isNewer(it.versionCode.toLong(), it.versionName, BuildConfig.VERSION_CODE.toLong(), BuildConfig.VERSION_NAME) }?.let { u ->
-            Section(stringResource(R.string.update_available, u.versionName)) {
-                if (u.mandatory || a.minVersionCode > BuildConfig.VERSION_CODE) Text(stringResource(R.string.update_required), color = MaterialTheme.colorScheme.error)
+            Section(txt(R.string.update_available, "update_available", u.versionName)) {
+                if (u.mandatory || a.minVersionCode > BuildConfig.VERSION_CODE) Text(txt(R.string.update_required, "update_required"), color = MaterialTheme.colorScheme.error)
                 (if (fa) u.notesFa else u.notesEn).takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                if (!BuildConfig.SELF_UPDATE) Text(stringResource(R.string.update_play))
+                if (!BuildConfig.SELF_UPDATE) Text(txt(R.string.update_play, "update_play"))
                 else when (val s = upd) {
-                    is Updater.Status.Downloading -> Text(stringResource(R.string.update_downloading, Format.bytes(s.done, fa)))
-                    Updater.Status.Verifying -> Text(stringResource(R.string.update_verifying))
-                    Updater.Status.Installing -> Text(stringResource(R.string.update_installing))
+                    is Updater.Status.Downloading -> Text(txt(R.string.update_downloading, "update_downloading", Format.bytes(s.done, fa)))
+                    Updater.Status.Verifying -> Text(txt(R.string.update_verifying, "update_verifying"))
+                    Updater.Status.Installing -> Text(txt(R.string.update_installing, "update_installing"))
                     else -> {
-                        if (s is Updater.Status.Failed) Text(stringResource(R.string.update_failed, s.code), color = MaterialTheme.colorScheme.error)
-                        Button(onClick = { scope.launch { Updater.run(ctx, vm.session) } }) { Text(stringResource(R.string.update_now)) }
+                        if (s is Updater.Status.Failed) Text(txt(R.string.update_failed, "update_failed", s.code), color = MaterialTheme.colorScheme.error)
+                        Button(onClick = { scope.launch { Updater.run(ctx, vm.session) } }) { Text(txt(R.string.update_now, "update_now")) }
                     }
                 }
             }
         }
 
         Section(txt(R.string.account_title, "account_title")) {
-            Line(stringResource(R.string.username), a.username, Modifier.testTag("username"))
-            Line(stringResource(R.string.status), when {
-                a.onHold -> stringResource(R.string.status_on_hold)
-                a.status == "active" -> stringResource(R.string.status_active)
-                a.status == "limited" -> stringResource(R.string.status_limited)
-                a.status == "expired" -> stringResource(R.string.status_expired)
-                else -> stringResource(R.string.status_disabled)
+            Line(txt(R.string.username, "username"), a.username, Modifier.testTag("username"))
+            Line(txt(R.string.status, "status"), when {
+                a.onHold -> txt(R.string.status_on_hold, "status_on_hold")
+                a.status == "active" -> txt(R.string.status_active, "status_active")
+                a.status == "limited" -> txt(R.string.status_limited, "status_limited")
+                a.status == "expired" -> txt(R.string.status_expired, "status_expired")
+                else -> txt(R.string.status_disabled, "status_disabled")
             })
-            Line(stringResource(R.string.expires), when {
-                a.onHold && a.onHoldDays > 0 -> stringResource(R.string.on_hold_days, Format.digits(a.onHoldDays.toString(), fa))
-                a.expireAt == null -> stringResource(R.string.never)
+            Line(txt(R.string.expires, "expires"), when {
+                a.onHold && a.onHoldDays > 0 -> txt(R.string.on_hold_days, "on_hold_days", Format.digits(a.onHoldDays.toString(), fa))
+                a.expireAt == null -> txt(R.string.never, "never")
                 else -> {
                     // days from the server's clock, not the phone's
                     val days = maxOf(0L, (a.expireAt - a.serverTime) / 86400)
-                    Format.date(a.expireAt, fa, greg) + " · " + stringResource(R.string.days_left, Format.digits(days.toString(), fa))
+                    Format.date(a.expireAt, fa, greg) + " · " + txt(R.string.days_left, "days_left", Format.digits(days.toString(), fa))
                 }
             })
         }
 
         Section(txt(R.string.data_usage, "data_usage")) {
             val limit = a.dataLimit
-            Text(if (limit > 0) stringResource(R.string.data_of, Format.bytes(a.usedBytes, fa), Format.bytes(limit, fa))
-                 else Format.bytes(a.usedBytes, fa) + " · " + stringResource(R.string.unlimited))
+            Text(if (limit > 0) txt(R.string.data_of, "data_of", Format.bytes(a.usedBytes, fa), Format.bytes(limit, fa))
+                 else Format.bytes(a.usedBytes, fa) + " · " + txt(R.string.unlimited, "unlimited"))
             if (limit > 0) LinearProgressIndicator(progress = { (a.usedBytes.toFloat() / limit).coerceIn(0f, 1f) },
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
         }
 
         Section(txt(R.string.devices, "devices")) {
-            Text(if (a.maxDevices > 0) stringResource(R.string.devices_of, Format.digits(a.devices.toString(), fa), Format.digits(a.maxDevices.toString(), fa))
+            Text(if (a.maxDevices > 0) txt(R.string.devices_of, "devices_of", Format.digits(a.devices.toString(), fa), Format.digits(a.maxDevices.toString(), fa))
                  else Format.digits(a.devices.toString(), fa))
-            Line(stringResource(R.string.this_device), a.deviceName)
+            Line(txt(R.string.this_device, "this_device"), a.deviceName)
             Text(when (a.confidence) {
                 "strongbox" -> stringResource(R.string.confidence_strongbox)
                 "tee" -> stringResource(R.string.confidence_tee)
@@ -131,21 +129,21 @@ fun AccountTab(vm: MainViewModel) {
 
         if (a.subscriptionUrl.isNotEmpty()) Section(txt(R.string.subscription_link, "subscription_link")) {
             Text(a.subscriptionUrl, style = MaterialTheme.typography.bodySmall)
-            val copied = stringResource(R.string.copied)
+            val copied = txt(R.string.copied, "copied")
             TextButton(onClick = {
                 ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("subscription", a.subscriptionUrl))
                 Toast.makeText(ctx, copied, Toast.LENGTH_SHORT).show()
-            }) { Text(stringResource(R.string.copy)) }
+            }) { Text(txt(R.string.copy, "copy")) }
         }
 
         Section {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.calendar), Modifier.weight(1f))
+                Text(txt(R.string.calendar, "calendar"), Modifier.weight(1f))
                 FilterChip(!greg, { vm.setGregorian(false) }, { Text(stringResource(R.string.calendar_jalali)) })
                 FilterChip(greg, { vm.setGregorian(true) }, { Text(stringResource(R.string.calendar_gregorian)) })
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.language), Modifier.weight(1f))
+                Text(txt(R.string.language, "language"), Modifier.weight(1f))
                 FilterChip(fa, { setLanguage("fa") }, { Text("فارسی") })
                 FilterChip(!fa, { setLanguage("en") }, { Text("English") })
             }
@@ -154,7 +152,7 @@ fun AccountTab(vm: MainViewModel) {
         if (a.support.isNotBlank() || a.helpUrl.isNotBlank()) Section(txt(R.string.support, "support")) {
             if (a.support.isNotBlank()) Text(a.support)
             if (a.helpUrl.startsWith("https://")) TextButton(onClick = { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(a.helpUrl))) }) {
-                Text(stringResource(R.string.help))
+                Text(txt(R.string.help, "help"))
             }
         }
 
@@ -164,112 +162,42 @@ fun AccountTab(vm: MainViewModel) {
         // helper is GPLv2) cannot be removed from the app.
         val ab = a.about
         val open = { u: String -> runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u))) }; Unit }
-        if (!ab.hidden) Section(if (ab.hideTitle) null else (if (fa) ab.titleFa else ab.titleEn).ifEmpty { stringResource(R.string.about_title) },
+        if (!ab.hidden) Section(if (ab.hideTitle) null else (if (fa) ab.titleFa else ab.titleEn).ifEmpty { txt(R.string.about_title, "about_title") },
             Modifier.testTag("about")) {
-            if (!ab.hideVersion) Line(stringResource(R.string.version), "${BuildConfig.VERSION_NAME} (${BuildConfig.FLAVOR})")
+            if (!ab.hideVersion) Line(txt(R.string.version, "version"), "${BuildConfig.VERSION_NAME} (${BuildConfig.FLAVOR})")
             if (!ab.hideBrand) Text((if (fa) ab.brandFa else ab.brandEn).ifEmpty { stringResource(R.string.about_brand_default) },
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("about_brand"))
             if (!ab.hideWebsite && ab.websiteUrl.isNotEmpty()) TextButton(onClick = { open(ab.websiteUrl) }, modifier = Modifier.testTag("about_website")) {
                 Text((if (fa) ab.websiteFa else ab.websiteEn).ifEmpty { stringResource(R.string.website) })
             }
             if (!ab.hideSupport && ab.supportUrl.isNotEmpty()) TextButton(onClick = { open(ab.supportUrl) }, modifier = Modifier.testTag("about_support")) {
-                Text((if (fa) ab.supportFa else ab.supportEn).ifEmpty { stringResource(R.string.support) })
+                Text((if (fa) ab.supportFa else ab.supportEn).ifEmpty { txt(R.string.support, "support") })
             }
             if (!ab.hideSource) TextButton(onClick = { open(ab.sourceUrl.ifEmpty { SOURCE_URL }) }, modifier = Modifier.testTag("source")) {
-                Text(stringResource(R.string.source_code))
+                Text(txt(R.string.source_code, "source_code"))
             }
-            if (!ab.hideLicenses) TextButton(onClick = { scope.launch { notices = withContext(Dispatchers.IO) { loadNotices(ctx) } } },
+            if (!ab.hideLicenses) TextButton(onClick = { scope.launch { vm.notices.value = withContext(Dispatchers.IO) { loadNotices(ctx) } } },
                 modifier = Modifier.testTag("licenses")) { Text(stringResource(R.string.licenses)) }
         }
         // v1.7.0 (X-19): the operator orders and names the Legal items and
         // may move the section out of the Account tab; the licences and the
         // source offer then stay one tap away ("Legal and licences" below)
+        // v1.8.0: hidden + hide_shortcut removes both from this tab; menu → Legal always has everything
         val lg = a.legal
-        val showLicences = { scope.launch { notices = withContext(Dispatchers.IO) { loadNotices(ctx) } }; Unit }
+        val showLicences = { scope.launch { vm.notices.value = withContext(Dispatchers.IO) { loadNotices(ctx) } }; Unit }
         if (!lg.hidden) Section((if (fa) lg.titleFa else lg.titleEn).ifEmpty { txt(R.string.legal_title, "legal_title") }, Modifier.testTag("legal")) {
-            LegalItems(a, fa, ab.hidden || ab.hideVersion, open, showLicences)
-        } else TextButton(onClick = { legalOpen = true }, modifier = Modifier.testTag("legal_more")) { Text(stringResource(R.string.legal_more)) }
+            LegalItems(a, fa, ab.hidden || ab.hideVersion, false, open, showLicences)
+        } else if (!lg.hideShortcut) TextButton(onClick = { vm.legalOpen.value = true }, modifier = Modifier.testTag("legal_more")) { Text(txt(R.string.legal_more, "legal_more")) }
 
         OutlinedButton(onClick = { confirm = true }, modifier = Modifier.fillMaxWidth().testTag("logout")) { Text(txt(R.string.logout, "logout")) }
     }
-    notices?.let { paras ->
-        Dialog(onDismissRequest = { notices = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            Surface(Modifier.fillMaxSize().padding(12.dp), shape = MaterialTheme.shapes.medium) {
-                Column(Modifier.padding(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(stringResource(R.string.licenses), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                        TextButton(onClick = { notices = null }) { Text(stringResource(R.string.close)) }
-                    }
-                    // license texts are English: shown left to right whatever the UI language
-                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                        LazyColumn(Modifier.weight(1f).testTag("licenses_text")) {
-                            items(paras) { p ->
-                                Text(p, fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 14.sp,
-                                    style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Ltr),
-                                    modifier = Modifier.padding(bottom = 8.dp))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if (legalOpen) acc?.let { a2 ->
-        AlertDialog(onDismissRequest = { legalOpen = false }, modifier = Modifier.testTag("legal_dialog"),
-            title = { Text((if (fa) a2.legal.titleFa else a2.legal.titleEn).ifEmpty { stringResource(R.string.legal_title) }) },
-            text = { Column(Modifier.verticalScroll(rememberScrollState())) {
-                LegalItems(a2, fa, true, { u -> runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u))) }; Unit },
-                    { legalOpen = false; scope.launch { notices = withContext(Dispatchers.IO) { loadNotices(ctx) } } })
-            } },
-            confirmButton = { TextButton(onClick = { legalOpen = false }) { Text(stringResource(R.string.close)) } })
-    }
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false },
-        title = { Text(stringResource(R.string.logout)) },
+        title = { Text(txt(R.string.logout, "logout")) },
         text = { Text(stringResource(R.string.logout_confirm)) },
-        confirmButton = { TextButton(onClick = { confirm = false; vm.logout() }) { Text(stringResource(R.string.logout)) } },
-        dismissButton = { TextButton(onClick = { confirm = false }) { Text(stringResource(R.string.cancel)) } },
+        confirmButton = { TextButton(onClick = { confirm = false; vm.logout() }) { Text(txt(R.string.logout, "logout")) } },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text(txt(R.string.cancel, "cancel")) } },
     )
-}
-
-/** Third-party notices (generated at build time, scripts/android/notices.sh), by paragraph. */
-private const val SOURCE_URL = "https://github.com/amindarwishorg/Vaslid-Panel"
-
-private fun loadNotices(ctx: android.content.Context): List<String> = try {
-    ctx.assets.open("third_party_notices.txt").bufferedReader().use { it.readText() }
-        .split(Regex("\n\\s*\n")).map { it.trimEnd() }.filter { it.isNotBlank() }
-} catch (_: Exception) {
-    listOf("Notices not available in this build. Source and licences: https://github.com/amindarwishorg/Vaslid-Panel")
-}
-
-/**
- * The Legal items in the panel's order. The licences, the official source
- * code and the licence note are the app's and always present (GPLv2
- * strongSwan, MPL 2.0 Xray-core); the operator's items are added.
- */
-@Composable
-private fun LegalItems(a: com.vaslid.vpn.data.Account, fa: Boolean, showVersion: Boolean, open: (String) -> Unit, showLicences: () -> Unit) {
-    val lg = a.legal
-    if (showVersion) Line(stringResource(R.string.version), BuildConfig.VERSION_NAME)
-    for (item in lg.order) when (item) {
-        "operator" -> (if (fa) lg.operatorFa else lg.operatorEn).ifEmpty { if (fa) lg.operatorEn else lg.operatorFa }.takeIf { it.isNotEmpty() }?.let {
-            Line(stringResource(R.string.legal_operator), it)
-        }
-        "privacy" -> if (lg.privacyUrl.isNotEmpty()) TextButton(onClick = { open(lg.privacyUrl) }, modifier = Modifier.testTag("legal_privacy")) {
-            Text((if (fa) lg.privacyFa else lg.privacyEn).ifEmpty { stringResource(R.string.legal_privacy) })
-        }
-        "terms" -> if (lg.termsUrl.isNotEmpty()) TextButton(onClick = { open(lg.termsUrl) }, modifier = Modifier.testTag("legal_terms")) {
-            Text((if (fa) lg.termsFa else lg.termsEn).ifEmpty { stringResource(R.string.legal_terms) })
-        }
-        "notice" -> (if (fa) lg.noticeFa else lg.noticeEn).ifEmpty { if (fa) lg.noticeEn else lg.noticeFa }.takeIf { it.isNotEmpty() }?.let {
-            Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("legal_notice"))
-        }
-        "licenses" -> {
-            TextButton(onClick = showLicences, modifier = Modifier.testTag("legal_licenses")) { Text(stringResource(R.string.licenses)) }
-            TextButton(onClick = { open(SOURCE_URL) }, modifier = Modifier.testTag("legal_source")) { Text(stringResource(R.string.source_code_official)) }
-            Text(stringResource(R.string.about_legal_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
 }
 
 @Composable

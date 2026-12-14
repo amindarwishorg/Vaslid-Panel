@@ -11,6 +11,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
@@ -48,7 +49,11 @@ class MainActivity : AppCompatActivity() {
                 // test tags visible to UI Automator (emulator tests drive the app by them)
                 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
                 androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.semantics { testTagsAsResourceId = true }) {
-                    if (signedIn) { HomeScreen(vm); PopupHost(vm) } else LoginScreen(vm)
+                    if (signedIn) { HomeScreen(vm); PopupHost(vm) } else {
+                        // v1.8.0: the panel's texts of the last sign-in on this phone
+                        val texts = remember(signedIn) { vm.session.loginTexts() }
+                        androidx.compose.runtime.CompositionLocalProvider(LocalAppTexts provides texts) { LoginScreen(vm) }
+                    }
                 }
             }
         }
@@ -57,6 +62,16 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleLink(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        com.vaslid.vpn.VaslidApp.get(this).uiVisible.value = true
+    }
+
+    override fun onStop() {
+        super.onStop()
+        com.vaslid.vpn.VaslidApp.get(this).uiVisible.value = false
     }
 
     override fun onResume() {

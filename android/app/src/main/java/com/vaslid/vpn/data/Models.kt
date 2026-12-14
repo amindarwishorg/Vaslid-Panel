@@ -117,14 +117,19 @@ data class Account(
 )
 
 /** When the app fetches again (X-10); zero values = v1.6 behaviour (on open and sign-in). */
-data class RefreshPolicy(val manualOnly: Boolean = false, val skipOnOpen: Boolean = false, val onConnect: Boolean = false, val intervalMinutes: Int = 0) {
+data class RefreshPolicy(val manualOnly: Boolean = false, val skipOnOpen: Boolean = false, val onConnect: Boolean = false, val intervalMinutes: Int = 0,
+                         /** v1.8.0: every so many minutes while the app is on screen or the VPN is on (0 = none) */
+                         val activeMinutesRaw: Int = 0) {
     val onOpen get() = !manualOnly && !skipOnOpen
     val periodicMinutes get() = if (manualOnly || intervalMinutes < 15) 0 else intervalMinutes.coerceAtMost(30 * 24 * 60)
+    val activeMinutes get() = if (manualOnly || activeMinutesRaw <= 0) 0 else activeMinutesRaw.coerceAtMost(24 * 60)
 }
 
 /** A panel popup (X-12): shown at most [maxShows] times per revision on this device (0 = whenever it applies). */
 data class Popup(val enabled: Boolean, val titleFa: String, val titleEn: String, val textFa: String, val textEn: String,
-                 val maxShows: Int, val rev: Int, val from: Long, val until: Long, val required: Boolean) {
+                 val maxShows: Int, val rev: Int, val from: Long, val until: Long, val required: Boolean,
+                 /** v1.8.0: the update dialog may be closed; independent of [required] (panel < v1.8.0: !required) */
+                 val allowDismiss: Boolean = !required) {
     fun activeAt(nowSec: Long) = enabled && (from == 0L || nowSec >= from) && (until == 0L || nowSec < until)
 }
 
@@ -136,26 +141,60 @@ data class LegalInfo(
     val hidden: Boolean = false, val titleFa: String = "", val titleEn: String = "",
     val privacyFa: String = "", val privacyEn: String = "", val termsFa: String = "", val termsEn: String = "",
     val order: List<String> = LEGAL_ITEMS,
+    // v1.8.0: also hide the shortcut that replaces a hidden section; a line under the heading;
+    // names of the licences / official source items; extra links; items switched off in the Account section
+    val hideShortcut: Boolean = false, val descFa: String = "", val descEn: String = "",
+    val licensesFa: String = "", val licensesEn: String = "", val sourceFa: String = "", val sourceEn: String = "",
+    val links: List<LegalLink> = emptyList(), val off: Set<String> = emptySet(),
 )
 
-val LEGAL_ITEMS = listOf("operator", "privacy", "terms", "notice", "licenses")
+data class LegalLink(val labelFa: String, val labelEn: String, val url: String)
+
+val LEGAL_ITEMS = listOf("operator", "privacy", "terms", "notice", "links", "licenses")
 
 /** The texts the panel may replace (internal/store/apptexts.go) and their limits. */
 object AppTexts {
+    /** v1.8.0: every text the panel may change (internal/store/apptexts.go, kept equal by TestAppTextDefaultsMatchApp). */
     val KEYS = mapOf(
-        "tab_connection" to 16, "tab_protocol" to 16, "tab_account" to 16, "connect" to 24, "disconnect" to 24,
-        "state_connected" to 32, "state_connecting" to 32, "state_reconnecting" to 32, "state_disconnected" to 32,
-        "selected_endpoint" to 40, "choose_endpoint" to 80, "exit_ip" to 40, "endpoints_title" to 40,
-        "no_endpoints" to 160, "refresh" to 24, "account_title" to 40,
-        // v1.7.0
-        "auto_reconnect" to 32, "auto_reconnect_desc" to 160, "kill_switch" to 48, "mock_location" to 40, "upload" to 16, "download" to 16, "test_group" to 32, "ping_hint" to 120, "sort_by_ping" to 32, "data_usage" to 32, "devices" to 32, "support" to 32, "logout" to 24, "subscription_link" to 40, "legal_title" to 40,
+        "tab_connection" to 16, "tab_protocol" to 16, "tab_account" to 16, "menu" to 16, "login_title" to 40, "login_hint" to 160,
+        "login_code" to 24, "login_button" to 24, "login_panel" to 24, "login_panel_address" to 60, "login_panel_ready" to 40, "login_change_panel" to 32,
+        "login_panel_missing" to 200, "login_panel_invalid" to 80, "signed_out_revoked" to 160, "network_error" to 160, "connect" to 24, "disconnect" to 24,
+        "state_connected" to 32, "state_connecting" to 32, "state_reconnecting" to 32, "state_disconnecting" to 32, "state_disconnected" to 32, "traffic_blocked_while_reconnecting" to 120,
+        "selected_endpoint" to 40, "choose_endpoint" to 80, "exit_ip" to 40, "upload" to 16, "download" to 16, "duration" to 32,
+        "stats_session_only" to 200, "health_checked_s" to 60, "health_checked_m" to 60, "auto_reconnect" to 32, "auto_reconnect_desc" to 160, "kill_switch" to 48,
+        "kill_switch_on" to 48, "open_vpn_settings" to 32, "kill_switch_note" to 300, "mock_location" to 40, "mock_location_active" to 120, "mock_location_no_geo" to 120,
+        "mock_location_open_dev" to 40, "open_developer_settings" to 40, "mock_location_note" to 300, "endpoints_title" to 40, "no_endpoints" to 160, "not_in_app" to 60,
+        "access_dedicated" to 32, "access_selected" to 40, "access_public" to 32, "other_servers" to 40, "other_protocols" to 32, "unusable_show" to 80,
+        "unusable_hide" to 80, "sec_protocol" to 40, "test_group" to 32, "test_delay" to 32, "test_all" to 32, "ping_hint" to 120,
+        "sort_by_ping" to 32, "test_progress" to 24, "tested_ago" to 40, "delay_ms" to 16, "delay_failed" to 24, "ping_setup" to 40,
+        "ping_inside_vpn" to 240, "refresh" to 24, "refreshing" to 32, "refreshed_ago" to 48, "last_updated" to 48, "refresh_failed_network" to 120,
+        "refresh_failed_server" to 120, "offline_data" to 120, "retry" to 24, "ago_now" to 24, "ago_min" to 24, "ago_hour" to 24,
+        "ago_day" to 24, "account_title" to 40, "username" to 24, "status" to 24, "expires" to 24, "never" to 24,
+        "days_left" to 40, "on_hold_days" to 60, "data_usage" to 32, "data_of" to 40, "unlimited" to 24, "devices" to 32,
+        "devices_of" to 24, "this_device" to 32, "subscription_link" to 40, "copy" to 16, "copied" to 16, "support" to 32,
+        "help" to 24, "calendar" to 24, "language" to 24, "logout" to 24, "cancel" to 16, "ok" to 16,
+        "close" to 16, "later" to 16, "status_active" to 32, "status_limited" to 32, "status_expired" to 32, "status_disabled" to 32,
+        "status_on_hold" to 48, "about_title" to 40, "version" to 24, "source_code" to 32, "legal_title" to 40, "legal_more" to 40,
+        "legal_operator" to 40, "notif_channel" to 40, "notif_totals" to 60, "popup_welcome_title" to 40, "popup_maintenance_title" to 40, "popup_update_title" to 40,
+        "update_available" to 60, "update_required" to 120, "update_required_connect" to 120, "update_now" to 24, "update_downloading" to 48, "update_verifying" to 48,
+        "update_installing" to 48, "update_failed" to 80, "update_browser" to 60, "update_play" to 120, "update_open_store" to 32, "err_generic" to 160,
+        "err_session_limit" to 240, "err_device_limit" to 240, "err_ike_auth" to 240, "err_clock_skew" to 240, "err_account_limited" to 160, "err_account_expired" to 160,
+        "err_account_disabled" to 160, "err_endpoint_removed" to 160, "err_consent_denied" to 160, "err_connection_lost" to 160, "err_revoked" to 160, "err_timeout" to 160,
+        "err_app_disabled" to 160,
     )
 
-    /** One line, no markup or format characters, within the key's limit; otherwise "" (the app's text). */
+    private val PLACEHOLDER = Regex("\\{[1-9]\\}")
+
+    /** The values the app fills in ({1}, {2}: its %1$s, %2$s). */
+    fun fill(v: String, args: Array<out Any>): String =
+        PLACEHOLDER.replace(v) { m -> args.getOrNull(m.value[1] - '1')?.toString() ?: "" }
+
+    /** One line, no markup or format characters, braces only as {1}..{9}, within the key's limit; otherwise "" (the app's text). */
     fun clean(key: String, v: String): String {
         val max = KEYS[key] ?: return ""
         val t = v.trim()
-        return if (t.length > max || t.any { it.isISOControl() || it in "<>%" }) "" else t
+        val bad = t.length > max || t.any { it.isISOControl() || it in "<>%" } || PLACEHOLDER.replace(t, "").any { it == '{' || it == '}' }
+        return if (bad) "" else t
     }
 }
 
@@ -227,7 +266,8 @@ object Parse {
             legal = legal(s.optJSONObject("legal")),
             texts = texts(s.optJSONObject("texts")),
             refresh = s.optJSONObject("refresh")?.let { r ->
-                RefreshPolicy(r.optBoolean("manual_only"), r.optBoolean("skip_on_open"), r.optBoolean("on_connect"), r.optInt("interval_minutes"))
+                RefreshPolicy(r.optBoolean("manual_only"), r.optBoolean("skip_on_open"), r.optBoolean("on_connect"), r.optInt("interval_minutes"),
+                    r.optInt("active_minutes"))
             } ?: RefreshPolicy(),
             popups = popups(s.optJSONObject("popups")),
             hideUnsupported = s.optBoolean("hide_unsupported"),
@@ -250,7 +290,8 @@ object Parse {
             val p = o.optJSONObject(k) ?: continue
             m[k] = Popup(p.optBoolean("enabled"), plain(p.optString("title_fa"), 60, false), plain(p.optString("title_en"), 60, false),
                 plain(p.optString("text_fa"), 1000, true), plain(p.optString("text_en"), 1000, true),
-                p.optInt("max_shows"), p.optInt("rev"), p.optLong("from"), p.optLong("until"), p.optBoolean("required"))
+                p.optInt("max_shows"), p.optInt("rev"), p.optLong("from"), p.optLong("until"), p.optBoolean("required"),
+                if (p.has("allow_dismiss")) p.optBoolean("allow_dismiss") else !p.optBoolean("required"))
         }
         return m
     }
@@ -265,7 +306,18 @@ object Parse {
             privacyFa = plain(o.optString("privacy_label_fa"), 60, false), privacyEn = plain(o.optString("privacy_label_en"), 60, false),
             termsFa = plain(o.optString("terms_label_fa"), 60, false), termsEn = plain(o.optString("terms_label_en"), 60, false),
             // the licences are always in the list (an order that leaves them out keeps them last)
-            order = (order + LEGAL_ITEMS.filter { it !in order }))
+            order = (order + LEGAL_ITEMS.filter { it !in order }),
+            hideShortcut = o.optBoolean("hide_shortcut"),
+            descFa = plain(o.optString("desc_fa"), 300, false), descEn = plain(o.optString("desc_en"), 300, false),
+            licensesFa = plain(o.optString("licenses_label_fa"), 60, false), licensesEn = plain(o.optString("licenses_label_en"), 60, false),
+            sourceFa = plain(o.optString("source_label_fa"), 60, false), sourceEn = plain(o.optString("source_label_en"), 60, false),
+            links = o.optJSONArray("links")?.let { a -> (0 until minOf(a.length(), 5)).mapNotNull { i ->
+                val l = a.optJSONObject(i) ?: return@mapNotNull null
+                val u = link(l, "url", "https://").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                LegalLink(plain(l.optString("label_fa"), 60, false), plain(l.optString("label_en"), 60, false), u)
+                    .takeIf { it.labelFa.isNotEmpty() || it.labelEn.isNotEmpty() }
+            } } ?: emptyList(),
+            off = o.optJSONArray("off")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it in LEGAL_ITEMS }.toSet() } ?: emptySet())
     }
 
     fun texts(o: JSONObject?): Map<String, Pair<String, String>> {

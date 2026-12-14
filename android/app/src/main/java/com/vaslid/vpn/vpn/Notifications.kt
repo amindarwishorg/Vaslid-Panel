@@ -39,7 +39,8 @@ object Notifications {
             PendingIntent.FLAG_IMMUTABLE)
         val fa = ctx.resources.configuration.locales[0].language == "fa"
         val texts = runCatching { com.vaslid.vpn.VaslidApp.get(ctx).session.accountFlow.value?.texts }.getOrNull() ?: emptyMap()
-        fun txt(id: Int, key: String) = texts[key]?.let { if (fa) it.first else it.second }?.takeIf { it.isNotEmpty() } ?: ctx.getString(id)
+        fun txt(id: Int, key: String, vararg args: Any) = texts[key]?.let { if (fa) it.first else it.second }?.takeIf { it.isNotEmpty() }
+            ?.let { com.vaslid.vpn.data.AppTexts.fill(it, args) } ?: ctx.getString(id, *args)
         val ep = when (state) { is VpnState.Connected -> state.endpoint; is VpnState.Connecting -> state.endpoint; is VpnState.Reconnecting -> state.endpoint; else -> null }
         val where = ep?.let { listOf(it.remark, it.variant.ifEmpty { it.protocol }).filter { s -> s.isNotEmpty() }.distinct().joinToString(" · ") } ?: ""
         val title = when (state) {
@@ -49,7 +50,7 @@ object Notifications {
             else -> txt(R.string.state_disconnected, "state_disconnected")
         }
         var text = when (state) {
-            is VpnState.Reconnecting -> ctx.getString(R.string.traffic_blocked_while_reconnecting)
+            is VpnState.Reconnecting -> txt(R.string.traffic_blocked_while_reconnecting, "traffic_blocked_while_reconnecting")
             else -> where
         }
         var big: String? = null
@@ -58,7 +59,7 @@ object Notifications {
             val up = Format.rate(rates.optLong("up_rate") / 5, fa)
             val down = Format.rate(rates.optLong("down_rate") / 5, fa)
             val speeds = "↑ $up  ↓ $down"
-            val totals = ctx.getString(R.string.notif_totals, Format.bytes(rates.optLong("up"), fa), Format.bytes(rates.optLong("down"), fa))
+            val totals = txt(R.string.notif_totals, "notif_totals", Format.bytes(rates.optLong("up"), fa), Format.bytes(rates.optLong("down"), fa))
             text = speeds
             big = listOf(where, speeds, totals).filter { it.isNotEmpty() }.joinToString("\n")
         }
@@ -75,7 +76,7 @@ object Notifications {
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(public)
-            .addAction(0, ctx.getString(R.string.disconnect), stop)
+            .addAction(0, txt(R.string.disconnect, "disconnect"), stop)
         if (big != null) b.setStyle(NotificationCompat.BigTextStyle().bigText(big))
         if (state is VpnState.Connected) b.setWhen(state.since).setShowWhen(true).setUsesChronometer(true)
         return b.build()
