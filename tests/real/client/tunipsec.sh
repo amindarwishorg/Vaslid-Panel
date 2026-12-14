@@ -108,7 +108,8 @@ fi
 if [ -n "$IMTU" ]; then  # cap the inner path like a phone's TUN
   r=$($X ip route show table 220 | head -1); [ -n "$r" ] && $X ip route replace table 220 $r mtu lock $IMTU
 fi
-echo "exit: $($X curl -4 -s --max-time 10 https://icanhazip.com || echo FAIL)"
+# on failure: curl's exit code and message (28 = timeout: a stall; 6/7 = DNS/connect)
+echo "exit: $($X curl -4 -sS --max-time 10 https://icanhazip.com 2>&1 | tail -1 | tr -d '\n'; r=${PIPESTATUS[0]}; [ "$r" = 0 ] || echo " FAIL rc=$r")"
 echo "dns:  $($X timeout 5 python3 -I -c 'import socket;print(socket.gethostbyname("example.com"))' 2>/dev/null || echo FAIL)"
 head -c 8000000 /dev/urandom > /dev/shm/vtc-up.bin
 echo "upload 8 MB: receiver got $($X curl -4 -s --max-time 30 -o - -w ' %{time_total}' --data-binary @/dev/shm/vtc-up.bin http://$OBS:18080/sink 2>/dev/null | tr '\n' ' ' || echo FAIL)"
@@ -118,5 +119,5 @@ if [ -n "${REKEY:-}" ]; then  # a long, paced transfer spanning several rekeys
   echo "child SA now: $($X swanctl --list-sas 2>/dev/null | grep -o -E ' t: #[0-9]+' | tail -1) ike: $($X swanctl --list-sas 2>/dev/null | grep -o -E '^t: #[0-9]+' | tail -1)"
 fi
 if [ -n "${FLOWS:-}" ]; then . $T/flows.sh; for n in $FLOWS; do run_flows "$X" $n $OBS; done; fi  # V-31
-echo "https post 64 kB: $($X curl -4 -s --max-time 15 -o /dev/null -w '%{http_code}' --data-binary @<(head -c 65536 /dev/urandom) https://httpbin.org/post || echo FAIL)"
+echo "https post 64 kB: $($X curl -4 -sS --max-time 15 -o /dev/null -w '%{http_code} t=%{time_total} up=%{size_upload}' --data-binary @<(head -c 65536 /dev/urandom) https://httpbin.org/post 2>&1 | tr '\n' ' '; r=${PIPESTATUS[0]}; [ "$r" = 0 ] || echo "FAIL rc=$r")"
 rm -f /dev/shm/vtc-up.bin

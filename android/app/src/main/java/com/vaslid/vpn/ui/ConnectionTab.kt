@@ -124,6 +124,28 @@ fun ConnectionTab(vm: MainViewModel, onChoose: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+        // v1.8.0: optional speed test of the selected server (outside the VPN, limited, counted in the quota)
+        if (ep != null && ep.engine == "xray") {
+            val sp by vm.speed.collectAsStateWithLifecycle()
+            val running by vm.speedRunning.collectAsStateWithLifecycle()
+            Section(stringResource(R.string.speed_test), Modifier.testTag("speed_test")) {
+                Text(stringResource(R.string.speed_test_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                sp?.takeIf { it.endpointId == ep.id }?.let { r ->
+                    if (r.downBps >= 0 || r.upBps >= 0) Text(stringResource(R.string.speed_result,
+                        if (r.downBps >= 0) Format.mbps(r.downBps, fa) else "—", if (r.upBps >= 0) Format.mbps(r.upBps, fa) else "—"),
+                        modifier = Modifier.testTag("speed_result"))
+                    if (r.error.isNotEmpty()) Text(stringResource(R.string.speed_failed), color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("speed_error"))
+                    if (r.bytes > 0) Text(stringResource(R.string.speed_used, Format.bytes(r.bytes, fa)), style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    androidx.compose.material3.OutlinedButton(onClick = { vm.speedTest() }, enabled = !running, modifier = Modifier.testTag("speed_start")) {
+                        Text(stringResource(if (running) R.string.speed_running else R.string.speed_start))
+                    }
+                    if (running) androidx.compose.material3.TextButton(onClick = { vm.cancelSpeedTest() }) { Text(txt(R.string.cancel, "cancel")) }
+                }
+            }
+        }
         if (s is VpnState.Connected) {
             Section {
                 // Android's built-in IKEv2 runs in the system: it gives the

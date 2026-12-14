@@ -189,4 +189,11 @@
     <string name="update_required_connect">برای اتصال، ابتدا برنامه را به‌روز کنید.</string>
     <string name="update_browser">دانلود از صفحه اشتراک</string>
     <string name="menu">منو</string>
+    <string name="speed_test">آزمون سرعت این سرور</string>
+    <string name="speed_test_hint">بیرون از VPN و بدون قطع اتصال اندازه‌گیری می‌شود؛ حدود ۱۲ مگابایت از حجم شما مصرف می‌کند (حداکثر ۱۵ ثانیه).</string>
+    <string name="speed_start">شروع آزمون سرعت</string>
+    <string name="speed_running">در حال آزمون…</string>
+    <string name="speed_result">دریافت %1$s · ارسال %2$s</string>
+    <string name="speed_failed">آزمون سرعت انجام نشد.</string>
+    <string name="speed_used">حجم مصرف‌شده: %1$s</string>
 </resources>

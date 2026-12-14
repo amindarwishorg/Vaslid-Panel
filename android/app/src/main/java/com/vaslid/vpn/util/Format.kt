@@ -37,6 +37,12 @@ object Format {
         return if (fa) digits(num, true).replace('.', '٫') + " " + units[i] else "$num ${units[i]}"
     }
 
+    /** Bits per second as megabits (speed test). */
+    fun mbps(bitsPerSec: Long, fa: Boolean): String {
+        val v = String.format(Locale.US, "%.1f", maxOf(bitsPerSec, 0) / 1_000_000.0)
+        return if (fa) digits(v, true).replace('.', '٫') + " مگابیت بر ثانیه" else "$v Mbps"
+    }
+
     fun rate(bps: Long, fa: Boolean): String {
         val b = bytes(maxOf(bps, 0), fa)
         return if (fa) "$b بر ثانیه" else "$b/s"
