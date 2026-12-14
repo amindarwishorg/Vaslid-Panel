@@ -3438,6 +3438,21 @@ setting: the new renderer). Backup/restore on schema 19: integration tests
   units.
 - **Official APK (rc.5) on the emulator**: install over rc.4, sign-in (own1),
   connected, verified exit 91.107.255.138, notification with speed — PASS.
+- **In-app update 1.3.0 → 1.4.0 (official assets, emulator)**: the test
+  panel's active release is the official 1.4.0 APK (sha and signer match
+  the GitHub release). The official 1.3.0 (from v1.6.0) signed in as own1
+  showed "نسخه جدید 1.4.0 در دسترس است" with the release note; the update
+  downloaded the whole file (31,351,406 bytes served on the ticket),
+  passed the app's sha256 and signer checks and opened Android's "Do you
+  want to update this app?"; after "Update", Google Play Protect asked to
+  scan the app and could not reach Google from this emulator (no Google
+  account): EXTERNAL LIMITATION for the last step (Play Protect was not
+  disabled). The same official APK installed over 1.3.0 (`adb install -r`)
+  kept the sign-in and the selected server and connected (exit
+  91.107.255.138) — PASS. Note: the first update attempt failed because
+  this test machine's resolver still cached the subscription domain as
+  missing from the earlier domain-removal test (public resolvers answered);
+  the update URL uses the subscription domain, by design.
 - **Open: intermittent download stall of IPsec clients through tunnel 4
   (wg-hysteria2 → ip4)**: SA up, DNS, upload and HTTPS POST fine, a 20 MB
   download stayed at 0 bytes for 30 s — once without other load about 15
