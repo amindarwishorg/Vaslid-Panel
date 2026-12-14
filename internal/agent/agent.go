@@ -1179,7 +1179,10 @@ func (a *Agent) applyPPP(ctx context.Context, st *contract.NodeState, blocked ma
 		if !a.Cfg.DryRun {
 			if _, merr := a.Runner.Run(ctx, "modprobe", "l2tp_ppp"); merr != nil && ctx.Err() != nil {
 				err = ctx.Err() // not a missing module
-			} else if merr != nil {
+			} else if merr != nil && !moduleLoaded("l2tp_ppp") {
+				// v1.8.0: a module already loaded (or built in) counts, even when
+				// modprobe cannot see it (a container, a kernel without its
+				// /lib/modules tree)
 				err = errors.New("kernel module l2tp_ppp is missing: run `apt-get install linux-modules-extra-$(uname -r)` on the node (or re-run the node installer)")
 			}
 		}
@@ -2109,4 +2112,13 @@ func (a *Agent) acmeLocalFor(domain string) []string {
 		out = append(out, l)
 	}
 	return out
+}
+
+// sysModuleDir lists the loaded and built-in kernel modules (a variable for tests).
+var sysModuleDir = "/sys/module"
+
+// moduleLoaded reports whether the kernel already has module name, loaded or built in.
+func moduleLoaded(name string) bool {
+	st, err := os.Stat(filepath.Join(sysModuleDir, name))
+	return err == nil && st.IsDir()
 }
